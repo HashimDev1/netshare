@@ -1,3 +1,4 @@
+import { percentile } from './resultEvidenceService.js';
 import mongoose from 'mongoose';
 import crypto from 'crypto';
 import RegionalUptimeMonitor from '../models/RegionalUptimeMonitor.js';
@@ -346,11 +347,13 @@ const uptimeSummary = runs => {
   }));
   return {
     measuredChecks: samples.length,
+    successfulChecks: passed,
+    unavailableChecks: samples.length - passed,
     failedExecutions: runs.filter(run => run.status === 'failed').length,
     uptimePercent: samples.length ? Number((passed / samples.length * 100).toFixed(2)) : null,
     averageLatencyMs: latency.length ? Number((latency.reduce((sum, item) => sum + item, 0) / latency.length).toFixed(2)) : null,
-    p50LatencyMs: latency.length ? latency[Math.floor((latency.length - 1) * 0.5)] : null,
-    p95LatencyMs: latency.length ? latency[Math.floor((latency.length - 1) * 0.95)] : null,
+    p50LatencyMs: percentile(latency, 0.5),
+    p95LatencyMs: percentile(latency, 0.95),
     trends,
   };
 };

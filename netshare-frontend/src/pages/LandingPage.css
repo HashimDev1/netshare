@@ -56,8 +56,9 @@
 
 .nh-container {
   max-width: var(--nh-max-w);
+  width: 100%;
   margin: 0 auto;
-  padding: 0 24px;
+  padding-inline: clamp(28px, 3.2vw, 56px);
 }
 
 /* Utility Helpers */
@@ -96,7 +97,7 @@
 .nh-navbar {
   max-width: var(--nh-max-w);
   margin: 0 auto;
-  padding: 0 32px;
+  padding-inline: clamp(24px, 3vw, 48px);
   height: 76px;
   display: flex;
   align-items: center;
@@ -450,7 +451,7 @@
   max-width: var(--nh-max-w);
   width: 100%;
   margin: 0 auto;
-  padding: 0 24px;
+  padding-inline: clamp(28px, 3.2vw, 56px);
   box-sizing: border-box;
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr);
@@ -1156,16 +1157,18 @@
 }
 
 .nh-code-viewport {
-  padding: 24px;
-  min-height: 260px;
+  padding: 20px 24px;
+  min-height: 200px;
+  max-height: 260px;
+  overflow: auto;
   background: #060606;
 }
 
 .nh-code-pre {
   margin: 0;
   font-family: var(--nh-font-mono);
-  font-size: 0.85rem;
-  line-height: 1.65;
+  font-size: 0.82rem;
+  line-height: 1.55;
   color: #D4D4D8;
   overflow-x: auto;
 }
@@ -1601,61 +1604,116 @@
 .nh-pathways-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 32px;
+  gap: 24px;
 }
 
 .nh-pathway-card {
-  background: var(--nh-bg-card);
-  border: 1px solid var(--nh-border);
-  border-radius: 16px;
-  padding: 38px;
+  --pathway-accent: 0, 229, 255;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(var(--pathway-accent), 0.075), transparent 38%),
+    linear-gradient(145deg, #0b0b0b 0%, #080808 68%);
+  border: 1px solid rgba(255, 255, 255, 0.105);
+  border-radius: 18px;
+  padding: 32px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   position: relative;
   overflow: hidden;
-  transition: all 0.25s ease;
+  min-height: 610px;
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.nh-pathway-card:last-child {
+  --pathway-accent: 157, 78, 221;
 }
 
 .nh-pathway-card:hover {
-  border-color: rgba(255, 255, 255, 0.15);
-  box-shadow: 0 25px 50px rgba(0, 0, 0, 0.6);
-  transform: translateY(-2px);
+  border-color: rgba(var(--pathway-accent), 0.3);
+  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.38);
+  transform: translateY(-3px);
+}
+
+.nh-pathway-header {
+  position: relative;
+  z-index: 1;
+}
+
+.nh-pathway-card .nh-badge-mono {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgba(var(--pathway-accent), 0.2);
+  border-radius: 999px;
+  background: rgba(var(--pathway-accent), 0.055);
+  color: rgb(var(--pathway-accent));
+  font-size: 0.66rem;
+  letter-spacing: 0.1em;
 }
 
 .nh-pathway-title {
-  font-size: 1.65rem;
-  font-weight: 600;
-  color: #FFFFFF;
-  margin: 10px 0 12px;
+  max-width: 19ch;
+  font-size: clamp(1.45rem, 2vw, 1.8rem);
+  line-height: 1.2;
+  letter-spacing: -0.035em;
+  font-weight: 650;
+  color: #f6f6f6;
+  margin: 16px 0 10px;
 }
 
 .nh-pathway-desc {
-  font-size: 1rem;
-  color: var(--nh-text-secondary);
-  line-height: 1.6;
+  max-width: 58ch;
+  font-size: 0.96rem;
+  color: #a3a3a3;
+  line-height: 1.65;
   margin: 0;
 }
 
 .nh-pathway-illustration {
-  margin: 28px 0;
+  min-height: 218px;
+  margin: 24px 0;
+  padding: 13px 16px 8px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-radius: 13px;
+  background:
+    radial-gradient(ellipse at 50% 100%, rgba(var(--pathway-accent), 0.07), transparent 62%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0.008));
+}
+
+.nh-pathway-visual-head {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: #737373;
+  font-family: var(--nh-font-mono);
+  font-size: 0.58rem;
+  letter-spacing: 0.09em;
+}
+
+.nh-pathway-visual-head span:last-child {
+  text-align: right;
 }
 
 .nh-pathway-svg {
   width: 100%;
-  max-width: 420px;
+  max-width: 460px;
+  max-height: 176px;
   height: auto;
 }
 
 .nh-pathway-footer {
   display: flex;
   flex-direction: column;
-  gap: 22px;
-  border-top: 1px solid var(--nh-border-subtle);
-  padding-top: 24px;
+  gap: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  padding-top: 16px;
+  margin-top: auto;
 }
 
 .nh-pathway-points {
@@ -1664,15 +1722,60 @@
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
 }
 
 .nh-pathway-points li {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 0.92rem;
-  color: var(--nh-text-secondary);
+  gap: 10px;
+  min-height: 38px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  font-size: 0.87rem;
+  line-height: 1.45;
+  color: #a8a8a8;
+}
+
+.nh-pathway-points li:last-child {
+  border-bottom: 0;
+}
+
+.nh-pathway-points .nh-point-check {
+  box-sizing: content-box;
+  flex: 0 0 15px;
+  padding: 4px;
+  border-radius: 50%;
+  background: rgba(var(--pathway-accent), 0.1);
+}
+
+.nh-pathway-footer .nh-btn-pill-white,
+.nh-pathway-footer .nh-btn-pill-dark {
+  min-height: 46px;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  font-weight: 650;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.nh-pathway-footer .nh-btn-pill-dark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  color: #ededed;
+  background: #151515;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+}
+
+.nh-pathway-footer .nh-btn-pill-dark:hover {
+  background: #1c1c1c;
+  border-color: rgba(255, 255, 255, 0.24);
+  transform: translateY(-1px);
+}
+
+.nh-pathway-footer .nh-btn-pill-white:hover {
+  transform: translateY(-1px);
 }
 
 /* =========================================================================
@@ -1691,36 +1794,61 @@
 }
 
 .nh-pricing-card {
-  background: var(--nh-bg-card);
-  border: 1px solid var(--nh-border);
-  border-radius: 14px;
-  padding: 32px;
+  background: #080808;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  padding: 28px 30px 24px;
   display: flex;
   flex-direction: column;
-  transition: all 0.2s ease;
+  min-height: 300px;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 
 .nh-pricing-card:hover {
-  background: var(--nh-bg-card-hover);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: #0a0a0a;
+  border-color: rgba(255, 255, 255, 0.17);
+  transform: translateY(-2px);
+  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.28);
 }
 
-.nh-pricing-icon {
-  margin-bottom: 20px;
+.nh-pricing-card-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 26px;
+  margin-bottom: 28px;
+}
+
+.nh-pricing-index {
+  color: #666;
+  font-family: var(--nh-font-mono);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nh-pricing-kicker {
+  margin-left: auto;
+  color: #737373;
+  font-family: var(--nh-font-mono);
+  font-size: 0.63rem;
+  letter-spacing: 0.09em;
 }
 
 .nh-pricing-card-title {
-  font-size: 1.15rem;
-  font-weight: 600;
-  color: #FFFFFF;
-  margin: 0 0 10px;
+  max-width: 22ch;
+  font-size: 1.18rem;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+  color: #f2f2f2;
+  margin: 0 0 12px;
 }
 
 .nh-pricing-card-desc {
-  font-size: 0.88rem;
-  color: var(--nh-text-secondary);
-  line-height: 1.6;
-  margin: 0 0 24px;
+  font-size: 0.9rem;
+  color: #a0a0a0;
+  line-height: 1.65;
+  margin: 0 0 26px;
   flex-grow: 1;
 }
 
@@ -1728,8 +1856,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-top: 1px solid var(--nh-border-subtle);
-  padding-top: 16px;
+  gap: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  padding-top: 15px;
+}
+
+.nh-pricing-meta-label {
+  color: #747474;
+  font-size: 0.74rem;
 }
 
 .nh-mono-tag {
@@ -1742,8 +1876,9 @@
 }
 
 .nh-pricing-subtext {
-  font-size: 0.78rem;
-  color: var(--nh-text-muted);
+  font-size: 0.76rem;
+  color: #b7b7b7;
+  text-align: right;
 }
 
 /* =========================================================================
@@ -1896,7 +2031,7 @@
    ========================================================================= */
 
 .nh-footer {
-  background: #030406;
+  background: #030303;
   border-top: 1px solid var(--nh-border-subtle);
   padding: 80px 0 36px;
 }
@@ -1916,7 +2051,7 @@
 
 .nh-footer-mission {
   font-size: 0.85rem;
-  color: var(--nh-text-secondary);
+  color: #A1A1A1;
   line-height: 1.6;
   max-width: 300px;
   margin: 0;
@@ -1951,7 +2086,7 @@
 }
 
 .nh-footer-links a {
-  color: var(--nh-text-secondary);
+  color: #A1A1A1;
   text-decoration: none;
   font-size: 0.84rem;
   transition: color 0.15s ease;
@@ -1968,7 +2103,7 @@
   border-top: 1px solid var(--nh-border-subtle);
   padding-top: 28px;
   font-size: 0.78rem;
-  color: var(--nh-text-muted);
+  color: #818181;
   flex-wrap: wrap;
   gap: 12px;
 }
@@ -2039,6 +2174,17 @@
 
   .nh-pathways-grid {
     grid-template-columns: 1fr;
+  }
+
+  .nh-pathway-card {
+    min-height: 0;
+    padding: 24px;
+  }
+
+  .nh-pathway-illustration {
+    min-height: 190px;
+    margin: 20px 0;
+    padding-inline: 10px;
   }
 
   .nh-console-tabs {

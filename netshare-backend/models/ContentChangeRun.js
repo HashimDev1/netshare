@@ -1,0 +1,53 @@
+import mongoose from 'mongoose';
+
+/**
+ * ContentChangeRun
+ *
+ * Records the result of one scheduled fetch execution for a
+ * ContentChangeMonitor. Outcomes are one of:
+ *
+ *   first_observation  – First valid response; sets the baseline hash.
+ *   no_change          – Valid response; content hash matches baseline.
+ *   changed            – Valid response; content hash differs from baseline.
+ *   failed             – Fetch or WebRTC execution failed (no content hash).
+ *   cancelled          – Cancelled before dispatch; no network attempt made.
+ *
+ * Failures are kept entirely separate from change detection. An HTTP
+ * error or transport timeout does NOT update the baseline or
+ * changeStatus of the parent monitor.
+ */
+const contentChangeRunSchema = new mongoose.Schema({
+  monitorId:  { type: mongoose.Schema.Types.ObjectId, ref: 'ContentChangeMonitor', required: true, index: true },
+  sequence:   { type: Number, required: true, min: 1 },
+  taskId:     { type: mongoose.Schema.Types.ObjectId, ref: 'TestingTask', required: true, unique: true },
+  region:     { type: String, required: true, maxlength: 80 },
+  costCredits:{ type: Number, required: true, min: 1 },
+  scheduledAt:{ type: Date, required: true },
+  startedAt:  { type: Date, default: null },
+  completedAt:{ type: Date, default: null },
+
+  status: {
+    type: String,
+    enum: ['queued', 'running', 'first_observation', 'no_change', 'changed', 'failed', 'cancelled'],
+    default: 'queued',
+    index: true,
+  },
+
+  // Content snapshot (present only when status is first_observation, no_change, or changed)
+  contentHash:      { type: String, match: /^[a-f0-9]{64}$/, default: null },
+  contentType:      { type: String, maxlength: 100, default: null },
+  responseSizeBytes:{ type: Number, min: 0, default: null },
+  httpStatus:       { type: Number, min: 0, max: 599, default: null },
+  responseLatencyMs:{ type: Number, min: 0, max: 300000, default: null },
+
+  // Set to the baseline hash in use at time of comparison (null for first_observation / failures)
+  comparedAgainstHash: { type: String, match: /^[a-f0-9]{64}$/, default: null },
+
+  errorReason:  { type: String, maxlength: 1000, default: null },
+  nodeRegion:   { type: String, maxlength: 80, default: null },
+}, { timestamps: true });
+
+contentChangeRunSchema.index({ monitorId: 1, sequence: 1 }, { unique: true });
+contentChangeRunSchema.index({ monitorId: 1, scheduledAt: -1 });
+
+export default mongoose.model('ContentChangeRun', contentChangeRunSchema);

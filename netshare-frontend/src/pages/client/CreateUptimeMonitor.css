@@ -1,0 +1,130 @@
+/* =====================================================================
+   Create Uptime Monitor — PacketStream Inspired Design System
+   ===================================================================== */
+
+.create-uptime-page {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.create-uptime-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr);
+  gap: 24px;
+  align-items: start;
+  width: 100%;
+}
+
+@media (max-width: 992px) {
+  .create-uptime-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.create-uptime-form-card {
+  padding: clamp(22px, 2vw, 32px);
+}
+
+.uptime-field-error-msg {
+  color: var(--ps-accent-rose);
+  font-size: 11.5px;
+  margin-top: 4px;
+  display: block;
+}
+
+.uptime-preset-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.uptime-two-col-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 600px) {
+  .uptime-two-col-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Sidebar Styles */
+.create-uptime-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.uptime-sidebar-card {
+  padding: 24px;
+}
+
+.uptime-sidebar-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.uptime-breakdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.uptime-breakdown-label {
+  color: var(--ps-text-dim);
+}
+
+.uptime-breakdown-val {
+  font-weight: 600;
+  color: var(--ps-text-light);
+}
+
+.uptime-breakdown-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 4px 0;
+}
+
+.uptime-wallet-warning {
+  margin-top: 16px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(244, 63, 94, 0.08);
+  border: 1px solid rgba(244, 63, 94, 0.25);
+  font-size: 12px;
+  color: #fca5a5;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* Security list */
+.uptime-security-list {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.uptime-security-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--ps-text-muted);
+  line-height: 1.5;
+}
+
+.uptime-security-list li strong {
+  color: #ffffff;
+}

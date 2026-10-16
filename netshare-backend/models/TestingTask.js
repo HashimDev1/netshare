@@ -64,6 +64,23 @@ const testingTaskSchema = new mongoose.Schema(
     },
     regionalUptimeRunCost: { type: Number, min: 0, default: null },
 
+    // Phase 14A — Content change monitor linkage.
+    // Tasks created by the content change scheduler use serviceType PUBLIC_DATA_FETCH
+    // and are routed through the existing Android WebRTC/VpnService pipeline.
+    contentChangeMonitorId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ContentChangeMonitor",
+      default: null,
+      index: true,
+    },
+    contentChangeRunId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ContentChangeRun",
+      default: null,
+      index: true,
+    },
+    contentChangeRunCost: { type: Number, min: 0, default: null },
+
     executionLimit: {
       type: Number,
       required: true,

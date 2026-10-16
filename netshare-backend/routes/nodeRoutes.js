@@ -20,10 +20,12 @@ import {
 } from "../controllers/nodeController.js";
 import { protect } from "../middleware/authMiddleware.js";
 import { allowRoles } from "../middleware/roleMiddleware.js";
+import { getNodeEvidence } from '../controllers/resultEvidenceController.js';
 
 const router = express.Router();
 
 const allowedNodeRoles = ["node_participant", "both", "admin"];
+router.get('/evidence', protect, allowRoles(...allowedNodeRoles), getNodeEvidence);
 
 router.get(
   "/availability",

@@ -38,6 +38,7 @@ class ClientApi {
     String method,
     String path, [
     Map<String, dynamic>? body,
+    Map<String, String>? customHeaders,
   ]) async {
     final token = await tokenProvider();
     if (token == null || token.isEmpty) {
@@ -46,6 +47,7 @@ class ClientApi {
     final headers = {
       'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
+      if (customHeaders != null) ...customHeaders,
     };
     final uri = Uri.parse('$baseUrl$path');
     late final http.Response response;
@@ -58,6 +60,12 @@ class ClientApi {
                       uri,
                       headers: headers,
                       body: jsonEncode(body ?? {}),
+                    )
+                  : method == 'DELETE'
+                  ? _http.delete(
+                      uri,
+                      headers: headers,
+                      body: body != null ? jsonEncode(body) : null,
                     )
                   : _http.post(
                       uri,
@@ -100,8 +108,9 @@ class ClientApi {
     String method,
     String path, [
     Map<String, dynamic>? body,
+    Map<String, String>? customHeaders,
   ]) async {
-    final response = await _request(method, path, body);
+    final response = await _request(method, path, body, customHeaders);
     try {
       return jsonDecode(response.body) as Map<String, dynamic>;
     } catch (_) {
@@ -125,6 +134,36 @@ class ClientApi {
   Future<Map<String, dynamic>> tasks() async {
     requireClient();
     return _json('GET', '/tasks/my-tasks');
+  }
+
+  Future<Map<String, dynamic>> results({
+    String service = 'all',
+    String region = 'all',
+    String status = 'all',
+    int page = 1,
+    int limit = 25,
+  }) async {
+    requireClient();
+    final query = Uri(
+      queryParameters: {
+        'service': service,
+        'region': region,
+        'status': status,
+        'page': '$page',
+        'limit': '$limit',
+      },
+    ).query;
+    final response = await _json('GET', '/tasks/results?$query');
+    if (response['tasks'] is! List ||
+        response['summary'] is! Map ||
+        response['services'] is! List ||
+        response['regions'] is! List) {
+      throw const ClientApiException(
+        502,
+        'Incomplete stored result evidence. Please retry.',
+      );
+    }
+    return response;
   }
 
   Future<Map<String, dynamic>> task(String id) async {
@@ -183,6 +222,93 @@ class ClientApi {
       'GET',
       '/tasks/${Uri.encodeComponent(id)}/report.csv',
     )).body;
+  }
+
+  Future<Map<String, dynamic>> uptimeMonitors({int limit = 100}) async {
+    requireClient();
+    return _json('GET', '/uptime-monitors?limit=$limit');
+  }
+
+  Future<Map<String, dynamic>> uptimeMonitor(
+    String id, {
+    int limit = 100,
+  }) async {
+    requireClient();
+    final response = await _json(
+      'GET',
+      '/uptime-monitors/${Uri.encodeComponent(id)}?limit=$limit',
+    );
+    if (response['monitor'] is! Map ||
+        response['summary'] is! Map ||
+        response['runs'] is! List) {
+      throw const ClientApiException(
+        502,
+        'Incomplete stored monitor evidence. Please retry.',
+      );
+    }
+    return response;
+  }
+
+  Future<Map<String, dynamic>> createUptimeMonitor(
+    Map<String, dynamic> input, {
+    String? idempotencyKey,
+  }) async {
+    requireClient();
+    final key =
+        idempotencyKey ??
+        'uptime-${DateTime.now().millisecondsSinceEpoch}-${input.hashCode.abs()}';
+    return _json('POST', '/uptime-monitors', input, {'Idempotency-Key': key});
+  }
+
+  Future<Map<String, dynamic>> cancelUptimeMonitor(String id) async {
+    requireClient();
+    return _json('DELETE', '/uptime-monitors/${Uri.encodeComponent(id)}');
+  }
+
+  Future<Map<String, dynamic>> contentChangeMonitors({int limit = 100}) async {
+    requireClient();
+    return _json('GET', '/content-change-monitors?limit=$limit');
+  }
+
+  Future<Map<String, dynamic>> contentChangeMonitor(
+    String id, {
+    int limit = 100,
+  }) async {
+    requireClient();
+    final response = await _json(
+      'GET',
+      '/content-change-monitors/${Uri.encodeComponent(id)}?limit=$limit',
+    );
+    if (response['monitor'] is! Map ||
+        response['summary'] is! Map ||
+        response['runs'] is! List) {
+      throw const ClientApiException(
+        502,
+        'Incomplete stored monitor evidence. Please retry.',
+      );
+    }
+    return response;
+  }
+
+  Future<Map<String, dynamic>> createContentChangeMonitor(
+    Map<String, dynamic> input, {
+    String? idempotencyKey,
+  }) async {
+    requireClient();
+    final key =
+        idempotencyKey ??
+        'ccm-${DateTime.now().millisecondsSinceEpoch}-${input.hashCode.abs()}';
+    return _json('POST', '/content-change-monitors', input, {
+      'Idempotency-Key': key,
+    });
+  }
+
+  Future<Map<String, dynamic>> cancelContentChangeMonitor(String id) async {
+    requireClient();
+    return _json(
+      'DELETE',
+      '/content-change-monitors/${Uri.encodeComponent(id)}',
+    );
   }
 
   Future<Map<String, dynamic>> wallet() => _json('GET', '/wallet');

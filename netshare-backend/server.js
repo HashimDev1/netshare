@@ -19,6 +19,7 @@ import nodeRoutes from './routes/nodeRoutes.js';
 import walletRoutes from './routes/walletRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
 import regionalUptimeMonitorRoutes from './routes/regionalUptimeMonitorRoutes.js';
+import contentChangeMonitorRoutes from './routes/contentChangeMonitorRoutes.js';
 import sessionRoutes from './routes/sessionRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import marketplaceRoutes from './routes/marketplaceRoutes.js';
@@ -35,9 +36,12 @@ import WithdrawalRequest from './models/WithdrawalRequest.js';
 import ScreenshotArtifact from './models/ScreenshotArtifact.js';
 import RegionalUptimeMonitor from './models/RegionalUptimeMonitor.js';
 import RegionalUptimeRun from './models/RegionalUptimeRun.js';
+import ContentChangeMonitor from './models/ContentChangeMonitor.js';
+import ContentChangeRun from './models/ContentChangeRun.js';
 import { startTaskRecovery } from './services/taskRecoveryService.js';
 import { startScreenshotArtifactCleanup } from './services/screenshotArtifactService.js';
 import { startRegionalUptimeScheduler } from './services/regionalUptimeScheduler.js';
+import { startContentChangeScheduler } from './services/contentChangeMonitorScheduler.js';
 import { ensureIdentityIndexes } from './services/identityService.js';
 import { ensureFinancialIndexes } from './services/indexMigrationService.js';
 
@@ -49,6 +53,7 @@ await ensureFinancialIndexes();
 await Promise.all([AnomalyAlert.init(), Notification.init(), Dispute.init(), TaskResult.init(),
   CreditTransaction.init(), TopUpRequest.init(), WithdrawalRequest.init()]);
 await Promise.all([RegionalUptimeMonitor.init(), RegionalUptimeRun.init()]);
+await Promise.all([ContentChangeMonitor.init(), ContentChangeRun.init()]);
 await ScreenshotArtifact.init();
 
 const app = express();
@@ -137,6 +142,7 @@ app.use('/api/nodes', nodeRoutes); // Legacy compatibility alias
 app.use('/api/wallet', walletRoutes);
 app.use('/api/tasks', taskRoutes);
 app.use('/api/uptime-monitors', regionalUptimeMonitorRoutes);
+app.use('/api/content-change-monitors', contentChangeMonitorRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/marketplace', marketplaceRoutes);
@@ -159,6 +165,7 @@ const io = await initSocketServer(httpServer);
   await initTaskQueue();
   startTaskWorker();
   startRegionalUptimeScheduler();
+  startContentChangeScheduler();
   if (config.nodeEnv !== 'test') startTaskRecovery();
 })();
 

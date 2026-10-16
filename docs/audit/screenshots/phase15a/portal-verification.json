@@ -1,0 +1,64 @@
+{
+  "viewport": "1440x900",
+  "zoom": "100%",
+  "source": "authenticated APIs / persisted isolated-test fixtures / DEMO DATA",
+  "checks": [
+    {
+      "view": "overview",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": false,
+      "body": "NetShare\nCLIENT\nCORE OPERATIONS\nOverview\nSubmit Task\nMy Tasks\nTask Results\nNetwork Availability\nUptime Monitors\nContent Change\nFINANCE & SERVICES\nWallet & Billing\nMarketplace\nMy Or",
+      "serviceFilterPassed": true
+    },
+    {
+      "view": "performance",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": true,
+      "body": "NetShare\nCLIENT\nCORE OPERATIONS\nOverview\nSubmit Task\nMy Tasks\nTask Results\nNetwork Availability\nUptime Monitors\nContent Change\nFINANCE & SERVICES\nWallet & Billing\nMarketplace\nMy Or"
+    },
+    {
+      "view": "accessibility",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": false,
+      "body": "NetShare\nCLIENT\nCORE OPERATIONS\nOverview\nSubmit Task\nMy Tasks\nTask Results\nNetwork Availability\nUptime Monitors\nContent Change\nFINANCE & SERVICES\nWallet & Billing\nMarketplace\nMy Or"
+    },
+    {
+      "view": "localization",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": false,
+      "body": "NetShare\nCLIENT\nCORE OPERATIONS\nOverview\nSubmit Task\nMy Tasks\nTask Results\nNetwork Availability\nUptime Monitors\nContent Change\nFINANCE & SERVICES\nWallet & Billing\nMarketplace\nMy Or"
+    },
+    {
+      "view": "fetch",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": false,
+      "body": "NetShare\nCLIENT\nCORE OPERATIONS\nOverview\nSubmit Task\nMy Tasks\nTask Results\nNetwork Availability\nUptime Monitors\nContent Change\nFINANCE & SERVICES\nWallet & Billing\nMarketplace\nMy Or"
+    }
+  ],
+  "failures": []
+}

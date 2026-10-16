@@ -17,6 +17,7 @@ import { allowRoles } from "../middleware/roleMiddleware.js";
 import { validateTaskSubmission } from "../middleware/securityMiddleware.js";
 import { developmentOnly } from '../middleware/productionGuard.js';
 import config from '../config/env.js';
+import { getClientResults } from '../controllers/resultEvidenceController.js';
 import {
   authorizeScreenshotUpload,
   uploadScreenshotArtifact,
@@ -61,6 +62,7 @@ router.get(
   getMyTasks
 );
 
+router.get('/results', protect, allowRoles('platform_client', 'both'), getClientResults);
 router.get("/:id/report.csv", protect, downloadTaskReport);
 
 router.post(

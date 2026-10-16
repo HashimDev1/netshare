@@ -1,0 +1,85 @@
+{
+  "viewport": "1440x900",
+  "zoom": "100%",
+  "source": "development-only sample fixtures",
+  "checks": [
+    {
+      "view": "overview",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": false,
+      "body": "DEMO DATA — Development presentation only\nAll values on this page are sample fixtures. No live requests, monitoring, transactions, or result storage are performed.\n\nNETSHARE / RESU"
+    },
+    {
+      "view": "performance",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": true,
+      "body": "DEMO DATA — Development presentation only\nAll values on this page are sample fixtures. No live requests, monitoring, transactions, or result storage are performed.\n\nNETSHARE / RESU"
+    },
+    {
+      "view": "accessibility",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": false,
+      "body": "DEMO DATA — Development presentation only\nAll values on this page are sample fixtures. No live requests, monitoring, transactions, or result storage are performed.\n\nNETSHARE / RESU"
+    },
+    {
+      "view": "localization",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": false,
+      "body": "DEMO DATA — Development presentation only\nAll values on this page are sample fixtures. No live requests, monitoring, transactions, or result storage are performed.\n\nNETSHARE / RESU"
+    },
+    {
+      "view": "fetch",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": false,
+      "body": "DEMO DATA — Development presentation only\nAll values on this page are sample fixtures. No live requests, monitoring, transactions, or result storage are performed.\n\nNETSHARE / RESU"
+    },
+    {
+      "view": "uptime",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": true,
+      "body": "DEMO DATA — Development presentation only\nAll values on this page are sample fixtures. No live requests, monitoring, transactions, or result storage are performed.\n\nNETSHARE / RESU"
+    },
+    {
+      "view": "content",
+      "width": 1440,
+      "height": 900,
+      "dpr": 1,
+      "scale": 1,
+      "overflow": false,
+      "demo": true,
+      "chart": false,
+      "body": "DEMO DATA — Development presentation only\nAll values on this page are sample fixtures. No live requests, monitoring, transactions, or result storage are performed.\n\nNETSHARE / RESU"
+    }
+  ],
+  "failures": []
+}

@@ -1,3 +1,4 @@
+import 'node_evidence_screen.dart';
 import 'package:flutter/material.dart';
 
 import '../core/theme/app_theme.dart';
@@ -157,6 +158,13 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen> {
           style: TextStyle(fontWeight: FontWeight.w900),
         ),
         actions: [
+          TextButton(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const NodeEvidenceScreen()),
+            ),
+            child: const Text("Evidence"),
+          ),
           if (widget.notificationApi != null)
             NotificationButton(api: widget.notificationApi!),
           IconButton(onPressed: loadDashboard, icon: const Icon(Icons.refresh)),

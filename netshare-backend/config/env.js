@@ -72,6 +72,9 @@ const config = Object.freeze({
   browserPageInspectEnabled: process.env.BROWSER_PAGE_INSPECT_ENABLED === 'true',
   regionalUptimeMonitorEnabled: process.env.REGIONAL_UPTIME_MONITOR_ENABLED === 'true',
   regionalUptimeMonitorSchedulerIntervalMs: boundedInt(process.env.REGIONAL_UPTIME_MONITOR_SCHEDULER_INTERVAL_MS, 15000, 5000, 60000),
+  // Phase 14A — Content Change Monitor (disabled by default)
+  contentChangeMonitorEnabled: process.env.CONTENT_CHANGE_MONITOR_ENABLED === 'true',
+  contentChangeMonitorSchedulerIntervalMs: boundedInt(process.env.CONTENT_CHANGE_MONITOR_SCHEDULER_INTERVAL_MS, 15000, 5000, 60000),
   screenshotStorage: Object.freeze({
     provider: process.env.SCREENSHOT_STORAGE_PROVIDER || (isProduction ? 'external' : 'local'),
     localDirectory: process.env.SCREENSHOT_STORAGE_LOCAL_DIR || './private/screenshot-artifacts',

@@ -1,3 +1,5 @@
+import '../../dev/results_demo_screen.dart';
+import 'task_results_screen.dart';
 import 'package:flutter/material.dart';
 import '../../services/client_api.dart';
 import '../../services/auth_service.dart';
@@ -10,6 +12,8 @@ import 'submit_task_screen.dart';
 import 'my_tasks_screen.dart';
 import 'client_wallet_screen.dart';
 import 'task_details_screen.dart';
+import 'uptime_monitors_screen.dart';
+import 'content_change_monitors_screen.dart';
 
 class ClientDashboardScreen extends StatefulWidget {
   final ClientApi api;
@@ -73,6 +77,15 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            OutlinedButton(
+              onPressed: () => open(TaskResultsScreen(api: widget.api)),
+              child: const Text('Results & evidence'),
+            ),
+            if (resultsDemoEnabled)
+              OutlinedButton(
+                onPressed: () => open(const ResultsDemoScreen()),
+                child: const Text('DEMO DATA · results preview'),
+              ),
             infoTile('Active tasks', summary['activeTasks']),
             infoTile('Completed tasks', summary['completedTasks']),
             infoTile('Available credits', summary['availableCredits']),
@@ -83,6 +96,15 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
             OutlinedButton(
               onPressed: () => open(MyTasksScreen(api: widget.api)),
               child: const Text('My tasks'),
+            ),
+            OutlinedButton(
+              onPressed: () => open(UptimeMonitorsScreen(api: widget.api)),
+              child: const Text('Regional Uptime Monitors'),
+            ),
+            OutlinedButton(
+              onPressed: () =>
+                  open(ContentChangeMonitorsScreen(api: widget.api)),
+              child: const Text('Content Change Monitors'),
             ),
             OutlinedButton(
               onPressed: () => open(ClientWalletScreen(api: widget.api)),

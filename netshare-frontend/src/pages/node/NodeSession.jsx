@@ -232,7 +232,7 @@ function NodeSession() {
               {sessionData?.packetLossSource && <p>Loss is from four STUN binding probes with a 400 ms response deadline, not HTTP failure rate.</p>}
 
               <div className="spec-item">
-                <span className="spec-label">Reliability Index</span>
+                <span className="spec-label">Recorded Task Success</span>
                 <span className="spec-value text-purple">
                   {sessionData?.node?.reliabilityScore != null ? `${sessionData.node.reliabilityScore}%` : 'Not measured'}
                 </span>

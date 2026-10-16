@@ -17,6 +17,7 @@ import { runTransaction, supportsMongoTransactions } from '../lib/mongoTransacti
 import { validateTarget } from '../services/targetValidationService.js';
 import logger from '../lib/logger.js';
 import config from '../config/env.js';
+import { summarizeResult } from '../services/resultEvidenceService.js';
 import { PUBLIC_DATA_FETCH, validatePublicDataFetchSubmission, validatePublicDataFetchTarget } from '../services/publicDataFetchService.js';
 import {
   BROWSER_PAGE_INSPECT, isBrowserPageInspectAvailable, validateBrowserPageInspectSubmission,
@@ -65,6 +66,8 @@ export const getClientDashboard = async (req, res) => {
 export const getTaskCapabilities = (req, res) => res.json({
   publicDataFetchEnabled: config.publicDataFetchEnabled === true,
   browserPageInspectEnabled: isBrowserPageInspectAvailable(config.browserPageInspectEnabled),
+  regionalUptimeMonitorEnabled: config.regionalUptimeMonitorEnabled === true,
+  contentChangeMonitorEnabled: config.contentChangeMonitorEnabled === true,
 });
 
 export const createTask = async (req, res) => {
@@ -248,7 +251,7 @@ export const getTaskById = async (req, res) => {
 
     const result = await TaskResult.findOne({ taskId: task._id });
 
-    return res.json({ task, result });
+    return res.json({ task, result, evidence: summarizeResult(task, result) });
   } catch (error) {
     return res.status(500).json({
       message: "Failed to fetch task",

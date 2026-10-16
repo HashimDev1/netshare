@@ -1,3 +1,4 @@
+import ReviewDataBanner from "./ReviewDataBanner";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
@@ -7,12 +8,12 @@ import {
   ExternalLink,
   Copy,
   Check,
-  Clock,
 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { preparePublicFetchResult, publicFetchDownload } from "./publicDataFetchView.js";
 import BrowserPageInspectResult from "./BrowserPageInspectResult.jsx";
+import { ResultEvidence } from "./ResultEvidence";
 import "./TaskDetails.css";
 
 const terminalStates = new Set(["completed", "settled", "failed", "cancelled"]);
@@ -87,7 +88,6 @@ export default function TaskDetails() {
   const task = data?.task;
   const result = data?.result;
   const detail = result?.resultData || {};
-  const executions = Array.isArray(detail.executions) ? detail.executions : [];
   const isPublicFetch = task?.serviceType === "PUBLIC_DATA_FETCH";
   const isBrowserInspect = task?.serviceType === "BROWSER_PAGE_INSPECT";
   const publicFetch = isPublicFetch
@@ -115,7 +115,7 @@ export default function TaskDetails() {
 
   return (
     <ClientLayout pageTitle="Task Details" pageSubtitle="">
-      <div className="ps-details-page">
+      <div className="ps-details-page"><ReviewDataBanner />
         {/* Top Header Row */}
         <div className="ps-page-header">
           <div>
@@ -264,57 +264,9 @@ export default function TaskDetails() {
               </div>
             </div>
 
-            {/* Row 2: Performance Telemetry Metrics (if recorded) */}
-            {result ? (
-              <div className="ps-top-cards-row">
-                <div className="ps-card ps-card-teal ps-hero-stat-card">
-                  <div className="ps-card-decor" aria-hidden="true">
-                    <div className="ps-card-decor-outer" />
-                    <div className="ps-card-decor-inner" />
-                  </div>
-                  <div className="ps-card-header-clean">
-                    <h3 className="ps-card-title">Success Rate</h3>
-                    <span className="ps-meta-label">VERIFIED DELIVERIES</span>
-                  </div>
-                  <div className="ps-numeral">{result.successRate}%</div>
-                  <span className="ps-desc-text">
-                    Attempted: {val(detail.attemptedExecutions)} · Completed:{" "}
-                    {val(detail.completedExecutions)}
-                  </span>
-                </div>
-
-                <div className="ps-card ps-card-violet ps-hero-stat-card">
-                  <div className="ps-card-decor" aria-hidden="true">
-                    <div className="ps-card-decor-outer" />
-                    <div className="ps-card-decor-inner" />
-                  </div>
-                  <div className="ps-card-header-clean">
-                    <h3 className="ps-card-title">Response Latency</h3>
-                    <span className="ps-meta-label">MEASURED ROUND TRIP</span>
-                  </div>
-                  <div className="ps-numeral">{result.latencyMs} ms</div>
-                  <span className="ps-desc-text">
-                    Bandwidth: {result.bandwidthUsedMB} MB · HTTP Status:{" "}
-                    {result.statusCode === 0
-                      ? "No HTTP response"
-                      : result.statusCode}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className="ps-card ps-awaiting-card">
-                <span className="ps-awaiting-icon">
-                  <Clock size={21} />
-                </span>
-                <div>
-                  <span className="ps-meta-label">LIVE TASK STATUS</span>
-                  <h3 className="ps-card-title">Awaiting node results</h3>
-                  <p className="ps-desc-text">
-                    The task is being assigned or executed. Telemetry refreshes automatically.
-                  </p>
-                </div>
-              </div>
-            )}
+            {task.regionalUptimeMonitorId && <Link className="ps-btn-dark" to={`/client/uptime-monitors/${task.regionalUptimeMonitorId}`}>View parent uptime monitor history</Link>}
+            {task.contentChangeMonitorId && <Link className="ps-btn-dark" to={`/client/content-monitors/${task.contentChangeMonitorId}`}>View parent content monitor history</Link>}
+            <ResultEvidence task={task} evidence={data.evidence} />
 
             {isPublicFetch && result && (
               <section className="ps-card ps-public-fetch-card" aria-labelledby="public-fetch-title">
@@ -366,82 +318,6 @@ export default function TaskDetails() {
               />
             )}
 
-            {/* Row 3: Individual Executions Table */}
-            {executions.length > 0 && (
-              <div className="ps-card ps-table-panel-card">
-                <div className="ps-card-header-clean" style={{ marginBottom: 20 }}>
-                  <h3 className="ps-card-title">Individual Executions</h3>
-                  <span className="ps-meta-label">
-                    PER-RUN TELEMETRY LOGS ({executions.length} RUNS)
-                  </span>
-                </div>
-
-                <div className="ps-table-wrapper">
-                  <table className="ps-data-table">
-                    <thead>
-                      <tr>
-                        <th>Run #</th>
-                        <th>Outcome</th>
-                        <th>HTTP Status</th>
-                        <th>Latency</th>
-                        <th>Response Size</th>
-                        <th>Content Type</th>
-                        <th>Final URL</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {executions.map((item) => (
-                        <tr key={item.execution}>
-                          <td>
-                            <strong>#{item.execution}</strong>
-                          </td>
-                          <td>
-                            <span
-                              className={`ps-badge ${
-                                item.success ? "completed" : "failed"
-                              }`}
-                            >
-                              {item.success ? "Succeeded" : "Failed"}
-                            </span>
-                          </td>
-                          <td>
-                            <code>
-                              {item.statusCode === 0
-                                ? "No HTTP response"
-                                : val(item.statusCode)}
-                            </code>
-                          </td>
-                          <td>
-                            {item.latencyMs == null
-                              ? "Not measured"
-                              : `${item.latencyMs} ms`}
-                          </td>
-                          <td>
-                            {item.responseSizeBytes == null
-                              ? "Not measured"
-                              : `${item.responseSizeBytes} B`}
-                          </td>
-                          <td style={{ color: "#92979d", fontSize: 12 }}>
-                            {val(item.contentType)}
-                          </td>
-                          <td
-                            style={{
-                              maxWidth: 220,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                            title={val(item.finalUrl)}
-                          >
-                            {val(item.finalUrl)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
           </div>
         )}
       </div>

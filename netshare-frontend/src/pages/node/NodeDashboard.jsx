@@ -1,3 +1,4 @@
+import NodeEvidencePanel from "./NodeEvidencePanel";
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -282,6 +283,8 @@ function NodeDashboard() {
     );
   }
 
+  if (!data) return <NodeLayout><ErrorMessage message={error || 'Stored node data is unavailable.'} onRetry={fetchData} /></NodeLayout>;
+
   const bandwidthUsed = data?.bandwidthUsed || 0;
   const bandwidthLimit = data?.bandwidthLimit || 2048;
   const bandwidthPercent = Math.min(
@@ -296,6 +299,7 @@ function NodeDashboard() {
   return (
     <NodeLayout>
       <div className="node-dashboard-container">
+        <NodeEvidencePanel />
         {error && <ErrorMessage message={error} onRetry={fetchData} />}
 
         {/* Real-time Execution Plane Indicator */}
@@ -393,11 +397,11 @@ function NodeDashboard() {
 
           <StatsCard
             icon={ShieldCheck}
-            title="Reliability Score"
-            value={`${data?.reliabilityScore || 100}%`}
-            subtitle={`Latency: ${liveNodeMetrics?.latency || data?.latencyMs || 45}ms`}
-            badge="Healthy"
-            badgeType="success"
+            title="Recorded task success"
+            value={data.reliabilityScore == null ? 'Not measured' : `${data.reliabilityScore}%`}
+            subtitle={(liveNodeMetrics?.latency ?? data.latencyMs) == null ? 'Latency: Not measured' : `Latency: ${liveNodeMetrics?.latency ?? data.latencyMs} ms`}
+            badge={data.reliabilityScore == null ? 'Awaiting samples' : `${data.reliabilitySampleCount} task outcomes`}
+            badgeType="neutral"
             color="purple"
           />
         </div>

@@ -57,7 +57,7 @@ it('canonical phone uniqueness survives racing registration and supports multipl
   expect((await request(app).post('/auth/register').send({ ...registration, phone: '03001234567' })).status).toBe(400);
 });
 it('allows duplicate legacy contact phones but keeps SMS login phones unique', async () => {
-  const sharedContact = '03357244455';
+  const sharedContact = `0335${String(Date.now()).slice(-7)}`;
   const contacts = await User.create([0, 1].map(index => ({
     name: prefix,
     email: `${prefix}_contact_${index}@test.io`,
@@ -71,7 +71,7 @@ it('allows duplicate legacy contact phones but keeps SMS login phones unique', a
   await ensureIdentityIndexes();
   expect(await User.countDocuments({ phone: sharedContact })).toBe(2);
 
-  const smsPhone = '+19955557777';
+  const smsPhone = `+199${String(Date.now()).slice(-7)}9`;
   const first = await User.create({
     name: prefix, phone: smsPhone, password: 'fixture', role: 'platform_client',
     verificationMethod: 'sms', isVerified: true,

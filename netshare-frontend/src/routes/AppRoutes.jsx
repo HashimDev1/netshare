@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Routes, Route } from "react-router-dom";
 
 import Login from "../pages/auth/Login";
@@ -12,9 +13,16 @@ import NetworkAvailability from "../pages/client/NetworkAvailability";
 import SubmitTask from "../pages/client/SubmitTask";
 import MyTasks from "../pages/client/MyTasks";
 import TaskDetails from "../pages/client/TaskDetails";
+import TaskResults from "../pages/client/TaskResults";
 import ClientWallet from "../pages/client/ClientWallet";
 import Marketplace from "../pages/client/Marketplace";
 import MyOrders from "../pages/client/MyOrders";
+import UptimeMonitors from "../pages/client/UptimeMonitors";
+import CreateUptimeMonitor from "../pages/client/CreateUptimeMonitor";
+import UptimeMonitorDetails from "../pages/client/UptimeMonitorDetails";
+import ContentChangeMonitors from "../pages/client/ContentChangeMonitors";
+import CreateContentChangeMonitor from "../pages/client/CreateContentChangeMonitor";
+import ContentChangeMonitorDetails from "../pages/client/ContentChangeMonitorDetails";
 
 import NodeDashboard from "../pages/node/NodeDashboard";
 import NodeParticipation from "../pages/node/NodeParticipation";
@@ -39,9 +47,12 @@ import RoleRoute from "../components/common/RoleRoute";
 
 import LandingPage from "../pages/LandingPage";
 
+const ResultsDemo = import.meta.env.DEV ? lazy(() => import("../pages/client/ResultsDemo")) : null;
+
 function AppRoutes() {
   return (
     <Routes>
+      {import.meta.env.DEV && <Route path="/dev/results" element={<Suspense fallback={<p>Loading preview...</p>}><ResultsDemo /></Suspense>} />}
       <Route path="/disputes" element={<ProtectedRoute><Disputes /></ProtectedRoute>} />
       <Route path="/admin/operations" element={<ProtectedRoute><RoleRoute allowedRoles={["admin"]}><Operations /></RoleRoute></ProtectedRoute>} />
       <Route path="/" element={<LandingPage />} />
@@ -166,9 +177,76 @@ function AppRoutes() {
         }
       />
 
+      <Route path="/client/results" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><TaskResults /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/tasks/:id" element={
         <ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><TaskDetails /></RoleRoute></ProtectedRoute>
       } />
+
+      <Route
+        path="/client/uptime-monitors"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <UptimeMonitors />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/uptime-monitors/new"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <CreateUptimeMonitor />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/uptime-monitors/:id"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <UptimeMonitorDetails />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/content-monitors"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <ContentChangeMonitors />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/content-monitors/new"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <CreateContentChangeMonitor />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/content-monitors/:id"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <ContentChangeMonitorDetails />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
 
       <Route
         path="/client/wallet"

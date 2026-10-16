@@ -1,0 +1,265 @@
+/* =====================================================================
+   Uptime Monitor Details — PacketStream Inspired Design System
+   ===================================================================== */
+
+.uptime-details-page {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* Overview Card */
+.uptime-overview-card {
+  padding: 26px 30px;
+}
+
+.uptime-overview-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.uptime-overview-url-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.uptime-icon-globe {
+  color: var(--ps-accent-teal);
+  flex-shrink: 0;
+}
+
+.uptime-overview-url {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 17px;
+  font-weight: 650;
+  color: #ffffff;
+  text-decoration: none;
+  word-break: break-all;
+  transition: color 0.15s ease;
+}
+
+.uptime-overview-url:hover {
+  color: var(--ps-accent-teal);
+  text-decoration: underline;
+}
+
+.uptime-meta-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.uptime-meta-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: #14161a;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11.5px;
+  color: var(--ps-text-light);
+}
+
+.uptime-meta-tag strong {
+  color: var(--ps-text-dim);
+}
+
+/* 4-Metrics Grid */
+.uptime-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  width: 100%;
+}
+
+@media (max-width: 992px) {
+  .uptime-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 540px) {
+  .uptime-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.uptime-metric-card {
+  padding: 20px 22px;
+}
+
+/* Panels 2-Col */
+.uptime-panels-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  width: 100%;
+}
+
+@media (max-width: 860px) {
+  .uptime-panels-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.uptime-panel-card {
+  padding: 24px 28px;
+}
+
+/* Budget Grid */
+.uptime-budget-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+}
+
+.uptime-budget-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #0d0f12;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.uptime-budget-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ps-text-dim);
+}
+
+.uptime-budget-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.uptime-budget-val.spent {
+  color: #fbbf24;
+}
+
+.uptime-budget-val.available {
+  color: #34d399;
+}
+
+.uptime-panel-subinfo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  color: var(--ps-text-dim);
+}
+
+.uptime-panel-subinfo strong {
+  color: var(--ps-text-light);
+}
+
+/* Scheduling list */
+.schedule-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.schedule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #0d0f12;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 12.5px;
+}
+
+.schedule-label {
+  color: var(--ps-text-dim);
+}
+
+.schedule-val {
+  font-weight: 600;
+  color: var(--ps-text-light);
+}
+
+/* Modal */
+.uptime-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  z-index: 1000;
+}
+
+.uptime-modal-box {
+  width: 100%;
+  max-width: 480px;
+  background: #080808;
+  border: 1px solid var(--ps-card-border);
+  border-radius: var(--ps-card-radius);
+  padding: 26px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+  animation: uptime-modal-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes uptime-modal-in {
+  from {
+    transform: scale(0.96) translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+.uptime-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.uptime-modal-desc {
+  font-size: 13.5px;
+  color: var(--ps-text-muted);
+  line-height: 1.5;
+  margin: 0 0 16px;
+}
+
+.uptime-modal-refund-box {
+  padding: 14px;
+  border-radius: 10px;
+  background: #0d0f12;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 20px;
+}
+
+.uptime-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}

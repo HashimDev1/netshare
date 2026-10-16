@@ -17,6 +17,8 @@ import {
   ChevronDown,
   User,
   Plus,
+  Clock,
+  FileDiff,
 } from "lucide-react";
 import { useAuth } from "../context/authState";
 import axiosInstance from "../api/axiosInstance";
@@ -169,10 +171,10 @@ function ClientLayout({
           </NavLink>
 
           <NavLink
-            to="/client/tasks?tab=completed"
+            to="/client/results"
             className={({ isActive }) =>
               `client-nav-item ${
-                isActive && location.search.includes("completed")
+                isActive
                   ? "active"
                   : ""
               }`
@@ -190,6 +192,26 @@ function ClientLayout({
           >
             <Activity size={18} />
             <span>Network Availability</span>
+          </NavLink>
+
+          <NavLink
+            to="/client/uptime-monitors"
+            className={({ isActive }) =>
+              `client-nav-item ${isActive ? "active" : ""}`
+            }
+          >
+            <Clock size={18} />
+            <span>Uptime Monitors</span>
+          </NavLink>
+
+          <NavLink
+            to="/client/content-monitors"
+            className={({ isActive }) =>
+              `client-nav-item ${isActive ? "active" : ""}`
+            }
+          >
+            <FileDiff size={18} />
+            <span>Content Change</span>
           </NavLink>
 
           <div className="client-nav-group-label">Finance & Services</div>

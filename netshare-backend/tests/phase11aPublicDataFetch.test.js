@@ -53,7 +53,12 @@ describe('Phase 11A public data fetch foundation', () => {
   it('reports the backend feature capability as disabled', () => {
     const res = { json: vi.fn() };
     getTaskCapabilities({}, res);
-    expect(res.json).toHaveBeenCalledWith({ publicDataFetchEnabled: false, browserPageInspectEnabled: false });
+    expect(res.json).toHaveBeenCalledWith({
+      publicDataFetchEnabled: false,
+      browserPageInspectEnabled: false,
+      regionalUptimeMonitorEnabled: false,
+      contentChangeMonitorEnabled: false,
+    });
   });
 
   it('registers a separate browser service and keeps its submission gate closed', async () => {

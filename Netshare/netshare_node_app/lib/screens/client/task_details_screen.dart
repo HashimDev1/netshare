@@ -1,3 +1,4 @@
+import '../../widgets/result_evidence_view.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../services/client_api.dart';
@@ -75,174 +76,122 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Task details'),
-      actions: [
-        IconButton(onPressed: refresh, icon: const Icon(Icons.refresh)),
-      ],
-    ),
-    body: AsyncPanel(
-      future: _data,
-      retry: refresh,
-      builder: (data) {
-        final task = data['task'] as Map<String, dynamic>;
-        final result = data['result'];
-        final resultData = result is Map ? result['resultData'] : null;
-        final details = resultData is Map ? resultData : const {};
-        final executions = details['executions'] is List
-            ? details['executions'] as List
-            : const [];
-        final completed = ['completed', 'settled'].contains(task['status']);
-        _terminal =
-            completed || ['failed', 'cancelled'].contains(task['status']);
-        final rated = task['clientRating']?['ratedAt'] != null;
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            infoTile('Task ID', task['_id']),
-            infoTile('Target URL', task['targetUrl']),
-            infoTile('HTTP method', task['method'] ?? 'GET'),
-            infoTile('Status', task['status']),
-            infoTile(
-              'Service / region',
-              '${task['serviceType']} / ${task['targetRegion']}',
-            ),
-            infoTile(
-              'Executions / cost',
-              '${task['executionLimit']} / ${task['estimatedCost']} credits',
-            ),
-            infoTile(
-              'Assigned node',
-              task['assignedNodeId'] is Map
-                  ? task['assignedNodeId']['deviceName']
-                  : task['assignedNodeId'],
-            ),
-            infoTile('Result summary', task['resultSummary']),
-            if (result == null)
-              const Text('No recorded result yet.')
-            else ...[
-              infoTile('Success rate', '${result['successRate']}%'),
-              infoTile('Response time', '${result['latencyMs']} ms'),
-              infoTile('Bandwidth', '${result['bandwidthUsedMB']} MB'),
+  Widget build(BuildContext context) => EvidenceTheme(
+    child: Scaffold(
+      appBar: AppBar(
+        title: const Text('Task details'),
+        actions: [
+          IconButton(onPressed: refresh, icon: const Icon(Icons.refresh)),
+        ],
+      ),
+      body: AsyncPanel(
+        future: _data,
+        retry: refresh,
+        builder: (data) {
+          final task = data['task'] as Map<String, dynamic>;
+          final result = data['result'];
+          final resultData = result is Map ? result['resultData'] : null;
+          final details = resultData is Map ? resultData : const {};
+          final completed = ['completed', 'settled'].contains(task['status']);
+          _terminal =
+              completed || ['failed', 'cancelled'].contains(task['status']);
+          final rated = task['clientRating']?['ratedAt'] != null;
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              infoTile('Task ID', task['_id']),
+              infoTile('Target URL', task['targetUrl']),
+              infoTile('HTTP method', task['method'] ?? 'GET'),
+              infoTile('Status', task['status']),
               infoTile(
-                'HTTP status',
-                result['statusCode'] == 0
-                    ? 'No HTTP response'
-                    : result['statusCode'],
+                'Service / region',
+                '${task['serviceType']} / ${task['targetRegion']}',
               ),
               infoTile(
-                'Node region',
-                details['nodeRegion'] ?? task['assignedNodeId']?['region'],
-              ),
-              infoTile('Attempted executions', details['attemptedExecutions']),
-              infoTile('Completed executions', details['completedExecutions']),
-              infoTile(
-                'Total duration',
-                details['totalDurationMs'] == null
-                    ? null
-                    : '${details['totalDurationMs']} ms',
+                'Executions / cost',
+                '${task['executionLimit']} / ${task['estimatedCost']} credits',
               ),
               infoTile(
-                'Total response size',
-                details['totalResponseSizeBytes'] == null
-                    ? null
-                    : '${details['totalResponseSizeBytes']} bytes',
+                'Assigned node',
+                task['assignedNodeId'] is Map
+                    ? task['assignedNodeId']['deviceName']
+                    : task['assignedNodeId'],
               ),
-              infoTile('Recorded at', result['completedAt']),
-              if (details['error'] != null) infoTile('Error', details['error']),
-              for (final raw in executions)
-                if (raw is Map) ...[
-                  const Divider(),
-                  Text(
-                    'Execution ${raw['execution']}',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  infoTile('Success', raw['success']),
-                  infoTile('Started', raw['startedAt']),
-                  infoTile('Completed', raw['completedAt']),
-                  infoTile(
-                    'HTTP status',
-                    raw['statusCode'] == 0
-                        ? 'No HTTP response'
-                        : raw['statusCode'],
-                  ),
-                  infoTile('Final URL', raw['finalUrl']),
-                  infoTile('Content type', raw['contentType']),
-                  infoTile(
-                    'Latency',
-                    raw['latencyMs'] == null ? null : '${raw['latencyMs']} ms',
-                  ),
-                  infoTile(
-                    'Response size',
-                    raw['responseSizeBytes'] == null
-                        ? null
-                        : '${raw['responseSizeBytes']} bytes',
-                  ),
-                  infoTile('Service evidence', raw['serviceEvidence']),
-                  if (raw['error'] != null) infoTile('Error', raw['error']),
-                ],
-            ],
-            if (_terminal && result != null)
-              FilledButton(
-                onPressed: _busy ? null : report,
-                child: const Text('Open / save CSV report'),
-              ),
-            if (task['serviceType'] == 'PUBLIC_DATA_FETCH' && result is Map)
-              PublicDataFetchResultView(
-                taskId: widget.taskId,
-                fetch: result['publicFetch'] is Map
-                    ? Map<String, dynamic>.from(result['publicFetch'] as Map)
-                    : null,
-                result: Map<String, dynamic>.from(result),
-                resultData: Map<dynamic, dynamic>.from(details),
-              ),
-            if (task['serviceType'] == 'BROWSER_PAGE_INSPECT' && result is Map)
-              BrowserPageInspectResultView(
-                api: widget.api,
-                taskId: widget.taskId,
-                browser: result['browserPageInspect'] is Map
-                    ? Map<String, dynamic>.from(
-                        result['browserPageInspect'] as Map,
-                      )
-                    : null,
-                result: Map<String, dynamic>.from(result),
-                resultData: Map<dynamic, dynamic>.from(details),
-                task: task,
-              ),
-            if (rated)
-              infoTile('Your node rating', task['clientRating']['rating']),
-            if (completed && task['assignedNodeId'] != null && !rated) ...[
-              DropdownButtonFormField<int>(
-                initialValue: _rating,
-                decoration: const InputDecoration(labelText: 'Node rating'),
-                items: [1, 2, 3, 4, 5]
-                    .map(
-                      (rating) => DropdownMenuItem(
-                        value: rating,
-                        child: Text('$rating stars'),
-                      ),
-                    )
-                    .toList(),
-                onChanged: _busy
-                    ? null
-                    : (value) => setState(() => _rating = value!),
-              ),
-              TextField(
-                controller: _comment,
-                maxLength: 500,
-                decoration: const InputDecoration(
-                  labelText: 'Rating comment (optional)',
+              if (result == null && data['evidence'] == null)
+                Text(
+                  ['failed', 'cancelled'].contains(task['status'])
+                      ? 'Task ended without recorded measurements.'
+                      : 'No recorded result yet.',
+                )
+              else
+                ResultEvidenceView(
+                  task: task,
+                  evidence: data['evidence'] is Map
+                      ? Map<String, dynamic>.from(data['evidence'] as Map)
+                      : null,
                 ),
-              ),
-              FilledButton(
-                onPressed: _busy ? null : rate,
-                child: const Text('Rate node once'),
-              ),
+              if (_terminal && result != null)
+                FilledButton(
+                  onPressed: _busy ? null : report,
+                  child: const Text('Open / save CSV report'),
+                ),
+              if (task['serviceType'] == 'PUBLIC_DATA_FETCH' && result is Map)
+                PublicDataFetchResultView(
+                  taskId: widget.taskId,
+                  fetch: result['publicFetch'] is Map
+                      ? Map<String, dynamic>.from(result['publicFetch'] as Map)
+                      : null,
+                  result: Map<String, dynamic>.from(result),
+                  resultData: Map<dynamic, dynamic>.from(details),
+                ),
+              if (task['serviceType'] == 'BROWSER_PAGE_INSPECT' &&
+                  result is Map)
+                BrowserPageInspectResultView(
+                  api: widget.api,
+                  taskId: widget.taskId,
+                  browser: result['browserPageInspect'] is Map
+                      ? Map<String, dynamic>.from(
+                          result['browserPageInspect'] as Map,
+                        )
+                      : null,
+                  result: Map<String, dynamic>.from(result),
+                  resultData: Map<dynamic, dynamic>.from(details),
+                  task: task,
+                ),
+              if (rated)
+                infoTile('Your node rating', task['clientRating']['rating']),
+              if (completed && task['assignedNodeId'] != null && !rated) ...[
+                DropdownButtonFormField<int>(
+                  initialValue: _rating,
+                  decoration: const InputDecoration(labelText: 'Node rating'),
+                  items: [1, 2, 3, 4, 5]
+                      .map(
+                        (rating) => DropdownMenuItem(
+                          value: rating,
+                          child: Text('$rating stars'),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() => _rating = value!),
+                ),
+                TextField(
+                  controller: _comment,
+                  maxLength: 500,
+                  decoration: const InputDecoration(
+                    labelText: 'Rating comment (optional)',
+                  ),
+                ),
+                FilledButton(
+                  onPressed: _busy ? null : rate,
+                  child: const Text('Rate node once'),
+                ),
+              ],
             ],
-          ],
-        );
-      },
+          );
+        },
+      ),
     ),
   );
 }

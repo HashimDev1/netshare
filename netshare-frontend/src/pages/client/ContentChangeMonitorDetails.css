@@ -1,0 +1,361 @@
+/* =====================================================================
+   Content Change Monitor Details — PacketStream Inspired Design System
+   ===================================================================== */
+
+.ccm-details-page {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* Overview Card */
+.ccm-overview-card {
+  padding: 26px 30px;
+}
+
+.ccm-overview-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ccm-overview-url-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ccm-icon-globe {
+  color: var(--ps-accent-teal);
+  flex-shrink: 0;
+}
+
+.ccm-overview-url {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 17px;
+  font-weight: 650;
+  color: #ffffff;
+  text-decoration: none;
+  word-break: break-all;
+  transition: color 0.15s ease;
+}
+
+.ccm-overview-url:hover {
+  color: var(--ps-accent-teal);
+  text-decoration: underline;
+}
+
+.ccm-meta-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ccm-meta-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: #14161a;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11.5px;
+  color: var(--ps-text-light);
+}
+
+.ccm-meta-tag strong {
+  color: var(--ps-text-dim);
+}
+
+/* 4-Metrics Grid */
+.ccm-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  width: 100%;
+}
+
+@media (max-width: 992px) {
+  .ccm-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 540px) {
+  .ccm-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ccm-metric-card {
+  padding: 20px 22px;
+}
+
+/* Cryptographic Baseline Details Card */
+.ccm-crypto-card {
+  padding: 26px 30px;
+}
+
+.ccm-crypto-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.ccm-crypto-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ccm-crypto-notice {
+  font-size: 13px;
+  color: var(--ps-text-muted);
+  line-height: 1.6;
+  margin: 0 0 18px;
+}
+
+.ccm-crypto-notice strong {
+  color: #ffffff;
+}
+
+.ccm-crypto-hashes-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 768px) {
+  .ccm-crypto-hashes-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ccm-hash-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #0d0f12;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ccm-hash-box-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ps-text-dim);
+}
+
+.ccm-hash-box-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  color: #38d4e8;
+  word-break: break-all;
+}
+
+.ccm-hash-box-time {
+  font-size: 11px;
+  color: var(--ps-text-dim);
+  margin-top: 2px;
+}
+
+/* Budget Card */
+.ccm-budget-card {
+  padding: 24px 28px;
+}
+
+.ccm-budget-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 860px) {
+  .ccm-budget-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .ccm-budget-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ccm-budget-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #0d0f12;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.ccm-budget-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ps-text-dim);
+}
+
+.ccm-budget-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.ccm-budget-val.spent {
+  color: #fbbf24;
+}
+
+.ccm-budget-val.available {
+  color: #34d399;
+}
+
+/* Table Specifics */
+.run-hash-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: #38d4e8;
+  background: #0d0f12;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.http-code {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.code-2xx {
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+}
+
+.code-err {
+  background: rgba(244, 63, 94, 0.12);
+  color: #fb7185;
+  border: 1px solid rgba(244, 63, 94, 0.25);
+}
+
+.code-null {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ps-text-dim);
+}
+
+.trend-change-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+/* Cancel Modal Backdrop and Dialog */
+.ccm-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  z-index: 1000;
+}
+
+.ccm-modal-card {
+  width: 100%;
+  max-width: 480px;
+  background: #080808;
+  border: 1px solid var(--ps-card-border);
+  border-radius: var(--ps-card-radius);
+  padding: 26px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+  animation: ccm-modal-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes ccm-modal-in {
+  from {
+    transform: scale(0.96) translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+.ccm-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.ccm-modal-desc {
+  font-size: 13.5px;
+  color: var(--ps-text-muted);
+  line-height: 1.5;
+  margin: 0 0 16px;
+}
+
+.ccm-modal-desc strong {
+  color: #ffffff;
+}
+
+.ccm-modal-refund-box {
+  padding: 14px;
+  border-radius: 10px;
+  background: #0d0f12;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 20px;
+}
+
+.refund-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--ps-text-light);
+}
+
+.refund-val {
+  color: #34d399;
+  font-size: 14px;
+}
+
+.refund-note {
+  font-size: 11.5px;
+  color: var(--ps-text-dim);
+}
+
+.ccm-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}

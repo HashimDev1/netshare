@@ -16,7 +16,6 @@ import {
   RotateCcw,
   Smartphone,
   Gauge,
-  Sliders,
   Database
 } from "lucide-react";
 import "./LandingPage.css";
@@ -270,12 +269,7 @@ Content-Type: application/json
   "status": "COMPLETED",
   "http_status": 200,
   "latency_ms": 198,
-  "ttfb_ms": 114,
-  "payload_bytes": 4192,
-  "node_region": "US-WEST",
-  "isp_tier": "Residential",
-  "content_type": "text/html; charset=utf-8",
-  "content_language": "en-US",
+  "region": "US-WEST",
   "signature": "ed25519:9f8b431c...verified"
 }`
     }
@@ -658,7 +652,7 @@ Content-Type: application/json
 
               {/* Action Controls */}
               <div className="nh-console-actions">
-                <span className="nh-badge-pill-outline">Illustrative demo</span>
+                <span className="nh-badge-pill-outline">SAMPLE DATA</span>
                 <button
                   onClick={handleStartSim}
                   disabled={isSimulating}
@@ -673,7 +667,7 @@ Content-Type: application/json
                   ) : (
                     <>
                       <Play size={13} />
-                      <span>Simulate Lifecycle</span>
+                      <span>Run demo</span>
                     </>
                   )}
                 </button>
@@ -708,7 +702,7 @@ Content-Type: application/json
               <div className="nh-status-right">
                 <span>Phase: {activeTab.toUpperCase()}</span>
                 <span className="nh-bar-sep">|</span>
-                <span>Credit Escrow: 1.0</span>
+                <span>Settlement: verified delivery</span>
               </div>
             </div>
           </div>
@@ -1043,16 +1037,16 @@ Content-Type: application/json
             <div id="clients" className="nh-pathway-card">
               <div className="nh-pathway-header">
                 <span className="nh-badge-mono">FOR PLATFORM CLIENTS</span>
-                <h3 className="nh-pathway-title">Test from real networks.</h3>
+                <h3 className="nh-pathway-title">Verify the web from real locations.</h3>
                 <p className="nh-pathway-desc">
-                  Submit supported website tests through participating devices in targeted regions.
-                  Audit genuine responses, monitor uptime, and verify localization with high precision.
+                  Send an HTTP test through a participating residential device and inspect the response from your target region.
                 </p>
               </div>
 
               {/* Pathway Illustration */}
               <div className="nh-pathway-illustration">
-                <svg viewBox="0 0 460 180" className="nh-pathway-svg" fill="none">
+                <div className="nh-pathway-visual-head"><span>CLIENT REQUEST</span><span>REGIONAL EXECUTION</span></div>
+                <svg viewBox="0 0 460 180" className="nh-pathway-svg" fill="none" role="img" aria-label="A client request routed through a coordinator to a regional node">
                   <rect x="20" y="30" width="120" height="120" rx="8" fill="#0D0D0D" stroke="#303030" strokeWidth="1" />
                   <text x="80" y="70" textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="600">Client Portal</text>
                   <text x="80" y="90" textAnchor="middle" fill="#00E5FF" fontSize="10" fontFamily="JetBrains Mono">REST / SDK</text>
@@ -1076,15 +1070,15 @@ Content-Type: application/json
 
               <div className="nh-pathway-footer">
                 <ul className="nh-pathway-points">
-                  <li><Check size={14} className="text-cyan" /> Submit single-request HTTP tests with regional targeting</li>
-                  <li><Check size={14} className="text-cyan" /> Monitor execution through real-time telemetry</li>
-                  <li><Check size={14} className="text-cyan" /> Predictable credit deduction on verified success only</li>
+                  <li><Check size={15} className="nh-point-check text-cyan" /> Choose a target region for each test</li>
+                  <li><Check size={15} className="nh-point-check text-cyan" /> Review status and latency in live telemetry</li>
+                  <li><Check size={15} className="nh-point-check text-cyan" /> Credits settle only after verified delivery</li>
                 </ul>
                 <button
                   onClick={() => handleAuthRedirect("client")}
                   className="nh-btn-pill-white w-full"
                 >
-                  Start Testing
+                  Start a test
                 </button>
               </div>
             </div>
@@ -1093,25 +1087,25 @@ Content-Type: application/json
             <div id="nodes" className="nh-pathway-card">
               <div className="nh-pathway-header">
                 <span className="nh-badge-mono">FOR NODE PARTICIPANTS</span>
-                <h3 className="nh-pathway-title">Put your connection to work.</h3>
+                <h3 className="nh-pathway-title">Earn credits on your terms.</h3>
                 <p className="nh-pathway-desc">
-                  Join using the official NetShare Android app. Contribute idle residential connectivity
-                  under complete personal control and earn verified platform credits.
+                  Share spare residential bandwidth with the official Android app, with controls for network use, battery, and when you participate.
                 </p>
               </div>
 
               {/* Pathway Illustration */}
               <div className="nh-pathway-illustration">
-                <svg viewBox="0 0 460 180" className="nh-pathway-svg" fill="none">
+                <div className="nh-pathway-visual-head"><span>PARTICIPANT APP</span><span>VERIFIED REWARDS</span></div>
+                <svg viewBox="0 0 460 180" className="nh-pathway-svg" fill="none" role="img" aria-label="A node participant app connected to a rewards wallet">
                   {/* Isometric Phone Shell */}
                   <rect x="60" y="20" width="100" height="140" rx="14" fill="#0D0D0D" stroke="#353535" strokeWidth="1.5" />
                   <rect x="70" y="34" width="80" height="112" rx="6" fill="#070707" />
                   <circle cx="110" cy="27" r="2.5" fill="#353535" />
                   <text x="110" y="65" textAnchor="middle" fill="#FFFFFF" fontSize="10" fontWeight="600">NetShare Node</text>
-                  <text x="110" y="85" textAnchor="middle" fill="#10B981" fontSize="9" fontFamily="JetBrains Mono">● Session Active</text>
+                  <text x="110" y="85" textAnchor="middle" fill="#10B981" fontSize="9" fontFamily="JetBrains Mono">SESSION ACTIVE</text>
                   <rect x="80" y="100" width="60" height="4" rx="2" fill="#262626" />
                   <rect x="80" y="100" width="42" height="4" rx="2" fill="#00E5FF" />
-                  <text x="110" y="122" textAnchor="middle" fill="#8B8B92" fontSize="8" fontFamily="JetBrains Mono">Wi-Fi Only · 65% Cap</text>
+                  <text x="110" y="122" textAnchor="middle" fill="#8B8B92" fontSize="8" fontFamily="JetBrains Mono">WI-FI ONLY / 65% CAP</text>
 
                   {/* Connective pipeline */}
                   <path d="M160 90 L240 90" stroke="#9D4EDD" strokeWidth="2" strokeDasharray="4 4" className="nh-route-path" />
@@ -1126,15 +1120,15 @@ Content-Type: application/json
 
               <div className="nh-pathway-footer">
                 <ul className="nh-pathway-points">
-                  <li><Check size={14} className="text-purple" /> Join securely using the NetShare Android client</li>
-                  <li><Check size={14} className="text-purple" /> Strict bandwidth caps, battery rules and pause toggles</li>
-                  <li><Check size={14} className="text-purple" /> Earn rewards for every successfully completed task</li>
+                  <li><Check size={15} className="nh-point-check text-purple" /> Set bandwidth and battery limits</li>
+                  <li><Check size={15} className="nh-point-check text-purple" /> Pause or resume sharing at any time</li>
+                  <li><Check size={15} className="nh-point-check text-purple" /> Earn credits for verified completed tasks</li>
                 </ul>
                 <button
                   onClick={() => handleAuthRedirect("node")}
                   className="nh-btn-pill-dark w-full"
                 >
-                  <span>Become a Node</span>
+                  <span>Join as a node</span>
                   <ArrowRight size={14} className="nh-btn-arrow" />
                 </button>
               </div>
@@ -1160,51 +1154,48 @@ Content-Type: application/json
           </div>
 
           <div className="nh-pricing-grid">
-            {/* Card 1: Transparent Credit Pricing */}
             <div className="nh-pricing-card">
-              <div className="nh-pricing-icon text-cyan">
-                <Database size={24} />
+              <div className="nh-pricing-card-top">
+                <span className="nh-pricing-index">01</span>
+                <span className="nh-pricing-kicker">PRICING</span>
               </div>
-              <h3 className="nh-pricing-card-title">Transparent Credit Pricing</h3>
+              <h3 className="nh-pricing-card-title">See the cost before you submit.</h3>
               <p className="nh-pricing-card-desc">
-                Task fees are governed directly by server configuration. Every test displays its
-                exact credit requirement upfront before you confirm submission.
+                Each task shows its credit cost before you submit. The amount can vary by service and target region.
               </p>
               <div className="nh-pricing-meta">
-                <span className="nh-mono-tag">Server-Governed</span>
-                <span className="nh-pricing-subtext">No recurring minimums</span>
+                <span className="nh-pricing-meta-label">Before submission</span>
+                <span className="nh-pricing-subtext">Cost shown up front</span>
               </div>
             </div>
 
-            {/* Card 2: Real Execution Results */}
             <div className="nh-pricing-card">
-              <div className="nh-pricing-icon text-purple">
-                <ShieldCheck size={24} />
+              <div className="nh-pricing-card-top">
+                <span className="nh-pricing-index">02</span>
+                <span className="nh-pricing-kicker">SETTLEMENT</span>
               </div>
-              <h3 className="nh-pricing-card-title">Real Execution Results</h3>
+              <h3 className="nh-pricing-card-title">Credits follow task delivery.</h3>
               <p className="nh-pricing-card-desc">
-                Credits are debited strictly upon validated task delivery. If a task fails or an assigned
-                node disconnects, credits are immediately returned to your balance.
+                A failed or interrupted run is returned to your balance, so you can see what was charged and why.
               </p>
               <div className="nh-pricing-meta">
-                <span className="nh-mono-tag">Escrow Protected</span>
-                <span className="nh-pricing-subtext">Auto-refund on failure</span>
+                <span className="nh-pricing-meta-label">Failed runs</span>
+                <span className="nh-pricing-subtext">Credits returned</span>
               </div>
             </div>
 
-            {/* Card 3: Managed Network Participation */}
             <div className="nh-pricing-card">
-              <div className="nh-pricing-icon text-emerald">
-                <Sliders size={24} />
+              <div className="nh-pricing-card-top">
+                <span className="nh-pricing-index">03</span>
+                <span className="nh-pricing-kicker">NODE CONTROLS</span>
               </div>
-              <h3 className="nh-pricing-card-title">Managed Participation</h3>
+              <h3 className="nh-pricing-card-title">Your bandwidth, your limits.</h3>
               <p className="nh-pricing-card-desc">
-                Node participants enjoy fair reward distribution for verified task participation.
-                Bandwidth counters and session logs remain fully visible at all times.
+                Set usage limits, check session activity, and pause sharing from the node app whenever you need to.
               </p>
               <div className="nh-pricing-meta">
-                <span className="nh-mono-tag">Fair Allocation</span>
-                <span className="nh-pricing-subtext">Auditable transaction log</span>
+                <span className="nh-pricing-meta-label">In the app</span>
+                <span className="nh-pricing-subtext">Usage and sessions</span>
               </div>
             </div>
           </div>

@@ -93,6 +93,10 @@ class TaskExecutorService {
       return {
         'contentLanguage': headers['content-language'],
         'htmlLanguage': htmlLanguage,
+        'responseHeaders': {
+          for (final key in ['content-language', 'content-type', 'vary'])
+            if (headers[key] != null) key: headers[key],
+        },
       };
     }
     throw const FormatException('Unsupported test behavior');
@@ -336,6 +340,7 @@ class TaskExecutorService {
     try {
       var uri = Uri.parse(targetUrl);
       var redirectCount = 0;
+      int? responseHeadersMs;
       final method = (authorizedMethod ?? 'GET').toUpperCase();
 
       // Query TUN metrics before request
@@ -365,6 +370,8 @@ class TaskExecutorService {
             location != null;
 
         if (!isRedirect) {
+          // Observation only: elapsed time to final response headers, including redirects.
+          responseHeadersMs = stopwatch.elapsedMilliseconds;
           response = await http.Response.fromStream(
             streamedResponse,
           ).timeout(Duration(milliseconds: timeoutMs));
@@ -467,6 +474,7 @@ class TaskExecutorService {
           'contentType': contentType,
           'contentLengthBytes': bodySizeBytes,
           'latencyMs': latencyMs,
+          'ttfbMs': responseHeadersMs,
           'packetLossMeasured': false,
           'serviceEvidence': serviceEvidence(
             serviceType: serviceType,
@@ -484,6 +492,8 @@ class TaskExecutorService {
             'confirmed': tunConfirmed,
             'packetsInDelta': packetsInDelta,
             'bytesInDelta': bytesInDelta,
+            'bytesOutDelta': bytesOutDelta,
+            'packetsOutDelta': packetsOutDelta,
             'packetsIn': tunAfter['packetsIn'],
             'bytesIn': tunAfter['bytesIn'],
           },
@@ -554,6 +564,8 @@ class TaskExecutorService {
           'downloadBandwidthMB': result.downloadBandwidthMB,
           'uploadBandwidthMB': result.uploadBandwidthMB,
           'serviceEvidence': result.resultData['serviceEvidence'],
+          'ttfbMs': result.resultData['ttfbMs'],
+          'tunForwarding': result.resultData['tunForwarding'],
           'error': result.resultData['error'],
         });
         if (!result.success) {

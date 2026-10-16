@@ -28,6 +28,17 @@ const invalid = (message, code = 'INVALID_RESULT') => Object.assign(new Error(me
 
 const finiteMetric = (value, max) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max;
 const shortText = (value, max = 1000) => value == null ? null : String(value).slice(0, max);
+export const storedTunEvidence = value => {
+  if (value == null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw invalid('Invalid TUN evidence');
+  const counters = {};
+  for (const key of ['bytesInDelta', 'bytesOutDelta', 'packetsInDelta', 'packetsOutDelta']) {
+    if (value[key] == null) { counters[key] = null; continue; }
+    if (!Number.isSafeInteger(value[key]) || !finiteMetric(value[key], 1024 ** 4)) throw invalid('Invalid TUN counter');
+    counters[key] = value[key];
+  }
+  return { active: value.active === true, confirmed: value.confirmed === true, ...counters };
+};
 const safeError = value => shortText(value)?.replace(/([?&](?:token|api[_-]?key|password|secret|credential|signature|auth)[^=]*=)[^&#\s]+/gi, '$1[redacted]')
   .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [redacted]');
 
@@ -86,9 +97,14 @@ const validatedResultData = (task, node, data) => {
       responseSizeBytes: record.responseSizeBytes ?? null,
       downloadBandwidthMB: record.downloadBandwidthMB ?? null,
       uploadBandwidthMB: record.uploadBandwidthMB ?? null,
+      tunForwarding: storedTunEvidence(record.tunForwarding),
+      ttfbMs: finiteMetric(record.ttfbMs, 300000) ? record.ttfbMs : null,
       serviceEvidence: evidence && typeof evidence === 'object' ? {
         contentLanguage: shortText(evidence.contentLanguage, 100),
         htmlLanguage: shortText(evidence.htmlLanguage, 100),
+        responseHeaders: evidence.responseHeaders && typeof evidence.responseHeaders === 'object'
+          ? Object.fromEntries(['content-language', 'content-type', 'vary'].filter(key => typeof evidence.responseHeaders[key] === 'string')
+            .map(key => [key, shortText(evidence.responseHeaders[key], 500)])) : null,
         httpReachable: evidence.httpReachable === true,
         httpSuccess: evidence.httpSuccess === true,
         responseSizeBytes: finiteMetric(evidence.responseSizeBytes, 1024 * 1024 * 1024) ? evidence.responseSizeBytes : null,

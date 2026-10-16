@@ -13,6 +13,15 @@ import {
 } from "../services/regionAvailabilityService.js";
 import logger from '../lib/logger.js';
 import config from '../config/env.js';
+import TaskResult from '../models/TaskResult.js';
+
+// A configured/default node score is not a measured task outcome rate.
+const recordedOutcomeRate = async nodeId => {
+  const [row] = await TaskResult.aggregate([{ $match: { nodeId } }, { $group: {
+    _id: null, samples: { $sum: 1 }, successes: { $sum: { $cond: [{ $eq: ['$success', true] }, 1, 0] } },
+  } }]);
+  return { samples: row?.samples ?? 0, rate: row?.samples ? Number((row.successes / row.samples * 100).toFixed(2)) : null };
+};
 
 const generateSessionId = () =>
   `sess_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 7)}`;
@@ -145,6 +154,8 @@ export const getNodeDashboard = async (req, res) => {
     const todayTransactions = await CreditTransaction.find({
       userId: req.user._id,
       type: "credit",
+      status: 'completed',
+      idempotencyKey: /^task-reward:/,
       createdAt: { $gte: startOfToday },
     });
 
@@ -160,6 +171,7 @@ export const getNodeDashboard = async (req, res) => {
     }).sort({ createdAt: -1 });
 
     const wallet = await Wallet.findOne({ userId: req.user._id });
+    const outcome = await recordedOutcomeRate(node._id);
 
     return res.json({
       status: node.status,
@@ -171,8 +183,9 @@ export const getNodeDashboard = async (req, res) => {
       creditsEarned: creditsEarnedToday,
       lifetimeCredits: wallet?.earnedCredits || wallet?.balance || 0,
       walletBalance: wallet?.balance || 0,
-      reliabilityScore: node.reliabilityScore ?? null,
-      successRate: node.successRate ?? null,
+      reliabilityScore: outcome.rate,
+      successRate: outcome.rate,
+      reliabilitySampleCount: outcome.samples,
       latencyMs: node.latencyMs ?? null,
       device: {
         id: node._id,
@@ -612,6 +625,7 @@ export const getCurrentSession = async (req, res) => {
     // Use actual stored latency from telemetry — no simulated noise
     const recentHeartbeat = await NodeHeartbeat.findOne({ nodeId: node._id, timestamp: { $gte: new Date(Date.now() - 60000) } }).sort({ timestamp: -1 });
     const currentLatency = recentHeartbeat?.networkStatus?.latencyMs ?? node.latencyMs ?? null;
+    const outcome = await recordedOutcomeRate(node._id);
 
     // Assess network quality based on latency & packet loss
     let quality = "Not measured";
@@ -643,7 +657,8 @@ export const getCurrentSession = async (req, res) => {
         region: node.region,
         uploadSpeedCap: node.uploadSpeedCapMbps,
         downloadSpeedCap: node.downloadSpeedCapMbps,
-        reliabilityScore: node.reliabilityScore,
+        reliabilityScore: outcome.rate,
+        reliabilitySampleCount: outcome.samples,
       },
     });
   } catch (error) {

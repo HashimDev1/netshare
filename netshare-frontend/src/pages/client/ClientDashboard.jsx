@@ -141,9 +141,7 @@ function ClientDashboard() {
   const successRate =
     completedCount + failedCount > 0
       ? Math.round((completedCount / (completedCount + failedCount)) * 100)
-      : tasks.length > 0
-      ? 100
-      : 0;
+      : null;
 
   // Filtered tasks for table
   const filteredTasks = useMemo(() => {
@@ -277,7 +275,7 @@ function ClientDashboard() {
             </div>
             <div className="ps-card-header-clean">
               <h2 className="ps-card-title">Task Overview</h2>
-              <span className="ps-meta-label">{tasks.length ? `${successRate}% SUCCESS RATE` : "TASK STATUS"}</span>
+              <span className="ps-meta-label">{successRate == null ? "NO RECORDED TASK OUTCOMES" : `${successRate}% SUCCESS RATE`}</span>
             </div>
 
             <div className="ps-task-overview-metrics">

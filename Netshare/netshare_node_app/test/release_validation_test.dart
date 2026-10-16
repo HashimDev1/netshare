@@ -174,6 +174,10 @@ void main() {
       expect(localization, {
         'contentLanguage': 'fr-CA',
         'htmlLanguage': 'fr-CA',
+        'responseHeaders': {
+          'content-type': 'text/html; charset=utf-8',
+          'content-language': 'fr-CA',
+        },
       });
       expect(localization.toString(), isNot(contains('private content')));
       expect(
