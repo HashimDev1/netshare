@@ -2,7 +2,7 @@ import express from 'express';
 import { protect } from '../middleware/authMiddleware.js';
 import { allowRoles } from '../middleware/roleMiddleware.js';
 import { listAlerts, reviewAlert, listDisputes, createDispute, reviewDispute, getReport,
-  listNotifications, readNotification, readAllNotifications } from '../controllers/operationsController.js';
+  listNotifications, getUnreadNotificationCount, readNotification, readAllNotifications } from '../controllers/operationsController.js';
 
 export const adminOperationsRoutes = express.Router();
 adminOperationsRoutes.use(protect, allowRoles('admin'));
@@ -19,5 +19,6 @@ disputeRoutes.post('/', createDispute);
 export const notificationRoutes = express.Router();
 notificationRoutes.use(protect);
 notificationRoutes.get('/', listNotifications);
+notificationRoutes.get('/unread-count', getUnreadNotificationCount);
 notificationRoutes.put('/read-all', readAllNotifications);
 notificationRoutes.put('/:id/read', readNotification);

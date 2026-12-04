@@ -14,6 +14,11 @@ import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useRegionAvailability } from "../../hooks/useRegionAvailability";
 import {
+  formatRegionOptionLabel,
+  getAvailableCountries,
+  pickLiveTargetRegion,
+} from "../../utils/regionOptions";
+import {
   isRegionalUptimeMonitorEnabled,
   validateRegionalUptimeInput,
   generateUptimeIdempotencyKey,
@@ -29,12 +34,16 @@ function CreateUptimeMonitor() {
 
   const [form, setForm] = useState({
     targetUrl: "",
-    targetRegion: "Pakistan",
+    targetRegion: "",
     expectedStatusCode: 200,
     intervalMinutes: 15,
     maxRuns: 50,
     creditBudget: 500,
   });
+
+  const availableCountries = getAvailableCountries(availability.regions);
+  const hasAvailableCountry = availableCountries.length > 0;
+  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion);
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [walletBalance, setWalletBalance] = useState(null);
@@ -86,7 +95,7 @@ function CreateUptimeMonitor() {
 
   // Fetch price estimate for 1 execution in target region
   useEffect(() => {
-    if (!form.targetRegion) return;
+    if (!activeRegion) return;
     const controller = new AbortController();
     let active = true;
 
@@ -98,7 +107,7 @@ function CreateUptimeMonitor() {
       axiosInstance
         .post(
           "/tasks/estimate",
-          { targetRegion: form.targetRegion, executionLimit: 1 },
+          { targetRegion: activeRegion, executionLimit: 1 },
           { signal: controller.signal }
         )
         .then((res) => {
@@ -135,7 +144,7 @@ function CreateUptimeMonitor() {
       active = false;
       controller.abort();
     };
-  }, [form.targetRegion]);
+  }, [activeRegion]);
 
   const minRequiredBudget = perRunCredits;
 
@@ -173,7 +182,7 @@ function CreateUptimeMonitor() {
       return;
     }
 
-    const { valid, errors } = validateRegionalUptimeInput(form, perRunCredits);
+    const { valid, errors } = validateRegionalUptimeInput({ ...form, targetRegion: activeRegion }, perRunCredits);
     if (!valid) {
       setFieldErrors(errors);
       return;
@@ -195,7 +204,7 @@ function CreateUptimeMonitor() {
         "/uptime-monitors",
         {
           targetUrl: form.targetUrl.trim(),
-          targetRegion: form.targetRegion,
+          targetRegion: activeRegion,
           expectedStatusCode: Number(form.expectedStatusCode),
           intervalMinutes: Number(form.intervalMinutes),
           maxRuns: Number(form.maxRuns),
@@ -224,10 +233,6 @@ function CreateUptimeMonitor() {
       setSubmitting(false);
     }
   };
-
-  const regions = availability.regions?.length
-    ? availability.regions.map((r) => r.region)
-    : ["Pakistan", "USA", "UK", "Germany", "Singapore"];
 
   const estimatedRunsCovered = perRunCredits > 0 ? Math.floor(form.creditBudget / perRunCredits) : 0;
   const isBudgetSufficientForMaxRuns = estimatedRunsCovered >= form.maxRuns;
@@ -323,18 +328,39 @@ function CreateUptimeMonitor() {
                   </label>
                   <select
                     id="targetRegion"
-                    value={form.targetRegion}
+                    value={activeRegion}
                     onChange={(e) => handleChange("targetRegion", e.target.value)}
                     className="ps-select"
-                    disabled={!featureEnabled || submitting}
+                    disabled={!featureEnabled || submitting || !hasAvailableCountry}
                   >
-                    {regions.map((regionName) => (
-                      <option key={regionName} value={regionName}>
-                        {regionName}
+                    {availability.regions?.length > 0 ? (
+                      availability.regions.map((country) => {
+                        const name = country.countryName || country.region;
+                        return (
+                          <option
+                            key={country.countryCode || name}
+                            value={name}
+                            disabled={!country.available}
+                          >
+                            {formatRegionOptionLabel(country)}
+                          </option>
+                        );
+                      })
+                    ) : (
+                      <option value="">
+                        {availability.loading
+                          ? "Checking live node countries..."
+                          : "No verified node countries currently online"}
                       </option>
-                    ))}
+                    )}
                   </select>
-                  <small>Decentralized nodes in this region verify accessibility.</small>
+                  {!availability.loading && !hasAvailableCountry ? (
+                    <small style={{ color: "#f59e0b" }}>
+                      No eligible verified nodes are currently connected in any country. Connect an Android node to unlock monitor creation.
+                    </small>
+                  ) : (
+                    <small>Decentralized nodes in this region verify accessibility.</small>
+                  )}
                   {fieldErrors.targetRegion && (
                     <span className="uptime-field-error-msg">{fieldErrors.targetRegion}</span>
                   )}
@@ -439,7 +465,7 @@ function CreateUptimeMonitor() {
                     required
                   />
                   <small>
-                    Est. {perRunCredits} cr/run. Max {UPTIME_MONITOR_LIMITS.maxBudgetCredits} cr.
+                    Est. {perRunCredits} credits/run. Max {UPTIME_MONITOR_LIMITS.maxBudgetCredits} credits.
                   </small>
                   {fieldErrors.creditBudget && (
                     <span className="uptime-field-error-msg">{fieldErrors.creditBudget}</span>
@@ -453,7 +479,7 @@ function CreateUptimeMonitor() {
                   type="submit"
                   className="ps-submit-button"
                   style={{ width: "100%", height: 50 }}
-                  disabled={!featureEnabled || submitting || !hasEnoughWalletBalance}
+                  disabled={!featureEnabled || submitting || !hasAvailableCountry || !activeRegion || !hasEnoughWalletBalance}
                 >
                   <Zap size={16} />
                   <span>{submitting ? "Scheduling Monitor..." : "Schedule Uptime Monitor"}</span>
@@ -501,7 +527,7 @@ function CreateUptimeMonitor() {
                 <div className="uptime-breakdown-row">
                   <span className="uptime-breakdown-label">Wallet Balance</span>
                   <span className={`uptime-breakdown-val ${hasEnoughWalletBalance ? "" : "text-rose"}`}>
-                    {walletBalance !== null ? `${walletBalance} cr` : "--"}
+                    {walletBalance !== null ? `${walletBalance} credits` : "--"}
                   </span>
                 </div>
               </div>

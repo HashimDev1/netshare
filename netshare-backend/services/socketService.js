@@ -13,6 +13,7 @@ import { calculateReward } from "./rewardService.js";
 import { addCredits } from "./walletService.js";
 import logger from '../lib/logger.js';
 import config from '../config/env.js';
+import { isTokenRevoked, hashToken } from "./tokenRevocationService.js";
 import { registerSignalingHandlers } from './webrtcSignalingService.js';
 import { startSessionCleanup } from './routingSessionService.js';
 import {
@@ -20,19 +21,54 @@ import {
   acceptAndroidSecureIceCandidate,
   abortAndroidRoutesForNode,
 } from './secureTaskRoutingService.js';
+import operationalMetrics from '../lib/operationalMetrics.js';
+import { resolveTrustedNodeProvenance, resolveTrustedTaskProvenance } from '../lib/dataProvenance.js';
+import {
+  extractClientIp,
+  resolveIpLocation,
+  anonymizeIp,
+  isPrivateOrLocalIp,
+  isCountryVerificationFresh,
+  normalizeCountry,
+  getGeoIpMetadata,
+} from './geoIpService.js';
 
 // In-memory tracking of active node connections: Map<nodeIdString, { socketId, socket, node, connectedAt, lastHeartbeatAt }>
 const connectedNodes = new Map();
+// Monotonic bandwidth tracking cache across connections: Map<nodeIdString, number>
+const nodeLastBandwidthMap = new Map();
 // Map<socketId, { type: 'node'|'client'|'admin', id: string, user: Object, node: Object }>
-const socketRegistry = new Map();
+export const socketRegistry = new Map();
 
 export const disconnectAccountSockets = (userId) => {
+  if (!ioInstance) return;
   for (const [socketId, meta] of socketRegistry) {
-    if (String(meta.user?._id) === String(userId)) ioInstance?.sockets.sockets.get(socketId)?.disconnect(true);
+    if (String(meta.user?._id) === String(userId)) {
+      const sock = ioInstance.sockets?.sockets?.get(socketId);
+      if (sock) {
+        sock.emit('auth_revoked', { message: 'Session terminated: account security update' });
+        sock.disconnect(true);
+      }
+    }
+  }
+};
+
+export const disconnectTokenSockets = (token) => {
+  const tokenHash = hashToken(token);
+  if (!tokenHash || !ioInstance) return;
+  for (const [socketId, meta] of socketRegistry) {
+    if (meta.tokenHash === tokenHash) {
+      const sock = ioInstance.sockets?.sockets?.get(socketId);
+      if (sock) {
+        sock.emit('auth_revoked', { message: 'Session terminated: token has been revoked' });
+        sock.disconnect(true);
+      }
+    }
   }
 };
 
 let ioInstance = null;
+export const getIoInstance = () => ioInstance;
 let heartbeatCheckInterval = null;
 
 /**
@@ -78,7 +114,10 @@ export const authenticateSocketHandshake = async (socket, next) => {
 
     // 2. Authenticate via JWT Token
     if (token) {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      const decoded = jwt.verify(token, config.jwt.secret || process.env.JWT_SECRET, { algorithms: ['HS256'] });
+      if (await isTokenRevoked(token)) {
+        return next(new Error("Authentication failed: token has been revoked"));
+      }
       const user = await User.findById(decoded.id).select("-password");
 
       if (!user) {
@@ -90,7 +129,27 @@ export const authenticateSocketHandshake = async (socket, next) => {
       }
       if (!user.isVerified) return next(new Error('Account is not verified'));
 
+      const currentAuthVersion = typeof user.authorizationVersion === 'number' ? user.authorizationVersion : 0;
+      const tokenAuthVersion = typeof decoded.authorizationVersion === 'number' ? decoded.authorizationVersion : null;
+      const isProd = config.isProduction || process.env.NODE_ENV === 'production';
+
+      if (tokenAuthVersion === null) {
+        if (isProd) {
+          return next(new Error("Authentication failed: session invalidated due to security update"));
+        }
+      } else {
+        if (tokenAuthVersion < currentAuthVersion) {
+          return next(new Error("Authentication failed: session invalidated due to security update"));
+        }
+        if (tokenAuthVersion > currentAuthVersion) {
+          return next(new Error("Authentication failed: invalid token authorization version claim"));
+        }
+      }
+
       socket.user = user;
+      socket.token = token;
+      socket.tokenHash = hashToken(token);
+      socket.authorizationVersion = typeof decoded.authorizationVersion === 'number' ? decoded.authorizationVersion : null;
 
       // Identify if connection is representing a node
       const requestedNodeId = auth.nodeId || query.nodeId;
@@ -140,55 +199,127 @@ export const connectNode = async (socket, node) => {
     if (prev.socketId !== socket.id) {
       try {
         prev.socket.disconnect(true);
-      } catch (_) {}
+      } catch (_) { }
     }
   }
-
-  connectedNodes.set(nodeId, {
-    socketId: socket.id,
-    socket,
-    node,
-    connectedAt: new Date(),
-    lastHeartbeatAt: new Date(),
-  });
 
   socketRegistry.set(socket.id, {
     type: "node",
     id: nodeId,
     user: socket.user,
+    token: socket.token,
+    tokenHash: socket.tokenHash,
+    authorizationVersion: socket.authorizationVersion,
     node,
   });
 
   socket.join(`node_${nodeId}`);
   socket.join("nodes_room");
 
-  // Update DB device status
-  await NodeDevice.findByIdAndUpdate(nodeId, {
+  // Observe Socket.IO signaling connection address strictly as informational metadata.
+  // Never treat Socket.IO signaling IP as verified task egress or availability country.
+  const clientIp = extractClientIp(socket, config.trustProxy, config.trustedProxyIps);
+  const geo = resolveIpLocation(clientIp);
+  const maskedConnectionIp = clientIp ? anonymizeIp(clientIp) : '';
+  const now = new Date();
+  const updateFields = {
     status: "active",
-    lastSeenAt: new Date(),
-  });
+    lastSeenAt: now,
+    connectionIp: maskedConnectionIp,
+    connectionCountryCode: geo.countryCode,
+    connectionCountryName: geo.countryName,
+    ...(clientIp ? { connectionDetectedAt: now } : {}),
+  };
+  if (maskedConnectionIp) {
+    updateFields.observedIp = maskedConnectionIp;
+  }
 
-  broadcastNodeStatus(nodeId, {
-    status: "active",
-    online: true,
-    lastSeenAt: new Date(),
-  });
+  // Only preserve an unexpired backend-verified HTTP egress lease; expire stale or unverified leases.
+  const egressFresh = isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs);
+  if (clientIp && !egressFresh) {
+    updateFields.egressVerified = false;
+    updateFields.egressCountryCode = 'UNKNOWN';
+    updateFields.egressCountryName = 'Unknown';
+    updateFields.egressExpiresAt = null;
+    updateFields.egressDetectionMethod = isPrivateOrLocalIp(clientIp) ? 'local_loopback' : 'none';
+    updateFields.countryCode = 'UNKNOWN';
+    updateFields.countryName = 'Unknown';
+    updateFields.region = 'UNKNOWN';
+    updateFields.geoConfidence = 'none';
+    updateFields.geoDetectionMethod = isPrivateOrLocalIp(clientIp) ? 'local_loopback' : 'none';
+    updateFields.geoProvider = '';
+    updateFields.geoDatabaseVersion = '';
+    node.egressVerified = false;
+    node.egressCountryCode = 'UNKNOWN';
+    node.egressCountryName = 'Unknown';
+    node.countryCode = 'UNKNOWN';
+    node.countryName = 'Unknown';
+    node.region = 'UNKNOWN';
+  } else if (!clientIp && node.egressExpiresAt && new Date(node.egressExpiresAt).getTime() <= now.getTime()) {
+    updateFields.egressVerified = false;
+    updateFields.egressCountryCode = 'UNKNOWN';
+    updateFields.egressCountryName = 'Unknown';
+    updateFields.egressExpiresAt = null;
+    updateFields.countryCode = 'UNKNOWN';
+    updateFields.countryName = 'Unknown';
+    updateFields.region = 'UNKNOWN';
+    updateFields.geoConfidence = 'none';
+    node.egressVerified = false;
+    node.countryCode = 'UNKNOWN';
+    node.region = 'UNKNOWN';
+  }
 
-  // Notify the node that connection and handshake succeeded
+  // Update DB device status before advertising socket readiness to allocators
+  await NodeDevice.findByIdAndUpdate(nodeId, updateFields);
+
+  if (socket.connected === false) {
+    socketRegistry.delete(socket.id);
+    return;
+  }
+
+  // Emit node_connect_ack BEFORE marking node eligible in connectedNodes so
+  // Socket.IO delivers verified nodeId prior to any secure_route:offer dispatch.
   socket.emit("node_connect_ack", {
     success: true,
     message: "Node successfully connected to NetShare Real-Time Execution Plane",
     nodeId,
     deviceName: node.deviceName,
     region: node.region,
-    timestamp: new Date().toISOString(),
+    countryCode: node.egressVerified ? node.egressCountryCode : 'UNKNOWN',
+    countryName: node.egressVerified ? node.egressCountryName : 'Unknown',
+    egressVerified: Boolean(node.egressVerified),
+    connectionCountryCode: geo.countryCode,
+    observedIp: updateFields.observedIp || '',
+    timestamp: now.toISOString(),
   });
+
+  connectedNodes.set(nodeId, {
+    socketId: socket.id,
+    socket,
+    node,
+    connectedAt: now,
+    lastHeartbeatAt: now,
+  });
+
+  broadcastNodeStatus(nodeId, {
+    status: "active",
+    online: true,
+    countryCode: node.egressVerified ? node.egressCountryCode : 'UNKNOWN',
+    countryName: node.egressVerified ? node.egressCountryName : 'Unknown',
+    egressVerified: Boolean(node.egressVerified),
+    connectionCountryCode: geo.countryCode,
+    region: node.region,
+    observedIp: updateFields.observedIp || '',
+    lastSeenAt: now,
+  });
+
+  operationalMetrics.recordConnection();
 };
 
 /**
  * Disconnect a node and notify observers
  */
-export const disconnectNode = async (socket) => {
+export const disconnectNode = async (socket, reason = 'manual_or_socket_close') => {
   const meta = socketRegistry.get(socket.id);
   socketRegistry.delete(socket.id);
 
@@ -199,15 +330,27 @@ export const disconnectNode = async (socket) => {
     if (currentEntry && currentEntry.socketId === socket.id) {
       await abortAndroidRoutesForNode(nodeId, 'node_disconnected');
       connectedNodes.delete(nodeId);
+      operationalMetrics.recordDisconnection(reason);
 
       await NodeDevice.findByIdAndUpdate(nodeId, {
         status: "inactive",
+        egressVerified: false,
+        egressCountryCode: "UNKNOWN",
+        egressCountryName: "Unknown",
+        egressExpiresAt: null,
+        countryCode: "UNKNOWN",
+        countryName: "Unknown",
+        region: "UNKNOWN",
+        geoConfidence: "none",
         lastSeenAt: new Date(),
       });
 
       broadcastNodeStatus(nodeId, {
         status: "inactive",
         online: false,
+        countryCode: "UNKNOWN",
+        countryName: "Unknown",
+        egressVerified: false,
         lastSeenAt: new Date(),
       });
     }
@@ -224,6 +367,17 @@ export const sendTaskToNode = async () => ({
 });
 
 /**
+ * Update in-memory connected node metadata after verified egress updates.
+ */
+export const updateConnectedNodeSnapshot = (node) => {
+  if (!node?._id) return;
+  const entry = connectedNodes.get(node._id.toString());
+  if (entry) {
+    entry.node = node;
+  }
+};
+
+/**
  * Broadcast node status change to rooms
  */
 export const broadcastNodeStatus = (nodeId, statusData) => {
@@ -238,6 +392,81 @@ export const broadcastNodeStatus = (nodeId, statusData) => {
   ioInstance.to("admin_room").emit("node_status_change", payload);
   ioInstance.to(`node_${nodeId}`).emit("node_status_change", payload);
   ioInstance.emit("global_node_status", payload);
+  ioInstance.emit("availability_updated", payload);
+};
+
+/**
+ * Emit a targeted control event to a specific connected node's room and socket.
+ */
+export const emitToNode = (nodeId, eventName, payload = {}) => {
+  if (!ioInstance || !nodeId || !eventName) return;
+  ioInstance.to(`node_${nodeId}`).emit(eventName, payload);
+};
+
+/**
+ * Validate and sanitize incoming telemetry payload
+ */
+export const sanitizeTelemetryPayload = (data) => {
+  if (!data || typeof data !== 'object') {
+    return { isValid: false, sanitized: false, clean: null };
+  }
+
+  const parseFiniteOrNull = (val, min = 0, max = Infinity) => {
+    if (val == null || val === '') return null;
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < min || num > max) return null;
+    return num;
+  };
+
+  const rawCpu = data.cpuUsage;
+  const rawMemory = data.memoryUsage;
+  const rawBandwidth = data.bandwidthUsedMB ?? data.bandwidthUsed;
+  const rawLatency = data.latencyMs ?? data.latency;
+  const rawPacketLoss = data.packetLoss;
+
+  const cpuUsage = parseFiniteOrNull(rawCpu, 0, 100);
+  const memoryUsage = parseFiniteOrNull(rawMemory, 0, 100);
+  const bandwidthUsedMB = Math.max(0, Math.min(1000000, Number(rawBandwidth) || 0));
+  const latencyMs = parseFiniteOrNull(rawLatency, 0, 60000);
+  const packetLoss = parseFiniteOrNull(rawPacketLoss, 0, 100);
+
+  // Detect if any field had to be sanitized
+  const sanitized = (rawCpu != null && cpuUsage === null) ||
+    (rawMemory != null && memoryUsage === null) ||
+    (rawLatency != null && latencyMs === null) ||
+    (rawPacketLoss != null && packetLoss === null) ||
+    Number.isNaN(Number(rawBandwidth));
+
+  // Timestamp integrity: validate client timestamp within 5-minute drift window
+  let clientTimestamp = null;
+  if (data.timestamp) {
+    const ts = new Date(data.timestamp).getTime();
+    if (Number.isFinite(ts)) {
+      const now = Date.now();
+      const diff = Math.abs(now - ts);
+      if (diff <= 5 * 60 * 1000) {
+        clientTimestamp = new Date(ts);
+      }
+    }
+  }
+
+  const allowedStatuses = ["online", "active", "busy", "idle", "paused", "offline"];
+  const onlineStatus = allowedStatuses.includes(data.status) ? data.status : "active";
+
+  return {
+    isValid: true,
+    sanitized,
+    clean: {
+      cpuUsage,
+      memoryUsage,
+      bandwidthUsedMB,
+      latency: latencyMs,
+      packetLoss,
+      onlineStatus,
+      clientTimestamp,
+      provenance: data.provenance,
+    },
+  };
 };
 
 /**
@@ -245,54 +474,70 @@ export const broadcastNodeStatus = (nodeId, statusData) => {
  */
 export const receiveNodeTelemetry = async (nodeId, telemetryData) => {
   try {
-    const {
-      cpuUsage = 0,
-      memoryUsage = 0,
-      bandwidthUsed = 0,
-      bandwidthUsedMB = 0,
-      uploadBandwidthMB = 0,
-      downloadBandwidthMB = 0,
-      latency = null,
-      latencyMs = null,
-      packetLoss = null,
-      status = "active",
-      networkStatus = {},
-    } = telemetryData;
+    const { isValid, sanitized, clean } = sanitizeTelemetryPayload(telemetryData);
+    if (!isValid) {
+      operationalMetrics.recordTelemetry(false);
+      return null;
+    }
 
-    const currentLatency = latencyMs != null ? Number(latencyMs) : (latency != null ? Number(latency) : null);
-    const currentBandwidth = Number(bandwidthUsedMB || bandwidthUsed || 0);
+    operationalMetrics.recordTelemetry(true, sanitized);
+
+    const node = await NodeDevice.findById(nodeId);
+    if (!node) return null;
+
+    // Trusted server-controlled provenance resolution (client input is discarded)
+    const provenance = resolveTrustedNodeProvenance(node);
+
+    // Monotonic bytes counter check
+    const nodeIdStr = nodeId.toString();
+    const entry = connectedNodes.get(nodeIdStr);
+    const prevMB = entry?.lastBandwidthMB ?? nodeLastBandwidthMap.get(nodeIdStr);
+    if (typeof prevMB === 'number' && prevMB > 0 && clean.bandwidthUsedMB < prevMB) {
+      operationalMetrics.recordMonotonicCounterReset();
+      logger.info({ nodeId, prevMB, newMB: clean.bandwidthUsedMB }, 'Telemetry counter reset detected');
+    }
+    if (entry) entry.lastBandwidthMB = clean.bandwidthUsedMB;
+    nodeLastBandwidthMap.set(nodeIdStr, clean.bandwidthUsedMB);
 
     // 1. Create historical telemetry record
     const telemetry = await NodeTelemetry.create({
       nodeId,
-      cpuUsage: Number(cpuUsage),
-      memoryUsage: Number(memoryUsage),
-      bandwidthUsed: currentBandwidth,
-      latency: currentLatency,
-      packetLoss: packetLoss == null ? null : Number(packetLoss),
-      onlineStatus: status || "online",
+      cpuUsage: clean.cpuUsage,
+      memoryUsage: clean.memoryUsage,
+      bandwidthUsed: clean.bandwidthUsedMB,
+      latency: clean.latency,
+      packetLoss: clean.packetLoss,
+      onlineStatus: clean.onlineStatus,
+      provenance,
+      clientTimestamp: clean.clientTimestamp,
       timestamp: new Date(),
     });
 
-    // Telemetry is an observational snapshot, not a billable delta. Replays
-    // cannot inflate usage or reactivate a paused/draining/inactive node.
+    // 2. Observational snapshot update
     await NodeDevice.findByIdAndUpdate(nodeId, [
-      { $set: { lastSeenAt: new Date(), latencyMs: currentLatency,
-        status: { $cond: [{ $in: ['$status', ['active', 'busy']] },
-          { $cond: [{ $gte: ['$currentActiveTasks', '$maxConcurrentTasks'] }, 'busy', 'active'] }, '$status'] },
-      } },
+      {
+        $set: {
+          lastSeenAt: new Date(),
+          latencyMs: clean.latency,
+          status: {
+            $cond: [{ $in: ['$status', ['active', 'busy']] },
+            { $cond: [{ $gte: ['$currentActiveTasks', '$maxConcurrentTasks'] }, 'busy', 'active'] }, '$status']
+          },
+        }
+      },
     ]);
 
-    // 4. Stream live update to interested rooms
+    // 3. Stream live update to interested rooms
     if (ioInstance) {
       const payload = {
         nodeId,
-        cpuUsage,
-        memoryUsage,
-        bandwidthUsed: currentBandwidth,
-        latency: currentLatency,
-        packetLoss,
-        status,
+        cpuUsage: clean.cpuUsage,
+        memoryUsage: clean.memoryUsage,
+        bandwidthUsed: clean.bandwidthUsedMB,
+        latency: clean.latency,
+        packetLoss: clean.packetLoss,
+        status: clean.onlineStatus,
+        provenance,
         timestamp: telemetry.timestamp,
       };
 
@@ -319,20 +564,33 @@ const startHeartbeatEvictionMonitor = () => {
 
     for (const [nodeId, entry] of connectedNodes.entries()) {
       if (now - new Date(entry.lastHeartbeatAt).getTime() > thresholdMs) {
+        operationalMetrics.recordHeartbeatEviction();
+        operationalMetrics.recordDisconnection('heartbeat_timeout');
         logger.warn({ nodeId }, 'Node heartbeat timed out. Marking offline.');
         try {
           entry.socket.disconnect(true);
-        } catch (_) {}
+        } catch (_) { }
         connectedNodes.delete(nodeId);
 
         await NodeDevice.findByIdAndUpdate(nodeId, {
           status: "inactive",
+          egressVerified: false,
+          egressCountryCode: "UNKNOWN",
+          egressCountryName: "Unknown",
+          egressExpiresAt: null,
+          countryCode: "UNKNOWN",
+          countryName: "Unknown",
+          region: "UNKNOWN",
+          geoConfidence: "none",
           lastSeenAt: new Date(),
         });
 
         broadcastNodeStatus(nodeId, {
           status: "inactive",
           online: false,
+          countryCode: "UNKNOWN",
+          countryName: "Unknown",
+          egressVerified: false,
           reason: "Heartbeat timeout",
         });
       }
@@ -411,8 +669,14 @@ const handleTaskCompleted = async (socket, data) => {
     const node = await NodeDevice.findById(socket.node?._id || task.assignedNodeId);
     if (!node) return;
 
-    const safeBandwidth = Number(bandwidthUsedMB || downloadBandwidthMB || 5);
-    const safeLatency = Number(latencyMs || 50);
+    const safeBandwidth = Number.isFinite(Number(bandwidthUsedMB || downloadBandwidthMB)) && Number(bandwidthUsedMB || downloadBandwidthMB) >= 0
+      ? Number(bandwidthUsedMB || downloadBandwidthMB)
+      : 5;
+    const safeLatency = Number.isFinite(Number(latencyMs)) && Number(latencyMs) >= 0 ? Number(latencyMs) : null;
+    const provenance = resolveTrustedTaskProvenance({
+      node,
+      tunEvidence: resultData?.tunForwarding || (Array.isArray(resultData?.executions) ? resultData.executions.find(e => e.tunForwarding?.confirmed)?.tunForwarding : null),
+    });
 
     // 1. Create immutable TaskResult
     const taskResult = await TaskResult.create({
@@ -425,12 +689,15 @@ const handleTaskCompleted = async (socket, data) => {
       success: !!success,
       successRate: Number(successRate || (success ? 100 : 0)),
       latencyMs: safeLatency,
-      packetLoss: Number(packetLoss || 0),
+      packetLoss: Number.isFinite(Number(packetLoss)) && Number(packetLoss) >= 0 ? Number(packetLoss) : null,
       bandwidthUsedMB: safeBandwidth,
       statusCode: Number(statusCode || 200),
       resultData: resultData || {},
+      provenance,
       completedAt: new Date(),
     });
+
+    operationalMetrics.recordTaskCompleted(!!success);
 
     // 2. Calculate dynamic reward using dynamic formula
     const rewardCalculation = calculateReward({
@@ -542,13 +809,17 @@ const handleTaskCompleted = async (socket, data) => {
 export const initSocketServer = async (httpServer) => {
   // Import config for CORS origins
   const { default: config } = await import('../config/env.js');
-  
+
   const io = new Server(httpServer, {
     cors: {
       origin: (origin, callback) => {
         // Allow requests with no origin (mobile apps, agents, server-to-server)
         if (!origin) return callback(null, true);
         if (config.corsOrigins.includes(origin)) return callback(null, true);
+        // Allow any localhost/127.0.0.1 development port in non-production
+        if (!config.isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+          return callback(null, true);
+        }
         return callback(new Error('Socket.IO CORS rejected'));
       },
       methods: ["GET", "POST", "PUT", "DELETE"],
@@ -564,6 +835,53 @@ export const initSocketServer = async (httpServer) => {
   io.use(authenticateSocketHandshake);
 
   io.on("connection", async (socket) => {
+    // Event boundary authorization check: intercepts events if token is revoked or user security version changes
+    socket.use(async (packet, next) => {
+      try {
+        if (socket.token) {
+          const revoked = await isTokenRevoked(socket.token);
+          if (revoked) {
+            socket.emit('auth_revoked', { message: 'Session revoked: token is no longer valid' });
+            socket.disconnect(true);
+            return next(new Error('Session revoked: token is no longer valid'));
+          }
+        }
+        if (socket.user?._id) {
+          const user = await User.findById(socket.user._id).select('status isVerified authorizationVersion');
+          if (!user || user.status !== 'active' || !user.isVerified) {
+            socket.emit('auth_revoked', { message: 'Account status changed' });
+            socket.disconnect(true);
+            return next(new Error('Account status changed'));
+          }
+          const currentAuthVersion = typeof user.authorizationVersion === 'number' ? user.authorizationVersion : 0;
+          const tokenAuthVersion = typeof socket.authorizationVersion === 'number' ? socket.authorizationVersion : null;
+          const isProd = config.isProduction || process.env.NODE_ENV === 'production';
+
+          if (tokenAuthVersion === null) {
+            if (isProd) {
+              socket.emit('auth_revoked', { message: 'Session invalidated due to security update' });
+              socket.disconnect(true);
+              return next(new Error('Session invalidated due to security update'));
+            }
+          } else {
+            if (tokenAuthVersion < currentAuthVersion) {
+              socket.emit('auth_revoked', { message: 'Session invalidated due to security update' });
+              socket.disconnect(true);
+              return next(new Error('Session invalidated due to security update'));
+            }
+            if (tokenAuthVersion > currentAuthVersion) {
+              socket.emit('auth_revoked', { message: 'Invalid authorization version claim' });
+              socket.disconnect(true);
+              return next(new Error('Invalid authorization version claim'));
+            }
+          }
+        }
+        next();
+      } catch {
+        return next(new Error('Socket authorization check failed'));
+      }
+    });
+
     // 1. Node connection
     if (socket.socketType === "node" && socket.node) {
       await connectNode(socket, socket.node);
@@ -575,41 +893,117 @@ export const initSocketServer = async (httpServer) => {
         if (entry) {
           entry.lastHeartbeatAt = new Date();
         }
+        operationalMetrics.recordHeartbeat();
 
         const {
-          cpuUsage = 0,
-          memoryUsage = 0,
+          cpuUsage,
+          memoryUsage,
           networkStatus = {},
           status = "active",
-          timestamp = new Date(),
+          timestamp,
         } = data || {};
+
+        const parseFiniteOrNull = (val, min = 0, max = Infinity) => {
+          if (val == null || val === '') return null;
+          const num = Number(val);
+          return (Number.isFinite(num) && num >= min && num <= max) ? num : null;
+        };
+
+        const cleanCpu = parseFiniteOrNull(cpuUsage, 0, 100);
+        const cleanMemory = parseFiniteOrNull(memoryUsage, 0, 100);
+        const cleanLatency = parseFiniteOrNull(networkStatus.latencyMs ?? networkStatus.latency, 0, 60000);
+        const cleanUpload = parseFiniteOrNull(networkStatus.uploadSpeedMbps, 0, 10000);
+        const cleanDownload = parseFiniteOrNull(networkStatus.downloadSpeedMbps, 0, 10000);
+        const cleanLoss = parseFiniteOrNull(networkStatus.packetLoss, 0, 100);
+        const cleanJitter = parseFiniteOrNull(networkStatus.stabilityJitterMs, 0, 10000);
+
+        let clientTimestamp = null;
+        if (timestamp) {
+          const ts = new Date(timestamp).getTime();
+          if (Number.isFinite(ts) && Math.abs(Date.now() - ts) <= 5 * 60 * 1000) {
+            clientTimestamp = new Date(ts);
+          }
+        }
+
+        // Trusted server-controlled provenance resolution
+        const provenance = resolveTrustedNodeProvenance(socket.node);
 
         // Persist NodeHeartbeat
         await NodeHeartbeat.create({
           nodeId: socket.node._id,
-          status,
-          cpuUsage: Number(cpuUsage),
-          memoryUsage: Number(memoryUsage),
+          status: typeof status === 'string' ? status : 'active',
+          cpuUsage: cleanCpu,
+          memoryUsage: cleanMemory,
+          provenance,
+          clientTimestamp,
           networkStatus: {
-            latencyMs: networkStatus.latencyMs != null ? Number(networkStatus.latencyMs) : (networkStatus.latency != null ? Number(networkStatus.latency) : null),
-            uploadSpeedMbps: networkStatus.uploadSpeedMbps == null ? null : Number(networkStatus.uploadSpeedMbps),
-            downloadSpeedMbps: networkStatus.downloadSpeedMbps == null ? null : Number(networkStatus.downloadSpeedMbps),
-            packetLoss: networkStatus.packetLoss == null ? null : Number(networkStatus.packetLoss),
+            latencyMs: cleanLatency,
+            uploadSpeedMbps: cleanUpload,
+            downloadSpeedMbps: cleanDownload,
+            packetLoss: cleanLoss,
             packetLossSource: networkStatus.packetLossSource === 'stun_binding_response_timeout_400ms' ? networkStatus.packetLossSource : null,
-            stabilityJitterMs: Number.isFinite(networkStatus.stabilityJitterMs) ? networkStatus.stabilityJitterMs : null,
+            stabilityJitterMs: cleanJitter,
             ipAddress: socket.handshake.address || "",
           },
-          timestamp: new Date(timestamp),
+          timestamp: new Date(),
         });
 
         // Also record telemetry
         await receiveNodeTelemetry(socket.node._id, {
-          cpuUsage,
-          memoryUsage,
-          latency: networkStatus.latencyMs != null ? networkStatus.latencyMs : null,
-          packetLoss: networkStatus.packetLoss ?? null,
+          cpuUsage: cleanCpu,
+          memoryUsage: cleanMemory,
+          latency: cleanLatency,
+          packetLoss: cleanLoss,
           status,
+          provenance,
+          timestamp,
         });
+
+        // Expire stale or outdated-GeoIP egress verification automatically during session heartbeats
+        const currentNode = await NodeDevice.findById(socket.node._id).select(
+          'egressVerified egressCountryCode egressDetectionMethod egressDetectedAt egressExpiresAt geoConfidence geoDetectionMethod geoProvider geoDatabaseVersion status'
+        );
+        if (currentNode?.egressVerified && !isCountryVerificationFresh(currentNode, new Date(), config.egressCountryMaxAgeMs)) {
+          const activeMeta = getGeoIpMetadata();
+          const isStaleGeoDb =
+            currentNode.geoDetectionMethod === 'geoip_database' ||
+            currentNode.geoProvider === 'geoip-lite' ||
+            Boolean(activeMeta.versionId && currentNode.geoDatabaseVersion && currentNode.geoDatabaseVersion !== activeMeta.versionId);
+          const invalidationReason = isStaleGeoDb ? 'geoip_database_updated' : 'egress_expired';
+
+          const expiredNode = await NodeDevice.findByIdAndUpdate(
+            socket.node._id,
+            {
+              $set: {
+                egressVerified: false,
+                egressCountryCode: 'UNKNOWN',
+                egressCountryName: 'Unknown',
+                egressExpiresAt: null,
+                egressDetectionMethod: 'failed',
+                countryCode: 'UNKNOWN',
+                countryName: 'Unknown',
+                region: 'UNKNOWN',
+                geoConfidence: 'none',
+                geoDetectionMethod: isStaleGeoDb ? 'stale_geoip_invalidated' : 'expired',
+                geoDatabaseVersion: '',
+              },
+            },
+            { new: true }
+          );
+          if (expiredNode) {
+            updateConnectedNodeSnapshot(expiredNode);
+            broadcastNodeStatus(expiredNode._id.toString(), {
+              status: expiredNode.status,
+              online: true,
+              countryCode: 'UNKNOWN',
+              countryName: 'Unknown',
+              egressVerified: false,
+              reason: invalidationReason,
+              lastSeenAt: new Date(),
+            });
+            socket.emit('node:egress_reverify_required', { reason: invalidationReason });
+          }
+        }
 
         // Acknowledge heartbeat
         socket.emit("heartbeat_ack", {
@@ -621,18 +1015,85 @@ export const initSocketServer = async (httpServer) => {
 
       // Telemetry update event
       socket.on("telemetry_update", async (data) => {
+        // Node identity binding: verify payload nodeId matches authenticated socket if provided
+        if (data?.nodeId && String(data.nodeId) !== String(socket.node._id)) {
+          logger.warn({
+            claimedNodeId: data.nodeId,
+            actualNodeId: socket.node._id
+          }, 'Node identity spoofing attempt on telemetry_update — rejected');
+          return;
+        }
         await receiveNodeTelemetry(socket.node._id, data);
+      });
+
+      // Notify backend immediately on network/VPN changes so stale exit country
+      // claims are invalidated until a fresh verified egress probe completes.
+      socket.on("node:network_changed", async (data) => {
+        try {
+          if (data?.nodeId && String(data.nodeId) !== String(socket.node._id)) {
+            logger.warn({
+              claimedNodeId: data.nodeId,
+              actualNodeId: socket.node._id,
+            }, 'Cross-node node:network_changed spoofing attempt rejected');
+            return;
+          }
+          const networkType = typeof data?.networkType === 'string' ? data.networkType.slice(0, 32) : 'unknown';
+          const externalVpnDetected = Boolean(data?.externalVpnActive);
+          const updated = await NodeDevice.findByIdAndUpdate(
+            socket.node._id,
+            {
+              $set: {
+                egressVerified: false,
+                egressCountryCode: 'UNKNOWN',
+                egressCountryName: 'Unknown',
+                egressDetectionMethod: 'none',
+                egressExpiresAt: null,
+                countryCode: 'UNKNOWN',
+                countryName: 'Unknown',
+                region: 'UNKNOWN',
+                geoConfidence: 'none',
+                geoDetectionMethod: 'none',
+                externalVpnDetected,
+                lastNetworkType: networkType,
+                lastSeenAt: new Date(),
+              },
+            },
+            { new: true }
+          );
+          if (updated) {
+            updateConnectedNodeSnapshot(updated);
+            broadcastNodeStatus(updated._id.toString(), {
+              status: updated.status,
+              online: updated.status === 'active',
+              countryCode: 'UNKNOWN',
+              countryName: 'Unknown',
+              egressVerified: false,
+              externalVpnDetected,
+              networkType,
+              lastSeenAt: updated.lastSeenAt,
+            });
+          }
+          socket.emit('node:egress_reverify_required', {
+            reason: 'network_changed',
+            networkType,
+            externalVpnDetected,
+          });
+        } catch (err) {
+          logger.error({ err, nodeId: socket.node?._id }, 'Error handling node:network_changed');
+        }
       });
 
       // Production task payloads/results are DataChannel-only. Socket.IO is
       // retained strictly for authenticated WebRTC signaling and telemetry.
       socket.on('secure_route:answer', async (data) => {
         try {
+          operationalMetrics.recordSignalingAnswer();
           await acceptAndroidSecureAnswer({
             ...data,
             nodeId: socket.node._id,
           });
         } catch (error) {
+          operationalMetrics.recordSignalingError(error.code || 'ANSWER_REJECTED');
           socket.emit('secure_route:error', {
             routingSessionId: data?.routingSessionId,
             code: error.code || 'ANSWER_REJECTED',
@@ -643,11 +1104,13 @@ export const initSocketServer = async (httpServer) => {
 
       socket.on('secure_route:ice_candidate', async (data) => {
         try {
+          operationalMetrics.recordSignalingIceCandidate();
           await acceptAndroidSecureIceCandidate({
             ...data,
             nodeId: socket.node._id,
           });
         } catch (error) {
+          operationalMetrics.recordSignalingError(error.code || 'ICE_REJECTED');
           socket.emit('secure_route:error', {
             routingSessionId: data?.routingSessionId,
             code: error.code || 'ICE_REJECTED',
@@ -663,17 +1126,33 @@ export const initSocketServer = async (httpServer) => {
     // 2. Admin connection
     if (socket.socketType === "admin") {
       socket.join("admin_room");
-      socketRegistry.set(socket.id, { type: "admin", user: socket.user });
+      socketRegistry.set(socket.id, {
+        type: "admin",
+        user: socket.user,
+        token: socket.token,
+        tokenHash: socket.tokenHash,
+        authorizationVersion: socket.authorizationVersion,
+      });
 
       // Send initial snapshot of connected nodes
       socket.emit("connected_nodes_snapshot", getConnectedNodesList());
     }
 
-    // 3. Client connection
+    // 3. Client connection (plus universal user notification room for all authenticated users)
+    if (socket.user?._id) {
+      socket.join(`user_${socket.user._id}`);
+    }
     if (socket.socketType === "client" && socket.user) {
       const clientRoom = `client_${socket.user._id}`;
       socket.join(clientRoom);
-      socketRegistry.set(socket.id, { type: "client", id: socket.user._id.toString(), user: socket.user });
+      socketRegistry.set(socket.id, {
+        type: "client",
+        id: socket.user._id.toString(),
+        user: socket.user,
+        token: socket.token,
+        tokenHash: socket.tokenHash,
+        authorizationVersion: socket.authorizationVersion,
+      });
 
       // WebRTC signaling events for this client socket
       registerSignalingHandlers(io, socket);
@@ -681,7 +1160,7 @@ export const initSocketServer = async (httpServer) => {
 
     // Common disconnect handler
     socket.on("disconnect", async (reason) => {
-      await disconnectNode(socket);
+      await disconnectNode(socket, reason);
     });
   });
 

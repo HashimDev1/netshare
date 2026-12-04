@@ -8,6 +8,16 @@ const testingTaskSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    clientRequestKey: {
+      type: String,
+      maxlength: 100,
+      default: undefined,
+    },
+    requestHash: {
+      type: String,
+      match: /^[a-f0-9]{64}$/,
+      default: undefined,
+    },
 
     targetUrl: {
       type: String,
@@ -26,9 +36,12 @@ const testingTaskSchema = new mongoose.Schema(
         "performance_testing",
         "PUBLIC_DATA_FETCH",
         "BROWSER_PAGE_INSPECT",
+        "SSL_CERTIFICATE_CHECK",
+        "INTELLIGENCE_DOCUMENT_FETCH",
       ],
       required: true,
     },
+    maxPageBytes: { type: Number, min: 1024, max: 4 * 1024 * 1024, default: null },
 
     targetRegion: {
       type: String,
@@ -81,6 +94,21 @@ const testingTaskSchema = new mongoose.Schema(
     },
     contentChangeRunCost: { type: Number, min: 0, default: null },
 
+    // Phase 16A — commerce observations reuse the PUBLIC_DATA_FETCH executor.
+    ecommerceMonitorId: { type: mongoose.Schema.Types.ObjectId, ref: "EcommerceMonitor", default: null, index: true },
+    ecommerceObservationId: { type: mongoose.Schema.Types.ObjectId, ref: "EcommerceObservation", default: null, index: true },
+    ecommerceObservationCost: { type: Number, min: 0, default: null },
+
+    // SSL Certificate Monitor linkage.
+    sslCertificateMonitorId: { type: mongoose.Schema.Types.ObjectId, ref: "SslCertificateMonitor", default: null, index: true },
+    sslCertificateRunId: { type: mongoose.Schema.Types.ObjectId, ref: "SslCertificateRun", default: null, index: true },
+    sslCertificateRunCost: { type: Number, min: 0, default: null },
+
+    // NetShare Intelligence multi-page collection linkage.
+    intelligenceProjectId: { type: mongoose.Schema.Types.ObjectId, ref: "ResearchProject", default: null, index: true },
+    intelligenceFrontierItemId: { type: mongoose.Schema.Types.ObjectId, ref: "CrawlFrontierItem", default: null, index: true },
+    intelligenceRunCost: { type: Number, min: 0, default: null },
+
     executionLimit: {
       type: Number,
       required: true,
@@ -132,6 +160,11 @@ const testingTaskSchema = new mongoose.Schema(
     },
   },
   { timestamps: true }
+);
+
+testingTaskSchema.index(
+  { clientId: 1, clientRequestKey: 1 },
+  { unique: true, partialFilterExpression: { clientRequestKey: { $type: "string" } } }
 );
 
 export default mongoose.model("TestingTask", testingTaskSchema);

@@ -4,7 +4,7 @@ import { validateTarget } from './targetValidationService.js';
 
 export const PUBLIC_DATA_FETCH = 'PUBLIC_DATA_FETCH';
 export const PUBLIC_DATA_FETCH_VERSION = 1;
-export const PUBLIC_DATA_FETCH_MAX_BYTES = 16 * 1024;
+export const PUBLIC_DATA_FETCH_MAX_BYTES = 1024 * 1024; // 1 MiB
 
 const reject = (message, code = 'INVALID_PUBLIC_DATA_FETCH') =>
   Object.assign(new Error(message), { code });
@@ -20,6 +20,14 @@ const allowedPayloadFields = new Set([
 ]);
 const mediaType = value => typeof value === 'string' ? value.split(';', 1)[0].trim().toLowerCase() : '';
 const allowedMediaTypes = new Set(['application/json', 'text/html', 'text/plain']);
+const hasValidUtf8Charset = contentType => {
+  if (typeof contentType !== 'string' || !contentType.trim() || contentType.length > 100) return false;
+  const semiIndex = contentType.indexOf(';');
+  if (semiIndex === -1) return true;
+  const params = contentType.slice(semiIndex + 1).split(';').map(part => part.trim()).filter(Boolean);
+  if (params.length === 0) return true;
+  return params.every(param => /^charset\s*=\s*"?utf-?8"?$/i.test(param));
+};
 
 export const validatePublicDataFetchTarget = async targetUrl => {
   if (typeof targetUrl !== 'string' || targetUrl.length > 2048) throw reject('Invalid target URL');
@@ -101,9 +109,8 @@ export const validatePublicDataFetchResult = async (task, route, payload) => {
   if (payload.success) {
     if (data.httpStatus < 200 || data.httpStatus >= 300 ||
         !allowedMediaTypes.has(mediaType(data.contentType)) ||
-        typeof data.contentType !== 'string' || data.contentType.length > 100 ||
-        (data.contentType.includes(';') && !/^\s*(?:application\/json|text\/html|text\/plain)\s*;\s*charset=utf-8\s*$/i.test(data.contentType)) ||
-        typeof data.content !== 'string' || data.content.length > PUBLIC_DATA_FETCH_MAX_BYTES ||
+        !hasValidUtf8Charset(data.contentType) ||
+        typeof data.content !== 'string' ||
         !Number.isInteger(data.responseSizeBytes) || data.responseSizeBytes < 0 ||
         data.responseSizeBytes > PUBLIC_DATA_FETCH_MAX_BYTES ||
         Buffer.byteLength(data.content, 'utf8') !== data.responseSizeBytes ||

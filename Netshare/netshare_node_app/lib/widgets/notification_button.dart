@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../services/client_api.dart';
+import '../services/api_service.dart';
 import '../screens/notifications_screen.dart';
 
 class NotificationButton extends StatefulWidget {
-  final ClientApi api;
-  const NotificationButton({super.key, required this.api});
+  const NotificationButton({super.key});
   @override
   State<NotificationButton> createState() => _NotificationButtonState();
 }
@@ -32,7 +31,7 @@ class _NotificationButtonState extends State<NotificationButton> {
     if (_loading) return;
     _loading = true;
     try {
-      final data = await widget.api.notifications(0);
+      final data = await ApiService.get('/notifications?offset=0', auth: true);
       if (mounted) {
         setState(() {
           _count = (data['unreadCount'] as num? ?? 0).toInt();
@@ -57,7 +56,7 @@ class _NotificationButtonState extends State<NotificationButton> {
     onPressed: () async {
       await Navigator.push(
         context,
-        MaterialPageRoute(builder: (_) => NotificationsScreen(api: widget.api)),
+        MaterialPageRoute(builder: (_) => const NotificationsScreen()),
       );
       if (mounted) refresh();
     },

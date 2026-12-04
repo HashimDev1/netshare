@@ -21,7 +21,6 @@ function Register() {
     password: "",
     confirmPassword: "",
     role: "platform_client",
-    verificationMethod: "email",
     termsAccepted: false,
   });
 
@@ -66,12 +65,11 @@ function Register() {
         phone: form.phone.trim() || undefined,
         password: form.password,
         role: form.role,
-        verificationMethod: form.verificationMethod,
       };
 
       const res = await axiosInstance.post("/auth/register", payload);
 
-      // In local development bypass mode, token and user are returned immediately
+      // Direct email signup returns token and user immediately while SMTP is disabled
       if (res.data.token && res.data.user) {
         login(res.data.token, res.data.user);
         if (res.data.user.role === "admin") {
@@ -84,11 +82,10 @@ function Register() {
         return;
       }
 
-      // Redirect to OTP verification page
+      // Redirect to email OTP verification page when production SMTP verification is enabled
       navigate("/verify-signup-otp", {
         state: {
           email: res.data.identifier || form.email.trim(),
-          verificationMethod: form.verificationMethod,
           devOtp: res.data.devOtp,
         },
       });
@@ -217,7 +214,7 @@ function Register() {
                       placeholder="name@company.com"
                       value={form.email}
                       onChange={handleChange}
-                      required={form.verificationMethod === "email"}
+                      required
                     />
                   </div>
                 </div>
@@ -235,7 +232,6 @@ function Register() {
                       placeholder="+923001234567"
                       value={form.phone}
                       onChange={handleChange}
-                      required={form.verificationMethod === "sms"}
                     />
                   </div>
 

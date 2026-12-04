@@ -88,7 +88,7 @@ class AndroidPublicFetchTransport implements PublicFetchTransport {
       ..findProxy = ((_) => 'DIRECT')
       ..autoUncompress = false
       ..connectionTimeout = timeout;
-    client.connectionFactory = (url, proxyHost, proxyPort) {
+    client.connectionFactory = (url, proxyHost, proxyPort) async {
       if (proxyHost != null ||
           proxyPort != null ||
           url.scheme != 'https' ||
@@ -96,7 +96,19 @@ class AndroidPublicFetchTransport implements PublicFetchTransport {
           url.port != 443) {
         throw const PublicFetchFailure('Unauthorized socket destination');
       }
-      return Socket.startConnect(pinnedIp, 443);
+      final rawTask = await Socket.startConnect(pinnedIp, 443);
+      return ConnectionTask.fromSocket(
+        rawTask.socket.then((socket) async {
+          try {
+            cancellation.check();
+            return await SecureSocket.secure(socket, host: uri.host);
+          } catch (_) {
+            socket.destroy();
+            rethrow;
+          }
+        }),
+        rawTask.cancel,
+      );
     };
     cancellation.attach(() => client.close(force: true));
     try {
@@ -106,7 +118,7 @@ class AndroidPublicFetchTransport implements PublicFetchTransport {
       request.persistentConnection = false;
       request.headers.set(
         HttpHeaders.acceptHeader,
-        'application/json, text/plain, text/html',
+        'text/html,application/json,text/plain',
       );
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       final response = await request.close().timeout(timeout);
@@ -437,35 +449,40 @@ class PublicDataFetchExecutor {
             );
           }
           final contentType = response.contentType;
-          if (response.contentEncoding != null &&
-              response.contentEncoding!.toLowerCase().trim() != 'identity') {
+          final rawEncoding = response.contentEncoding?.toLowerCase().trim();
+          final isIdentity = rawEncoding == null || rawEncoding.isEmpty || rawEncoding == 'identity';
+          final isCompressed = rawEncoding == 'gzip' || rawEncoding == 'deflate';
+          if (!isIdentity && !isCompressed) {
             throw const PublicFetchFailure('Encoded response body rejected');
           }
           final mediaType = contentType?.split(';').first.trim().toLowerCase();
           if (contentType == null ||
               contentType.length > 100 ||
               !PublicDataFetchAuthorization.mediaTypes.contains(mediaType) ||
-              (contentType.contains(';') &&
-                  !RegExp(
-                    r'^\s*(application/json|text/html|text/plain)\s*;\s*charset=utf-8\s*$',
-                    caseSensitive: false,
-                  ).hasMatch(contentType))) {
+              !_hasValidUtf8Charset(contentType)) {
             throw const PublicFetchFailure('Unsupported response content type');
           }
           if (response.contentLength > PublicDataFetchAuthorization.maxBytes) {
-            throw const PublicFetchFailure('Response body exceeds 16 KiB');
+            throw const PublicFetchFailure('Response body exceeds 1 MiB');
           }
           final bytes = BytesBuilder(copy: false);
           await for (final chunk in response.body) {
             cancellation.check();
             if (bytes.length + chunk.length >
                 PublicDataFetchAuthorization.maxBytes) {
-              throw const PublicFetchFailure('Response body exceeds 16 KiB');
+              throw const PublicFetchFailure('Response body exceeds 1 MiB');
             }
             bytes.add(chunk);
           }
           cancellation.check();
-          final bodyBytes = bytes.takeBytes();
+          var bodyBytes = bytes.takeBytes();
+          if (isCompressed) {
+            bodyBytes = _decodeCompressedBounded(
+              bodyBytes,
+              encoding: rawEncoding!,
+              maxBytes: PublicDataFetchAuthorization.maxBytes,
+            );
+          }
           String content;
           try {
             content = utf8.decode(bodyBytes);
@@ -552,4 +569,64 @@ class PublicDataFetchExecutor {
   ) =>
       ((after[key] as num?)?.toInt() ?? 0) -
       ((before[key] as num?)?.toInt() ?? 0);
+
+  static bool _hasValidUtf8Charset(String contentType) {
+    final semiIndex = contentType.indexOf(';');
+    if (semiIndex == -1) return true;
+    final params = contentType
+        .substring(semiIndex + 1)
+        .split(';')
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (params.isEmpty) return true;
+    return params.every(
+      (param) => RegExp(r'^charset\s*=\s*"?utf-?8"?$', caseSensitive: false).hasMatch(param),
+    );
+  }
+
+  static Uint8List _decodeCompressedBounded(
+    Uint8List compressed, {
+    required String encoding,
+    required int maxBytes,
+  }) {
+    final codec = encoding == 'gzip' ? gzip : zlib;
+    final sink = _BoundedByteSink(maxBytes);
+    try {
+      final converter = codec.decoder.startChunkedConversion(sink);
+      const sliceSize = 16384;
+      for (var offset = 0; offset < compressed.length; offset += sliceSize) {
+        final end = (offset + sliceSize < compressed.length)
+            ? offset + sliceSize
+            : compressed.length;
+        converter.add(Uint8List.sublistView(compressed, offset, end));
+      }
+      converter.close();
+      return sink.takeBytes();
+    } on PublicFetchFailure {
+      rethrow;
+    } catch (_) {
+      throw const PublicFetchFailure('Invalid encoded response body');
+    }
+  }
+}
+
+class _BoundedByteSink implements Sink<List<int>> {
+  final int maxBytes;
+  final BytesBuilder _builder = BytesBuilder(copy: false);
+
+  _BoundedByteSink(this.maxBytes);
+
+  @override
+  void add(List<int> data) {
+    if (_builder.length + data.length > maxBytes) {
+      throw const PublicFetchFailure('Response body exceeds 1 MiB');
+    }
+    _builder.add(data);
+  }
+
+  @override
+  void close() {}
+
+  Uint8List takeBytes() => _builder.takeBytes();
 }

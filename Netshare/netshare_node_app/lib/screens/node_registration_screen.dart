@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../core/theme/app_theme.dart';
 import '../services/node_service.dart';
 import '../widgets/custom_button.dart';
 import '../widgets/custom_text_field.dart';
@@ -20,12 +22,23 @@ class _NodeRegistrationScreenState extends State<NodeRegistrationScreen> {
 
   bool isLoading = false;
 
+  @override
+  void dispose() {
+    deviceNameController.dispose();
+    deviceIdController.dispose();
+    regionController.dispose();
+    bandwidthController.dispose();
+    speedController.dispose();
+    maxTasksController.dispose();
+    super.dispose();
+  }
+
   Future<void> registerNode() async {
     if (deviceNameController.text.isEmpty ||
         regionController.text.isEmpty ||
         bandwidthController.text.isEmpty ||
         speedController.text.isEmpty) {
-      showMessage('Please fill required fields');
+      showMessage('Please fill all required fields');
       return;
     }
 
@@ -45,7 +58,7 @@ class _NodeRegistrationScreenState extends State<NodeRegistrationScreen> {
       await NodeService.registerNode(
         deviceName: deviceNameController.text.trim(),
         deviceId: deviceIdController.text.trim(),
-        region: regionController.text.trim(),
+        region: 'auto-detected',
         bandwidthLimitMB: bandwidth,
         speedCapMbps: speed,
         maxConcurrentTasks: maxTasks,
@@ -63,6 +76,7 @@ class _NodeRegistrationScreenState extends State<NodeRegistrationScreen> {
   }
 
   void showMessage(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
     );
@@ -71,62 +85,109 @@ class _NodeRegistrationScreenState extends State<NodeRegistrationScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: AppColors.canvas,
       appBar: AppBar(
-        title: const Text('Register Node Device'),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'NETSHARE  /  ONBOARDING',
+              style: TextStyle(
+                color: AppColors.cyan.withValues(alpha: 0.8),
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(height: 2),
+            const Text(
+              'Register Node Device',
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: AppColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            CustomTextField(
-              controller: deviceNameController,
-              label: 'Device Name',
-              hint: 'Example: Oppo CPH2725',
-              icon: Icons.phone_android,
+            const Text(
+              'HARDWARE & NETWORK PROFILES',
+              style: TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.0,
+              ),
             ),
-            const SizedBox(height: 16),
-            CustomTextField(
-              controller: deviceIdController,
-              label: 'Device ID',
-              hint: 'Example: DEVICE-001',
-              icon: Icons.qr_code_rounded,
-            ),
-            const SizedBox(height: 16),
-            CustomTextField(
-              controller: regionController,
-              label: 'Region',
-              hint: 'Pakistan',
-              icon: Icons.location_on_outlined,
-            ),
-            const SizedBox(height: 16),
-            CustomTextField(
-              controller: bandwidthController,
-              label: 'Bandwidth Limit MB',
-              hint: '2000',
-              icon: Icons.data_usage_rounded,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            CustomTextField(
-              controller: speedController,
-              label: 'Speed Cap Mbps',
-              hint: '20',
-              icon: Icons.speed_rounded,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            CustomTextField(
-              controller: maxTasksController,
-              label: 'Max Concurrent Tasks',
-              hint: '1',
-              icon: Icons.task_alt_rounded,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 26),
-            CustomButton(
-              text: 'Register Node',
-              isLoading: isLoading,
-              onPressed: registerNode,
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Column(
+                children: [
+                  CustomTextField(
+                    controller: deviceNameController,
+                    label: 'Device Model Name',
+                    hint: 'e.g. Pixel 8, Galaxy S23, OnePlus',
+                    icon: Icons.phone_android_rounded,
+                  ),
+                  const SizedBox(height: 16),
+                  CustomTextField(
+                    controller: deviceIdController,
+                    label: 'Hardware Device ID',
+                    hint: 'e.g. NODE-ANDROID-001',
+                    icon: Icons.qr_code_rounded,
+                  ),
+                  const SizedBox(height: 16),
+                  CustomTextField(
+                    controller: regionController,
+                    label: 'Routing Region',
+                    hint: 'e.g. Pakistan, India, United States',
+                    icon: Icons.location_on_outlined,
+                  ),
+                  const SizedBox(height: 16),
+                  CustomTextField(
+                    controller: bandwidthController,
+                    label: 'Monthly Bandwidth Allocation (MB)',
+                    hint: '2000',
+                    icon: Icons.data_usage_rounded,
+                    keyboardType: TextInputType.number,
+                  ),
+                  const SizedBox(height: 16),
+                  CustomTextField(
+                    controller: speedController,
+                    label: 'Speed Cap (Mbps)',
+                    hint: '20',
+                    icon: Icons.speed_rounded,
+                    keyboardType: TextInputType.number,
+                  ),
+                  const SizedBox(height: 16),
+                  CustomTextField(
+                    controller: maxTasksController,
+                    label: 'Max Concurrent Tasks',
+                    hint: '1',
+                    icon: Icons.task_alt_rounded,
+                    keyboardType: TextInputType.number,
+                  ),
+                  const SizedBox(height: 22),
+                  CustomButton(
+                    text: 'Register Node Device',
+                    icon: Icons.add_circle_outline_rounded,
+                    isLoading: isLoading,
+                    onPressed: registerNode,
+                  ),
+                ],
+              ),
             ),
           ],
         ),

@@ -21,6 +21,7 @@ import RoutingSession from '../models/RoutingSession.js';
 import NodeDevice from '../models/NodeDevice.js';
 import { trafficPolicyFor } from './trafficPolicyService.js';
 import BandwidthUsage from '../models/BandwidthUsage.js';
+import { notifyAndPush, emitUserEvent } from './notificationService.js';
 import {
   createRoutingSession,
   transitionRoutingSession,
@@ -41,21 +42,98 @@ import {
   validateRedirect,
 } from './targetValidationService.js';
 import { calculateReward } from './rewardService.js';
-import { addCredits } from './walletService.js';
+import { addCredits, refundFailedTaskCredits } from './walletService.js';
 import logger from '../lib/logger.js';
 import config from '../config/env.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { cleanupScreenshotArtifactsForTask } from './screenshotArtifactService.js';
 import { settleTaskResult } from './taskSettlementService.js';
 import { failRegionalUptimeRun } from './regionalUptimeMonitorService.js';
+import { failEcommerceObservation } from './ecommerceMonitorService.js';
+import { failContentChangeRun } from './contentChangeMonitorService.js';
 import { PUBLIC_DATA_FETCH, buildPublicDataFetchRequest, validatePublicDataFetchTarget } from './publicDataFetchService.js';
 import {
   BROWSER_PAGE_INSPECT, buildBrowserPageInspectRequest,
   isBrowserPageInspectAvailable, validateBrowserPageInspectTarget,
 } from './browserPageInspectService.js';
+import { failSslCertificateRun } from './sslCertificateMonitorService.js';
+import { SSL_CERTIFICATE_CHECK, buildSslCheckRequest, validateSslCheckTarget } from './sslCheckService.js';
+import {
+  INTELLIGENCE_DOCUMENT_FETCH,
+  buildIntelligenceDocumentFetchRequest,
+  validateIntelligenceDocumentTarget,
+} from './intelligenceDocumentFetchService.js';
+import { failIntelligenceTaskTransaction, handleIntelligenceRouteFailurePostCommit } from './intelligenceCollectionService.js';
 
 // Global settlement lock / set to prevent race conditions during duplicate settlement calls
 const androidRouteContexts = new Map();
+const inFlightRouteTerminations = new Map();
+
+const terminateAndroidRouteOnce = async (routingSessionId, {
+  reason = 'webrtc_failure',
+  detail = '',
+  errorCode = null,
+  errorMessage = '',
+  notifyNode = true,
+} = {}) => {
+  const key = routingSessionId ? String(routingSessionId) : '';
+  if (key && inFlightRouteTerminations.has(key)) {
+    return inFlightRouteTerminations.get(key);
+  }
+
+  const context = key ? androidRouteContexts.get(key) : null;
+  if (context) {
+    if (context.completed || context.terminated) {
+      return { terminated: false, alreadyTerminal: true };
+    }
+    context.terminated = true;
+    androidRouteContexts.delete(key);
+  }
+
+  const run = (async () => {
+    let taskId = context?.taskId || null;
+    let routeDoc = null;
+    if (key) {
+      routeDoc = await RoutingSession.findById(key).select('taskId status').lean();
+      if (!taskId && routeDoc?.taskId) {
+        taskId = routeDoc.taskId.toString();
+      }
+      if (routeDoc?.status === 'completed') {
+        closePeer(key, 'already_completed');
+        return { terminated: false, alreadyCompleted: true };
+      }
+    }
+
+    if (taskId) {
+      const taskDoc = await TestingTask.findById(taskId).select('status').lean();
+      if (taskDoc && ['completed', 'settled'].includes(taskDoc.status)) {
+        if (key) closePeer(key, 'already_settled');
+        return { terminated: false, alreadyCompleted: true };
+      }
+    }
+
+    if (notifyNode && context?.emitToNode && key) {
+      try {
+        context.emitToNode('secure_route:error', {
+          routingSessionId: key,
+          code: errorCode || reason,
+          message: errorMessage || detail || reason,
+        });
+      } catch (_) {}
+    }
+
+    await handleTaskFailure(key || null, taskId, reason, detail);
+    if (key) {
+      await failRoutingSession(key, reason, detail).catch(() => {});
+    }
+    return { terminated: true, alreadyCompleted: false };
+  })().finally(() => {
+    if (key) inFlightRouteTerminations.delete(key);
+  });
+
+  if (key) inFlightRouteTerminations.set(key, run);
+  return run;
+};
 
 /**
  * Prepares and validates an authorized task envelope for dispatch.
@@ -103,6 +181,18 @@ export const prepareAuthorizedTaskSession = async ({ taskId, clientId, nodeId })
     }
     await validateBrowserPageInspectTarget(task.targetUrl);
     if (task.executionLimit !== 1) throw Object.assign(new Error('Browser inspection requires one execution'), { code: 'INVALID_TASK' });
+  } else if (task.serviceType === SSL_CERTIFICATE_CHECK) {
+    if (config.sslCertificateMonitorEnabled !== true) {
+      throw Object.assign(new Error('Service unavailable'), { code: 'FEATURE_DISABLED' });
+    }
+    await validateSslCheckTarget(task.targetUrl);
+    if (task.executionLimit !== 1) throw Object.assign(new Error('SSL certificate check requires one execution'), { code: 'INVALID_TASK' });
+  } else if (task.serviceType === INTELLIGENCE_DOCUMENT_FETCH) {
+    if (config.intelligenceEnabled !== true) {
+      throw Object.assign(new Error('Service unavailable'), { code: 'FEATURE_DISABLED' });
+    }
+    await validateIntelligenceDocumentTarget(task.targetUrl);
+    if (task.executionLimit !== 1) throw Object.assign(new Error('Intelligence document fetch requires one execution'), { code: 'INVALID_TASK' });
   } else if (!['accessibility_testing', 'performance_testing', 'localization_testing'].includes(task.serviceType)) {
     throw Object.assign(new Error(`Unsupported test behavior: ${task.serviceType}`), { code: 'UNSUPPORTED_SERVICE' });
   }
@@ -130,6 +220,8 @@ export const prepareAuthorizedTaskSession = async ({ taskId, clientId, nodeId })
     issuedAt: new Date().toISOString(),
     ...(task.serviceType === PUBLIC_DATA_FETCH ? { publicDataFetch: buildPublicDataFetchRequest(task, session) } : {}),
     ...(task.serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: buildBrowserPageInspectRequest(task, session) } : {}),
+    ...(task.serviceType === SSL_CERTIFICATE_CHECK ? { sslCheck: buildSslCheckRequest(task, session) } : {}),
+    ...(task.serviceType === INTELLIGENCE_DOCUMENT_FETCH ? { intelligenceDocumentFetch: buildIntelligenceDocumentFetchRequest(task, session) } : {}),
   };
 
   return { task, session, authToken, taskEnvelope };
@@ -163,12 +255,14 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
     authToken: prepared.authToken,
     emitToNode,
     completed: false,
+    terminated: false,
   };
   androidRouteContexts.set(routingSessionId, context);
 
   try {
     createPeer(routingSessionId, {
       onIceCandidate: ({ candidate, mid }) => {
+        if (context.completed || context.terminated) return;
         emitToNode('secure_route:ice_candidate', {
           routingSessionId,
           candidate,
@@ -176,6 +270,7 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
         });
       },
       onOpen: async () => {
+        if (context.completed || context.terminated) return;
         try {
           const claimed = await TestingTask.findOneAndUpdate(
             { _id: context.taskId, assignedNodeId: nodeId, status: 'assigned' },
@@ -193,48 +288,66 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
             }
           );
           await dispatchTaskOverDataChannel(routingSessionId, context.taskEnvelope);
+          notifyAndPush({
+            userId: claimed.clientId,
+            eventKey: `task:${claimed._id}:running`,
+            type: 'task_status',
+            title: 'Task Started',
+            relatedType: 'task',
+            relatedId: claimed._id,
+            message: `Task execution started over secure node tunnel (${claimed.serviceType}).`,
+          }).catch(() => {});
+          emitUserEvent(claimed.clientId, 'task:status', {
+            taskId: String(claimed._id),
+            status: 'running',
+            routingSessionId: String(routingSessionId),
+          });
         } catch (error) {
-          await handleTaskFailure(routingSessionId, context.taskId, 'datachannel_dispatch_failed', error.message);
-          androidRouteContexts.delete(routingSessionId);
+          await terminateAndroidRouteOnce(routingSessionId, {
+            reason: 'datachannel_dispatch_failed',
+            detail: error.message,
+            errorCode: 'DATACHANNEL_DISPATCH_FAILED',
+            errorMessage: error.message,
+          });
         }
       },
       onMessage: async ({ msg }) => {
-        if (msg.type !== 'task_result') return;
+        if (msg.type !== 'task_result' || context.completed || context.terminated) return;
         try {
           // Receipt acknowledgement is sent before settlement closes the peer.
           await sendMessage(routingSessionId, 'ack', { receivedMsgId: msg.msgId });
           const outcome = await settleTaskResult(routingSessionId, msg.payload);
           context.completed = true;
+          androidRouteContexts.delete(routingSessionId);
           emitToNode('secure_route:settled', {
             routingSessionId,
             taskId: context.taskId,
             settled: outcome.settled,
           });
         } catch (error) {
-          await handleTaskFailure(routingSessionId, context.taskId, 'task_result_rejected', error.message);
-          emitToNode('secure_route:error', {
-            routingSessionId,
-            code: error.code || 'SETTLEMENT_FAILED',
-            message: error.message,
+          await terminateAndroidRouteOnce(routingSessionId, {
+            reason: 'task_result_rejected',
+            detail: error.message,
+            errorCode: error.code || 'SETTLEMENT_FAILED',
+            errorMessage: error.message,
           });
-        } finally {
-          androidRouteContexts.delete(routingSessionId);
         }
       },
       onError: async (error) => {
-        if (context.completed || !androidRouteContexts.has(routingSessionId)) return;
-        await handleTaskFailure(
-          routingSessionId,
-          context.taskId,
-          error.code || 'webrtc_failure',
-          error.message || ''
-        );
-        androidRouteContexts.delete(routingSessionId);
+        await terminateAndroidRouteOnce(routingSessionId, {
+          reason: error.code || 'webrtc_failure',
+          detail: error.message || '',
+          errorCode: error.code || 'WEBRTC_FAILURE',
+          errorMessage: error.message || 'WebRTC connection failed',
+        });
       },
       onClose: async () => {
-        if (context.completed || !androidRouteContexts.has(routingSessionId)) return;
-        androidRouteContexts.delete(routingSessionId);
-        await handleTaskFailure(routingSessionId, context.taskId, 'datachannel_closed');
+        await terminateAndroidRouteOnce(routingSessionId, {
+          reason: 'datachannel_closed',
+          detail: 'DataChannel closed before task completion',
+          errorCode: 'DATACHANNEL_CLOSED',
+          errorMessage: 'DataChannel closed before task completion',
+        });
       },
     });
 
@@ -284,28 +397,77 @@ export const acceptAndroidSecureIceCandidate = async ({
     throw Object.assign(new Error('Android route context not found'), { code: 'ROUTE_NOT_FOUND' });
   }
   await authorizeSignalingEvent(routingSessionId, authToken, { nodeId });
-  await addRemoteIceCandidate(routingSessionId, candidate, mid || '0');
+  return addRemoteIceCandidate(routingSessionId, candidate, mid || '0');
 };
 
 export const abortAndroidSecureRouting = async (routingSessionId, reason = 'route_aborted') => {
-  const context = androidRouteContexts.get(routingSessionId);
+  const key = String(routingSessionId || '');
+  const context = androidRouteContexts.get(key);
   if (!context) return false;
-  androidRouteContexts.delete(routingSessionId);
-  closePeer(routingSessionId, reason);
+  context.terminated = true;
+  androidRouteContexts.delete(key);
+  if (context.emitToNode) {
+    try {
+      context.emitToNode('secure_route:error', {
+        routingSessionId: key,
+        code: reason,
+        message: 'Secure Android route closed before completion',
+      });
+    } catch (_) {}
+  }
+  closePeer(key, reason);
   try {
-    await failRoutingSession(routingSessionId, reason, 'Secure Android route closed before completion');
+    await failRoutingSession(key, reason, 'Secure Android route closed before completion');
   } catch (_) {}
   return true;
 };
 
+export const handleSecureRouteClose = async ({
+  routingSessionId,
+  closeReason = 'node_disconnected',
+  detail = '',
+} = {}) => {
+  if (!routingSessionId) return { terminated: false, alreadyCompleted: false };
+  return terminateAndroidRouteOnce(String(routingSessionId), {
+    reason: closeReason,
+    detail,
+    errorCode: closeReason,
+    errorMessage: detail || closeReason,
+    notifyNode: true,
+  });
+};
+
 export const abortAndroidRoutesForNode = async (nodeId, reason = 'node_disconnected') => {
+  const abortedSessionIds = new Set();
   const matches = [...androidRouteContexts.entries()]
     .filter(([, context]) => context.nodeId === nodeId.toString());
   for (const [routingSessionId, context] of matches) {
-    androidRouteContexts.delete(routingSessionId);
-    await handleTaskFailure(routingSessionId, context.taskId, reason);
+    abortedSessionIds.add(routingSessionId.toString());
+    await terminateAndroidRouteOnce(routingSessionId, {
+      reason,
+      detail: 'Node disconnected during active secure route',
+      errorCode: reason,
+      errorMessage: 'Node disconnected during active secure route',
+      notifyNode: false,
+    });
   }
-  return matches.length;
+  const dbRoutes = await RoutingSession.find({
+    nodeId,
+    status: { $in: ['created', 'negotiating', 'active', 'recovering'] },
+  });
+  for (const dbRoute of dbRoutes) {
+    const id = dbRoute._id.toString();
+    if (!abortedSessionIds.has(id)) {
+      await terminateAndroidRouteOnce(id, {
+        reason,
+        detail: 'Node disconnected during active secure route',
+        errorCode: reason,
+        errorMessage: 'Node disconnected during active secure route',
+        notifyNode: false,
+      });
+    }
+  }
+  return matches.length + dbRoutes.length;
 };
 
 /**
@@ -318,6 +480,26 @@ export const abortAndroidRoutesForNode = async (nodeId, reason = 'node_disconnec
  */
 export { settleTaskResult } from './taskSettlementService.js';
 
+const normalizeRouteCloseReason = (reason) => {
+  if ([
+    'node_disconnected',
+    'client_disconnected',
+    'ice_failed',
+    'dc_open_timeout',
+    'idle_timeout',
+    'negotiation_timeout',
+    'session_timeout',
+    'task_failed',
+  ].includes(reason)) {
+    return reason;
+  }
+  if (reason === 'ICE_TIMEOUT') return 'negotiation_timeout';
+  if (reason === 'ICE_FAILED') return 'ice_failed';
+  if (reason === 'DC_OPEN_TIMEOUT') return 'dc_open_timeout';
+  if (reason === 'IDLE_TIMEOUT') return 'idle_timeout';
+  return 'task_failed';
+};
+
 /**
  * Handles task failure cleanly, ensuring resources are freed and status is recorded.
  *
@@ -328,6 +510,7 @@ export { settleTaskResult } from './taskSettlementService.js';
  */
 export const handleTaskFailure = async (routingSessionId, taskId, reason, detail = '') => {
   let taskWasFailed = false;
+  let failedTaskMeta = null;
   try {
     await runTransaction(async transaction => {
       const task = taskId ? await TestingTask.findById(taskId).session(transaction) : null;
@@ -339,18 +522,46 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
         String(route.nodeId) !== String(task.assignedNodeId))) return;
       task.status = 'failed';
       taskWasFailed = true;
+      failedTaskMeta = {
+        taskId: String(task._id),
+        clientId: String(task.clientId),
+        serviceType: task.serviceType,
+        estimatedCost: task.estimatedCost || 0,
+        isMonitor: Boolean(task.regionalUptimeRunId || task.contentChangeRunId || task.ecommerceObservationId || task.sslCertificateRunId),
+        regionalUptimeMonitorId: task.regionalUptimeMonitorId ? String(task.regionalUptimeMonitorId) : null,
+        contentChangeMonitorId: task.contentChangeMonitorId ? String(task.contentChangeMonitorId) : null,
+        ecommerceMonitorId: task.ecommerceMonitorId ? String(task.ecommerceMonitorId) : null,
+        sslCertificateMonitorId: task.sslCertificateMonitorId ? String(task.sslCertificateMonitorId) : null,
+        intelligenceProjectId: task.intelligenceProjectId ? String(task.intelligenceProjectId) : null,
+      };
       task.resultSummary = { message: `Task failed: ${reason}. ${detail}` };
       await task.save({ session: transaction });
       if (task.regionalUptimeRunId) {
         await failRegionalUptimeRun({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
       }
+      if (task.ecommerceObservationId) {
+        await failEcommerceObservation({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
+      }
+      if (task.contentChangeRunId) {
+        await failContentChangeRun({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
+      }
+      if (task.sslCertificateRunId) {
+        await failSslCertificateRun({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
+      }
+      if (task.intelligenceProjectId) {
+        await failIntelligenceTaskTransaction({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
+      }
+      await refundFailedTaskCredits(task, {
+        reason: `${reason}. ${detail}`.trim(),
+        session: transaction,
+      });
       await TaskSession.updateOne({ taskId }, { $set: { status: 'failed' },
         $push: { logs: { message: task.resultSummary.message } } }, { session: transaction });
       if (route && !['completed', 'failed', 'expired'].includes(route.status)) {
         const previous = route.status;
         route.status = 'failed';
         route.endedAt = new Date();
-        route.closeReason = reason === 'node_disconnected' ? reason : 'task_failed';
+        route.closeReason = normalizeRouteCloseReason(reason);
         route.failureDetail = reason;
         route.stateHistory.push({ from: previous, to: 'failed', reason, timestamp: new Date() });
         await route.save({ session: transaction });
@@ -367,6 +578,54 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
     if (taskId && taskWasFailed) {
       await cleanupScreenshotArtifactsForTask(taskId, 'task_failed')
         .catch(error => logger.error({ err: error, taskId }, 'Screenshot artifact cleanup failed after task failure'));
+      if (failedTaskMeta) {
+        const refundNote = !failedTaskMeta.isMonitor && failedTaskMeta.estimatedCost > 0
+          ? ` Refunded ${failedTaskMeta.estimatedCost} credits.`
+          : '';
+        notifyAndPush({
+          userId: failedTaskMeta.clientId,
+          eventKey: `task:${failedTaskMeta.taskId}:failed`,
+          type: 'task_status',
+          title: 'Task Failed',
+          relatedType: 'task',
+          relatedId: failedTaskMeta.taskId,
+          message: `Task failed (${reason}).${refundNote}`,
+        }).catch(() => {});
+        if (!failedTaskMeta.isMonitor && failedTaskMeta.estimatedCost > 0) {
+          notifyAndPush({
+            userId: failedTaskMeta.clientId,
+            eventKey: `wallet:refund:${failedTaskMeta.taskId}`,
+            type: 'wallet_refund',
+            title: 'Task Credits Refunded',
+            relatedType: 'wallet',
+            relatedId: failedTaskMeta.taskId,
+            message: `Refunded ${failedTaskMeta.estimatedCost} credits for failed task ${failedTaskMeta.taskId}.`,
+          }).catch(() => {});
+          emitUserEvent(failedTaskMeta.clientId, 'wallet:updated', { reason: 'task_refund' });
+        }
+        emitUserEvent(failedTaskMeta.clientId, 'task:status', { taskId: failedTaskMeta.taskId, status: 'failed' });
+        if (failedTaskMeta.regionalUptimeMonitorId) {
+          notifyAndPush({
+            userId: failedTaskMeta.clientId,
+            eventKey: `uptime_monitor:${failedTaskMeta.regionalUptimeMonitorId}:outage:${failedTaskMeta.taskId}`,
+            type: 'monitor_outage',
+            title: 'Uptime Check Failed',
+            relatedType: 'uptime_monitor',
+            relatedId: failedTaskMeta.regionalUptimeMonitorId,
+            message: `Regional uptime probe failed (${reason}).`,
+          }).catch(() => {});
+          emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'uptime', monitorId: failedTaskMeta.regionalUptimeMonitorId });
+        } else if (failedTaskMeta.contentChangeMonitorId) {
+          emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'content_change', monitorId: failedTaskMeta.contentChangeMonitorId });
+        } else if (failedTaskMeta.ecommerceMonitorId) {
+          emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'ecommerce', monitorId: failedTaskMeta.ecommerceMonitorId });
+        } else if (failedTaskMeta.sslCertificateMonitorId) {
+          emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'ssl', monitorId: failedTaskMeta.sslCertificateMonitorId });
+        } else if (failedTaskMeta.intelligenceProjectId) {
+          await handleIntelligenceRouteFailurePostCommit(failedTaskMeta.intelligenceProjectId).catch(() => {});
+          emitUserEvent(failedTaskMeta.clientId, 'intelligence:updated', { projectId: failedTaskMeta.intelligenceProjectId });
+        }
+      }
     }
     if (routingSessionId) closePeer(String(routingSessionId), `task_failure: ${reason}`);
   }
@@ -380,6 +639,7 @@ export default {
   acceptAndroidSecureIceCandidate,
   abortAndroidSecureRouting,
   abortAndroidRoutesForNode,
+  handleSecureRouteClose,
   settleTaskResult,
   handleTaskFailure,
 };

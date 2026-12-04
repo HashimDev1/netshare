@@ -14,6 +14,43 @@ const creditTransactionSchema = new mongoose.Schema(
       default: null,
     },
 
+    orderId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "MarketplaceOrder",
+      default: null,
+    },
+
+    category: {
+      type: String,
+      enum: [
+        "client_payment",
+        "marketplace_order",
+        "task_charge",
+        "node_reward",
+        "platform_commission",
+        "refund",
+        "withdrawal",
+        "topup",
+        "other",
+      ],
+      default: "other",
+    },
+
+    currency: {
+      type: String,
+      default: "CREDITS",
+    },
+
+    amountMinor: {
+      type: Number,
+      default: null,
+    },
+
+    provider: {
+      type: String,
+      default: "internal",
+    },
+
     type: {
       type: String,
       enum: ["credit", "debit"],

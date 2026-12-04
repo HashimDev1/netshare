@@ -34,6 +34,7 @@ import {
   failRoutingSession,
   attemptRecovery,
 } from './routingSessionService.js';
+import { handleSecureRouteClose } from './secureTaskRoutingService.js';
 import logger from '../lib/logger.js';
 
 // =====================================================================
@@ -391,12 +392,24 @@ export const handleClose = async (io, socket, data) => {
     : { clientId: socket.user?._id };
 
   try {
-    const session = await authorizeSignalingEvent(routingSessionId, authToken, binding);
+    const session = await authorizeSignalingEvent(routingSessionId, authToken, binding, {
+      allowTerminal: true,
+    });
 
     const closeReason = isNode ? 'node_disconnected' : 'client_disconnected';
-    await failRoutingSession(routingSessionId, closeReason, reason || '');
+    const outcome = await handleSecureRouteClose({
+      routingSessionId,
+      closeReason,
+      detail: reason || '',
+    });
 
-    // Notify both sides
+    // If the session/task was already completed & settled, do not fail or mutate it.
+    if (outcome?.alreadyCompleted) {
+      logger.info({ routingSessionId, isNode }, 'Duplicate/late webrtc:close ignored for completed session');
+      return;
+    }
+
+    // Notify both sides idempotently
     relay(io, `node_${session.nodeId}`, 'webrtc:closed', { routingSessionId, reason: closeReason });
     relay(io, `client_${session.clientId}`, 'webrtc:closed', { routingSessionId, reason: closeReason });
 

@@ -142,6 +142,8 @@ class AuthorizedTaskRequest {
   final Map<String, dynamic>? trafficPolicy;
   final PublicDataFetchAuthorization? publicDataFetch;
   final BrowserPageInspectAuthorization? browserPageInspect;
+  final SslCheckAuthorization? sslCheck;
+  final IntelligenceDocumentFetchAuthorization? intelligenceDocumentFetch;
 
   const AuthorizedTaskRequest({
     required this.taskId,
@@ -157,6 +159,8 @@ class AuthorizedTaskRequest {
     this.trafficPolicy,
     this.publicDataFetch,
     this.browserPageInspect,
+    this.sslCheck,
+    this.intelligenceDocumentFetch,
   });
 
   factory AuthorizedTaskRequest.fromMessage(SecureRoutingMessage message) {
@@ -176,6 +180,9 @@ class AuthorizedTaskRequest {
     final targetRegion = p['targetRegion']?.toString() ?? '';
     final isPublicFetch = serviceType == 'PUBLIC_DATA_FETCH';
     final isBrowserInspect = serviceType == 'BROWSER_PAGE_INSPECT';
+    final isSslCheck = serviceType == 'SSL_CERTIFICATE_CHECK';
+    final isIntelDocFetch =
+        serviceType == IntelligenceDocumentFetchAuthorization.serviceType;
     if (isPublicFetch &&
         (taskId.isEmpty ||
             sessionId.isEmpty ||
@@ -202,11 +209,46 @@ class AuthorizedTaskRequest {
             ))) {
       throw const FormatException('Invalid public fetch authorization');
     }
+    if (isSslCheck &&
+        (taskId.isEmpty ||
+            sessionId.isEmpty ||
+            targetUrl.isEmpty ||
+            host.isEmpty ||
+            port != 443 ||
+            method != 'GET' ||
+            p.keys.any(
+              (key) => !const {
+                'taskId',
+                'routingSessionId',
+                'targetUrl',
+                'authorizedHost',
+                'authorizedPort',
+                'authorizedMethod',
+                'serviceType',
+                'targetRegion',
+                'executionLimit',
+                'timeoutMs',
+                'trafficPolicy',
+                'issuedAt',
+                'sslCheck',
+              }.contains(key),
+            ))) {
+      throw const FormatException('Invalid SSL check authorization');
+    }
     final fetchAuthorization = isPublicFetch
         ? PublicDataFetchAuthorization.fromPayload(p, message.sessionId)
         : null;
     final browserAuthorization = isBrowserInspect
         ? BrowserPageInspectAuthorization.fromPayload(p, message.sessionId)
+        : null;
+    final sslAuthorization = isSslCheck
+        ? SslCheckAuthorization.fromPayload(p, message.sessionId)
+        : null;
+    final intelDocAuthorization = isIntelDocFetch
+        ? IntelligenceDocumentFetchAuthorization.fromPayload(
+            p,
+            message.sessionId,
+          )
         : null;
 
     if (taskId.isEmpty ||
@@ -221,6 +263,8 @@ class AuthorizedTaskRequest {
           'localization_testing',
           'PUBLIC_DATA_FETCH',
           'BROWSER_PAGE_INSPECT',
+          'SSL_CERTIFICATE_CHECK',
+          'INTELLIGENCE_DOCUMENT_FETCH',
         }.contains(serviceType) ||
         timeout <= 0 ||
         timeout > 30000 ||
@@ -232,8 +276,14 @@ class AuthorizedTaskRequest {
     if (isPublicFetch && (count != 1 || port != 443)) {
       throw const FormatException('Invalid public fetch execution or port');
     }
+    if (isIntelDocFetch && (count != 1 || (port != 443 && port != 80))) {
+      throw const FormatException('Invalid intelligence document execution or port');
+    }
     if (isBrowserInspect && (count != 1 || port != 443)) {
       throw const FormatException('Invalid browser inspection execution or port');
+    }
+    if (isSslCheck && (count != 1 || port != 443)) {
+      throw const FormatException('Invalid SSL check execution or port');
     }
 
     return AuthorizedTaskRequest(
@@ -252,6 +302,8 @@ class AuthorizedTaskRequest {
           : null,
       publicDataFetch: fetchAuthorization,
       browserPageInspect: browserAuthorization,
+      sslCheck: sslAuthorization,
+      intelligenceDocumentFetch: intelDocAuthorization,
     );
   }
 }
@@ -430,7 +482,7 @@ class BrowserViewport {
 
 class PublicDataFetchAuthorization {
   static const int version = 1;
-  static const int maxBytes = 16 * 1024;
+  static const int maxBytes = 1024 * 1024;
   static const Set<String> mediaTypes = {
     'application/json',
     'text/html',
@@ -491,6 +543,133 @@ class PublicDataFetchAuthorization {
       taskId: p['taskId'] as String,
       routingSessionId: sessionId,
       targetUrl: p['targetUrl'] as String,
+    );
+  }
+}
+
+class SslCheckAuthorization {
+  static const int version = 1;
+  static const String serviceType = 'SSL_CERTIFICATE_CHECK';
+
+  final String taskId;
+  final String routingSessionId;
+  final String targetUrl;
+  final String hostname;
+  final int port;
+
+  const SslCheckAuthorization({
+    required this.taskId,
+    required this.routingSessionId,
+    required this.targetUrl,
+    required this.hostname,
+    required this.port,
+  });
+
+  factory SslCheckAuthorization.fromPayload(
+    Map<String, dynamic> outer,
+    String sessionId,
+  ) {
+    final raw = outer['sslCheck'];
+    if (raw is! Map) {
+      throw const FormatException('Missing SSL check contract');
+    }
+    final p = Map<String, dynamic>.from(raw);
+    if (p['contractVersion'] != version ||
+        p['serviceType'] != serviceType ||
+        p['taskId'] != outer['taskId'] ||
+        p['routingSessionId'] != sessionId ||
+        p['targetUrl'] != outer['targetUrl'] ||
+        p['hostname'] != outer['authorizedHost'] ||
+        p['port'] != 443 ||
+        p['method'] != 'GET' ||
+        outer['authorizedMethod'] != 'GET' ||
+        p['credentials'] != 'omit' ||
+        p.keys.any(
+          (key) => !const {
+            'contractVersion',
+            'serviceType',
+            'taskId',
+            'routingSessionId',
+            'targetUrl',
+            'hostname',
+            'port',
+            'method',
+            'credentials',
+          }.contains(key),
+        )) {
+      throw const FormatException('Invalid SSL check v1 contract');
+    }
+    return SslCheckAuthorization(
+      taskId: p['taskId'] as String,
+      routingSessionId: sessionId,
+      targetUrl: p['targetUrl'] as String,
+      hostname: p['hostname'] as String,
+      port: p['port'] as int,
+    );
+  }
+}
+
+class IntelligenceDocumentFetchAuthorization {
+  static const int version = 1;
+  static const String serviceType = 'INTELLIGENCE_DOCUMENT_FETCH';
+  static const int maxBytes = 4 * 1024 * 1024;
+  static const Set<String> defaultMediaTypes = {
+    'application/pdf',
+    'text/csv',
+    'text/markdown',
+    'text/html',
+    'application/json',
+    'text/plain',
+  };
+
+  final String taskId;
+  final String routingSessionId;
+  final String targetUrl;
+  final int maxResponseBytes;
+  final Set<String> acceptedMediaTypes;
+
+  const IntelligenceDocumentFetchAuthorization({
+    required this.taskId,
+    required this.routingSessionId,
+    required this.targetUrl,
+    required this.maxResponseBytes,
+    required this.acceptedMediaTypes,
+  });
+
+  factory IntelligenceDocumentFetchAuthorization.fromPayload(
+    Map<String, dynamic> outer,
+    String sessionId,
+  ) {
+    final raw = outer['intelligenceDocumentFetch'];
+    if (raw is! Map) {
+      throw const FormatException('Missing intelligence document fetch contract');
+    }
+    final p = Map<String, dynamic>.from(raw);
+    final rawMax = (p['maxResponseBytes'] as num?)?.toInt() ?? 0;
+    final rawTypes = p['acceptedMediaTypes'];
+    if (p['contractVersion'] != version ||
+        p['serviceType'] != serviceType ||
+        p['taskId'] != outer['taskId'] ||
+        p['routingSessionId'] != sessionId ||
+        p['targetUrl'] != outer['targetUrl'] ||
+        p['method'] != 'GET' ||
+        outer['authorizedMethod'] != 'GET' ||
+        rawMax < 1024 ||
+        rawMax > maxBytes ||
+        rawTypes is! List ||
+        rawTypes.isEmpty) {
+      throw const FormatException('Invalid intelligence document fetch v1 contract');
+    }
+    final accepted = rawTypes.map((e) => e.toString().toLowerCase()).toSet();
+    if (accepted.difference(defaultMediaTypes).isNotEmpty) {
+      throw const FormatException('Unsupported media type in intelligence contract');
+    }
+    return IntelligenceDocumentFetchAuthorization(
+      taskId: p['taskId'] as String,
+      routingSessionId: sessionId,
+      targetUrl: p['targetUrl'] as String,
+      maxResponseBytes: rawMax,
+      acceptedMediaTypes: accepted,
     );
   }
 }

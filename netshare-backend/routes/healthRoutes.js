@@ -1,38 +1,78 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import { getIsRedisAvailable } from '../services/taskQueueService.js';
+import { getIO } from '../services/socketService.js';
+import { getCircuitBreakerState } from '../lib/mlCircuitBreaker.js';
 import config from '../config/env.js';
 
 const router = express.Router();
 
 /**
  * GET /health/live — Liveness probe.
- * Returns 200 if the process is running.
+ * Returns 200 if the process is running and the Node.js event loop is responding.
  */
 router.get('/live', (req, res) => {
-  res.json({ status: 'alive', timestamp: new Date().toISOString() });
+  res.json({
+    status: 'alive',
+    uptimeSeconds: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
 });
 
 /**
  * GET /health/ready — Readiness probe.
- * Returns 200 only if critical dependencies are reachable.
+ * Distinguishes critical required dependencies (MongoDB, Socket.IO, valid config)
+ * from optional components (Redis task queue, ML ranking service).
+ * An optional ML service outage or Redis fallback does NOT cause a platform outage.
  */
 router.get('/ready', async (req, res) => {
-  const checks = {
+  const io = getIO();
+  const cbState = getCircuitBreakerState();
+
+  const requiredChecks = {
     mongodb: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
-    redis: getIsRedisAvailable() ? 'connected' : 'unavailable',
-    config: config.isProduction ? (config.jwt.secret.length >= 32 ? 'valid' : 'weak_secret') : 'dev_mode',
+    socketIo: io ? 'ready' : 'initializing',
+    config: config.isProduction ? (config.jwt.secret.length >= 32 ? 'valid' : 'weak_secret') : 'valid_dev',
   };
-  
+
   const topology = mongoose.connection.client?.topology?.description?.type;
-  checks.transactions = ['ReplicaSetWithPrimary', 'Sharded'].includes(topology) ? 'available' : 'unavailable';
-  const isReady = checks.mongodb === 'connected' && (!config.isProduction || checks.transactions === 'available');
-  const isDegraded = isReady && checks.transactions !== 'available';
-  
-  res.status(isReady ? 200 : 503).json({
+  const transactionsAvailable = ['ReplicaSetWithPrimary', 'Sharded'].includes(topology);
+  requiredChecks.transactions = transactionsAvailable ? 'available' : 'unavailable';
+
+  // Optional dependency status
+  const optionalChecks = {
+    redis: getIsRedisAvailable() ? 'connected' : 'fallback_in_memory',
+    mlService: config.enableMlAllocation
+      ? (cbState.state === 'OPEN' ? 'circuit_open' : 'active')
+      : (config.enableMlShadowEvaluation ? 'shadow_mode' : 'disabled_analytical_default'),
+  };
+
+  // Critical readiness: MongoDB must be connected and config must have valid secret.
+  // In production, replica-set transactions are required for financial consistency.
+  const isMongoReady = requiredChecks.mongodb === 'connected';
+  const isConfigValid = requiredChecks.config !== 'weak_secret';
+  const isProductionTransactionReady = !config.isProduction || transactionsAvailable;
+
+  const isReady = isMongoReady && isConfigValid && isProductionTransactionReady;
+  const isDegraded = isReady && (
+    !transactionsAvailable ||
+    optionalChecks.redis === 'fallback_in_memory' ||
+    optionalChecks.mlService === 'circuit_open'
+  );
+
+  const statusCode = isReady ? 200 : 503;
+
+  const combinedChecks = {
+    ...requiredChecks,
+    ...optionalChecks,
+  };
+
+  res.status(statusCode).json({
     status: isReady ? (isDegraded ? 'degraded' : 'ready') : 'not_ready',
-    checks,
-    ...(isDegraded && {
+    required: requiredChecks,
+    optional: optionalChecks,
+    checks: combinedChecks,
+    ...(!transactionsAvailable && {
       limitation: 'Transaction-dependent task, settlement, payment and recovery operations are unavailable until MongoDB uses a replica set.',
     }),
     timestamp: new Date().toISOString(),

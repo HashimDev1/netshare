@@ -10,7 +10,18 @@ import BandwidthUsage from "../models/BandwidthUsage.js";
 import {
   DEFAULT_CLIENT_REGIONS,
   getRegionAvailability,
+  getGlobalAvailabilitySummary,
 } from "../services/regionAvailabilityService.js";
+import {
+  extractClientIp,
+  resolveIpLocation,
+  resolveEgressFromRequest,
+  resolveDeviceObservedIp,
+  isPrivateOrLocalIp,
+  normalizeCountry,
+  anonymizeIp,
+} from "../services/geoIpService.js";
+import { broadcastNodeStatus, updateConnectedNodeSnapshot } from "../services/socketService.js";
 import logger from '../lib/logger.js';
 import config from '../config/env.js';
 import TaskResult from '../models/TaskResult.js';
@@ -43,20 +54,34 @@ const invalidSettings = (body) => {
  */
 export const getAvailableRegions = async (req, res) => {
   try {
-    const requested = typeof req.query.regions === "string"
+    const hasExplicit = typeof req.query.regions === "string" && req.query.regions.trim().length > 0;
+    const requested = hasExplicit
       ? req.query.regions
           .split(",")
           .map((region) => region.trim())
           .filter(Boolean)
           .slice(0, 50)
-      : DEFAULT_CLIENT_REGIONS;
-    const regions = await getRegionAvailability(requested);
+      : [];
+
+    const [regions, summary] = await Promise.all([
+      getRegionAvailability(requested),
+      getGlobalAvailabilitySummary(),
+    ]);
 
     res.set("Cache-Control", "no-store");
     return res.json({
       generatedAt: new Date().toISOString(),
       eligibility:
         "active + connected + fresh heartbeat + healthy + free task slot + remaining bandwidth + authorized owner",
+      summary: {
+        totalOnlineNodes: summary.totalOnlineNodes,
+        totalEligibleNodes: summary.totalEligibleNodes,
+        totalBusyNodes: summary.totalBusyNodes,
+        totalOfflineNodes: summary.totalOfflineNodes,
+        countriesWithAvailableNodes: summary.countriesWithAvailableNodes,
+        lastRefreshedAt: summary.lastRefreshedAt,
+      },
+      countries: regions,
       regions,
     });
   } catch (error) {
@@ -86,9 +111,9 @@ export const registerNode = async (req, res) => {
       maxConcurrentTasks = 1,
     } = req.body;
 
-    if (!deviceName || !region) {
+    if (!deviceName) {
       return res.status(400).json({
-        message: "deviceName and region are required",
+        message: "deviceName is required",
       });
     }
 
@@ -101,12 +126,36 @@ export const registerNode = async (req, res) => {
       });
     }
 
+    const clientIp = extractClientIp(req, config.trustProxy, config.trustedProxyIps);
+    const geo = resolveIpLocation(clientIp);
+    const maskedIp = anonymizeIp(clientIp);
+    const now = new Date();
+
     const node = await NodeDevice.create({
       userId: req.user._id,
       deviceName,
       deviceId: deviceId || deviceFingerprint || `dev_${Date.now().toString(36)}`,
       deviceFingerprint: deviceFingerprint || deviceId || "",
-      region,
+      // Never treat registration headers or client-supplied region as verified task egress
+      region: 'UNKNOWN',
+      countryCode: 'UNKNOWN',
+      countryName: 'Unknown',
+      observedIp: maskedIp,
+      connectionIp: maskedIp,
+      connectionCountryCode: geo.countryCode,
+      connectionCountryName: geo.countryName,
+      connectionDetectedAt: now,
+      egressIp: "",
+      egressCountryCode: 'UNKNOWN',
+      egressCountryName: 'Unknown',
+      egressDetectedAt: null,
+      egressExpiresAt: null,
+      egressDetectionMethod: 'none',
+      egressVerified: false,
+      taskEgressVerified: false,
+      geoDetectedAt: now,
+      geoDetectionMethod: clientIp && isPrivateOrLocalIp(clientIp) ? 'local_loopback' : 'unverified_registration',
+      geoConfidence: 'none',
       bandwidthLimitMB: Number(bandwidthLimitMB),
       uploadSpeedCapMbps: Number(req.body.uploadSpeedCapMbps ?? speedCapMbps ?? uploadSpeedCapMbps),
       downloadSpeedCapMbps: Number(req.body.downloadSpeedCapMbps ?? speedCapMbps ?? downloadSpeedCapMbps),
@@ -256,7 +305,12 @@ export const updateNodeSettings = async (req, res) => {
       return res.status(404).json({ message: "Node not found" });
     }
 
-    if (region !== undefined) node.region = region.trim();
+    if (req.body?.nodeId && String(req.body.nodeId) !== String(node._id)) {
+      return res.status(403).json({ message: "Forbidden: cannot modify another node's settings" });
+    }
+
+    // Client-supplied region/country fields are intentionally ignored to prevent country spoofing.
+    // Country availability is updated strictly from verified public-IP egress detection.
     if (bandwidthLimitMB !== undefined || bandwidthLimit !== undefined) {
       node.bandwidthLimitMB = Number(bandwidthLimitMB ?? bandwidthLimit);
     }
@@ -292,6 +346,23 @@ export const updateNodeSettings = async (req, res) => {
   }
 };
 
+const closeActiveParticipationSessions = async (deviceId, reason = 'user_requested') => {
+  const now = new Date();
+  await ParticipationSession.updateMany(
+    { deviceId, status: 'active' },
+    {
+      $set: {
+        status: 'stopped',
+        endTime: now,
+        stoppedAt: now,
+        stopReason: reason,
+      },
+    }
+  );
+  return ParticipationSession.findOne({ deviceId })
+    .sort({ stoppedAt: -1, createdAt: -1 });
+};
+
 /**
  * POST or PUT /api/node/start
  * Starts a new participation session
@@ -310,11 +381,8 @@ export const startParticipation = async (req, res) => {
     node.lastSeenAt = new Date();
     await node.save();
 
-    // Close any orphaned previous active sessions
-    await ParticipationSession.updateMany(
-      { deviceId: node._id, status: "active" },
-      { $set: { status: "stopped", endTime: new Date(), stoppedAt: new Date() } }
-    );
+    // Close any orphaned previous active sessions cleanly before starting a new one
+    await closeActiveParticipationSessions(node._id, 'superseded_by_new_start');
 
     const sessionId = generateSessionId();
 
@@ -360,9 +428,12 @@ export const stopParticipation = async (req, res) => {
       return res.status(404).json({ message: "Node not found" });
     }
 
-    // If already inactive, idempotent response
+    // Even if socket disconnect already flipped node.status to 'inactive',
+    // guarantee any remaining active ParticipationSession is closed cleanly.
     if (node.status === 'inactive') {
-      return res.json({ message: "Node is already inactive", node });
+      const stopReason = req.body?.reason || 'user_requested';
+      const session = await closeActiveParticipationSessions(node._id, stopReason);
+      return res.json({ message: "Node is already inactive", node, session });
     }
 
     // If draining and tasks completed, finish the drain
@@ -371,21 +442,31 @@ export const stopParticipation = async (req, res) => {
       if (activeTasks === 0) {
         node.status = 'inactive';
         node.currentActiveTasks = 0;
+        node.egressVerified = false;
+        node.egressCountryCode = 'UNKNOWN';
+        node.egressCountryName = 'Unknown';
+        node.egressExpiresAt = null;
+        node.countryCode = 'UNKNOWN';
+        node.countryName = 'Unknown';
+        node.region = 'UNKNOWN';
+        node.geoConfidence = 'none';
+        node.geoDatabaseVersion = '';
         node.lastSeenAt = new Date();
         await node.save();
+        updateConnectedNodeSnapshot(node);
+        broadcastNodeStatus(node._id.toString(), {
+          status: 'inactive',
+          online: false,
+          countryCode: 'UNKNOWN',
+          countryName: 'Unknown',
+          egressVerified: false,
+          lastSeenAt: node.lastSeenAt,
+        });
 
-        const session = await ParticipationSession.findOne({
-          deviceId: node._id,
-          status: 'active',
-        }).sort({ createdAt: -1 });
-
-        if (session) {
-          session.status = 'stopped';
-          session.endTime = new Date();
-          session.stoppedAt = new Date();
-          session.stopReason = req.body?.reason || 'drain_completed';
-          await session.save();
-        }
+        const session = await closeActiveParticipationSessions(
+          node._id,
+          req.body?.reason || 'drain_completed'
+        );
 
         logger.info({
           nodeId: node._id.toString(),
@@ -436,21 +517,32 @@ export const stopParticipation = async (req, res) => {
     // No active tasks — stop immediately
     node.status = 'inactive';
     node.currentActiveTasks = 0;
+    node.egressVerified = false;
+    node.egressCountryCode = 'UNKNOWN';
+    node.egressCountryName = 'Unknown';
+    node.egressExpiresAt = null;
+    node.countryCode = 'UNKNOWN';
+    node.countryName = 'Unknown';
+    node.region = 'UNKNOWN';
+    node.geoConfidence = 'none';
+    node.geoDetectionMethod = 'none';
+    node.geoDatabaseVersion = '';
     node.lastSeenAt = new Date();
     await node.save();
+    updateConnectedNodeSnapshot(node);
+    broadcastNodeStatus(node._id.toString(), {
+      status: 'inactive',
+      online: false,
+      countryCode: 'UNKNOWN',
+      countryName: 'Unknown',
+      egressVerified: false,
+      lastSeenAt: node.lastSeenAt,
+    });
 
-    const session = await ParticipationSession.findOne({
-      deviceId: node._id,
-      status: 'active',
-    }).sort({ createdAt: -1 });
-
-    if (session) {
-      session.status = 'stopped';
-      session.endTime = new Date();
-      session.stoppedAt = new Date();
-      session.stopReason = req.body?.reason || 'user_requested';
-      await session.save();
-    }
+    const session = await closeActiveParticipationSessions(
+      node._id,
+      req.body?.reason || 'user_requested'
+    );
 
     logger.info({
       nodeId: node._id.toString(),
@@ -873,6 +965,249 @@ export const getNodeBandwidthHistory = async (req, res) => {
   } catch (error) {
     return res.status(500).json({
       message: "Failed to fetch bandwidth usage",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * GET /api/node/egress-echo
+ * Returns the server-observed direct peer IP classification for this node request.
+ * Never returns client-supplied country claims or raw full IPs over unverified channels.
+ */
+export const getEgressEcho = async (req, res) => {
+  try {
+    const directIp = extractClientIp(req, config.trustProxy, config.trustedProxyIps);
+    const geo = resolveIpLocation(directIp);
+    const ipVerified = !geo.isPrivate;
+    const countryResolved = ipVerified && geo.countryCode !== 'UNKNOWN' && geo.confidence === 'high';
+    res.set("Cache-Control", "no-store");
+    return res.json({
+      isPrivate: geo.isPrivate,
+      verified: ipVerified,
+      ipVerified,
+      countryResolved,
+      countryCode: countryResolved ? geo.countryCode : 'UNKNOWN',
+      countryName: countryResolved ? geo.countryName : 'Unknown',
+      confidence: countryResolved ? geo.confidence : 'none',
+      maskedIp: anonymizeIp(directIp),
+      detectionMethod: ipVerified ? 'backend_http_egress' : (geo.detectionMethod || 'local_loopback'),
+      geoDetectionMethod: geo.detectionMethod || 'none',
+      geoProvider: geo.provider || null,
+      geoDatabaseVersion: geo.databaseVersion || null,
+      observedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Failed to inspect HTTP egress",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * POST /api/node/verify-egress
+ * Resolves the node's public HTTP egress IP strictly from the server-observed peer
+ * (or explicitly configured trusted proxy chain). Never trusts client-claimed
+ * IP addresses, countries, region strings, or egressVerified flags.
+ */
+export const verifyNodeEgress = async (req, res) => {
+  try {
+    const node = await NodeDevice.findOne({ userId: req.user._id });
+    if (!node) {
+      return res.status(404).json({ message: "Node device not found" });
+    }
+
+    const claimedNodeId = req.body?.nodeId ?? req.body?.targetNodeId;
+    if (claimedNodeId && String(claimedNodeId) !== String(node._id)) {
+      return res.status(403).json({
+        message: "Forbidden: cannot modify another node's egress verification state",
+      });
+    }
+    if (req.body?.userId && String(req.body.userId) !== String(req.user._id)) {
+      return res.status(403).json({
+        message: "Forbidden: user identity mismatch on egress verification",
+      });
+    }
+
+    const directIp = extractClientIp(req, config.trustProxy, config.trustedProxyIps);
+    const egress = resolveEgressFromRequest({ directIp });
+
+    // Optional unverified device-side diagnostic IP (stored strictly apart; never authoritative)
+    const reportedProbeIp = typeof req.body?.observedPublicIp === 'string' ? req.body.observedPublicIp.trim() : null;
+    const deviceObserved = resolveDeviceObservedIp(reportedProbeIp);
+
+    const networkType = typeof req.body?.networkType === 'string'
+      ? req.body.networkType.trim().slice(0, 32) || 'unknown'
+      : 'unknown';
+    const externalVpnDetected = Boolean(req.body?.externalVpnActive);
+    const now = new Date();
+    const countryResolved = Boolean(egress.verified && egress.countryResolved);
+    const expiresAt = countryResolved
+      ? new Date(now.getTime() + config.egressCountryMaxAgeMs)
+      : null;
+
+    if (deviceObserved.maskedIp) {
+      node.deviceObservedIp = deviceObserved.maskedIp;
+      node.deviceObservedCountryCode = deviceObserved.countryCode;
+      node.deviceObservedCountryName = deviceObserved.countryName;
+      node.deviceObservedAt = now;
+    }
+
+    node.egressIp = egress.verified ? egress.maskedIp : "";
+    node.observedIp = egress.maskedIp || node.observedIp;
+    node.egressCountryCode = countryResolved ? egress.countryCode : 'UNKNOWN';
+    node.egressCountryName = countryResolved ? egress.countryName : 'Unknown';
+    node.egressDetectedAt = now;
+    node.egressExpiresAt = expiresAt;
+    node.egressDetectionMethod = egress.method;
+    node.egressVerified = Boolean(egress.verified);
+    node.externalVpnDetected = externalVpnDetected;
+    node.lastNetworkType = networkType;
+    node.lastSeenAt = now;
+
+    if (countryResolved) {
+      node.countryCode = egress.countryCode;
+      node.countryName = egress.countryName;
+      node.region = egress.countryName;
+      node.geoConfidence = 'high';
+      node.geoDetectionMethod = egress.geoDetectionMethod || 'geoip_mmdb';
+      node.geoProvider = egress.geoProvider || '';
+      node.geoDatabaseVersion = egress.geoDatabaseVersion || '';
+      node.geoDetectedAt = now;
+    } else {
+      node.countryCode = 'UNKNOWN';
+      node.countryName = 'Unknown';
+      node.region = 'UNKNOWN';
+      node.geoConfidence = 'none';
+      node.geoDetectionMethod = egress.isPrivate
+        ? 'local_loopback'
+        : (egress.geoDetectionMethod || 'geoip_unmapped');
+      node.geoProvider = egress.geoProvider || '';
+      node.geoDatabaseVersion = egress.geoDatabaseVersion || '';
+      node.geoDetectedAt = now;
+    }
+
+    await node.save();
+    updateConnectedNodeSnapshot(node);
+
+    broadcastNodeStatus(node._id.toString(), {
+      status: node.status,
+      online: node.status === 'active',
+      countryCode: node.egressCountryCode,
+      countryName: node.egressCountryName,
+      egressVerified: node.egressVerified,
+      countryResolved,
+      geoConfidence: node.geoConfidence,
+      externalVpnDetected: node.externalVpnDetected,
+      networkType: node.lastNetworkType,
+      observedIp: node.egressIp,
+      expiresAt: expiresAt ? expiresAt.toISOString() : null,
+      lastSeenAt: now,
+    });
+
+    res.set("Cache-Control", "no-store");
+    return res.json({
+      verified: node.egressVerified,
+      ipVerified: node.egressVerified,
+      countryResolved,
+      confidence: node.geoConfidence,
+      countryCode: node.egressCountryCode,
+      countryName: node.egressCountryName,
+      maskedIp: node.egressIp,
+      deviceObservedIp: node.deviceObservedIp || '',
+      deviceObservedCountryCode: node.deviceObservedCountryCode || 'UNKNOWN',
+      detectionMethod: node.egressDetectionMethod,
+      geoDetectionMethod: node.geoDetectionMethod,
+      geoProvider: node.geoProvider || null,
+      geoDatabaseVersion: node.geoDatabaseVersion || null,
+      source: egress.source,
+      externalVpnDetected: node.externalVpnDetected,
+      networkType: node.lastNetworkType,
+      expiresAt: expiresAt ? expiresAt.toISOString() : null,
+      node,
+    });
+  } catch (error) {
+    logger.error({ err: error }, "Failed to verify node egress");
+    return res.status(500).json({
+      message: "Failed to verify node egress",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * POST /api/node/network-state
+ * Always invalidates stale verified country immediately when a device switches networks or VPNs.
+ */
+export const reportNetworkState = async (req, res) => {
+  try {
+    const node = await NodeDevice.findOne({ userId: req.user._id });
+    if (!node) {
+      return res.status(404).json({ message: "Node device not found" });
+    }
+
+    const claimedNodeId = req.body?.nodeId ?? req.body?.targetNodeId;
+    if (claimedNodeId && String(claimedNodeId) !== String(node._id)) {
+      return res.status(403).json({
+        message: "Forbidden: cannot modify another node's network state",
+      });
+    }
+    if (req.body?.userId && String(req.body.userId) !== String(req.user._id)) {
+      return res.status(403).json({
+        message: "Forbidden: user identity mismatch on network state",
+      });
+    }
+
+    const networkType = typeof req.body?.networkType === 'string'
+      ? req.body.networkType.trim().slice(0, 32) || 'unknown'
+      : 'unknown';
+    const externalVpnDetected = Boolean(req.body?.externalVpnActive);
+    const now = new Date();
+
+    node.lastNetworkType = networkType;
+    node.externalVpnDetected = externalVpnDetected;
+    node.lastSeenAt = now;
+
+    // Unconditionally clear previously verified egress state across any network/VPN transition
+    node.egressVerified = false;
+    node.egressIp = '';
+    node.egressCountryCode = 'UNKNOWN';
+    node.egressCountryName = 'Unknown';
+    node.egressExpiresAt = null;
+    node.egressDetectionMethod = 'none';
+    node.countryCode = 'UNKNOWN';
+    node.countryName = 'Unknown';
+    node.region = 'UNKNOWN';
+    node.geoConfidence = 'none';
+    node.geoDetectionMethod = 'none';
+    node.geoDatabaseVersion = '';
+
+    await node.save();
+    updateConnectedNodeSnapshot(node);
+
+    broadcastNodeStatus(node._id.toString(), {
+      status: node.status,
+      online: node.status === 'active',
+      countryCode: node.countryCode,
+      countryName: node.countryName,
+      egressVerified: node.egressVerified,
+      externalVpnDetected: node.externalVpnDetected,
+      networkType: node.lastNetworkType,
+      lastSeenAt: now,
+    });
+
+    return res.json({
+      invalidated: true,
+      egressVerified: node.egressVerified,
+      countryCode: node.countryCode,
+      countryName: node.countryName,
+      externalVpnDetected: node.externalVpnDetected,
+      networkType: node.lastNetworkType,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Failed to report network state",
       error: error.message,
     });
   }

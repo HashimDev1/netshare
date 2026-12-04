@@ -2,7 +2,7 @@
 
 ## Phase 10A scope update (2026-10-11)
 
-FR7.2 now exposes only implemented GET-based accessibility, performance and localization observations; ad, UX and compliance are explicitly unsupported pending test contracts. FR8.1–FR8.4 now have persisted per-execution `TaskResult` records shown in React/Flutter details and CSV, including failure reports. This improves implementation evidence but does not change the historical 84-row totals or certify physical Android egress. See [Phase 10A audit](PHASE10A_REAL_TASK_RESULTS.md).
+FR7.2 now exposes only implemented GET-based accessibility, performance and localization observations; ad, UX and compliance are explicitly unsupported pending test contracts. FR8.1–FR8.4 now have persisted per-execution `TaskResult` records shown in React/Flutter details and CSV, including failure reports. This improves implementation evidence but does not change the historical 84-row totals or certify physical Android egress. See [Phase 10A audit](../archive/phases/PHASE10A_REAL_TASK_RESULTS.md).
 
 Updated: 2026-10-09. Source: `docs/NETSHARE_SRS.md` §3.1 official numbered FR tables and `docs/NETSHARE_CHAPTER_3.md`. The SRS contains **84** functional requirements. The former 64-row audit omitted 20 requirements and is superseded, not a valid completion denominator.
 

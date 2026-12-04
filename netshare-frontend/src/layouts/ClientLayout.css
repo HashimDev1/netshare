@@ -67,26 +67,6 @@
   text-decoration: none;
 }
 
-.client-brand-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, rgba(6, 182, 212, 0.25), rgba(168, 85, 247, 0.25));
-  border: 1px solid rgba(6, 182, 212, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 0 16px rgba(6, 182, 212, 0.3);
-}
-
-.client-brand-glyph {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  background: #06b6d4;
-  box-shadow: 0 0 10px #06b6d4;
-}
-
 .client-brand-info {
   display: flex;
   align-items: center;
@@ -349,11 +329,12 @@
 }
 
 .client-header-title {
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: #ffffff;
-  margin-top: 2px;
+  margin: 0;
+  line-height: 1.25;
 }
 
 /* Topbar Search */
@@ -419,9 +400,9 @@
 .client-wallet-pill {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  height: 42px;
-  padding: 0 14px 0 8px;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px;
   border-radius: 9999px;
   background: #111213;
   border: 1px solid var(--ps-border-subtle);
@@ -462,6 +443,46 @@
 .client-wallet-pill-unit {
   font-size: 11px;
   color: var(--ps-text-muted);
+}
+
+.client-cart-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 9999px;
+  background: #111213;
+  border: 1px solid var(--ps-border-subtle);
+  color: #e2e8f0;
+  text-decoration: none;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.client-cart-pill:hover {
+  border-color: rgba(6, 182, 212, 0.45);
+  color: #ffffff;
+  background: #191b1c;
+  transform: translateY(-1px);
+}
+
+.client-cart-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: #06b6d4;
+  color: #030712;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #050505;
 }
 
 /* Profile Dropdown */
@@ -725,6 +746,7 @@
   .client-main-wrapper {
     margin-left: 0;
     width: 100%;
+    max-width: 100%;
   }
 
   .client-hamburger-btn {

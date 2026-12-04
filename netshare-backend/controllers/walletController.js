@@ -5,10 +5,30 @@ import { eligibleWithdrawalBalance } from "../services/paymentService.js";
 
 export const getWallet = async (req, res) => {
   try {
-    const wallet = await Wallet.findOne({ userId: req.user._id });
+    let wallet = await Wallet.findOne({ userId: req.user._id });
 
     if (!wallet) {
-      return res.status(404).json({ message: "Wallet not found" });
+      try {
+        wallet = await Wallet.findOneAndUpdate(
+          { userId: req.user._id },
+          {
+            $setOnInsert: {
+              userId: req.user._id,
+              balance: 0,
+              earnedCredits: 0,
+              withdrawableCredits: 0,
+              spentCredits: 0,
+            },
+          },
+          { upsert: true, new: true }
+        );
+      } catch (upsertError) {
+        if (upsertError.code === 11000) {
+          wallet = await Wallet.findOne({ userId: req.user._id });
+        } else {
+          throw upsertError;
+        }
+      }
     }
 
     return res.json({ wallet, eligibleWithdrawalBalance: eligibleWithdrawalBalance(wallet) });

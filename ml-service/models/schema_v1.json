@@ -1,0 +1,50 @@
+{
+  "version": "1.0.0",
+  "features": [
+    {
+      "name": "latency",
+      "type": "float",
+      "unit": "milliseconds",
+      "min": 0.0,
+      "max": 2000.0,
+      "default": 250.0,
+      "description": "Measured or telemetry round-trip latency. Lower is better."
+    },
+    {
+      "name": "bandwidth",
+      "type": "float",
+      "unit": "megabytes",
+      "min": 0.0,
+      "max": 100000.0,
+      "default": 100.0,
+      "description": "Remaining bandwidth quota (bandwidthLimitMB - usedBandwidthMB). Higher is better."
+    },
+    {
+      "name": "reliability",
+      "type": "float",
+      "unit": "percentage",
+      "min": 0.0,
+      "max": 100.0,
+      "default": 100.0,
+      "description": "Historical node availability and heartbeat reliability score (0-100). Higher is better."
+    },
+    {
+      "name": "successRate",
+      "type": "float",
+      "unit": "percentage",
+      "min": 0.0,
+      "max": 100.0,
+      "default": 100.0,
+      "description": "Historical task completion success rate (0-100). Higher is better."
+    }
+  ],
+  "target": {
+    "name": "suitability_score",
+    "type": "float",
+    "range": [
+      0.0,
+      1.0
+    ],
+    "description": "Predicted node suitability ranking score. Higher is better."
+  }
+}

@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
+import { useSocket } from "../../context/socketState";
 import {
   isContentChangeMonitorCreationEnabled,
   getMonitorStatusMeta,
@@ -12,6 +13,7 @@ import "./ContentChangeMonitors.css";
 
 function ContentChangeMonitors() {
   const navigate = useNavigate();
+  const { socket } = useSocket();
   const [monitors, setMonitors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -27,11 +29,6 @@ function ContentChangeMonitors() {
       const capRes = await axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} }));
       const enabled = isContentChangeMonitorCreationEnabled(capRes.data);
       setCreationEnabled(enabled);
-
-      if (!capRes.data?.contentChangeMonitorEnabled) {
-        setLoading(false);
-        return;
-      }
 
       const res = await axiosInstance.get("/content-change-monitors?limit=100");
       setMonitors(res.data?.monitors || []);
@@ -55,6 +52,15 @@ function ContentChangeMonitors() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onMonitorUpdated = () => {
+      void loadData();
+    };
+    socket.on("monitor:updated", onMonitorUpdated);
+    return () => socket.off("monitor:updated", onMonitorUpdated);
+  }, [socket]);
 
   const filteredMonitors = useMemo(() => {
     return monitors.filter((m) => {
@@ -186,7 +192,7 @@ function ContentChangeMonitors() {
               <h2 className="ps-card-title">Credit usage</h2>
               <span className="ps-meta-label">SPENT RUN CREDITS</span>
             </div>
-            <div className="ps-numeral">{loading ? "--" : `${stats.spentCredits} cr`}</div>
+            <div className="ps-numeral">{loading ? "--" : `${stats.spentCredits} credits`}</div>
             <span className="ps-desc-text">Total settlement across checks</span>
           </div>
         </section>
@@ -334,7 +340,7 @@ function ContentChangeMonitors() {
                     <div className="ccm-footer-item">
                       <span className="ccm-footer-label">Budget</span>
                       <span className="ccm-footer-val">
-                        {m.spentCredits} / {m.creditBudget} cr
+                        {m.spentCredits} / {m.creditBudget} credits
                       </span>
                     </div>
 

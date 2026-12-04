@@ -35,7 +35,7 @@ export const buildReport = async (query) => {
     BandwidthUsage.aggregate([{ $match: match('timestamp') }, { $group: { _id: null, records: { $sum: 1 },
       uploadMB: { $sum: '$uploadBandwidthMB' }, downloadMB: { $sum: '$downloadBandwidthMB' }, totalMB: { $sum: '$totalBandwidthMB' } } }]),
     statuses(TopUpRequest, 'amount'), statuses(WithdrawalRequest, 'amount'), statuses(MarketplaceOrder, 'creditsSpent'),
-    CreditTransaction.aggregate([{ $match: { ...match(), status: 'completed' } },
+    CreditTransaction.aggregate([{ $match: { ...match(), status: 'completed', currency: { $ne: 'PKR' } } },
       { $group: { _id: '$type', count: { $sum: 1 }, credits: { $sum: '$amount' } } }, { $sort: { _id: 1 } }]),
     Wallet.aggregate([{ $group: { _id: null, count: { $sum: 1 }, balance: { $sum: '$balance' },
       withdrawableCredits: { $sum: '$withdrawableCredits' } } }]),

@@ -1,7 +1,6 @@
 import "./StatsCard.css";
 
 function StatsCard({
-  icon: Icon,
   title,
   value,
   subtitle,
@@ -13,11 +12,6 @@ function StatsCard({
     <div className={`stats-card stats-card-${color}`}>
       <div className="stats-card-header">
         <span className="stats-card-title">{title}</span>
-        {Icon && (
-          <div className="stats-card-icon-box">
-            <Icon size={20} />
-          </div>
-        )}
       </div>
 
       <div className="stats-card-body">

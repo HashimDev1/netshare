@@ -2,10 +2,6 @@ import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/authState";
 import {
-  Globe,
-  Terminal,
-  Activity,
-  ShieldCheck,
   Check,
   Copy,
   ChevronDown,
@@ -14,9 +10,6 @@ import {
   X,
   Play,
   RotateCcw,
-  Smartphone,
-  Gauge,
-  Database
 } from "lucide-react";
 import "./LandingPage.css";
 
@@ -324,14 +317,6 @@ Content-Type: application/json
         <nav className="nh-navbar">
           {/* Logo */}
           <Link to="/" className="nh-logo">
-            <span className="nh-logo-mark">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                <circle cx="12" cy="12" r="10" stroke="#00E5FF" strokeWidth="1.5" strokeOpacity="0.4" />
-                <path d="M12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22" stroke="#00E5FF" strokeWidth="2" strokeLinecap="round" />
-                <circle cx="12" cy="12" r="4" fill="#00E5FF" />
-                <path d="M12 4V8M12 16V20M4 12H8M16 12H20" stroke="#9D4EDD" strokeWidth="1.5" strokeLinecap="round" />
-              </svg>
-            </span>
             <span className="nh-logo-text">NetShare</span>
           </Link>
 
@@ -349,28 +334,24 @@ Content-Type: application/json
               {activeDropdown === "platform" && (
                 <div className="nh-dropdown-menu">
                   <a href="#features" onClick={(e) => { e.preventDefault(); handleScroll("features"); }} className="nh-dropdown-row">
-                    <Activity size={16} className="nh-dd-icon text-cyan" />
                     <div>
                       <div className="nh-dd-title">Regional Accessibility</div>
                       <div className="nh-dd-sub">Real HTTP status and CDN reachability</div>
                     </div>
                   </a>
                   <a href="#features" onClick={(e) => { e.preventDefault(); handleScroll("features"); }} className="nh-dropdown-row">
-                    <Gauge size={16} className="nh-dd-icon text-purple" />
                     <div>
                       <div className="nh-dd-title">Performance Testing</div>
                       <div className="nh-dd-sub">Response latency (TTFB) and packet timing</div>
                     </div>
                   </a>
                   <a href="#features" onClick={(e) => { e.preventDefault(); handleScroll("features"); }} className="nh-dropdown-row">
-                    <Globe size={16} className="nh-dd-icon text-emerald" />
                     <div>
                       <div className="nh-dd-title">Localization QA</div>
                       <div className="nh-dd-sub">Region-based Content-Language checks</div>
                     </div>
                   </a>
                   <a href="#demo" onClick={(e) => { e.preventDefault(); handleScroll("demo"); }} className="nh-dropdown-row">
-                    <Terminal size={16} className="nh-dd-icon text-slate" />
                     <div>
                       <div className="nh-dd-title">Execution Engine</div>
                       <div className="nh-dd-sub">WebRTC DataChannel telemetry pipeline</div>
@@ -408,14 +389,12 @@ Content-Type: application/json
               {activeDropdown === "resources" && (
                 <div className="nh-dropdown-menu">
                   <a href="#monitor" onClick={(e) => { e.preventDefault(); handleScroll("monitor"); }} className="nh-dropdown-row">
-                    <Activity size={16} className="nh-dd-icon text-cyan" />
                     <div>
                       <div className="nh-dd-title">Live Execution Monitor</div>
                       <div className="nh-dd-sub">Simulated distributed network flow</div>
                     </div>
                   </a>
                   <a href="#faq" onClick={(e) => { e.preventDefault(); handleScroll("faq"); }} className="nh-dropdown-row">
-                    <ShieldCheck size={16} className="nh-dd-icon text-purple" />
                     <div>
                       <div className="nh-dd-title">Architecture FAQ</div>
                       <div className="nh-dd-sub">Answers on security, bandwidth and tasks</div>
@@ -428,12 +407,6 @@ Content-Type: application/json
 
           {/* Nav Actions */}
           <div className="nh-nav-actions">
-            {/* System indicator */}
-            <div className="nh-status-pill" title="Coordinator online">
-              <span className="nh-status-dot"></span>
-              <span className="nh-status-text">Network Active</span>
-            </div>
-
             {user ? (
               <button
                 onClick={() => handleAuthRedirect(user.role)}
@@ -501,9 +474,7 @@ Content-Type: application/json
           <div className="nh-hero-content">
             {/* Announcement badge */}
             <button className="nh-hero-badge" onClick={() => handleScroll("demo")}>
-              <span className="nh-badge-indicator"></span>
               <span className="nh-badge-mono">Website testing through real regional connections</span>
-              <ArrowRight size={14} aria-hidden="true" />
             </button>
 
             {/* Oversized editorial serif heading */}
@@ -833,9 +804,6 @@ Content-Type: application/json
             {/* Right Column: 4 Capability Cards */}
             <div className="nh-bento-col-right">
               <div className="nh-bento-subcard">
-                <div className="nh-subcard-icon text-cyan">
-                  <Smartphone size={20} />
-                </div>
                 <div>
                   <h4 className="nh-subcard-title">Residential Device Footprint</h4>
                   <p className="nh-subcard-desc">
@@ -845,9 +813,6 @@ Content-Type: application/json
               </div>
 
               <div className="nh-bento-subcard">
-                <div className="nh-subcard-icon text-purple">
-                  <ShieldCheck size={20} />
-                </div>
                 <div>
                   <h4 className="nh-subcard-title">Direct WebRTC DataChannel</h4>
                   <p className="nh-subcard-desc">
@@ -857,9 +822,6 @@ Content-Type: application/json
               </div>
 
               <div className="nh-bento-subcard">
-                <div className="nh-subcard-icon text-emerald">
-                  <Activity size={20} />
-                </div>
                 <div>
                   <h4 className="nh-subcard-title">Verified HTTP Telemetry</h4>
                   <p className="nh-subcard-desc">
@@ -869,9 +831,6 @@ Content-Type: application/json
               </div>
 
               <div className="nh-bento-subcard">
-                <div className="nh-subcard-icon text-slate">
-                  <Database size={20} />
-                </div>
                 <div>
                   <h4 className="nh-subcard-title">Server-Controlled Credits</h4>
                   <p className="nh-subcard-desc">
@@ -1113,7 +1072,7 @@ Content-Type: application/json
                   {/* Reward Wallet Block */}
                   <rect x="240" y="40" width="180" height="100" rx="10" fill="#111111" stroke="#3A3A3A" strokeWidth="1.2" />
                   <text x="330" y="70" textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="600">Participant Wallet</text>
-                  <text x="330" y="95" textAnchor="middle" fill="#9D4EDD" fontSize="16" fontWeight="700" fontFamily="JetBrains Mono">+284.5 CR</text>
+                  <text x="330" y="95" textAnchor="middle" fill="#9D4EDD" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono">+284.5 Credits</text>
                   <text x="330" y="118" textAnchor="middle" fill="#8B8B92" fontSize="9">Eligible tasks completed</text>
                 </svg>
               </div>
@@ -1282,12 +1241,6 @@ Content-Type: application/json
             {/* Col 1: NetShare Brand */}
             <div className="nh-footer-brand-col">
               <Link to="/" className="nh-logo">
-                <span className="nh-logo-mark">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                    <circle cx="12" cy="12" r="10" stroke="#00E5FF" strokeWidth="1.5" strokeOpacity="0.4" />
-                    <circle cx="12" cy="12" r="4" fill="#00E5FF" />
-                  </svg>
-                </span>
                 <span className="nh-logo-text">NetShare</span>
               </Link>
               <p className="nh-footer-mission">

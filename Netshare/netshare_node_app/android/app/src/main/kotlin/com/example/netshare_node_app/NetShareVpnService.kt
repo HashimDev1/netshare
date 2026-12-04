@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -167,6 +168,15 @@ class NetShareVpnService : VpnService() {
             return instance.protect(fd)
         }
 
+        fun isTunnelRunning(): Boolean {
+            val instance = activeInstance ?: return false
+            return currentState == State.CONNECTED && instance.vpnInterface != null &&
+                instance.isForwarderRunning.get()
+        }
+
+        fun activeRoutingSessionId(): String =
+            if (isTunnelRunning()) activeInstance?.routingSessionId ?: "" else ""
+
         /**
          * Returns snapshot of TUN metrics.
          */
@@ -186,14 +196,20 @@ class NetShareVpnService : VpnService() {
                 "bytesOut" to bytesOut.get(),
                 "packetsIn" to packetsIn.get(),
                 "packetsOut" to packetsOut.get(),
-                "state" to currentState.name.lowercase(),
-                "routingSessionId" to (activeInstance?.routingSessionId ?: ""),
+                "state" to when {
+                    currentState == State.REVOKED -> State.REVOKED.name.lowercase()
+                    isTunnelRunning() -> State.CONNECTED.name.lowercase()
+                    currentState == State.CONNECTING -> State.CONNECTING.name.lowercase()
+                    else -> State.DISCONNECTED.name.lowercase()
+                },
+                "routingSessionId" to activeRoutingSessionId(),
                 "routingScope" to currentRoutingScope
             )
         }
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
+    private var activeStartSignature: String? = null
     private var tunWorkerThread: Thread? = null
     private val isForwarderRunning = AtomicBoolean(false)
     private val tcpFlows = ConcurrentHashMap<TcpFlowKey, TcpTunnel>()
@@ -219,7 +235,6 @@ class NetShareVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         Log.i(TAG, "NetShareVpnService created")
-        createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -228,33 +243,58 @@ class NetShareVpnService : VpnService() {
 
         when (action) {
             ACTION_START -> {
-                val sessionName = intent.getStringExtra(EXTRA_SESSION_NAME) ?: DEFAULT_SESSION_NAME
-                val virtualIp = intent.getStringExtra(EXTRA_VIRTUAL_IP) ?: DEFAULT_VIRTUAL_IP
-                val subnetRoute = intent.getStringExtra(EXTRA_SUBNET_ROUTE) ?: DEFAULT_SUBNET_ROUTE
-                val prefixLength = intent.getIntExtra(EXTRA_PREFIX_LENGTH, DEFAULT_PREFIX_LENGTH)
-                val routeSessionId = intent.getStringExtra(EXTRA_ROUTING_SESSION_ID) ?: ""
-                val routeHost = intent.getStringExtra(EXTRA_AUTHORIZED_HOST) ?: ""
-                val routePort = intent.getIntExtra(EXTRA_AUTHORIZED_PORT, -1)
-                val routeMethod = intent.getStringExtra(EXTRA_AUTHORIZED_METHOD) ?: ""
-                val routeIps = intent.getStringArrayListExtra(EXTRA_AUTHORIZED_IPS)?.toList() ?: emptyList()
-                startTunnel(
-                    sessionName,
-                    virtualIp,
-                    subnetRoute,
-                    prefixLength,
-                    routeSessionId,
-                    routeHost,
-                    routePort,
-                    routeMethod,
-                    routeIps,
-                    intent.getStringExtra("traffic_policy") ?: ""
-                )
+                // startForegroundService() starts a short platform deadline. Promote
+                // before reading extras, parsing policy, touching disk, or creating TUN.
+                try {
+                    createNotificationChannel()
+                    val notification = buildForegroundNotification(
+                        "NetShare secure routing", "Preparing authorized task route"
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                    Log.i(TAG, "VPN foreground service promoted for startId=$startId")
+                } catch (error: Exception) {
+                    Log.e(TAG, "VPN foreground promotion failed", error)
+                    notifyStateChanged(State.DISCONNECTED, currentRoutingScope)
+                    stopSelfResult(startId)
+                    return START_NOT_STICKY
+                }
+                try {
+                    val sessionName = intent.getStringExtra(EXTRA_SESSION_NAME) ?: DEFAULT_SESSION_NAME
+                    val virtualIp = intent.getStringExtra(EXTRA_VIRTUAL_IP) ?: DEFAULT_VIRTUAL_IP
+                    val subnetRoute = intent.getStringExtra(EXTRA_SUBNET_ROUTE) ?: DEFAULT_SUBNET_ROUTE
+                    val prefixLength = intent.getIntExtra(EXTRA_PREFIX_LENGTH, DEFAULT_PREFIX_LENGTH)
+                    val routeSessionId = intent.getStringExtra(EXTRA_ROUTING_SESSION_ID) ?: ""
+                    val routeHost = intent.getStringExtra(EXTRA_AUTHORIZED_HOST) ?: ""
+                    val routePort = intent.getIntExtra(EXTRA_AUTHORIZED_PORT, -1)
+                    val routeMethod = intent.getStringExtra(EXTRA_AUTHORIZED_METHOD) ?: ""
+                    val routeIps = intent.getStringArrayListExtra(EXTRA_AUTHORIZED_IPS)?.toList() ?: emptyList()
+                    startTunnel(
+                        sessionName,
+                        virtualIp,
+                        subnetRoute,
+                        prefixLength,
+                        routeSessionId,
+                        routeHost,
+                        routePort,
+                        routeMethod,
+                        routeIps,
+                        intent.getStringExtra("traffic_policy") ?: ""
+                    )
+                } catch (error: Exception) {
+                    Log.e(TAG, "Invalid VPN start request", error)
+                    stopTunnel("Invalid start request")
+                }
             }
             ACTION_STOP -> {
                 stopTunnel("Stop action requested")
             }
             else -> {
                 Log.w(TAG, "Unknown action: $action")
+                stopTunnel("No authorized start action")
             }
         }
 
@@ -287,9 +327,23 @@ class NetShareVpnService : VpnService() {
             parsedIps.size != routeIps.toSet().size
         ) {
             Log.e(TAG, "Rejected incomplete or unsafe task routing authorization")
-            notifyStateChanged(State.DISCONNECTED, currentRoutingScope)
-            stopSelf()
+            stopTunnel("Incomplete or unsafe task routing authorization")
             return
+        }
+
+        val signature = listOf(sessionName, virtualIp, subnetRoute, prefixLength.toString(),
+            routeSessionId, routeHost.lowercase(), routePort.toString(), normalizedMethod,
+            routeIps.sorted().joinToString(","), policyJson).joinToString("\u0000")
+        if (vpnInterface != null && currentState == State.CONNECTED) {
+            if (signature == activeStartSignature) {
+                Log.i(TAG, "Duplicate VPN start ignored for session=$routeSessionId")
+                return
+            }
+            if (routeSessionId == routingSessionId) {
+                Log.e(TAG, "Conflicting authorization for active routing session=$routeSessionId")
+                stopTunnel("Conflicting task routing authorization")
+                return
+            }
         }
 
         if (vpnInterface != null) {
@@ -328,10 +382,6 @@ class NetShareVpnService : VpnService() {
                 { reserved -> prefs.edit().putLong(key, reserved).commit() })
             sampleIn = 0; sampleOut = 0; sampleNanos = System.nanoTime()
             uploadMbps = 0.0; downloadMbps = 0.0
-            // Foreground notification is required for background operation and screen lock
-            val notification = buildForegroundNotification("NetShare Secure Routing Active", "Scope: $scope")
-            startForeground(NOTIFICATION_ID, notification)
-
             val builder = Builder()
                 .setSession(sessionName)
                 .setMtu(1500)
@@ -379,6 +429,7 @@ class NetShareVpnService : VpnService() {
             // Start TUN packet forwarder worker
             startTunForwarder(pfd)
 
+            activeStartSignature = signature
             notifyStateChanged(State.CONNECTED, scope)
             Log.i(TAG, "NetShare VPN interface established for session=$routingSessionId host=$authorizedHost port=$authorizedPort method=$authorizedMethod targets=$allowedTargetIpStrings")
 
@@ -398,18 +449,20 @@ class NetShareVpnService : VpnService() {
         stopTunForwarder()
 
         isForwarderRunning.set(true)
-        tunWorkerThread = Thread({
+        val worker = Thread({
+            val workerThread = Thread.currentThread()
             val buffer = ByteArray(32768)
             val inputStream = FileInputStream(pfd.fileDescriptor)
             val outputStream = FileOutputStream(pfd.fileDescriptor)
-            tunOutputStream = outputStream
+            if (tunWorkerThread === workerThread) tunOutputStream = outputStream
 
             Log.i(TAG, "Authorized TCP TUN relay started")
 
             try {
-                while (isForwarderRunning.get()) {
+                while (isForwarderRunning.get() && tunWorkerThread === workerThread) {
                     val length = inputStream.read(buffer)
                     if (length <= 0) continue
+                    if (tunWorkerThread !== workerThread) break
                     (trafficPolicy ?: throw IOException("Traffic policy missing")).consume(length, true)
 
                     packetsIn.incrementAndGet()
@@ -418,22 +471,26 @@ class NetShareVpnService : VpnService() {
                     handleTunPacket(buffer.copyOf(length))
                 }
             } catch (e: Exception) {
-                if (isForwarderRunning.get()) {
+                if (tunWorkerThread === workerThread && isForwarderRunning.get()) {
                     Log.w(TAG, "TUN forwarder loop ended with exception: ${e.message}")
                 }
             } finally {
-                if (isForwarderRunning.getAndSet(false)) {
-                    android.os.Handler(mainLooper).post { stopTunnel("TUN forwarding ended") }
+                if (tunWorkerThread === workerThread) {
+                    isForwarderRunning.set(false)
+                    tunOutputStream = null
+                    android.os.Handler(mainLooper).post {
+                        if (tunWorkerThread === workerThread) stopTunnel("TUN forwarding ended")
+                    }
                 }
-                tunOutputStream = null
                 try { inputStream.close() } catch (_: Exception) {}
                 try { outputStream.close() } catch (_: Exception) {}
                 Log.i(TAG, "Authorized TCP TUN relay stopped")
             }
         }, "NetShareTunForwarder").apply {
             isDaemon = true
-            start()
         }
+        tunWorkerThread = worker
+        worker.start()
     }
 
     private fun stopTunForwarder() {
@@ -793,6 +850,12 @@ class NetShareVpnService : VpnService() {
             upstreamNetwork = null
             allowedTargetIps = emptySet()
             allowedTargetIpStrings = emptySet()
+            activeStartSignature = null
+            trafficPolicy = null
+            routingSessionId = ""
+            authorizedHost = ""
+            authorizedMethod = ""
+            authorizedPort = -1
         }
     }
 
@@ -820,6 +883,9 @@ class NetShareVpnService : VpnService() {
      */
     override fun onRevoke() {
         Log.w(TAG, "VPN permission revoked by system or user")
+        activeStartSignature = null
+        trafficPolicy = null
+        routingSessionId = ""
         stopTunForwarder()
         try {
             vpnInterface?.close()
@@ -844,6 +910,9 @@ class NetShareVpnService : VpnService() {
 
     override fun onDestroy() {
         Log.i(TAG, "NetShareVpnService destroyed")
+        activeStartSignature = null
+        trafficPolicy = null
+        routingSessionId = ""
         stopTunForwarder()
         try {
             vpnInterface?.close()
@@ -876,17 +945,13 @@ class NetShareVpnService : VpnService() {
     }
 
     private fun buildForegroundNotification(title: String, content: String): Notification {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
-        val pendingIntent = if (launchIntent != null) {
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            PendingIntent.getActivity(this, 0, launchIntent, flags)
-        } else null
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
@@ -900,9 +965,7 @@ class NetShareVpnService : VpnService() {
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setOngoing(true)
 
-        if (pendingIntent != null) {
-            builder.setContentIntent(pendingIntent)
-        }
+        builder.setContentIntent(pendingIntent)
 
         return builder.build()
     }

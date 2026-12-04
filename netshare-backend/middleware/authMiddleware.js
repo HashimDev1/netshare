@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import config from '../config/env.js';
+import { isTokenRevoked } from '../services/tokenRevocationService.js';
 
 export const protect = async (req, res, next) => {
   try {
@@ -15,7 +16,28 @@ export const protect = async (req, res, next) => {
 
     token = token.split(' ')[1];
 
-    const decoded = jwt.verify(token, config.jwt.secret);
+    const decoded = jwt.verify(token, config.jwt.secret, { algorithms: ['HS256'] });
+
+    let revoked = false;
+    try {
+      revoked = await isTokenRevoked(token);
+    } catch (revocationError) {
+      return res.status(503).json({
+        success: false,
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Authentication verification service temporarily unavailable',
+          requestId: req.requestId,
+        },
+      });
+    }
+
+    if (revoked) {
+      return res.status(401).json({
+        success: false,
+        error: { code: 'TOKEN_REVOKED', message: 'Token has been revoked', requestId: req.requestId },
+      });
+    }
 
     req.user = await User.findById(decoded.id).select('-password');
 
@@ -31,6 +53,33 @@ export const protect = async (req, res, next) => {
         success: false,
         error: { code: 'ACCOUNT_BLOCKED', message: 'User account is blocked', requestId: req.requestId },
       });
+    }
+
+    // Check authorizationVersion (global session invalidation on password change/reset)
+    const currentAuthVersion = typeof req.user.authorizationVersion === 'number' ? req.user.authorizationVersion : 0;
+    const tokenAuthVersion = typeof decoded.authorizationVersion === 'number' ? decoded.authorizationVersion : null;
+    const isProd = config.isProduction || process.env.NODE_ENV === 'production';
+
+    if (tokenAuthVersion === null) {
+      if (isProd) {
+        return res.status(401).json({
+          success: false,
+          error: { code: 'TOKEN_REVOKED', message: 'Session invalidated: missing authorization version claim', requestId: req.requestId },
+        });
+      }
+    } else {
+      if (tokenAuthVersion < currentAuthVersion) {
+        return res.status(401).json({
+          success: false,
+          error: { code: 'TOKEN_REVOKED', message: 'Session invalidated due to password or security update', requestId: req.requestId },
+        });
+      }
+      if (tokenAuthVersion > currentAuthVersion) {
+        return res.status(401).json({
+          success: false,
+          error: { code: 'INVALID_TOKEN', message: 'Unexpected future authorization version claim', requestId: req.requestId },
+        });
+      }
     }
 
     if (!req.user.isVerified) return res.status(403).json({ message: 'Account verification required' });

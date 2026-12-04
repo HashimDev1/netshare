@@ -14,4 +14,18 @@ axiosInstance.interceptors.request.use((config) => {
   return config;
 });
 
+axiosInstance.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      const code = error.response.data?.error?.code;
+      if (code === 'TOKEN_REVOKED' || code === 'INVALID_TOKEN' || code === 'NO_TOKEN') {
+        localStorage.removeItem("netshare_token");
+        localStorage.removeItem("netshare_user");
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
 export default axiosInstance;

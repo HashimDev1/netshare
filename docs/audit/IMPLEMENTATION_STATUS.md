@@ -1,12 +1,40 @@
 # NetShare — Implementation Status
 
+## Authoritative Comprehensive Audit (2026-11-22)
+
+Conducted an exhaustive, code-level, skeptical implementation and production readiness audit of the entire NetShare monorepo post-Phase 16B. No application logic, flags, or database records were modified. Automated test suites were executed against isolated replica-set databases:
+- **Backend:** 307/307 PASS across 24 test files on isolated test DB `netshare_audit_test_db` / port 18199.
+- **Frontend (React):** 38/38 PASS across 7 test suites, ESLint clean (0 errors), Vite production build clean (1938 modules).
+- **Mobile (Flutter):** 139/143 PASS, `flutter analyze` clean (0 errors, 0 warnings); 4 failures in `client_role_test.dart` and `phase9_test.dart` due to uncommitted UI layout changes.
+- **Android Native:** 5/5 PASS in `TrafficPolicyTest.kt`.
+- **Physical Verification Baseline:** Phase 10B OPPO CPH2725 (Android 15) verification remains the sole physical hardware baseline (1-run/3-run HTTPS GET over TUN with verified bytesInDelta/packetsInDelta, MongoDB persistence, and double-entry settlement). Physical Android testing of Phases 11-16 remains deferred.
+
+Authoritative documentation produced:
+- [Complete Implementation Audit](NETSHARE_COMPLETE_IMPLEMENTATION_AUDIT.md)
+- [Audit Executive Summary](NETSHARE_AUDIT_EXECUTIVE_SUMMARY.md)
+- [Verified Remaining Work Backlog](NETSHARE_VERIFIED_REMAINING_WORK.md)
+
+---
+
+## Phase 16A - E-commerce monitor backend (2026-10-17)
+
+Implemented a disabled-by-default backend for public JSON price and availability monitoring. A monitor stores its client-defined product, HTTPS/443 URL, region, price and optional stock paths, currency, bounded interval/run count, and prepaid credit budget. It schedules one-run `PUBLIC_DATA_FETCH` tasks over the existing Android WebRTC/VpnService execution pipeline and atomically records price/stock observations, history, failures, and refunds. Safe JSON path validation blocks prototype/unsafe access; original JSON numeric lexemes are converted to exact integer minor units. `ECOMMERCE_MONITOR_ENABLED=false` and `PUBLIC_DATA_FETCH_ENABLED=false` remain in effect.
+
+API: `POST/GET /api/ecommerce-monitors`, `GET /api/ecommerce-monitors/:id`, `GET /api/ecommerce-monitors/:id/history`, and `DELETE /api/ecommerce-monitors/:id`; bearer authentication and owner scoping are enforced. Focused tests **8/8 PASS**; full backend regression **302/302 PASS across 23 files** on isolated replica-set DB and test port 18160 with all experimental flags off. Phase 16B UI has since been completed (see below); physical Android testing remains deferred. See [Phase 16A audit](../archive/phases/PHASE16A_ECOMMERCE_MONITOR.md).
+
+## Phase 16B - E-commerce monitoring UI and results (2026-10-17)
+
+Implemented authenticated React and Flutter monitor inventory, capability-gated creation, persisted observation details/history, price and stock timelines, safe minor-unit currency display, cancellation confirmation with backend-returned refund totals, and development-only `DEMO DATA` previews. The Task Results hub links to the separate monitor results without changing existing task results. React uses the Phase 16A contract and requires both e-commerce and public-data capabilities to create; historical reads remain available where the backend permits. Both production flags remain false.
+
+Validation: backend regression **302/302** on isolated DB/test port 18161; React tests **38/38**, ESLint and production build pass; Flutter tests **133/133**, analysis clean, and Android arm64 debug build pass. No screenshot was captured: this environment provided no browser runtime, and headless Chrome failed before rendering. Physical Android testing remains deferred. See [Phase 16B audit](../archive/phases/PHASE16B_ECOMMERCE_UI.md).
+
 ## Phase 15A - Results and evidence dashboard (2026-10-17)
 
 Implemented the authenticated React results hub and Flutter results screen, service/region/status filters, pagination, execution history, service-specific evidence, stored-record performance charts, monitoring timelines and node evidence views. The read-only evidence layer calculates metrics from persisted records and preserves missing values. Uptime summaries distinguish HTTP mismatches from successes and use nearest-rank p50/p95. The node UI no longer invents 45 ms latency or 100% reliability; the client overview no longer assumes success without outcomes. Existing measured TUN deltas, response-header timing and supported localization headers are preserved for future ordinary-task records without changing execution, VPN, WebRTC, allocation or settlement decisions.
 
 Validation: backend 294/294 tests; React 32/32 tests, ESLint and production build; Flutter 128/128 tests and analysis with no issues; Android debug APK build. Browser verification covers seven labeled presentation views and five authenticated client routes at 1440x900 / 100% zoom, including the actual service filter, with three additional evidence-section captures. Authenticated browser fixtures exist only in an isolated test database. Production execution flags for Public Data Fetch, Regional Uptime, Content Change and Browser Page Inspect remain false. Development fixtures are prominently labeled DEMO DATA, and their UI routes are excluded from production builds.
 
-The current application database has neither documented Phase 10B task ID. Historical physical labels require an authorized persisted record; audit-document numbers are not imported into account data. Physical Android acceptance and controlled source-IP evidence remain deferred. This does not change any SRS completion denominator or declare deferred E2E complete. See [Phase 15A audit and screenshots](PHASE15A_RESULTS_EVIDENCE.md).
+The current application database has neither documented Phase 10B task ID. Historical physical labels require an authorized persisted record; audit-document numbers are not imported into account data. Physical Android acceptance and controlled source-IP evidence remain deferred. This does not change any SRS completion denominator or declare deferred E2E complete. See [Phase 15A audit and screenshots](../archive/phases/PHASE15A_RESULTS_EVIDENCE.md).
 
 ## Phase 14B — Content Change Monitor UI (2026-10-17)
 
@@ -16,7 +44,7 @@ Completed the React and Flutter client interfaces for the Content Change Monitor
 - Status Distinctions: Strictly distinguishes `FIRST OBSERVATION`, `NO CHANGE`, `CONTENT CHANGED`, and `FETCH FAILED`. Transport/HTTP failures never pollute baseline hashes or increment change counts.
 - Cryptographic Integrity: Strictly indicates that only 64-character SHA-256 hashes are persisted and bounded to 16 KiB. No synthetic diffs or raw HTML storage claims are displayed.
 - Dual Capability Gating: Form submission and scheduled creation are disabled unless **both** `CONTENT_CHANGE_MONITOR_ENABLED` and `PUBLIC_DATA_FETCH_ENABLED` are true.
-- Verification: React unit tests **25/25 PASS**, ESLint clean (0 errors, 0 warnings), Vite production build **PASS**; Flutter tests **120/120 PASS across 15 test files**, `flutter analyze` clean (0 issues), Android arm64 debug APK build **PASS** (105.1s); backend regression **282/282 PASS**. Physical Android testing remains deferred. See [Phase 14B audit](PHASE14B_CONTENT_CHANGE_MONITOR_UI.md).
+- Verification: React unit tests **25/25 PASS**, ESLint clean (0 errors, 0 warnings), Vite production build **PASS**; Flutter tests **120/120 PASS across 15 test files**, `flutter analyze` clean (0 issues), Android arm64 debug APK build **PASS** (105.1s); backend regression **282/282 PASS**. Physical Android testing remains deferred. See [Phase 14B audit](../archive/phases/PHASE14B_CONTENT_CHANGE_MONITOR_UI.md).
 
 ## Phase 14A — Content Change Monitor Backend (2026-10-16)
 
@@ -26,7 +54,7 @@ Implemented the backend foundation for public website content change monitoring 
 - Credit Accounting & Settlement: Prepaid budget is reserved upon creation. Each executed run consumes credits; failed runs return reserved run credits back to the monitor's available budget. Cancellation or natural exhaustion automatically refunds all remaining unspent credits to the client's wallet. Exactly-once settlement guards prevent duplicate billing.
 - Durable Scheduler: MongoDB-backed scheduler uses atomic `findOneAndUpdate` claims and optimistic locking (`scheduledRuns`) to dispatch due monitors. Automatically suppressed unless both `CONTENT_CHANGE_MONITOR_ENABLED=true` and `PUBLIC_DATA_FETCH_ENABLED=true`.
 - APIs: `POST /api/content-change-monitors`, `GET /api/content-change-monitors`, `GET /api/content-change-monitors/:id`, `DELETE /api/content-change-monitors/:id`, and updated capability flag in `GET /api/tasks/capabilities`.
-- Verification: Dedicated test suite `tests/phase14aContentChangeMonitor.test.js` **17/17 PASS**. Full backend regression **282/282 PASS across 21 test files**. Backend only; no UI changes; physical Android testing remains deferred. See [Phase 14A audit](PHASE14A_CONTENT_CHANGE_MONITOR.md).
+- Verification: Dedicated test suite `tests/phase14aContentChangeMonitor.test.js` **17/17 PASS**. Full backend regression **282/282 PASS across 21 test files**. Backend only; no UI changes; physical Android testing remains deferred. See [Phase 14A audit](../archive/phases/PHASE14A_CONTENT_CHANGE_MONITOR.md).
 
 ## Phase 13B — Regional uptime monitor UI (2026-10-16)
 
@@ -36,7 +64,7 @@ Completed the React and Flutter client interfaces for the existing Regional Upti
 - Truthful Metrics: Shows real observed metrics only (`N/A` and `--` for null samples); never fabricates monitoring data. Added cancel control with refund confirmation for active monitors (`DELETE /api/uptime-monitors/:id`); no fake pause controls added.
 - Feature Gating: Respects backend capability (`regionalUptimeMonitorEnabled`); keeps feature disabled/unavailable when feature flag is false (`REGIONAL_UPTIME_MONITOR_ENABLED=false`).
 - Verification: React tests **16/16 PASS**, ESLint clean (0 errors, 0 warnings), Vite build clean; Flutter tests **110/110 PASS across 14 test files**, `flutter analyze` clean (0 issues), Android arm64 debug APK build **PASS**; backend regression **265/265 PASS**.
-- Physical Android testing remains deferred. See [Phase 13B audit](PHASE13B_REGIONAL_UPTIME_MONITOR_UI.md).
+- Physical Android testing remains deferred. See [Phase 13B audit](../archive/phases/PHASE13B_REGIONAL_UPTIME_MONITOR_UI.md).
 
 ## Phase 13A - Regional uptime monitoring (2026-10-15)
 
@@ -44,14 +72,14 @@ Added a backend-only `REGIONAL_UPTIME_MONITOR` service with a feature flag disab
 
 - API: `POST/GET /api/uptime-monitors`, `GET/DELETE /api/uptime-monitors/:id`; all owner-scoped and restricted to client roles. Monitor creation requires `Idempotency-Key` and reserves the authorized budget; cancellation stops new probes and refunds unused credits.
 - Phase 13A focused tests **6/6 PASS**. Full backend regression **265/265 PASS across 20 files** on an isolated local replica-set database, with the feature flag off. Ordinary task routing/settlement regression **20/20 PASS**.
-- Physical Android tests remain deferred. No client UI was added. See [Phase 13A audit](PHASE13A_REGIONAL_UPTIME_MONITORING.md) for bounds, API payloads, accounting rules, and activation gates.
+- Physical Android tests remain deferred. No client UI was added. See [Phase 13A audit](../archive/phases/PHASE13A_REGIONAL_UPTIME_MONITORING.md) for bounds, API payloads, accounting rules, and activation gates.
 
 ## Phase 12F - Browser egress solution (2026-10-15)
 
 Reviewed Phase 12A-12E audits and the current Android VPN/TUN, WebRTC dispatch, browser executor, and resource policy. Selected a separate browser APK in a dedicated managed work profile, with its own profile-scoped always-on lockdown VPN and a native, task-scoped egress broker. This is the strongest defensible on-device target that preserves the existing personal-profile node VPN and WebRTC routes. Android supplies per-app VPN and profile-owner lockdown building blocks, but the current node app has neither a managed browser profile nor a proven Chromium host/renderer routing boundary.
 
 - No networked browser prototype was safe to implement without the managed profile and physical Android verification. No production code, routes, flags, task behavior, or UI were changed. The browser task remains fail-closed before network activity.
-- Architecture audit compares shared-app full-tunnel, ordinary per-app VPN, managed-profile broker, and remote Chromium options; it defines deny-by-default handling and an implementation/test roadmap. See [Phase 12F audit](PHASE12F_BROWSER_EGRESS_SOLUTION.md).
+- Architecture audit compares shared-app full-tunnel, ordinary per-app VPN, managed-profile broker, and remote Chromium options; it defines deny-by-default handling and an implementation/test roadmap. See [Phase 12F audit](../archive/phases/PHASE12F_BROWSER_EGRESS_SOLUTION.md).
 - Browser focused tests **8/8 PASS**; full Flutter tests **100/100 PASS**; Flutter analysis clean; Android arm64 debug APK **PASS**. No physical device test was run. Backend flag default and Android rendering latch remain off.
 - Readiness: **BLOCKED** pending managed-profile prototype, renderer/UID routing proof, full IPv4/IPv6/DNS/UDP/redirect/subresource/VPN-loss instrumentation tests on physical Android, and production screenshot storage. If managed profiles cannot be required, evaluate the remote Chromium plus authenticated node egress tunnel as a separately approved product/privacy architecture. Ad Verification remains out of scope.
 
@@ -63,7 +91,7 @@ Prepared React and Flutter client forms and task-detail viewers for the persiste
 - Android arm64 debug APK: **PASS** at `Netshare/netshare_node_app/build/app/outputs/flutter-apk/app-debug.apk`.
 - Browser feature flag and readiness latches remain disabled. Networked rendering remains blocked pending the Phase 12D egress boundary and deferred device verification.
 
-See [Phase 12E audit](PHASE12E_BROWSER_TASK_CLIENT_UI.md).
+See [Phase 12E audit](../archive/phases/PHASE12E_BROWSER_TASK_CLIENT_UI.md).
 
 ## Phase 12D — Secure browser egress (2026-10-15)
 
@@ -71,7 +99,7 @@ Audited the Android TUN/VpnService, WebRTC dispatch, and browser resource policy
 
 The browser task still fails before DNS, VPN startup, WebView creation, or socket activity. Backend flag and backend/Android readiness latches remain disabled. Added a regression that checks navigation, redirect, subresource and service-worker requests are rejected before DNS while task-scoped egress is unavailable. Dart tests cannot prove physical Chromium/TUN containment; physical verification remains deferred.
 
-- Phase 12D audit: [secure browser egress](PHASE12D_SECURE_BROWSER_EGRESS.md).
+- Phase 12D audit: [secure browser egress](../archive/phases/PHASE12D_SECURE_BROWSER_EGRESS.md).
 - Focused browser egress tests **8/8 PASS**; Flutter **97/97 PASS** and analysis clean; Android arm64 debug APK **PASS**; backend **259/259 PASS across 19 files** on an isolated local replica-set database with both experimental flags disabled. An initial shared-database backend run collided with stale Phase 9 legacy phone fixtures; the isolated full run passed.
 - Readiness: **BLOCKED** until a platform-enforced, task-scoped deny-by-default renderer network boundary is designed and physical route-loss/fallback behavior is verified. Do not enable `BROWSER_PAGE_INSPECT_ENABLED`.
 
@@ -84,7 +112,7 @@ Added a private screenshot artifact lifecycle for future `BROWSER_PAGE_INSPECT` 
 - React production build and ESLint: **PASS**; Flutter tests **97/97 PASS**; Flutter analysis clean; Android arm64 debug APK build **PASS**.
 - Browser execution remains fail closed. The backend readiness latch, Android rendering latch, and environment flag remain disabled; no WebView or physical E2E success is claimed.
 - A production private object-store adapter and verified task-scoped Chromium egress boundary remain deployment blockers.
-- See [Phase 12C audit](PHASE12C_PRIVATE_SCREENSHOT_STORAGE.md) for storage/API contracts, lifecycle rules, security evidence, and blockers.
+- See [Phase 12C audit](../archive/phases/PHASE12C_PRIVATE_SCREENSHOT_STORAGE.md) for storage/API contracts, lifecycle rules, security evidence, and blockers.
 
 ## Phase 12B — Android browser executor (2026-10-15)
 
@@ -93,7 +121,7 @@ Added `BROWSER_PAGE_INSPECT` v1 parsing, WebRTC DataChannel dispatch, cancellati
 - New focused Flutter security tests cover strict v1 contract parsing, private/rebound/timeout DNS, redirects, subresources, service workers, cancellation, unauthorized node binding, screenshot DataChannel prohibition, and the no-network fail-closed path.
 - Validation: **8/8 focused browser tests PASS**, **97/97 full Flutter tests PASS**, `flutter analyze` clean, Android arm64 debug APK build PASS, and **251/251 backend tests PASS across 18 files** on a fresh isolated database with both experimental service flags disabled.
 - Networked browser execution and physical E2E are **BLOCKED**, rather than reported as complete. A native task-scoped Chromium egress boundary, private artifact lifecycle, and device/TUN evidence are required before the latches can open.
-- See [Phase 12B audit](PHASE12B_ANDROID_BROWSER_EXECUTOR.md) for the contract, enforced behavior, limits, and required next implementation.
+- See [Phase 12B audit](../archive/phases/PHASE12B_ANDROID_BROWSER_EXECUTOR.md) for the contract, enforced behavior, limits, and required next implementation.
 
 ## Phase 12A — Secure browser execution foundation (2026-10-15)
 
@@ -103,7 +131,7 @@ Android WebView is **not** yet authorized to execute this service: the existing 
 
 - Backend full regression: **251/251 PASS across 18 files**, using an isolated MongoDB replica set and port with `PUBLIC_DATA_FETCH_ENABLED=false` and `BROWSER_PAGE_INSPECT_ENABLED=false`.
 - Focused browser/public-fetch/settlement suite: **18/18 PASS**.
-- Architecture, blocker, result/request contracts, and future screenshot lifecycle: [Phase 12A audit](PHASE12A_SECURE_BROWSER_EXECUTION_FOUNDATION.md) and [SRS change proposal](../changes/PHASE12A_BROWSER_PAGE_INSPECT_SRS_PROPOSAL.md).
+- Architecture, blocker, result/request contracts, and future screenshot lifecycle: [Phase 12A audit](../archive/phases/PHASE12A_SECURE_BROWSER_EXECUTION_FOUNDATION.md) and [SRS change proposal](../requirements/changes/PHASE12A_BROWSER_PAGE_INSPECT_SRS_PROPOSAL.md).
 - Next Android work: isolated no-script renderer plus per-request public DNS/redirect authorization and a deny-by-default task-scoped egress path that demonstrably cannot use WebView's unmediated fallback. Implement private artifact upload, registry, authorized retrieval, expiry, and cleanup. Do not open the readiness latch until both pass security tests.
 
 ## Phase 11E — Public Data Fetch hardening (2026-10-14)
@@ -117,7 +145,7 @@ The v1 `PUBLIC_DATA_FETCH` path was audited across backend dispatch/result valid
 - Physical Android Public Data Fetch E2E: **DEFERRED** until final project testing; no device test or E2E pass is claimed.
 - Remaining acceptance gate: perform JSON, HTML-source, and plain-text fetches on a physical Android node through the authorized TUN route; verify persisted result ownership, TUN counters, and exactly-once client debit/node reward as specified by Phase 11D.
 
-See [Phase 11E hardening audit](PHASE11E_PUBLIC_DATA_FETCH_HARDENING.md). The feature remains disabled.
+See [Phase 11E hardening audit](../archive/phases/PHASE11E_PUBLIC_DATA_FETCH_HARDENING.md). The feature remains disabled.
 
 ## Phase 11C — Public Data Fetch client UI (2026-10-14)
 
@@ -130,19 +158,19 @@ React and Flutter now gate `PUBLIC_DATA_FETCH` submission on the authenticated b
 - Automated cases cover both sides of feature gating, JSON formatting, safe HTML source handling, plain-text download, encoding/type/status/size rejection, failed/empty results, and My Tasks navigation to the existing detail API.
 - Physical Android verification and end-to-end settlement remain **unverified / blocked** because no device is attached; no physical E2E pass is claimed. Keep the service disabled until that gate is completed.
 
-See the [Phase 11C audit](PHASE11C_PUBLIC_DATA_FETCH_CLIENT_UI.md). Phases 11A and 11B remain historical records for the backend and Android execution stages.
+See the [Phase 11C audit](../archive/phases/PHASE11C_PUBLIC_DATA_FETCH_CLIENT_UI.md). Phases 11A and 11B remain historical records for the backend and Android execution stages.
 
 ## Phase 11B — Android public data fetch execution (2026-10-14)
 
-The existing Android DataChannel executor now handles `PUBLIC_DATA_FETCH` v1 through its verified VpnService/TUN route, with public HTTPS/443 DNS and same-origin redirect checks, bounded UTF-8 JSON/HTML/plain text content, session/node binding, deduplication and cancellation. Flutter tests **81/81 PASS**, Flutter analysis clean, backend regression **243/243 PASS**, and Android arm64 debug APK build **PASS**. No Android device is attached, so physical TUN and end-to-end settlement acceptance remain blocked. The backend flag stays **`PUBLIC_DATA_FETCH_ENABLED=false`** and the service is not in the UI. See [Phase 11B audit](PHASE11B_ANDROID_PUBLIC_DATA_FETCH.md).
+The existing Android DataChannel executor now handles `PUBLIC_DATA_FETCH` v1 through its verified VpnService/TUN route, with public HTTPS/443 DNS and same-origin redirect checks, bounded UTF-8 JSON/HTML/plain text content, session/node binding, deduplication and cancellation. Flutter tests **81/81 PASS**, Flutter analysis clean, backend regression **243/243 PASS**, and Android arm64 debug APK build **PASS**. No Android device is attached, so physical TUN and end-to-end settlement acceptance remain blocked. The backend flag stays **`PUBLIC_DATA_FETCH_ENABLED=false`** and the service is not in the UI. See [Phase 11B audit](../archive/phases/PHASE11B_ANDROID_PUBLIC_DATA_FETCH.md).
 
 ## Phase 11A — Public Data Fetch backend foundation (2026-10-14)
 
-`PUBLIC_DATA_FETCH` has a backend-only, versioned DataChannel task/result contract and bounded `TaskResult.publicFetch` storage. The service is disabled by default (`PUBLIC_DATA_FETCH_ENABLED=false`) and is not available in the client or Android node. HTTPS GET, port 443, same-origin redirects, public DNS targets, no credentials/cookies/custom headers, JSON/HTML/plain text and a 16 KiB response limit are required. The backend validates task/node/session identity and reuses the existing exactly-once transactional settlement; it does not fetch client targets. See [SRS proposal](../changes/PHASE11A_PUBLIC_DATA_FETCH_SRS_PROPOSAL.md) and [Phase 11A audit](PHASE11A_PUBLIC_DATA_FETCH.md). Android execution and physical-device acceptance remain pending. **Full backend suite: 243/243 passed across 17 files**, using an isolated MongoDB test database and port (2026-10-14).
+`PUBLIC_DATA_FETCH` has a backend-only, versioned DataChannel task/result contract and bounded `TaskResult.publicFetch` storage. The service is disabled by default (`PUBLIC_DATA_FETCH_ENABLED=false`) and is not available in the client or Android node. HTTPS GET, port 443, same-origin redirects, public DNS targets, no credentials/cookies/custom headers, JSON/HTML/plain text and a 16 KiB response limit are required. The backend validates task/node/session identity and reuses the existing exactly-once transactional settlement; it does not fetch client targets. See [SRS proposal](../requirements/changes/PHASE11A_PUBLIC_DATA_FETCH_SRS_PROPOSAL.md) and [Phase 11A audit](../archive/phases/PHASE11A_PUBLIC_DATA_FETCH.md). Android execution and physical-device acceptance remain pending. **Full backend suite: 243/243 passed across 17 files**, using an isolated MongoDB test database and port (2026-10-14).
 
 ## Phase 10A — Real client task results (2026-10-11)
 
-Implemented GET-only accessibility (HTTP reachability), performance (GET duration/size), and localization (response language observations). Unsupported ad, UX, compliance, and other methods are rejected. Android DataChannel execution now carries actual per-execution records plus aggregate observations; backend validates/binds and persists them, with exactly-once transactional settlement. React and Flutter details and CSV read the persisted result. No response preview is returned. See [Phase 10A audit](PHASE10A_REAL_TASK_RESULTS.md). Physical CPH2725 GET executions passed in Phase 10B; controlled endpoint egress logs and broader device/network coverage remain outstanding.
+Implemented GET-only accessibility (HTTP reachability), performance (GET duration/size), and localization (response language observations). Unsupported ad, UX, compliance, and other methods are rejected. Android DataChannel execution now carries actual per-execution records plus aggregate observations; backend validates/binds and persists them, with exactly-once transactional settlement. React and Flutter details and CSV read the persisted result. No response preview is returned. See [Phase 10A audit](../archive/phases/PHASE10A_REAL_TASK_RESULTS.md). Physical CPH2725 GET executions passed in Phase 10B; controlled endpoint egress logs and broader device/network coverage remain outstanding.
 
 ## Phase 9 — Release Blocker Closure (authoritative, 2026-10-09)
 
@@ -161,7 +189,7 @@ This section supersedes the historical Phase 8 snapshot below. Completed phases 
 - Real-device E2E, background/lock/revoke/handover, actual quota/speed enforcement, TURN/NAT, live SMS/ML, Docker and production infrastructure remain external acceptance gates. API 21 also requires a compatible toolchain/dependency migration, not merely hardware.
 - Phase 8 NFR/performance findings are historical and unchanged, not rerun or upgraded by Phase 9: 23 strict NFRs = 12 MET / 5 PARTIAL / 6 UNVERIFIED.
 
-Exact evidence and limits: [release report](RELEASE_CANDIDATE_REPORT.md), [84-row traceability](REQUIREMENTS_TRACEABILITY.md), [current backlog](IMPLEMENTATION_BACKLOG.md). **Release NOT READY. Phase 9 stopped here.**
+Exact evidence and limits: [release report](RELEASE_CANDIDATE_REPORT.md), [84-row traceability](REQUIREMENTS_TRACEABILITY.md), [current backlog](../archive/IMPLEMENTATION_BACKLOG.md). **Release NOT READY. Phase 9 stopped here.**
 
 ## Historical Phase 8 snapshot (superseded where Phase 9 differs)
 > Generated: 2026-09-26 | Updated: 2026-10-08 | Master status register of all modules and features
@@ -608,7 +636,7 @@ This includes all tracked items: official FRs plus infrastructure/system items.
 
 ## Phase 10B — Physical Android task result acceptance (2026-10-12)
 
-On the physical CPH2725 / Android 15 / ADB `10b0eae2`, authorized GETs to example.com passed for one and three executions through WebRTC DataChannel, Android TUN relay, device-network upstream, persisted TaskResult, owner API, and CSV. A CPH2725 runtime `VpnService.protect(Socket)` rejection was fixed by binding to the previously captured physical network while VPN authorization remains valid. Performance HTTP evidence now reflects the observed status, and the node logs measured TUN deltas. Backend and Flutter targeted suites pass; Flutter analysis and Android debug build pass. Independent source-IP verification remains blocked because the controlled endpoint URL/log access was not supplied. Device clock skew and lack of client UI capture are recorded. This does not certify other devices, networks, or production deployment. See [Phase 10B physical E2E audit](PHASE10B_PHYSICAL_E2E.md).
+On the physical CPH2725 / Android 15 / ADB `10b0eae2`, authorized GETs to example.com passed for one and three executions through WebRTC DataChannel, Android TUN relay, device-network upstream, persisted TaskResult, owner API, and CSV. A CPH2725 runtime `VpnService.protect(Socket)` rejection was fixed by binding to the previously captured physical network while VPN authorization remains valid. Performance HTTP evidence now reflects the observed status, and the node logs measured TUN deltas. Backend and Flutter targeted suites pass; Flutter analysis and Android debug build pass. Independent source-IP verification remains blocked because the controlled endpoint URL/log access was not supplied. Device clock skew and lack of client UI capture are recorded. This does not certify other devices, networks, or production deployment. See [Phase 10B physical E2E audit](../archive/phases/PHASE10B_PHYSICAL_E2E.md).
 
 ## Phase 10B.1 — Live client node availability (2026-10-12)
 
@@ -623,3 +651,30 @@ On the physical CPH2725 / Android 15 / ADB `10b0eae2`, authorized GETs to exampl
 - Task creation now returns an actionable HTTP 503 before pricing or wallet mutation when transactions are unavailable, instead of masking that condition as a generic failure. The client form displays specific server and network errors, validates HTTP(S) URLs and quote values, and offers a quote retry.
 - A global `.form-group` style from the node dashboard was overriding the client task form with white text on a white background. The task fields now use scoped styles with explicit readable colors for inputs and dropdown options, plus responsive width constraints.
 - Validation: full backend suite 233/233 passed on an isolated replica set; frontend production build and ESLint passed. After reloading the Client task page against the restarted local backend, the user confirmed both that form text is readable and that task submission succeeds. These are user-reported live UI checks, not an independently captured browser trace.
+
+## Urgent Android VPN startup repair (2026-10-19) — PARTIAL
+
+- Moved foreground notification promotion to the beginning of the `ACTION_START` service path; added safe teardown for failed/duplicate/replaced sessions and identity checks for stale TUN worker completion. Flutter status now reports actual permission, tunnel, and routing-session state; task execution waits for the previous tunnel to stop and confirms the requested session and `tun0` before proceeding.
+- Validation passed: Flutter 133/133 tests, `flutter analyze`, Android `testDebugUnitTest` (5 app tests, 0 failures), arm64 debug APK build, APK signature/package inspection, and installation on OPPO CPH2725 / Android 15. APK metadata and SHA-256 are in [the startup audit](ANDROID_VPN_STARTUP_20261019.md). Original device exception traces are preserved in [logcat evidence](evidence/android-vpn-startup-20261019-logcat.txt).
+- Still unverified on the device: a post-fix foreground VPN session, TUN traffic, WebRTC dispatch, HTTPS task result and exactly-once settlement. The installed app is at sign-in; no signed-in client browser was available. At final check, port 8000 had no listener and `/health/ready` could not connect. No credentials were entered and the server was not restarted. See the startup audit for required follow-up evidence.
+
+## Mobile app backend reachability (2026-10-19)
+
+- The Flutter API default incorrectly pointed to `10.0.2.2`, which is the Android emulator host alias and does not resolve to the developer PC from a physical OPPO phone. Changed the physical-device default to `http://127.0.0.1:8000/api`, which works through `adb reverse tcp:8000 tcp:8000`. Emulator use remains supported with an explicit `NETSHARE_API_URL=http://10.0.2.2:8000/api`; USB-free installs should use a reachable HTTPS URL.
+- Updated the mobile README run instructions. Built and installed a fresh arm64 debug APK on OPPO CPH2725. With the ADB reverse active, the phone's `curl http://127.0.0.1:8000/health/ready` returned `ready`, MongoDB connected, and transactions available. Redis was unavailable but the backend reported ready.
+- API connectivity is confirmed from the phone. User credential login was not submitted, so account authentication itself is not claimed as tested. See [mobile API configuration](../../Netshare/netshare_node_app/lib/core/constants/api_constants.dart) and [node app run instructions](../../Netshare/netshare_node_app/README.md).
+
+## Android backend connectivity and reconnection (2026-10-20) — PARTIAL
+
+- Centralized Flutter REST, health and Socket.IO URL derivation with separate USB, emulator and HTTPS production modes. Production/release configuration rejects cleartext. Added bounded readiness checks, accurate HTTP/network error states, manual login retry, app-resume health recovery, cancellable obsolete health probes, and bounded Socket.IO reconnect handling. Existing task and financial mutations remain single attempt.
+- Added `scripts/netshare-demo-connect.ps1` for host health checks, authorized device detection, ADB reverse restoration/verification, phone health probe, and optional USB reconnect watch. It does not start or stop processes.
+- Cause confirmed: prior physical builds could use emulator-only `10.0.2.2`; ADB reverse is lost after USB/ADB reconnect; login lacked readiness state; API errors collapsed distinct HTTP statuses; node dashboard suppressed errors; Socket.IO URL derivation was broad string replacement and its connection state was not surfaced.
+- Validation: connectivity tests 10/10, full Flutter suite 143/143, Flutter analyze and Android unit tests passed; backend Phase 0/1 regression passed 49/49 on isolated `netshare_connectivity_test` with `netshareLocalRs`. Phone physical health/UI test passed, including expected offline state after reverse removal and recovered ready state after helper restoration. The final arm64 debug build was installed on the verified CPH2725 / Android 15 device; its existing authenticated session returned to the Node dashboard and loaded data after app restart. APK hash and device evidence are in [the connectivity audit](ANDROID_BACKEND_CONNECTIVITY_FIX.md).
+- Still partial: user login credentials were not entered; authenticated Socket.IO/heartbeat, task/VPN flow, backend restart, and physical cable unplug/reconnect were not verified. Do not describe the fix as permanent until these cases have repeatable physical evidence.
+
+## Android VPN task teardown regression follow-up (2026-10-20)
+
+- Investigated failed task `6ad68776d0662382a5f47b58` directly from persisted task/result/session/route records. It reached WebRTC DataChannel and an active route, then reported `TimeoutException: Previous VpnService did not stop`. HTTP status was 0 and no response timing or bytes were recorded; no HTTP request was reached.
+- Root cause: the Android method-channel stop bridge used `Context.stopService(intent)`, which does not deliver its `ACTION_STOP` to a VPN service that Android's VPN manager still binds. Changed the bridge to deliver the explicit stop command to active/connecting services, so the existing service handler closes the TUN before another task route starts.
+- Validation: Flutter arm64 debug APK rebuilt and installed on OPPO CPH2725 / Android 15, USB configuration `NETSHARE_ENV=usb`; Android `testDebugUnitTest` passed. The existing failed record was left unchanged.
+- Still unverified: a new authorized HTTPS task after this fix, real post-fix TUN deltas, persisted success, and exactly-once wallet settlement. Mark the VPN execution flow PARTIAL until those physical records exist.

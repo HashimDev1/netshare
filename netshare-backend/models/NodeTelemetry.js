@@ -10,11 +10,11 @@ const nodeTelemetrySchema = new mongoose.Schema(
     },
     cpuUsage: {
       type: Number,
-      default: 0,
+      default: null, // null if unmeasured on mobile
     },
     memoryUsage: {
       type: Number,
-      default: 0,
+      default: null, // null if unmeasured on mobile
     },
     bandwidthUsed: {
       type: Number,
@@ -34,6 +34,16 @@ const nodeTelemetrySchema = new mongoose.Schema(
       default: "online",
       index: true,
     },
+    provenance: {
+      type: String,
+      enum: ["physical_device", "automated_test", "simulated_dev", "historical_unverified", "historical_import"],
+      default: "simulated_dev",
+      index: true,
+    },
+    clientTimestamp: {
+      type: Date,
+      default: null,
+    },
     timestamp: {
       type: Date,
       default: Date.now,
@@ -44,5 +54,7 @@ const nodeTelemetrySchema = new mongoose.Schema(
 
 // Expire after 14 days
 nodeTelemetrySchema.index({ timestamp: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 14 });
+nodeTelemetrySchema.index({ nodeId: 1, timestamp: -1 });
+nodeTelemetrySchema.index({ provenance: 1, timestamp: -1 });
 
 export default mongoose.model("NodeTelemetry", nodeTelemetrySchema);

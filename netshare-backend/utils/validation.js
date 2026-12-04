@@ -1,13 +1,18 @@
 import mongoose from "mongoose";
 
 export const isValidEmail = (email) => {
+  if (typeof email !== "string" || email.length > 254) return false;
   const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return re.test(String(email).toLowerCase());
+  return re.test(email.trim().toLowerCase());
 };
 
 export const isStrongPassword = (password) => {
-  // At least 8 characters, 1 uppercase, 1 lowercase, 1 number
-  const re = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
+  // Strictly require a string within safe bcrypt bounds (8-128 chars),
+  // containing at least 1 uppercase, 1 lowercase, and 1 digit.
+  if (typeof password !== "string" || password.length < 8 || password.length > 128) {
+    return false;
+  }
+  const re = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,128}$/;
   return re.test(password);
 };
 

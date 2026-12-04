@@ -15,11 +15,21 @@ const nodeHeartbeatSchema = new mongoose.Schema(
     },
     cpuUsage: {
       type: Number,
-      default: 0,
+      default: null,
     },
     memoryUsage: {
       type: Number,
-      default: 0,
+      default: null,
+    },
+    provenance: {
+      type: String,
+      enum: ["physical_device", "automated_test", "simulated_dev", "historical_unverified", "historical_import"],
+      default: "simulated_dev",
+      index: true,
+    },
+    clientTimestamp: {
+      type: Date,
+      default: null,
     },
     networkStatus: {
       latencyMs: { type: Number, default: null },
@@ -40,5 +50,7 @@ const nodeHeartbeatSchema = new mongoose.Schema(
 
 // Expire heartbeats after 7 days to maintain lightweight database
 nodeHeartbeatSchema.index({ timestamp: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 7 });
+nodeHeartbeatSchema.index({ nodeId: 1, timestamp: -1 });
+nodeHeartbeatSchema.index({ provenance: 1, timestamp: -1 });
 
 export default mongoose.model("NodeHeartbeat", nodeHeartbeatSchema);

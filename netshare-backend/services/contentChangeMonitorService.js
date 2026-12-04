@@ -29,7 +29,8 @@ import User from '../models/User.js';
 import { addCredits, deductCredits } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { validateTarget } from './targetValidationService.js';
-import { DEFAULT_CLIENT_REGIONS } from './regionAvailabilityService.js';
+import { resolveSupportedCountry } from './geoIpService.js';
+import { ensureRegionAvailable } from './regionAvailabilityService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import config from '../config/env.js';
 import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
@@ -40,13 +41,13 @@ export const CONTENT_CHANGE_MONITOR = 'CONTENT_CHANGE_MONITOR';
 export const CONTENT_CHANGE_MONITOR_VERSION = 1;
 
 export const CONTENT_CHANGE_MONITOR_LIMITS = Object.freeze({
-  minIntervalMinutes:  5,
-  maxIntervalMinutes:  1440,
-  maxRuns:             500,
-  maxBudgetCredits:    50000,
-  maxHistory:          500,
-  /** Mirror the PUBLIC_DATA_FETCH 16 KiB body limit. */
-  maxResponseBytes:    PUBLIC_DATA_FETCH_MAX_BYTES,
+  minIntervalMinutes: 5,
+  maxIntervalMinutes: 1440,
+  maxRuns: 500,
+  maxBudgetCredits: 50000,
+  maxHistory: 500,
+  /** Mirror the PUBLIC_DATA_FETCH 1 MiB body limit. */
+  maxResponseBytes: PUBLIC_DATA_FETCH_MAX_BYTES,
 });
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
@@ -113,10 +114,9 @@ export const validateContentChangeMonitorSubmission = input => {
   if (typeof targetRegion !== 'string' || !targetRegion.trim() || targetRegion.trim().length > 80) {
     throw fail('Target region must be between 1 and 80 characters');
   }
-  const region = DEFAULT_CLIENT_REGIONS.find(
-    r => r.toLowerCase() === targetRegion.trim().toLowerCase()
-  );
-  if (!region) throw fail('Target region is not supported');
+  const country = resolveSupportedCountry(targetRegion);
+  if (!country) throw fail('Target region is not supported');
+  const region = country.countryName;
 
   if (
     !Number.isInteger(intervalMinutes) ||
@@ -158,7 +158,7 @@ const publicMonitor = monitor => {
 const refundAvailableCredits = async (monitor, session, { amount = monitor.availableCredits, keySuffix = 'close' } = {}) => {
   if (!Number.isInteger(amount) || amount <= 0) return 0;
   monitor.availableCredits -= amount;
-  monitor.refundedCredits  += amount;
+  monitor.refundedCredits += amount;
   await monitor.save({ session });
   await addCredits({
     userId: monitor.clientId, taskId: monitor._id, amount,
@@ -172,16 +172,16 @@ const refundAvailableCredits = async (monitor, session, { amount = monitor.avail
 const maybeFinishMonitor = async (monitor, session) => {
   if (monitor.status === 'active' && monitor.inFlightRuns === 0) {
     if (monitor.scheduledRuns >= monitor.maxRuns) {
-      monitor.status    = 'completed';
+      monitor.status = 'completed';
       monitor.nextRunAt = null;
       monitor.terminalAt = new Date();
     } else if (monitor.availableCredits < monitor.perRunCredits) {
-      monitor.status    = 'budget_exhausted';
+      monitor.status = 'budget_exhausted';
       monitor.nextRunAt = null;
       monitor.terminalAt = new Date();
     }
   }
-  if (monitor.status !== 'active' && monitor.inFlightRuns === 0 && monitor.availableCredits > 0) {
+  if (!['active', 'paused'].includes(monitor.status) && monitor.inFlightRuns === 0 && monitor.availableCredits > 0) {
     await refundAvailableCredits(monitor, session, { keySuffix: monitor.status });
   } else {
     await monitor.save({ session });
@@ -204,8 +204,9 @@ export const createContentChangeMonitor = async ({ clientId, input, idempotencyK
   }
   const requestHash = crypto.createHash('sha256').update(JSON.stringify(submission)).digest('hex');
   await validateContentChangeMonitorTarget(submission.targetUrl);
+  await ensureRegionAvailable(submission.targetRegion);
 
-  const pricing      = await estimateTaskPrice({ targetRegion: submission.targetRegion, executionLimit: 1 });
+  const pricing = await estimateTaskPrice({ targetRegion: submission.targetRegion, executionLimit: 1 });
   const perRunCredits = pricing.quote.totalCredits;
 
   if (submission.creditBudget < perRunCredits) {
@@ -246,16 +247,16 @@ export const createContentChangeMonitor = async ({ clientId, input, idempotencyK
       ...submission,
       perRunCredits,
       availableCredits: submission.creditBudget,
-      inFlightCredits:  0,
-      spentCredits:     0,
-      refundedCredits:  0,
-      scheduledRuns:    0,
-      inFlightRuns:     0,
-      completedRuns:    0,
-      failedRuns:       0,
-      pricingSnapshot:  pricing.quote,
-      status:           'active',
-      nextRunAt:        now,
+      inFlightCredits: 0,
+      spentCredits: 0,
+      refundedCredits: 0,
+      scheduledRuns: 0,
+      inFlightRuns: 0,
+      completedRuns: 0,
+      failedRuns: 0,
+      pricingSnapshot: pricing.quote,
+      status: 'active',
+      nextRunAt: now,
     }], { session });
     await deductCredits({
       userId: clientId, taskId: monitorId, amount: submission.creditBudget,
@@ -293,19 +294,23 @@ export const scheduleNextContentChangeRun = async (monitorId, now = new Date()) 
       status: 'active',
       nextRunAt: { $lte: now },
       inFlightRuns: 0,
-      $expr: { $and: [
-        { $lt: ['$scheduledRuns', '$maxRuns'] },
-        { $gte: ['$availableCredits', '$perRunCredits'] },
-      ]},
+      $expr: {
+        $and: [
+          { $lt: ['$scheduledRuns', '$maxRuns'] },
+          { $gte: ['$availableCredits', '$perRunCredits'] },
+        ]
+      },
     }).session(session);
     if (!candidate) {
       // If budget is gone while runs remain, transition to budget_exhausted.
       const exhausted = await ContentChangeMonitor.findOneAndUpdate({
         _id: monitorId, status: 'active', nextRunAt: { $lte: now }, inFlightRuns: 0,
-        $expr: { $and: [
-          { $lt: ['$scheduledRuns', '$maxRuns'] },
-          { $lt: ['$availableCredits', '$perRunCredits'] },
-        ]},
+        $expr: {
+          $and: [
+            { $lt: ['$scheduledRuns', '$maxRuns'] },
+            { $lt: ['$availableCredits', '$perRunCredits'] },
+          ]
+        },
       }, { $set: { status: 'budget_exhausted', nextRunAt: null, terminalAt: now } }, { new: true, session });
       if (exhausted?.availableCredits > 0) {
         await refundAvailableCredits(exhausted, session, { keySuffix: 'budget-exhausted' });
@@ -323,9 +328,9 @@ export const scheduleNextContentChangeRun = async (monitorId, now = new Date()) 
       nextRunAt: { $lte: now },
     }, {
       $inc: {
-        scheduledRuns:    1,
-        inFlightRuns:     1,
-        inFlightCredits:  candidate.perRunCredits,
+        scheduledRuns: 1,
+        inFlightRuns: 1,
+        inFlightCredits: candidate.perRunCredits,
         availableCredits: -candidate.perRunCredits,
       },
       $set: {
@@ -335,34 +340,34 @@ export const scheduleNextContentChangeRun = async (monitorId, now = new Date()) 
     }, { new: true, session });
     if (!monitor) return null;
 
-    const sequence    = monitor.scheduledRuns;
+    const sequence = monitor.scheduledRuns;
     const costCredits = candidate.perRunCredits;
 
     // Create a PUBLIC_DATA_FETCH task — execution is always through the
     // Android WebRTC/VpnService pipeline, never directly from the backend.
     const [task] = await TestingTask.create([{
       _id: taskId,
-      clientId:     monitor.clientId,
-      targetUrl:    monitor.targetUrl,
-      method:       'GET',
-      serviceType:  'PUBLIC_DATA_FETCH',
+      clientId: monitor.clientId,
+      targetUrl: monitor.targetUrl,
+      method: 'GET',
+      serviceType: 'PUBLIC_DATA_FETCH',
       targetRegion: monitor.targetRegion,
-      executionLimit:   1,
-      estimatedCost:    costCredits,
-      pricingSnapshot:  monitor.pricingSnapshot,
-      status:           'pending',
-      contentChangeMonitorId:  monitor._id,
-      contentChangeRunCost:    costCredits,
+      executionLimit: 1,
+      estimatedCost: costCredits,
+      pricingSnapshot: monitor.pricingSnapshot,
+      status: 'pending',
+      contentChangeMonitorId: monitor._id,
+      contentChangeRunCost: costCredits,
     }], { session });
 
     const [run] = await ContentChangeRun.create([{
-      monitorId:  monitor._id,
+      monitorId: monitor._id,
       sequence,
-      taskId:     task._id,
-      region:     monitor.targetRegion,
+      taskId: task._id,
+      region: monitor.targetRegion,
       costCredits,
       scheduledAt: now,
-      status:      'queued',
+      status: 'queued',
     }], { session });
 
     task.contentChangeRunId = run._id;
@@ -421,28 +426,28 @@ export const settleContentChangeRun = async ({ task, node, payload, session }) =
     throw fail('Monitor run binding or reserved budget is invalid', 409, 'MONITOR_RUN_BINDING');
   }
 
-  const httpStatus    = payload.statusCode;
-  const hasHttpResp   = Number.isInteger(httpStatus) && httpStatus >= 200 && httpStatus <= 299;
-  const latency       = Number.isFinite(payload.latencyMs) ? payload.latencyMs : null;
-  const resultData    = payload.resultData || {};
-  const rawContent    = resultData.content;
-  const hasContent    = hasHttpResp && typeof rawContent === 'string' && rawContent.length > 0;
+  const httpStatus = payload.statusCode;
+  const hasHttpResp = Number.isInteger(httpStatus) && httpStatus >= 200 && httpStatus <= 299;
+  const latency = Number.isFinite(payload.latencyMs) ? payload.latencyMs : null;
+  const resultData = payload.resultData || {};
+  const rawContent = resultData.content;
+  const hasContent = hasHttpResp && typeof rawContent === 'string' && rawContent.length > 0;
   const responseSizeBytes = hasContent && Number.isInteger(resultData.responseSizeBytes)
     ? resultData.responseSizeBytes : null;
 
   // ── Failure path ───────────────────────────────────────────────────────────
   if (!hasHttpResp || !hasContent) {
-    run.status       = 'failed';
-    run.httpStatus   = Number.isInteger(httpStatus) ? httpStatus : null;
+    run.status = 'failed';
+    run.httpStatus = Number.isInteger(httpStatus) ? httpStatus : null;
     run.responseLatencyMs = latency;
-    run.errorReason  = safeError(resultData.error || `Non-2xx or empty response (HTTP ${httpStatus ?? 'none'})`);
-    run.nodeRegion   = node.region || null;
-    run.completedAt  = new Date();
+    run.errorReason = safeError(resultData.error || `Non-2xx or empty response (HTTP ${httpStatus ?? 'none'})`);
+    run.nodeRegion = node.region || null;
+    run.completedAt = new Date();
     await run.save({ session });
 
-    monitor.inFlightRuns    -= 1;
+    monitor.inFlightRuns -= 1;
     monitor.inFlightCredits -= run.costCredits;
-    monitor.failedRuns      += 1;
+    monitor.failedRuns += 1;
     // Return the reserved credits on failure — content was not observed.
     if (monitor.status === 'active') {
       monitor.availableCredits += run.costCredits;
@@ -465,32 +470,39 @@ export const settleContentChangeRun = async ({ task, node, payload, session }) =
   const contentType = typeof resultData.contentType === 'string'
     ? resultData.contentType.slice(0, 100) : null;
 
-  run.httpStatus        = httpStatus;
+  run.httpStatus = httpStatus;
   run.responseLatencyMs = latency;
-  run.contentHash       = contentHash;
-  run.contentType       = contentType;
+  run.contentHash = contentHash;
+  run.contentType = contentType;
   run.responseSizeBytes = responseSizeBytes;
-  run.nodeRegion        = node.region || null;
-  run.completedAt       = new Date();
+  run.nodeRegion = node.region || null;
+  run.completedAt = new Date();
+
+  const contentPreview = rawContent.slice(0, 2048);
 
   if (!monitor.baselineContentHash) {
     // First valid observation — establish the baseline.
-    run.status               = 'first_observation';
-    run.comparedAgainstHash  = null;
+    run.status = 'first_observation';
+    run.contentPreview = contentPreview;
+    run.comparedAgainstHash = null;
     monitor.baselineContentHash = contentHash;
-    monitor.baselineObservedAt  = run.completedAt;
-    monitor.lastContentHash     = contentHash;
-    monitor.lastContentType     = contentType;
-    monitor.changeStatus        = 'no_change';
+    monitor.baselineContentPreview = contentPreview;
+    monitor.baselineObservedAt = run.completedAt;
+    monitor.lastContentHash = contentHash;
+    monitor.lastContentPreview = contentPreview;
+    monitor.lastContentType = contentType;
+    monitor.changeStatus = 'no_change';
   } else {
     // Compare against the established baseline.
     run.comparedAgainstHash = monitor.baselineContentHash;
     if (contentHash === monitor.baselineContentHash) {
-      run.status            = 'no_change';
-      monitor.changeStatus  = 'no_change';
+      run.status = 'no_change';
+      monitor.changeStatus = 'no_change';
     } else {
-      run.status            = 'changed';
-      monitor.changeStatus  = 'changed';
+      run.status = 'changed';
+      run.contentPreview = contentPreview;
+      monitor.changeStatus = 'changed';
+      monitor.lastContentPreview = contentPreview;
       monitor.totalChanges += 1;
     }
     monitor.lastContentHash = contentHash;
@@ -498,11 +510,11 @@ export const settleContentChangeRun = async ({ task, node, payload, session }) =
   }
   await run.save({ session });
 
-  monitor.inFlightRuns    -= 1;
+  monitor.inFlightRuns -= 1;
   monitor.inFlightCredits -= run.costCredits;
-  monitor.completedRuns   += 1;
-  monitor.spentCredits    += run.costCredits;
-  monitor.lastRunAt        = run.completedAt;
+  monitor.completedRuns += 1;
+  monitor.spentCredits += run.costCredits;
+  monitor.lastRunAt = run.completedAt;
   await maybeFinishMonitor(monitor, session);
   return run;
 };
@@ -524,14 +536,14 @@ export const failContentChangeRun = async ({ task, reason, session }) => {
   const monitor = await ContentChangeMonitor.findById(run.monitorId).session(session);
   if (!monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < run.costCredits) return false;
 
-  run.status       = 'failed';
-  run.errorReason  = safeError(reason);
-  run.completedAt  = new Date();
+  run.status = 'failed';
+  run.errorReason = safeError(reason);
+  run.completedAt = new Date();
   await run.save({ session });
 
-  monitor.inFlightRuns    -= 1;
+  monitor.inFlightRuns -= 1;
   monitor.inFlightCredits -= run.costCredits;
-  monitor.failedRuns      += 1;
+  monitor.failedRuns += 1;
   if (monitor.status === 'active') {
     monitor.availableCredits += run.costCredits;
   } else {
@@ -549,14 +561,44 @@ export const failContentChangeRun = async ({ task, reason, session }) => {
 
 // ─── Cancellation ─────────────────────────────────────────────────────────────
 
-export const cancelContentChangeMonitor = async ({ monitorId, clientId }) => {
-  ensureContentChangeMonitorEnabled();
-  return runTransaction(async session => {
-    const monitor = await ContentChangeMonitor.findOne({ _id: monitorId, clientId }).session(session);
-    if (!monitor) return null;
-    if (monitor.status !== 'active') return { monitor: publicMonitor(monitor), cancelled: false };
+export const pauseContentChangeMonitor = async ({ monitorId, clientId, adminOverride = false, now = new Date() }) => {
+  if (!adminOverride) ensureContentChangeMonitorEnabled();
+  const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
+  const monitor = await ContentChangeMonitor.findOne(filter);
+  if (!monitor) return null;
+  if (monitor.status !== 'active') return { monitor: publicMonitor(monitor), paused: false };
+  monitor.status = 'paused';
+  monitor.pausedAt = now;
+  monitor.nextRunAt = null;
+  await monitor.save();
+  return { monitor: publicMonitor(monitor), paused: true };
+};
 
-    monitor.status    = 'cancelled';
+export const resumeContentChangeMonitor = async ({ monitorId, clientId, adminOverride = false, now = new Date() }) => {
+  if (!adminOverride) ensureContentChangeMonitorEnabled();
+  const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
+  const monitor = await ContentChangeMonitor.findOne(filter);
+  if (!monitor) return null;
+  if (monitor.status !== 'paused') return { monitor: publicMonitor(monitor), resumed: false };
+  if (monitor.scheduledRuns >= monitor.maxRuns || monitor.availableCredits < monitor.perRunCredits) {
+    throw fail('Monitor has no remaining runs or budget to resume', 409, 'MONITOR_EXHAUSTED');
+  }
+  monitor.status = 'active';
+  monitor.pausedAt = null;
+  monitor.nextRunAt = now;
+  await monitor.save();
+  return { monitor: publicMonitor(monitor), resumed: true };
+};
+
+export const cancelContentChangeMonitor = async ({ monitorId, clientId, adminOverride = false }) => {
+  if (!adminOverride) ensureContentChangeMonitorEnabled();
+  return runTransaction(async session => {
+    const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
+    const monitor = await ContentChangeMonitor.findOne(filter).session(session);
+    if (!monitor) return null;
+    if (!['active', 'paused'].includes(monitor.status)) return { monitor: publicMonitor(monitor), cancelled: false };
+
+    monitor.status = 'cancelled';
     monitor.nextRunAt = null;
     monitor.terminalAt = new Date();
 
@@ -566,11 +608,11 @@ export const cancelContentChangeMonitor = async ({ monitorId, clientId }) => {
       if (!task) continue;
       task.status = 'cancelled';
       await task.save({ session });
-      run.status      = 'cancelled';
+      run.status = 'cancelled';
       run.errorReason = 'Monitor cancelled before dispatch';
       run.completedAt = new Date();
       await run.save({ session });
-      monitor.inFlightRuns    = Math.max(0, monitor.inFlightRuns - 1);
+      monitor.inFlightRuns = Math.max(0, monitor.inFlightRuns - 1);
       monitor.inFlightCredits = Math.max(0, monitor.inFlightCredits - run.costCredits);
       monitor.availableCredits += run.costCredits;
     }
@@ -590,23 +632,23 @@ export const cancelContentChangeMonitor = async ({ monitorId, clientId }) => {
  * Failed executions are counted separately from content change events.
  */
 const changeSummary = runs => {
-  const completed  = runs.filter(r => ['first_observation', 'no_change', 'changed'].includes(r.status));
-  const failed     = runs.filter(r => r.status === 'failed');
-  const changed    = runs.filter(r => r.status === 'changed');
-  const latencies  = completed.map(r => r.responseLatencyMs).filter(Number.isFinite).sort((a, b) => a - b);
+  const completed = runs.filter(r => ['first_observation', 'no_change', 'changed'].includes(r.status));
+  const failed = runs.filter(r => r.status === 'failed');
+  const changed = runs.filter(r => r.status === 'changed');
+  const latencies = completed.map(r => r.responseLatencyMs).filter(Number.isFinite).sort((a, b) => a - b);
 
   const bucketMap = new Map();
   for (const run of completed) {
     const date = new Date(run.completedAt || run.scheduledAt);
-    const key  = date.toISOString().slice(0, 10);
+    const key = date.toISOString().slice(0, 10);
     const bucket = bucketMap.get(key) || {
       date: key, checks: 0, changes: 0, latencyTotalMs: 0, latencySamples: 0,
     };
     bucket.checks += 1;
     if (run.status === 'changed') bucket.changes += 1;
     if (Number.isFinite(run.responseLatencyMs)) {
-      bucket.latencyTotalMs  += run.responseLatencyMs;
-      bucket.latencySamples  += 1;
+      bucket.latencyTotalMs += run.responseLatencyMs;
+      bucket.latencySamples += 1;
     }
     bucketMap.set(key, bucket);
   }
@@ -614,18 +656,18 @@ const changeSummary = runs => {
   const trends = [...bucketMap.values()]
     .sort((a, b) => a.date.localeCompare(b.date))
     .map(bucket => ({
-      date:             bucket.date,
-      checks:           bucket.checks,
-      changes:          bucket.changes,
+      date: bucket.date,
+      checks: bucket.checks,
+      changes: bucket.changes,
       averageLatencyMs: bucket.latencySamples
         ? Number((bucket.latencyTotalMs / bucket.latencySamples).toFixed(2))
         : null,
     }));
 
   return {
-    measuredChecks:   completed.length,
+    measuredChecks: completed.length,
     failedExecutions: failed.length,
-    totalChanges:     changed.length,
+    totalChanges: changed.length,
     averageLatencyMs: latencies.length
       ? Number((latencies.reduce((s, v) => s + v, 0) / latencies.length).toFixed(2))
       : null,
@@ -636,20 +678,18 @@ const changeSummary = runs => {
 };
 
 export const getContentChangeMonitor = async ({ monitorId, clientId, historyLimit = 100 }) => {
-  ensureContentChangeMonitorEnabled();
   const monitor = await ContentChangeMonitor.findOne({ _id: monitorId, clientId });
   if (!monitor) return null;
-  const runs  = await ContentChangeRun.find({ monitorId }).sort({ sequence: -1 }).limit(CONTENT_CHANGE_MONITOR_LIMITS.maxHistory).lean();
+  const runs = await ContentChangeRun.find({ monitorId }).sort({ sequence: -1 }).limit(CONTENT_CHANGE_MONITOR_LIMITS.maxHistory).lean();
   const limit = Math.min(CONTENT_CHANGE_MONITOR_LIMITS.maxHistory, Math.max(1, Number(historyLimit) || 100));
   return {
     monitor: publicMonitor(monitor),
     summary: changeSummary(runs),
-    runs:    runs.slice(0, limit).map(({ __v, taskId, ...run }) => run),
+    runs: runs.slice(0, limit).map(({ __v, taskId, ...run }) => run),
   };
 };
 
 export const listContentChangeMonitors = async ({ clientId, limit = 100 }) => {
-  ensureContentChangeMonitorEnabled();
   const monitors = await ContentChangeMonitor.find({ clientId })
     .sort({ createdAt: -1 })
     .limit(Math.min(100, Math.max(1, Number(limit) || 100)))
@@ -674,6 +714,8 @@ export default {
   markContentChangeRunStarted,
   settleContentChangeRun,
   failContentChangeRun,
+  pauseContentChangeMonitor,
+  resumeContentChangeMonitor,
   cancelContentChangeMonitor,
   getContentChangeMonitor,
   listContentChangeMonitors,

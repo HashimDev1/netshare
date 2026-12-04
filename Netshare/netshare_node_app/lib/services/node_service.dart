@@ -57,4 +57,45 @@ class NodeService {
   static Future<Map<String, dynamic>> getAssignedTask() {
     return ApiService.get(ApiConstants.assignedTask, auth: true);
   }
+
+  static Future<Map<String, dynamic>> getNodeEvidence() {
+    return ApiService.get(ApiConstants.nodeEvidence, auth: true);
+  }
+
+  static Future<Map<String, dynamic>> getEgressEcho() {
+    return ApiService.get(ApiConstants.egressEcho, auth: true);
+  }
+
+  static Future<Map<String, dynamic>> verifyEgress({
+    String? observedPublicIp,
+    required String networkType,
+    required bool externalVpnActive,
+  }) {
+    return ApiService.post(
+      ApiConstants.verifyEgress,
+      {
+        if (observedPublicIp != null && observedPublicIp.isNotEmpty)
+          'observedPublicIp': observedPublicIp,
+        'networkType': networkType,
+        'externalVpnActive': externalVpnActive,
+      },
+      auth: true,
+    );
+  }
+
+  static Future<Map<String, dynamic>> reportNetworkState({
+    required String networkType,
+    required bool externalVpnActive,
+    bool invalidateCountry = true,
+  }) {
+    return ApiService.post(
+      ApiConstants.networkState,
+      {
+        'networkType': networkType,
+        'externalVpnActive': externalVpnActive,
+        'invalidateCountry': invalidateCountry,
+      },
+      auth: true,
+    );
+  }
 }

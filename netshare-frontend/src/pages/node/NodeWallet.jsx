@@ -1,15 +1,10 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import {
-  Wallet as WalletIcon,
-  TrendingUp,
-  Award,
   ArrowDownLeft,
   ArrowUpRight,
   ArrowUpFromLine,
-  Store,
   Calendar,
-  Receipt,
   X,
 } from "lucide-react";
 import NodeLayout from "../../layouts/NodeLayout";
@@ -95,7 +90,6 @@ function NodeWallet() {
         {/* Top Earnings Overview Cards */}
         <div className="wallet-metrics-grid">
           <StatsCard
-            icon={WalletIcon}
             title="Current Credit Balance"
             value={`${walletData?.balance || 0} Credits`}
             subtitle="Available for marketplace redemption"
@@ -105,7 +99,6 @@ function NodeWallet() {
           />
 
           <StatsCard
-            icon={TrendingUp}
             title="Today's Earnings"
             value={`+${dashboardData?.creditsEarned || 0} Credits`}
             subtitle="Accrued from completed tasks today"
@@ -115,7 +108,6 @@ function NodeWallet() {
           />
 
           <StatsCard
-            icon={Award}
             title="Lifetime Total Earned"
             value={`${walletData?.earnedCredits || walletData?.balance || 0} Credits`}
             subtitle="Historical cumulative bandwidth rewards"
@@ -127,9 +119,9 @@ function NodeWallet() {
 
         <section className="withdrawal-action-card">
           <div className="withdrawal-action-copy">
-            <span className="withdrawal-eyebrow">AVAILABLE TO WITHDRAW</span>
+            <span className="withdrawal-eyebrow">MANUAL ADMIN PAYOUT PROCESSING</span>
             <strong>{eligibleBalance} credits</strong>
-            <p>Only eligible task earnings can be withdrawn. Requests are reviewed by the platform team.</p>
+            <p>Only eligible task earnings can be withdrawn. Node withdrawals require manual admin processing and are separate from Safepay client checkout.</p>
             {withdrawalMessage && <p className="withdrawal-feedback" role="status">{withdrawalMessage}</p>}
           </div>
           <button
@@ -145,7 +137,6 @@ function NodeWallet() {
         <div className="wallet-ledger-card payment-panel">
           <div className="ledger-header">
             <div className="ledger-title-wrap">
-              <Receipt size={18} className="title-icon" />
               <h3>Withdrawal History</h3>
             </div>
             <span className="total-tx-pill">{withdrawals.length} Requests</span>
@@ -176,9 +167,9 @@ function NodeWallet() {
             <section className="withdrawal-modal" role="dialog" aria-modal="true" aria-labelledby="withdrawal-modal-title">
               <div className="withdrawal-modal-header">
                 <div>
-                  <span className="withdrawal-eyebrow">PAYOUT REQUEST</span>
+                  <span className="withdrawal-eyebrow">MANUAL ADMIN PAYOUT REQUEST</span>
                   <h2 id="withdrawal-modal-title">Withdraw credits</h2>
-                  <p>{eligibleBalance} eligible credits available</p>
+                  <p>{eligibleBalance} eligible credits available · Processed manually by admin</p>
                 </div>
                 <button type="button" className="withdrawal-close-btn" aria-label="Close withdrawal form" onClick={() => setWithdrawalOpen(false)}>
                   <X size={18} />
@@ -215,7 +206,6 @@ function NodeWallet() {
         {/* Marketplace Promotion Banner */}
         <div className="marketplace-promo-banner">
           <div className="promo-text">
-            <Store size={28} className="promo-icon" />
             <div>
               <h3>Redeem Your Credits for Digital Rewards</h3>
               <p>
@@ -226,7 +216,7 @@ function NodeWallet() {
           </div>
 
           <Link to="/node/marketplace" className="browse-marketplace-btn">
-            Browse Marketplace <ArrowUpRight size={16} />
+            Browse Marketplace
           </Link>
         </div>
 
@@ -234,7 +224,6 @@ function NodeWallet() {
         <div className="wallet-ledger-card">
           <div className="ledger-header">
             <div className="ledger-title-wrap">
-              <Receipt size={18} className="title-icon" />
               <h3>Earnings & Credit Ledger</h3>
             </div>
             <span className="total-tx-pill">

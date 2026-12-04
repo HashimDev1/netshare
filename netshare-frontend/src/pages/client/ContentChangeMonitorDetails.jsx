@@ -15,14 +15,19 @@ import {
   Layers,
   Hash,
   Activity,
+  Download,
 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
+import { useSocket } from "../../context/socketState";
 import { MonitorEvidence } from "./ResultEvidence";
+import { buildLineDiff, buildSideBySideDiff, downloadCsv, downloadJson } from "./monitorExport";
+import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
 import {
   formatLatency,
   formatHash,
   getMonitorStatusMeta,
+  getMonitorLifecycleActions,
   getChangeStatusMeta,
   getRunStatusMeta,
   isContentChangeMonitorCreationEnabled,
@@ -31,14 +36,17 @@ import "./ContentChangeMonitorDetails.css";
 
 function ContentChangeMonitorDetails() {
   const { id } = useParams();
+  const { socket } = useSocket();
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [featureEnabled, setFeatureEnabled] = useState(true);
   const [cancelling, setCancelling] = useState(false);
+  const [stateBusy, setStateBusy] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelError, setCancelError] = useState("");
+  const [diffViewMode, setDiffViewMode] = useState("diff");
 
   const fetchDetails = useCallback(async () => {
     try {
@@ -76,6 +84,32 @@ function ContentChangeMonitorDetails() {
     };
   }, [fetchDetails]);
 
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onMonitorUpdated = (event) => {
+      if (!event?.monitorId || event.monitorId === id) {
+        void fetchDetails();
+      }
+    };
+    socket.on("monitor:updated", onMonitorUpdated);
+    return () => socket.off("monitor:updated", onMonitorUpdated);
+  }, [socket, id, fetchDetails]);
+
+  const handleTogglePause = async (action) => {
+    try {
+      setStateBusy(true);
+      setCancelError("");
+      const res = await axiosInstance.put(`/content-change-monitors/${id}/${action}`);
+      if (res.data?.monitor) {
+        setData((prev) => ({ ...prev, monitor: res.data.monitor }));
+      }
+    } catch (err) {
+      setCancelError(err.response?.data?.message || `Failed to ${action} monitor.`);
+    } finally {
+      setStateBusy(false);
+    }
+  };
+
   const handleCancelMonitor = async () => {
     try {
       setCancelling(true);
@@ -104,6 +138,7 @@ function ContentChangeMonitorDetails() {
   const runs = data?.runs || [];
 
   const statusMeta = monitor ? getMonitorStatusMeta(monitor.status) : null;
+  const actions = monitor ? getMonitorLifecycleActions(monitor.status) : null;
   const changeMeta = monitor
     ? getChangeStatusMeta(monitor.changeStatus, monitor.totalChanges)
     : null;
@@ -140,7 +175,62 @@ function ContentChangeMonitorDetails() {
               <span>Refresh</span>
             </button>
 
-            {statusMeta?.canCancel && featureEnabled && (
+            {monitor && (
+              <>
+                <button
+                  type="button"
+                  className="ps-btn-dark"
+                  onClick={() => downloadCsv(
+                    `content-monitor-${monitor._id}.csv`,
+                    ["Sequence", "Status", "HTTP Status", "Latency (ms)", "Bytes", "Content Hash", "Region", "Completed At", "Error"],
+                    runs.map((r) => [
+                      r.sequence,
+                      r.status,
+                      r.httpStatus ?? "",
+                      r.responseLatencyMs ?? "",
+                      r.responseSizeBytes ?? "",
+                      r.contentHash || "",
+                      r.nodeRegion || r.region || "",
+                      r.completedAt || r.scheduledAt || "",
+                      r.errorReason || "",
+                    ])
+                  )}
+                >
+                  <Download size={14} /> <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  className="ps-btn-dark"
+                  onClick={() => downloadJson(`content-monitor-${monitor._id}.json`, data)}
+                >
+                  <Download size={14} /> <span>Export JSON</span>
+                </button>
+              </>
+            )}
+
+            {actions?.canPause && featureEnabled && (
+              <button
+                type="button"
+                className="ps-btn-dark"
+                disabled={stateBusy}
+                onClick={() => handleTogglePause("pause")}
+              >
+                <span>{stateBusy ? "Pausing..." : "Pause"}</span>
+              </button>
+            )}
+
+            {actions?.canResume && featureEnabled && (
+              <button
+                type="button"
+                className="ps-btn-white"
+                disabled={stateBusy}
+                onClick={() => handleTogglePause("resume")}
+              >
+                <span>{stateBusy ? "Resuming..." : "Resume"}</span>
+              </button>
+            )}
+
+            {actions?.canCancel && featureEnabled && (
               <button
                 type="button"
                 className="ps-btn-danger"
@@ -229,7 +319,7 @@ function ContentChangeMonitorDetails() {
                   </span>
                   {monitor.lastRunAt && (
                     <span className="ccm-meta-tag">
-                      Last Check {new Date(monitor.lastRunAt).toLocaleTimeString()}
+                      Last Check {new Date(monitor.lastRunAt).toLocaleString()}
                     </span>
                   )}
                 </div>
@@ -339,41 +429,155 @@ function ContentChangeMonitorDetails() {
                 <div className="ccm-crypto-title-group">
                   <Hash size={18} style={{ color: "var(--ps-accent-teal)" }} />
                   <h3 style={{ margin: 0, fontSize: 16, fontWeight: 650, color: "#fff" }}>
-                    Cryptographic Content Baseline &amp; Privacy Constraints
+                    Content Change Comparison &amp; AI Explanation
                   </h3>
                 </div>
-                <span className="ps-submit-form-badge">16 KiB MAX BODY LIMIT</span>
+                <span className="ps-submit-form-badge">
+                  {monitor.changeStatus === "changed" ? `${monitor.totalChanges || 1} CHANGE(S) DETECTED` : "MONITORING BASELINE"}
+                </span>
               </div>
-              <p className="ccm-crypto-notice">
-                NetShare captures public HTTPS JSON, HTML source or plain text up to 16 KiB through decentralized
-                Android WebRTC edge nodes. For privacy and integrity, <strong>only 64-character SHA-256 hashes are persisted</strong>.
-                Unencrypted raw DOM content is never permanently archived.
-              </p>
-              <div className="ccm-crypto-hashes-grid">
-                <div className="ccm-hash-box">
-                  <span className="ccm-hash-box-label">Baseline SHA-256 Digest:</span>
-                  <code className="ccm-hash-box-value">
-                    {monitor.baselineContentHash || "None (baseline observation pending)"}
-                  </code>
-                  {monitor.baselineObservedAt && (
-                    <span className="ccm-hash-box-time">
-                      Captured: {new Date(monitor.baselineObservedAt).toLocaleString()}
-                    </span>
-                  )}
-                </div>
 
-                <div className="ccm-hash-box">
-                  <span className="ccm-hash-box-label">Latest Observed Digest:</span>
-                  <code className="ccm-hash-box-value">
-                    {monitor.lastContentHash || "None"}
-                  </code>
-                  {monitor.lastContentType && (
-                    <span className="ccm-hash-box-time">
-                      Content-Type: {monitor.lastContentType}
-                    </span>
-                  )}
-                </div>
+              <div style={{ marginTop: 12 }}>
+                <ServiceAiInsightCard
+                  serviceType="CONTENT_CHANGE_MONITOR"
+                  targetId={id}
+                  title="AI Content Change Summary"
+                  placeholder="Ask which sections changed, what was added or removed, or why it matters..."
+                />
               </div>
+
+              {(monitor.baselineContentPreview || monitor.lastContentPreview) ? (() => {
+                const diff = buildLineDiff(monitor.baselineContentPreview || "", monitor.lastContentPreview || monitor.baselineContentPreview || "");
+                const sideBySide = buildSideBySideDiff(monitor.baselineContentPreview || "", monitor.lastContentPreview || monitor.baselineContentPreview || "");
+                return (
+                  <div style={{ marginTop: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                      <span className="ccm-hash-box-label">
+                        Previous vs Current Version ({diff.identical ? "No changes in captured snippet" : `+${sideBySide.addedCount} added · -${sideBySide.removedCount} removed`})
+                      </span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button type="button" className={diffViewMode === "diff" ? "ps-btn-white" : "ps-btn-dark"} onClick={() => setDiffViewMode("diff")}>
+                          Highlighted Line Diff
+                        </button>
+                        <button type="button" className={diffViewMode === "side_by_side" ? "ps-btn-white" : "ps-btn-dark"} onClick={() => setDiffViewMode("side_by_side")}>
+                          Side-by-Side Comparison
+                        </button>
+                      </div>
+                    </div>
+                    {diffViewMode === "diff" ? (
+                      <div className="ccm-hash-box" style={{ maxHeight: 280, overflow: "auto", fontFamily: "monospace", fontSize: 12 }}>
+                        {diff.rows.map((row, idx) => (
+                          <div
+                            key={idx}
+                            style={{
+                              display: "flex",
+                              gap: 8,
+                              padding: "2px 6px",
+                              borderRadius: 4,
+                              background: row.type === "added"
+                                ? "rgba(16, 185, 129, 0.16)"
+                                : row.type === "removed"
+                                ? "rgba(239, 68, 68, 0.16)"
+                                : "transparent",
+                              color: row.type === "added"
+                                ? "#6ee7b7"
+                                : row.type === "removed"
+                                ? "#fca5a5"
+                                : "#cbd5e1",
+                              whiteSpace: "pre-wrap",
+                              wordBreak: "break-word",
+                            }}
+                          >
+                            <span style={{ opacity: 0.7, minWidth: 22 }}>
+                              {row.type === "added" ? "+" : row.type === "removed" ? "-" : " "}
+                            </span>
+                            <span>{row.text}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="ccm-crypto-hashes-grid">
+                        <div className="ccm-hash-box" style={{ maxHeight: 280, overflow: "auto" }}>
+                          <span className="ccm-hash-box-label">Previous Version (Removals in Red)</span>
+                          <div style={{ marginTop: 6, fontFamily: "monospace", fontSize: 11.5 }}>
+                            {sideBySide.left.map((row, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  padding: "2px 6px",
+                                  borderRadius: 4,
+                                  background: row.type === "removed" ? "rgba(239, 68, 68, 0.18)" : "transparent",
+                                  color: row.type === "removed" ? "#fca5a5" : row.type === "empty" ? "#475569" : "#cbd5e1",
+                                  whiteSpace: "pre-wrap",
+                                  wordBreak: "break-word",
+                                  minHeight: 18,
+                                }}
+                              >
+                                {row.type === "removed" ? `- ${row.text}` : row.text || " "}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="ccm-hash-box" style={{ maxHeight: 280, overflow: "auto" }}>
+                          <span className="ccm-hash-box-label">Current Version (Additions in Green)</span>
+                          <div style={{ marginTop: 6, fontFamily: "monospace", fontSize: 11.5 }}>
+                            {sideBySide.right.map((row, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  padding: "2px 6px",
+                                  borderRadius: 4,
+                                  background: row.type === "added" ? "rgba(16, 185, 129, 0.18)" : "transparent",
+                                  color: row.type === "added" ? "#6ee7b7" : row.type === "empty" ? "#475569" : "#cbd5e1",
+                                  whiteSpace: "pre-wrap",
+                                  wordBreak: "break-word",
+                                  minHeight: 18,
+                                }}
+                              >
+                                {row.type === "added" ? `+ ${row.text}` : row.text || " "}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : (
+                <div className="ps-empty-state" style={{ marginTop: 12 }}>
+                  <p>Text snapshot previews will appear once the first baseline observation completes.</p>
+                </div>
+              )}
+
+              <details style={{ marginTop: 14 }}>
+                <summary style={{ cursor: "pointer", fontSize: 12.5, color: "#94a3b8" }}>
+                  Advanced Technical Details (Content Signatures &amp; Raw Previews)
+                </summary>
+                <div className="ccm-crypto-hashes-grid" style={{ marginTop: 10 }}>
+                  <div className="ccm-hash-box">
+                    <span className="ccm-hash-box-label">Baseline SHA-256 Digest:</span>
+                    <code className="ccm-hash-box-value">
+                      {monitor.baselineContentHash || "None (baseline observation pending)"}
+                    </code>
+                    {monitor.baselineObservedAt && (
+                      <span className="ccm-hash-box-time">
+                        Captured: {new Date(monitor.baselineObservedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="ccm-hash-box">
+                    <span className="ccm-hash-box-label">Latest Observed Digest:</span>
+                    <code className="ccm-hash-box-value">
+                      {monitor.lastContentHash || "None"}
+                    </code>
+                    {monitor.lastContentType && (
+                      <span className="ccm-hash-box-time">
+                        Content-Type: {monitor.lastContentType}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </details>
             </div>
 
             {/* Financial Credit Breakdown */}
@@ -390,23 +594,23 @@ function ContentChangeMonitorDetails() {
               <div className="ccm-budget-grid">
                 <div className="ccm-budget-item">
                   <span className="ccm-budget-label">Reserved Budget</span>
-                  <span className="ccm-budget-val">{monitor.creditBudget} cr</span>
+                  <span className="ccm-budget-val">{monitor.creditBudget} credits</span>
                 </div>
                 <div className="ccm-budget-item">
                   <span className="ccm-budget-label">Spent Credits</span>
-                  <span className="ccm-budget-val spent">{monitor.spentCredits} cr</span>
+                  <span className="ccm-budget-val spent">{monitor.spentCredits} credits</span>
                 </div>
                 <div className="ccm-budget-item">
                   <span className="ccm-budget-label">In-Flight Escrow</span>
-                  <span className="ccm-budget-val">{monitor.inFlightCredits} cr</span>
+                  <span className="ccm-budget-val">{monitor.inFlightCredits} credits</span>
                 </div>
                 <div className="ccm-budget-item">
                   <span className="ccm-budget-label">Available / Refundable</span>
-                  <span className="ccm-budget-val available">{monitor.availableCredits} cr</span>
+                  <span className="ccm-budget-val available">{monitor.availableCredits} credits</span>
                 </div>
                 <div className="ccm-budget-item">
                   <span className="ccm-budget-label">Refunded</span>
-                  <span className="ccm-budget-val">{monitor.refundedCredits} cr</span>
+                  <span className="ccm-budget-val">{monitor.refundedCredits} credits</span>
                 </div>
               </div>
             </div>
@@ -531,7 +735,7 @@ function ContentChangeMonitorDetails() {
                             <td>{r.nodeRegion || r.region}</td>
                             <td>
                               <span style={{ color: "var(--ps-text-dim)", fontSize: 12 }}>
-                                {new Date(r.completedAt || r.scheduledAt).toLocaleTimeString()}
+                                {new Date(r.completedAt || r.scheduledAt).toLocaleString()}
                               </span>
                             </td>
                           </tr>

@@ -1,30 +1,36 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, RefreshCcw, Search, ExternalLink, Star, Plus, Copy, Check } from "lucide-react";
 import { Link } from "react-router-dom";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
+import { useSocket } from "../../context/socketState";
 import "./MyTasks.css";
 
 function MyTasks() {
+  const { socket } = useSocket();
   const [tasks, setTasks] = useState([]);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
+  const [serviceFilter, setServiceFilter] = useState("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [ratings, setRatings] = useState({});
   const [actionMessage, setActionMessage] = useState("");
   const [copiedId, setCopiedId] = useState(null);
 
-  const fetchTasks = async () => {
+  const fetchTasks = useCallback(async () => {
     try {
       setLoading(true);
       const res = await axiosInstance.get("/tasks/my-tasks");
       setTasks(res.data.tasks || []);
     } catch (error) {
-      console.log("Tasks error:", error.response?.data || error.message);
+      setActionMessage(error.response?.data?.message || "Failed to load tasks.");
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   const handleCopyId = (id) => {
     if (navigator.clipboard) {
@@ -91,11 +97,42 @@ function MyTasks() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onTaskStatus = () => {
+      void fetchTasks();
+    };
+    socket.on("task:status", onTaskStatus);
+    return () => socket.off("task:status", onTaskStatus);
+  }, [socket, fetchTasks]);
+
+  const serviceOptions = useMemo(() => {
+    return [...new Set(tasks.map((t) => t.serviceType).filter(Boolean))];
+  }, [tasks]);
+
   const filteredTasks = useMemo(() => {
     let data = [...tasks];
 
     if (status !== "all") {
       data = data.filter((task) => task.status === status);
+    }
+
+    if (serviceFilter !== "all") {
+      data = data.filter((task) => task.serviceType === serviceFilter);
+    }
+
+    if (dateFrom) {
+      const minTs = Date.parse(dateFrom);
+      if (Number.isFinite(minTs)) {
+        data = data.filter((task) => Date.parse(task.createdAt) >= minTs);
+      }
+    }
+
+    if (dateTo) {
+      const maxTs = Date.parse(`${dateTo}T23:59:59.999Z`);
+      if (Number.isFinite(maxTs)) {
+        data = data.filter((task) => Date.parse(task.createdAt) <= maxTs);
+      }
     }
 
     if (search.trim()) {
@@ -109,7 +146,15 @@ function MyTasks() {
     }
 
     return data;
-  }, [search, status, tasks]);
+  }, [search, status, serviceFilter, dateFrom, dateTo, tasks]);
+
+  const pageSize = 20;
+  const totalPages = Math.max(1, Math.ceil(filteredTasks.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pagedTasks = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredTasks.slice(start, start + pageSize);
+  }, [filteredTasks, currentPage]);
 
   const formatServiceType = (type) => {
     if (!type) return "Web Test";
@@ -160,20 +205,64 @@ function MyTasks() {
           </div>
 
           {/* Table Filters */}
-          <div className="ps-table-filter-bar">
+          <div className="ps-table-filter-bar" style={{ flexWrap: "wrap", gap: 10 }}>
             <div className="ps-search-input-wrap">
               <Search size={15} />
               <input
                 type="text"
                 placeholder="Search by URL, service, region or ID..."
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 className="ps-search-field"
               />
             </div>
 
+            <select
+              aria-label="Filter by service"
+              className="ps-select"
+              style={{ width: 170, height: 34 }}
+              value={serviceFilter}
+              onChange={(e) => {
+                setServiceFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="all">All services</option>
+              {serviceOptions.map((svc) => (
+                <option key={svc} value={svc}>
+                  {formatServiceType(svc)}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="date"
+              aria-label="From date"
+              className="ps-input"
+              style={{ width: 145, height: 34 }}
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setPage(1);
+              }}
+            />
+            <input
+              type="date"
+              aria-label="To date"
+              className="ps-input"
+              style={{ width: 145, height: 34 }}
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setPage(1);
+              }}
+            />
+
             <div className="ps-filter-pills">
-              {["all", "pending", "assigned", "running", "completed", "failed"].map(
+              {["all", "pending", "assigned", "running", "completed", "settled", "failed", "cancelled"].map(
                 (st) => (
                   <button
                     key={st}
@@ -181,7 +270,10 @@ function MyTasks() {
                     className={`ps-filter-pill-btn ${
                       status === st ? "active" : ""
                     }`}
-                    onClick={() => setStatus(st)}
+                    onClick={() => {
+                      setStatus(st);
+                      setPage(1);
+                    }}
                   >
                     {st.charAt(0).toUpperCase() + st.slice(1)}
                   </button>
@@ -232,7 +324,7 @@ function MyTasks() {
                     </td>
                   </tr>
                 ) : (
-                  filteredTasks.map((task) => {
+                  pagedTasks.map((task) => {
                     const isCopied = copiedId === task._id;
                     const shortId = `${task._id.slice(0, 6)}...${task._id.slice(
                       -4
@@ -462,6 +554,29 @@ function MyTasks() {
               </tbody>
             </table>
           </div>
+          {filteredTasks.length > pageSize && (
+            <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, padding: "14px 18px" }}>
+              <button
+                type="button"
+                className="ps-btn-dark"
+                disabled={currentPage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </button>
+              <span style={{ color: "#92979d", fontSize: 12 }}>
+                Page {currentPage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                className="ps-btn-dark"
+                disabled={currentPage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </ClientLayout>

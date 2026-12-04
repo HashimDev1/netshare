@@ -37,6 +37,6 @@ export const submitWithdrawal = async (req, res) => {
 export const myWithdrawals = async (req, res) => {
   try {
     const requests = await WithdrawalRequest.find({ userId: req.user._id }).sort({ createdAt: -1 }).limit(100);
-    return res.json({ requests });
+    return res.json({ requests, withdrawals: requests });
   } catch (error) { return fail(res, error); }
 };

@@ -279,6 +279,32 @@ class ResultEvidenceView extends StatelessWidget {
                     : 'No HTTP reachability evidence was recorded.',
               ),
             ),
+          if (task['serviceType'] == 'SSL_CERTIFICATE_CHECK' &&
+              data['sslCheck'] is Map) ...[
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      data['sslCheck']['trusted'] == true
+                          ? 'TLS Certificate: Trusted (${data['sslCheck']['tlsProtocol'] ?? 'TLS'})'
+                          : 'TLS Certificate: Untrusted / Alert',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SelectableText(
+                      const JsonEncoder.withIndent('  ').convert(data['sslCheck']),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           if (task['serviceType'] == 'localization_testing')
             Card(
               child: ExpansionTile(

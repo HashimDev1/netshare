@@ -9,9 +9,9 @@ let transporter = null;
  * In development without SMTP config, logs emails to console.
  */
 const getTransporter = () => {
-  if (transporter) return transporter;
-  
-  if (config.smtp.host && config.smtp.user) {
+  const smtpEnabled = process.env.SMTP_ENABLED === 'true' || config.smtp?.enabled === true;
+  if (smtpEnabled && config.smtp.host && config.smtp.user) {
+    if (transporter && !transporter.isFallback) return transporter;
     transporter = nodemailer.createTransport({
       host: config.smtp.host,
       port: config.smtp.port,
@@ -23,20 +23,21 @@ const getTransporter = () => {
     });
     logger.info({ host: config.smtp.host, port: config.smtp.port }, 'SMTP transporter initialized');
   } else {
-    // Development fallback: log to console
+    if (transporter?.isFallback) return transporter;
     transporter = {
+      isFallback: true,
       sendMail: async (options) => {
         logger.info({
           to: options.to,
           subject: options.subject,
           // Do NOT log OTP content
-        }, '[DevEmail] Email would be sent (no SMTP configured)');
+        }, '[DevEmail] Email SMTP disabled until production — logged only');
         return { messageId: `dev_${Date.now()}` };
       },
     };
-    logger.warn('No SMTP configured — emails will be logged to console only');
+    logger.info('SMTP is disabled until enabled for production — emails will not be dispatched');
   }
-  
+
   return transporter;
 };
 

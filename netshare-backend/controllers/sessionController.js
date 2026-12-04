@@ -4,6 +4,9 @@ const canRead = (session, user) => user.role === 'admin' ||
   String(session.clientId?._id || session.clientId) === String(user._id) ||
   String(session.nodeId?.userId) === String(user._id);
 
+const canOperateNodeSession = (session, user) => user.role === 'admin' ||
+  (session.nodeId?.userId && String(session.nodeId.userId) === String(user._id));
+
 export const getSessionById = async (req, res) => {
   try {
     const session = await TaskSession.findById(req.params.id)
@@ -51,10 +54,13 @@ export const getSessionByTaskId = async (req, res) => {
 
 export const startSession = async (req, res) => {
   try {
-    const session = await TaskSession.findById(req.params.id);
+    const session = await TaskSession.findById(req.params.id).populate("nodeId", "userId");
 
     if (!session) {
       return res.status(404).json({ message: "Session not found" });
+    }
+    if (!canOperateNodeSession(session, req.user)) {
+      return res.status(403).json({ message: "Access denied" });
     }
 
     session.status = "running";
@@ -80,10 +86,13 @@ export const completeSession = async (req, res) => {
   try {
     const { bandwidthUsedMB, latencyMs } = req.body;
 
-    const session = await TaskSession.findById(req.params.id);
+    const session = await TaskSession.findById(req.params.id).populate("nodeId", "userId");
 
     if (!session) {
       return res.status(404).json({ message: "Session not found" });
+    }
+    if (!canOperateNodeSession(session, req.user)) {
+      return res.status(403).json({ message: "Access denied" });
     }
 
     session.status = "completed";

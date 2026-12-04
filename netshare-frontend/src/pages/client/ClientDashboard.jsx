@@ -1,26 +1,21 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
-  ArrowUpRight,
-  ExternalLink,
   Copy,
   Check,
   Search,
   RefreshCw,
-  Plus,
 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import RegionAvailabilityPanel from "../../components/client/RegionAvailabilityPanel";
 import { useRegionAvailability } from "../../hooks/useRegionAvailability";
+import { useSocket } from "../../context/socketState";
 import "./ClientDashboard.css";
 
 function ClientDashboard() {
-  const [dashboard, setDashboard] = useState({
-    activeTasks: 0,
-    completedTasks: 0,
-    availableCredits: 0,
-  });
+  const { socket } = useSocket();
+  const [dashboard, setDashboard] = useState(null);
   const [tasks, setTasks] = useState([]);
   const [wallet, setWallet] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -33,7 +28,7 @@ function ClientDashboard() {
 
   const availability = useRegionAvailability();
 
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = useCallback(async () => {
     try {
       setError("");
       const [dashResult, tasksResult, walletResult] = await Promise.allSettled([
@@ -52,17 +47,20 @@ function ClientDashboard() {
         setWallet(walletResult.value.data?.wallet || null);
       }
 
-      // If all three failed, report the specific reason
-      if (
-        dashResult.status === "rejected" &&
-        tasksResult.status === "rejected" &&
-        walletResult.status === "rejected"
-      ) {
+      const failures = [dashResult, tasksResult, walletResult].filter(
+        (result) => result.status === "rejected"
+      );
+      if (failures.length > 0) {
+        const firstReason = failures[0].reason;
         const rejectionErr =
-          dashResult.reason?.response?.data?.message ||
-          dashResult.reason?.message ||
+          firstReason?.response?.data?.message ||
+          firstReason?.message ||
           "Unable to load dashboard data. Please try again shortly.";
-        setError(rejectionErr);
+        setError(
+          failures.length === 3
+            ? rejectionErr
+            : `Partial dashboard data unavailable: ${rejectionErr}`
+        );
       }
     } catch (err) {
       console.error("Dashboard error:", err.response?.data || err.message);
@@ -73,11 +71,37 @@ function ClientDashboard() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    void Promise.resolve().then(fetchDashboardData);
-  }, []);
+    const timer = setTimeout(() => {
+      void fetchDashboardData();
+    }, 0);
+    const interval = setInterval(() => {
+      void fetchDashboardData();
+    }, 15000);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(interval);
+    };
+  }, [fetchDashboardData]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const refresh = () => {
+      void fetchDashboardData();
+    };
+    socket.on("task:status", refresh);
+    socket.on("wallet:updated", refresh);
+    socket.on("monitor:updated", refresh);
+    socket.on("notification:new", refresh);
+    return () => {
+      socket.off("task:status", refresh);
+      socket.off("wallet:updated", refresh);
+      socket.off("monitor:updated", refresh);
+      socket.off("notification:new", refresh);
+    };
+  }, [socket, fetchDashboardData]);
 
   const handleCopyId = (id) => {
     if (navigator.clipboard) {
@@ -93,10 +117,19 @@ function ClientDashboard() {
       .length;
   }, [tasks]);
 
-  const runningCount = useMemo(() => {
-    return tasks.filter((t) =>
-      ["running", "assigned", "pending"].includes(t.status)
-    ).length;
+  const queuedCount = useMemo(() => {
+    return tasks.filter((t) => t.status === "pending").length;
+  }, [tasks]);
+
+  const activeRunningCount = useMemo(() => {
+    return tasks.filter((t) => ["assigned", "running"].includes(t.status)).length;
+  }, [tasks]);
+
+  const recentResultTasks = useMemo(() => {
+    return [...tasks]
+      .filter((t) => ["completed", "settled", "failed", "cancelled"].includes(t.status))
+      .sort((a, b) => (new Date(b.updatedAt || b.createdAt).getTime() || 0) - (new Date(a.updatedAt || a.createdAt).getTime() || 0))
+      .slice(0, 4);
   }, [tasks]);
 
   const failedCount = useMemo(() => {
@@ -200,8 +233,10 @@ function ClientDashboard() {
     });
   };
 
-  const balanceAmount = wallet?.balance ?? dashboard.availableCredits ?? 0;
-  const spentAmount = wallet?.spentCredits ?? 0;
+  const balanceAmount = wallet?.balance ?? dashboard?.availableCredits;
+  const spentAmount = wallet?.spentCredits ?? dashboard?.spentCredits;
+  const hasFinanceError = Boolean(error && balanceAmount == null);
+  const hasTaskError = Boolean(error && !dashboard && tasks.length === 0);
 
   return (
     <ClientLayout pageTitle="Dashboard" pageSubtitle="">
@@ -235,12 +270,11 @@ function ClientDashboard() {
             </div>
 
             <div className="ps-numeral">
-              {loading ? "--" : `${balanceAmount} credits`}
+              {loading ? "--" : hasFinanceError ? "Unavailable" : `${balanceAmount ?? 0} credits`}
             </div>
 
             <div className="ps-card-action-row">
               <Link to="/client/wallet" className="ps-btn-white">
-                <Plus size={15} />
                 <span>Add More Funds</span>
               </Link>
             </div>
@@ -254,17 +288,16 @@ function ClientDashboard() {
 
             <div className="ps-card-header-clean">
               <h2 className="ps-card-title">Credits Consumed</h2>
-              <span className="ps-meta-label">LAST 14 DAYS</span>
+              <span className="ps-meta-label">LIFETIME SPEND</span>
             </div>
 
             <div className="ps-numeral">
-              {loading ? "--" : `${spentAmount} credits`}
+              {loading ? "--" : hasFinanceError ? "Unavailable" : `${spentAmount ?? 0} credits`}
             </div>
 
             <div className="ps-card-action-row">
               <Link to="/client/wallet" className="ps-btn-dark">
                 <span>View Transactions</span>
-                <ArrowUpRight size={14} />
               </Link>
             </div>
           </div>
@@ -278,21 +311,40 @@ function ClientDashboard() {
               <span className="ps-meta-label">{successRate == null ? "NO RECORDED TASK OUTCOMES" : `${successRate}% SUCCESS RATE`}</span>
             </div>
 
-            <div className="ps-task-overview-metrics">
+            <div className="ps-task-overview-metrics" style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8 }}>
               <Link to="/client/tasks" className="ps-task-overview-stat">
-                <span>Active</span>
-                <strong>{loading ? "--" : dashboard.activeTasks ?? runningCount}</strong>
+                <span>Total</span>
+                <strong>{loading ? "--" : hasTaskError ? "Unavailable" : (dashboard?.totalTasks ?? tasks.length)}</strong>
               </Link>
-              <Link to="/client/tasks?tab=completed" className="ps-task-overview-stat">
+              <Link to="/client/tasks" className="ps-task-overview-stat">
+                <span>Queued</span>
+                <strong>{loading ? "--" : hasTaskError ? "Unavailable" : (dashboard?.taskBreakdown?.pendingTasks ?? queuedCount)}</strong>
+              </Link>
+              <Link to="/client/tasks" className="ps-task-overview-stat">
+                <span>Running</span>
+                <strong>
+                  {loading
+                    ? "--"
+                    : hasTaskError
+                      ? "Unavailable"
+                      : dashboard?.taskBreakdown
+                        ? (dashboard.taskBreakdown.assignedTasks || 0) + (dashboard.taskBreakdown.runningTasks || 0)
+                        : activeRunningCount}
+                </strong>
+              </Link>
+              <Link to="/client/results" className="ps-task-overview-stat">
                 <span>Completed</span>
-                <strong>{loading ? "--" : dashboard.completedTasks ?? completedCount}</strong>
+                <strong>{loading ? "--" : hasTaskError ? "Unavailable" : (dashboard?.completedTasks ?? completedCount)}</strong>
+              </Link>
+              <Link to="/client/results" className="ps-task-overview-stat">
+                <span>Failed</span>
+                <strong style={{ color: "#fb7185" }}>{loading ? "--" : hasTaskError ? "Unavailable" : (dashboard?.failedTasks ?? failedCount)}</strong>
               </Link>
             </div>
 
             <div className="ps-card-action-row">
               <Link to="/client/tasks" className="ps-btn-dark">
                 <span>View all tasks</span>
-                <ArrowUpRight size={14} />
               </Link>
             </div>
           </div>
@@ -338,11 +390,150 @@ function ClientDashboard() {
         </section>
 
         {/* -------------------------------------------------------------
+            LIVE PLATFORM INTELLIGENCE: MONITORS, SERVICES, WALLET, ALERTS
+           ------------------------------------------------------------- */}
+        <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16 }}>
+          <div className="ps-card" style={{ padding: 20 }}>
+            <div className="ps-card-header-clean" style={{ marginBottom: 12 }}>
+              <h2 className="ps-card-title">Active Monitors</h2>
+              <span className="ps-meta-label">
+                {dashboard ? `${dashboard.monitors?.totalActive ?? 0} ACTIVE` : hasTaskError ? "UNAVAILABLE" : "LOADING"}
+              </span>
+            </div>
+            <div style={{ display: "grid", gap: 8, fontSize: 13 }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <Link to="/client/uptime-monitors" style={{ color: "#e5e7eb" }}>Regional Uptime</Link>
+                <strong>{dashboard?.monitors?.uptime?.active ?? 0} active / {dashboard?.monitors?.uptime?.total ?? 0} total</strong>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <Link to="/client/content-monitors" style={{ color: "#e5e7eb" }}>Content Change</Link>
+                <strong>{dashboard?.monitors?.contentChange?.active ?? 0} active / {dashboard?.monitors?.contentChange?.total ?? 0} total</strong>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <Link to="/client/ecommerce-monitors" style={{ color: "#e5e7eb" }}>E-commerce</Link>
+                <strong>{dashboard?.monitors?.ecommerce?.active ?? 0} active / {dashboard?.monitors?.ecommerce?.total ?? 0} total</strong>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <Link to="/client/ssl-monitors" style={{ color: "#e5e7eb" }}>SSL Certificates</Link>
+                <strong>{dashboard?.monitors?.ssl?.active ?? 0} active / {dashboard?.monitors?.ssl?.total ?? 0} total</strong>
+              </div>
+            </div>
+          </div>
+
+          <div className="ps-card" style={{ padding: 20 }}>
+            <div className="ps-card-header-clean" style={{ marginBottom: 12 }}>
+              <h2 className="ps-card-title">Service Status &amp; Allocation</h2>
+              <Link to="/client/network-availability" className="ps-meta-label" style={{ color: "#5eead4" }}>
+                {dashboard?.capabilities?.allocationMode === "ml_primary" ? "ML PRIMARY" : "ANALYTICAL FALLBACK"} · DETAILS
+              </Link>
+            </div>
+            <div style={{ display: "grid", gap: 6, fontSize: 12.5 }}>
+              {[
+                ["Performance / Accessibility / Localization", true],
+                ["Public Data Fetching (1 MiB HTTPS)", dashboard?.capabilities?.publicDataFetchEnabled === true],
+                ["Regional Uptime Monitoring", dashboard?.capabilities?.regionalUptimeMonitorEnabled === true],
+                ["Content Change Monitoring", dashboard?.capabilities?.contentChangeMonitorEnabled === true],
+                ["E-commerce Monitoring (JSON / HTML)", dashboard?.capabilities?.ecommerceMonitorEnabled === true],
+                ["Browser Page Inspection", dashboard?.capabilities?.browserPageInspectEnabled === true],
+                ["SSL Certificate Monitoring", dashboard?.capabilities?.sslCertificateMonitorEnabled === true],
+              ].map(([label, enabled]) => (
+                <div key={label} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span style={{ color: "#cbd5e1" }}>{label}</span>
+                  <span className={`ps-badge ${enabled ? "completed" : "cancelled"}`}>
+                    {enabled ? "Ready" : label.includes("Browser") ? "Fail-Closed" : "Disabled"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="ps-card" style={{ padding: 20 }}>
+            <div className="ps-card-header-clean" style={{ marginBottom: 12 }}>
+              <h2 className="ps-card-title">Recent Results</h2>
+              <Link to="/client/results" className="ps-meta-label" style={{ color: "#5eead4" }}>RESULTS CENTER</Link>
+            </div>
+            {recentResultTasks.length === 0 ? (
+              <p style={{ color: "#92979d", fontSize: 13, margin: 0 }}>No completed task results recorded yet.</p>
+            ) : (
+              <div style={{ display: "grid", gap: 8, fontSize: 12.5 }}>
+                {recentResultTasks.map((task) => (
+                  <Link
+                    key={task._id}
+                    to={`/client/tasks/${task._id}`}
+                    style={{ display: "flex", justifyContent: "space-between", gap: 8, color: "#e5e7eb", textDecoration: "none" }}
+                  >
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {formatServiceType(task.serviceType)} · {task.targetUrl}
+                    </span>
+                    <span className={`ps-badge ${task.status || ""}`} style={{ flexShrink: 0 }}>
+                      {task.status}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="ps-card" style={{ padding: 20 }}>
+            <div className="ps-card-header-clean" style={{ marginBottom: 12 }}>
+              <h2 className="ps-card-title">Recent Transactions</h2>
+              <Link to="/client/wallet" className="ps-meta-label" style={{ color: "#5eead4" }}>VIEW LEDGER</Link>
+            </div>
+            {(dashboard?.recentTransactions || []).length === 0 ? (
+              <p style={{ color: "#92979d", fontSize: 13, margin: 0 }}>No wallet transactions recorded yet.</p>
+            ) : (
+              <div style={{ display: "grid", gap: 8, fontSize: 12.5 }}>
+                {dashboard.recentTransactions.slice(0, 4).map((tx) => (
+                  <div key={tx._id} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                    <span style={{ color: "#d1d5db", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {tx.description}
+                    </span>
+                    <strong style={{ color: tx.type === "credit" ? "#10b981" : "#f43f5e", whiteSpace: "nowrap" }}>
+                      {tx.type === "credit" ? "+" : "-"}{tx.amount}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="ps-card" style={{ padding: 20 }}>
+            <div className="ps-card-header-clean" style={{ marginBottom: 12 }}>
+              <h2 className="ps-card-title">Notifications &amp; Alerts</h2>
+              <Link to="/client/notifications" className="ps-meta-label" style={{ color: "#5eead4" }}>
+                {dashboard?.unreadNotifications || 0} UNREAD
+              </Link>
+            </div>
+            {(dashboard?.recentNotifications || []).length === 0 ? (
+              <p style={{ color: "#92979d", fontSize: 13, margin: 0 }}>No notifications yet.</p>
+            ) : (
+              <div style={{ display: "grid", gap: 8, fontSize: 12.5 }}>
+                {dashboard.recentNotifications.slice(0, 4).map((item) => (
+                  <Link
+                    key={item._id}
+                    to={item.link || "/client/notifications"}
+                    style={{ display: "flex", justifyContent: "space-between", gap: 8, color: item.status === "unread" ? "#ffffff" : "#9ca3af", textDecoration: "none" }}
+                  >
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {item.title ? `${item.title}: ` : ""}{item.message}
+                    </span>
+                    <span style={{ fontSize: 11, color: "#64748b", whiteSpace: "nowrap" }}>
+                      {new Date(item.createdAt).toLocaleDateString()}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* -------------------------------------------------------------
             ROW 4: LIVE NETWORK AVAILABILITY
            ------------------------------------------------------------- */}
         <section id="network-availability" className="ps-availability-section">
           <RegionAvailabilityPanel
             availability={availability.regions}
+            summary={availability.summary}
             loading={availability.loading}
             refreshing={availability.refreshing}
             error={availability.error}
@@ -402,7 +593,7 @@ function ClientDashboard() {
                   }`}
                   onClick={() => setStatusFilter("running")}
                 >
-                  Active ({runningCount})
+                  Active ({queuedCount + activeRunningCount})
                 </button>
                 <button
                   type="button"
@@ -523,13 +714,9 @@ function ClientDashboard() {
                                 display: "flex",
                                 alignItems: "center",
                                 gap: 8,
-                                maxWidth: 220,
+                                maxWidth: 240,
                               }}
                             >
-                              <ExternalLink
-                                size={13}
-                                style={{ color: "#06b6d4", flexShrink: 0 }}
-                              />
                               <span
                                 style={{
                                   overflow: "hidden",

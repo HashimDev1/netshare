@@ -1,0 +1,13 @@
+﻿NetShare Android backend connectivity final physical validation
+Captured: 2026-10-20 01:26:01 +05:00
+Device: CPH2725; Android 15; arm64-v8a; ADB device
+Package: com.example.netshare_node_app
+APK: C:\Users\Muhammad Hashim\Desktop\NetshareCode\Netshare\netshare_node_app\build\app\outputs\flutter-apk\app-debug.apk
+SHA-256: 52016E1C92CCA8A598664F0C1F0A93024B465DFCFE5066D1EFD3C92ABAF0469E
+Install: Performing Streamed Install Success
+Backend helper: passed host liveness/readiness, verified adb reverse, phone liveness probe
+Launch: Starting: Intent { cmp=com.example.netshare_node_app/.MainActivity } Status: ok LaunchState: COLD Activity: com.example.netshare_node_app/.MainActivity TotalTime: 8953 WaitTime: 9006 Complete
+Final launch restored the previously signed-in session and displayed the Node Participant Dashboard. The readiness message is shown on Sign In; after token restoration the authenticated dashboard loaded.
+UI excerpt: Node Participant Dashboard; Device: oppo; INACTIVE
+Filtered Android runtime log:
+

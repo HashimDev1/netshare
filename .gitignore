@@ -37,9 +37,21 @@ redis_data/
 # Coverage
 coverage/
 
-# ML model artifacts
+# ML model & Python caches
 ml-service/__pycache__/
+ml-service/**/__pycache__/
 ml-service/*.pyc
+.pytest_cache/
+
+# Browser debug temp profiles
+.chrome_temp_*/
 
 # Uploads
 uploads/
+
+# Android release signing secrets
+key.properties
+*.keystore
+*.jks
+*.p12
+*.pfx

@@ -1,0 +1,28 @@
+﻿10-18 22:39:40.626  3856  3856 E AndroidRuntime: FATAL EXCEPTION: main
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: Process: com.example.netshare_node_app, PID: 3856
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: android.app.RemoteServiceException$ForegroundServiceDidNotStartInTimeException: Context.startForegroundService() did not then call Service.startForeground(): ServiceRecord{9ebddee u0 com.example.netshare_node_app/.NetShareVpnService c:com.example.netshare_node_app}
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at android.app.ActivityThread.generateForegroundServiceDidNotStartInTimeException(ActivityThread.java:2479)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at android.app.ActivityThread.throwRemoteServiceException(ActivityThread.java:2447)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at android.app.ActivityThread.-$$Nest$mthrowRemoteServiceException(ActivityThread.java:0)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at android.app.ActivityThread$H.handleMessage(ActivityThread.java:2803)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at android.os.Handler.dispatchMessage(Handler.java:112)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at android.os.Looper.loopOnce(Looper.java:288)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at android.os.Looper.loop(Looper.java:393)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at android.app.ActivityThread.main(ActivityThread.java:9531)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at java.lang.reflect.Method.invoke(Native Method)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:600)
+10-18 22:39:40.626  3856  3856 E AndroidRuntime: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:1005)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: FATAL EXCEPTION: main
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: Process: com.example.netshare_node_app, PID: 7702
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: android.app.RemoteServiceException$ForegroundServiceDidNotStartInTimeException: Context.startForegroundService() did not then call Service.startForeground(): ServiceRecord{afe1cea u0 com.example.netshare_node_app/.NetShareVpnService c:com.example.netshare_node_app}
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at android.app.ActivityThread.generateForegroundServiceDidNotStartInTimeException(ActivityThread.java:2479)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at android.app.ActivityThread.throwRemoteServiceException(ActivityThread.java:2447)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at android.app.ActivityThread.-$$Nest$mthrowRemoteServiceException(ActivityThread.java:0)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at android.app.ActivityThread$H.handleMessage(ActivityThread.java:2803)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at android.os.Handler.dispatchMessage(Handler.java:112)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at android.os.Looper.loopOnce(Looper.java:288)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at android.os.Looper.loop(Looper.java:393)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at android.app.ActivityThread.main(ActivityThread.java:9531)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at java.lang.reflect.Method.invoke(Native Method)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:600)
+10-18 22:41:06.283  7702  7702 E AndroidRuntime: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:1005)

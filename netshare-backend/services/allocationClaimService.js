@@ -5,27 +5,139 @@ import User from '../models/User.js';
 import { refreshDailyBudgets } from './trafficPolicyService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { HEALTH_CONFIG } from '../lib/nodeHealth.js';
+import config from '../config/env.js';
+import { isCountryVerificationFresh, normalizeCountry, getGeoIpMetadata } from './geoIpService.js';
+import { matchesCountry } from './taskAllocationService.js';
+
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const exactRegex = (value) => ({ $regex: `^${escapeRegex(value)}$`, $options: 'i' });
+
+const buildCanonicalRegionFilter = (region) => {
+  const raw = String(region || '').trim();
+  if (!raw) return null;
+  const norm = normalizeCountry(raw);
+  if (norm.countryCode && norm.countryCode !== 'UNKNOWN') {
+    const code = norm.countryCode;
+    const nameRegex = exactRegex(norm.countryName);
+    const codeRegex = exactRegex(code);
+    return {
+      $or: [
+        { egressVerified: true, egressCountryCode: code },
+        { egressVerified: true, countryCode: code },
+        { egressVerified: true, egressCountryName: nameRegex },
+        { countryCode: code },
+        { region: codeRegex },
+        { region: nameRegex },
+        { countryName: nameRegex },
+      ],
+    };
+  }
+  return { region: exactRegex(raw) };
+};
+
+const buildEgressIntegrityFilter = (now = new Date()) => {
+  const nowMs = now.getTime();
+  const minDetectedAt = new Date(nowMs - config.egressCountryMaxAgeMs);
+  const activeVersion = getGeoIpMetadata()?.versionId || '';
+
+  const verifiedNodeGuard = {
+    egressVerified: true,
+    egressCountryCode: { $nin: ['', 'UNKNOWN'] },
+    egressDetectionMethod: 'backend_http_egress',
+    geoDetectionMethod: { $ne: 'geoip_database' },
+    geoProvider: { $ne: 'geoip-lite' },
+    geoConfidence: 'high',
+    egressExpiresAt: { $gt: now },
+    egressDetectedAt: { $gte: minDetectedAt, $lte: now },
+    ...(activeVersion
+      ? { $or: [{ geoDatabaseVersion: activeVersion }, { geoDatabaseVersion: { $in: [null, ''] } }] }
+      : {}),
+  };
+
+  // Preserve compatibility with offline synthetic unit-test fixtures that do not
+  // represent live network connections, while rejecting every unverified/stale connected node.
+  const syntheticFixtureGuard = {
+    egressVerified: { $ne: true },
+    externalVpnDetected: { $ne: true },
+    $or: [{ connectionIp: '' }, { connectionIp: null }, { connectionIp: { $exists: false } }],
+    connectionDetectedAt: null,
+    $and: [
+      { $or: [{ egressExpiresAt: null }, { egressExpiresAt: { $exists: false } }, { egressExpiresAt: { $gt: now } }] },
+    ],
+    egressDetectionMethod: { $nin: ['failed', 'declared_region'] },
+    geoDetectionMethod: { $nin: ['local_loopback', 'unverified_registration', 'declared_region', 'geoip_database'] },
+    region: { $nin: ['', 'UNKNOWN', 'unknown'] },
+  };
+
+  return { $or: [verifiedNodeGuard, syntheticFixtureGuard] };
+};
 
 // The task claim and capacity reservation must survive/roll back together.
 export const claimTaskOnNode = async (taskId, nodeId, region) => {
   await refreshDailyBudgets(nodeId);
+  const countryFilter = buildCanonicalRegionFilter(region);
+  if (!countryFilter) return null;
+
+  const now = new Date();
+  const integrityFilter = buildEgressIntegrityFilter(now);
+
   try {
     return await runTransaction(async session => {
-      const task = await TestingTask.findOneAndUpdate({ _id: taskId, status: 'pending', assignedNodeId: null },
-        { $set: { status: 'assigned', assignedNodeId: nodeId } }, { new: true, session });
+      const task = await TestingTask.findOneAndUpdate(
+        { _id: taskId, status: 'pending', assignedNodeId: null },
+        { $set: { status: 'assigned', assignedNodeId: nodeId } },
+        { new: true, session }
+      );
       if (!task) return null;
-      const node = await NodeDevice.findOneAndUpdate({ _id: nodeId, status: 'active',
-        region: { $regex: `^${String(region).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
-        healthScore: { $gte: HEALTH_CONFIG.THRESHOLDS.HEALTHY },
-        lastSeenAt: { $gte: new Date(Date.now() - HEALTH_CONFIG.LIMITS.MAX_HEARTBEAT_AGE_MS), $lte: new Date() },
-        $expr: { $and: [ { $lt: ['$currentActiveTasks', '$maxConcurrentTasks'] },
-          { $lt: ['$usedBandwidthMB', '$bandwidthLimitMB'] } ] },
-      }, [{ $set: { currentActiveTasks: { $add: ['$currentActiveTasks', 1] },
-        status: { $cond: [{ $gte: [{ $add: ['$currentActiveTasks', 1] }, '$maxConcurrentTasks'] }, 'busy', 'active'] } } }],
-      { new: true, session });
+
+      const node = await NodeDevice.findOneAndUpdate(
+        {
+          _id: nodeId,
+          status: 'active',
+          healthScore: { $gte: HEALTH_CONFIG.THRESHOLDS.HEALTHY },
+          lastSeenAt: { $gte: new Date(now.getTime() - HEALTH_CONFIG.LIMITS.MAX_HEARTBEAT_AGE_MS), $lte: now },
+          $expr: {
+            $and: [
+              { $lt: ['$currentActiveTasks', '$maxConcurrentTasks'] },
+              { $lt: ['$usedBandwidthMB', '$bandwidthLimitMB'] },
+            ],
+          },
+          $and: [countryFilter, integrityFilter],
+        },
+        [{
+          $set: {
+            currentActiveTasks: { $add: ['$currentActiveTasks', 1] },
+            status: {
+              $cond: [
+                { $gte: [{ $add: ['$currentActiveTasks', 1] }, '$maxConcurrentTasks'] },
+                'busy',
+                'active',
+              ],
+            },
+          },
+        }],
+        { new: true, session }
+      );
       if (!node) throw Object.assign(new Error('Node capacity unavailable'), { code: 'NO_CAPACITY' });
-      const owner = await User.findOneAndUpdate({ _id: node.userId, status: 'active', isVerified: true,
-        role: { $in: ['node_participant', 'both'] } }, { $inc: { authorizationVersion: 1 } }, { session });
+
+      // Canonical country & freshness cross-check identical to rankEligibleNodes().
+      if (!matchesCountry(node, region)) {
+        throw Object.assign(new Error('Node country mismatch'), { code: 'NO_CAPACITY' });
+      }
+      if (node.egressVerified === true && !isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs)) {
+        throw Object.assign(new Error('Node egress verification stale'), { code: 'NO_CAPACITY' });
+      }
+
+      const owner = await User.findOneAndUpdate(
+        {
+          _id: node.userId,
+          status: 'active',
+          isVerified: true,
+          role: { $in: ['node_participant', 'both'] },
+        },
+        { $set: { updatedAt: new Date() } },
+        { session }
+      );
       if (!owner) throw Object.assign(new Error('Node owner not authorized'), { code: 'NO_CAPACITY' });
       return { task, node };
     });

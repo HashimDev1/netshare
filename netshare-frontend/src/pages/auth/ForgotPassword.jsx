@@ -92,7 +92,7 @@ function ForgotPassword() {
 
             <h1 className="ps-card-title">Forgot your password?</h1>
             <p className="ps-card-subtitle">
-              Enter your registered email or phone number. We will send you a 6-digit verification code to reset your password.
+              Enter your registered email address. We will send you a 6-digit verification code to reset your password.
             </p>
 
             {error && (

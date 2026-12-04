@@ -1,0 +1,144 @@
+{
+  "model_name": "NetShare Node Suitability Ranker",
+  "model_version": "1.0.0-synthetic-validated",
+  "artifact_file": "node_ranker_v1.joblib",
+  "created_at": "2026-11-23T17:12:32.136709+00:00",
+  "algorithm": "RandomForestRegressor(n_estimators=100, max_depth=8, min_samples_split=4, min_samples_leaf=2, random_state=42)",
+  "feature_schema": [
+    {
+      "name": "latency",
+      "type": "float",
+      "unit": "milliseconds",
+      "min": 0.0,
+      "max": 2000.0,
+      "default": 250.0,
+      "description": "Measured or telemetry round-trip latency. Lower is better."
+    },
+    {
+      "name": "bandwidth",
+      "type": "float",
+      "unit": "megabytes",
+      "min": 0.0,
+      "max": 100000.0,
+      "default": 100.0,
+      "description": "Remaining bandwidth quota (bandwidthLimitMB - usedBandwidthMB). Higher is better."
+    },
+    {
+      "name": "reliability",
+      "type": "float",
+      "unit": "percentage",
+      "min": 0.0,
+      "max": 100.0,
+      "default": 100.0,
+      "description": "Historical node availability and heartbeat reliability score (0-100). Higher is better."
+    },
+    {
+      "name": "successRate",
+      "type": "float",
+      "unit": "percentage",
+      "min": 0.0,
+      "max": 100.0,
+      "default": 100.0,
+      "description": "Historical task completion success rate (0-100). Higher is better."
+    }
+  ],
+  "target": {
+    "name": "suitability_score",
+    "type": "float",
+    "range": [
+      0.0,
+      1.0
+    ],
+    "description": "Predicted node suitability ranking score. Higher is better."
+  },
+  "data_provenance": {
+    "source": "mongodb",
+    "uri_redacted": "mongodb://localhost:27017/netshare_db",
+    "checked_at": "2026-11-23T17:12:29.552993+00:00",
+    "task_results_count": 19,
+    "unique_nodes_count": 5,
+    "is_sufficient": false,
+    "reason": "Insufficient physical device data: found 0 physical samples across 0 nodes (total: 19, fixture: 0, unclassified: 19; minimum 100 physical samples required). Production status: EXPERIMENTAL / BENCHMARK ONLY.",
+    "physical_device_results": 0,
+    "fixture_results": 0,
+    "unclassified_results": 19,
+    "physical_nodes_count": 0
+  },
+  "evaluation_dataset": {
+    "type": "synthetic_benchmark_distribution",
+    "sample_count": 5000,
+    "seed": 42,
+    "train_samples": 3500,
+    "val_samples": 750,
+    "test_samples": 750
+  },
+  "evaluation_metrics": {
+    "synthetic_utility_target": {
+      "Analytical Baseline": {
+        "mae": 0.0375,
+        "rmse": 0.0493,
+        "r2_score": 0.8082,
+        "spearman_rho": 0.9238,
+        "kendall_tau": 0.7651,
+        "top1_agreement_rate": 0.7267,
+        "inference_latency_ms_per_node": 0.00013
+      },
+      "Linear Regression": {
+        "mae": 0.0179,
+        "rmse": 0.023,
+        "r2_score": 0.9584,
+        "spearman_rho": 0.9441,
+        "kendall_tau": 0.8012,
+        "top1_agreement_rate": 0.7667,
+        "inference_latency_ms_per_node": 0.00091
+      },
+      "Random Forest Regressor": {
+        "mae": 0.0169,
+        "rmse": 0.0214,
+        "r2_score": 0.9639,
+        "spearman_rho": 0.9456,
+        "kendall_tau": 0.8035,
+        "top1_agreement_rate": 0.8067,
+        "inference_latency_ms_per_node": 0.07813
+      }
+    },
+    "production_analytical_target": {
+      "Analytical Baseline": {
+        "mae": 0.0,
+        "rmse": 0.0,
+        "r2_score": 1.0,
+        "kendall_tau": 1.0,
+        "top1_agreement_rate": 1.0
+      },
+      "Linear Regression": {
+        "mae": 0.0279,
+        "rmse": 0.0324,
+        "r2_score": 0.9509,
+        "kendall_tau": 0.8442,
+        "top1_agreement_rate": 0.7267
+      },
+      "Random Forest Regressor": {
+        "mae": 0.0056,
+        "rmse": 0.0081,
+        "r2_score": 0.9969,
+        "kendall_tau": 0.9561,
+        "top1_agreement_rate": 0.9333
+      }
+    }
+  },
+  "evaluation_discrepancy_analysis": {
+    "scoring_formula_divergence": "The synthetic target uses a non-linear latency penalty '(lat / 500.0) ** 0.85', whereas the analytical baseline uses a linear penalty '(lat / 500.0)'. The ML model's higher score is predominantly the result of fitting this arbitrary power curve rather than discovering superior physics.",
+    "feature_normalization_divergence": "The synthetic target compresses bandwidth logarithmically 'np.log1p(bw) / np.log1p(4096.0)', whereas the analytical baseline normalizes linearly up to 2048 MB. Tree ensembles fit logarithmic compression better than linear thresholds by construction.",
+    "weight_divergence": "The synthetic target assigns fixed weights [0.40, 0.25, 0.20, 0.15], whereas the production backend analytical engine dynamically weights reliability as (0.40 * 0.60) = 0.24, success rate as (0.40 * 0.40) = 0.16, and incorporates region match (0.15) and Socket.IO connection status (0.8x - 1.0x multiplier).",
+    "synthetic_label_bias": "Synthetic labels represent a mathematical utility function, NOT true empirical task success, completion duration, or packet loss. A model achieving high R2 on synthetic utility has zero measured correlation with real task completion in the decentralized edge network.",
+    "data_leakage_and_circularity": "Because both training and testing datasets were generated from the same four parametric profile distributions, the model was evaluated on the exact distribution it was trained on, inflating Top-1 agreement.",
+    "benchmark_profile_bias": "Four synthetic profiles (fiber, cable, mobile, congested) fail to capture real edge factors: ISP NAT traversal, symmetric firewall drops, device CPU throttling, and mobile network handoffs."
+  },
+  "operational_readiness": {
+    "status": "VALIDATED_EXPERIMENTAL",
+    "production_ready": false,
+    "production_ready_criteria": "Minimum 1,000 verified real task execution observations across 100+ nodes with shadow-mode validation",
+    "runtime_fallback_active": true,
+    "analytical_fallback_algorithm": "Weighted linear composite with heartbeat recency penalty and region multiplier"
+  }
+}

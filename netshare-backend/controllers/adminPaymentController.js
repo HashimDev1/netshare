@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import TopUpRequest from "../models/TopUpRequest.js";
 import WithdrawalRequest from "../models/WithdrawalRequest.js";
 import { reviewTopUp, reviewWithdrawal } from "../services/paymentService.js";
@@ -27,6 +28,9 @@ export const listWithdrawals = async (req, res) => {
 
 export const getTopUpProof = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid top-up request ID" });
+    }
     const request = await TopUpRequest.findById(req.params.id).select("+proofData");
     if (!request) return res.status(404).json({ message: "Top-up request not found" });
     res.set("Content-Type", request.proofMime);

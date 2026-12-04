@@ -20,7 +20,7 @@ export const recoverPersistedTasks = async (now = new Date()) => {
     }
   }
   let queued = 0;
-  for await (const task of TestingTask.find({ status: 'pending', assignedNodeId: null }).cursor()) {
+  for await (const task of TestingTask.find({ status: 'pending', assignedNodeId: null, intelligenceProjectId: null }).cursor()) {
     await enqueueTask(task);
     queued++;
   }

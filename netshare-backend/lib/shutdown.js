@@ -2,6 +2,9 @@ import mongoose from 'mongoose';
 import logger from './logger.js';
 import { stopTaskWorker } from '../workers/taskWorker.js';
 import { stopRegionalUptimeScheduler } from '../services/regionalUptimeScheduler.js';
+import { stopContentChangeScheduler } from '../services/contentChangeMonitorScheduler.js';
+import { stopEcommerceMonitorScheduler } from '../services/ecommerceMonitorScheduler.js';
+import { stopSslCertificateScheduler } from '../services/sslCertificateScheduler.js';
 
 let httpServer = null;
 let ioInstance = null;
@@ -44,9 +47,12 @@ export const registerShutdownHandlers = (server, io) => {
 
     try {
       stopRegionalUptimeScheduler();
-      logger.info('Regional uptime scheduler stopped.');
+      stopContentChangeScheduler();
+      stopEcommerceMonitorScheduler();
+      stopSslCertificateScheduler();
+      logger.info('Monitor schedulers stopped.');
     } catch (err) {
-      logger.error({ err }, 'Error stopping regional uptime scheduler');
+      logger.error({ err }, 'Error stopping monitor schedulers');
     }
     
     // 4. Close MongoDB

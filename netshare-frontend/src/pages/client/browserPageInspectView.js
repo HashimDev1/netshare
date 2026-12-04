@@ -65,5 +65,81 @@ export function prepareBrowserPageInspectResult(browser, success) {
   if (browser.screenshotArtifact != null && !validScreenshotReference(browser.screenshotArtifact)) {
     return { state: "invalid", error: "Stored screenshot reference is invalid.", browser, metrics };
   }
-  return { state: "ready", browser, metrics, text, screenshot: browser.screenshotArtifact || null };
+  return {
+    state: "ready",
+    browser,
+    metrics,
+    text,
+    screenshot: browser.screenshotArtifact || null,
+    pageInspection: browser.pageInspection || null,
+  };
+}
+
+export function buildStructuredInspectionModel(browser, text, task, detail) {
+  const pi = browser?.pageInspection && typeof browser.pageInspection === "object" ? browser.pageInspection : null;
+  if (pi?.overview && pi?.content && pi?.structure && pi?.seo && pi?.technical) {
+    return pi;
+  }
+  const rawParagraphs = String(text || "")
+    .split(/\n{2,}|\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  let domain;
+  try { domain = new URL(browser?.finalUrl || task?.targetUrl || "").hostname; } catch { domain = ""; }
+  return {
+    overview: {
+      pageTitle: browser?.pageTitle || "Untitled page",
+      finalUrl: browser?.finalUrl || task?.targetUrl || "",
+      domain,
+      httpStatus: browser?.httpStatus ?? null,
+      contentType: "text/html",
+      wordCount: words.length,
+      executedAt: browser?.executedAt || null,
+      targetRegion: task?.targetRegion || "",
+      nodeRegion: detail?.nodeRegion || task?.assignedNodeId?.region || "",
+    },
+    content: {
+      headings: [],
+      paragraphs: rawParagraphs.slice(0, 120).map((p) => ({ headingRef: browser?.pageTitle || "Main Content", text: p })),
+      lists: [],
+      tables: [],
+      images: [],
+      plainText: String(text || ""),
+    },
+    structure: {
+      headingOutline: [],
+      navLinks: [],
+      sections: [],
+      internalLinks: [],
+      externalLinks: [],
+      totalLinks: 0,
+    },
+    seo: {
+      title: browser?.pageTitle || "",
+      metaDescription: "",
+      canonicalUrl: "",
+      robotsMeta: "",
+      language: "",
+      openGraph: {},
+      twitterCard: {},
+      structuredData: [],
+      issues: [],
+      recommendations: [],
+    },
+    technical: {
+      contentType: "text/html",
+      httpStatus: browser?.httpStatus ?? null,
+      ttfbMs: browser?.ttfbMs ?? null,
+      pageLoadTimeMs: browser?.pageLoadTimeMs ?? null,
+      totalTimeMs: browser?.totalTimeMs ?? null,
+      resourceCount: browser?.resourceCount ?? null,
+      blockedResourceCount: browser?.blockedResourceCount ?? null,
+      transferredBytes: browser?.transferredBytes ?? null,
+      redirectHistory: [],
+      blockedResources: [],
+      responseHeaders: {},
+      warnings: [],
+    },
+  };
 }

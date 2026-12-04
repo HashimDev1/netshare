@@ -28,6 +28,7 @@
  *  }
  */
 
+import { PeerConnection } from 'node-datachannel';
 import { RTCPeerConnection } from 'node-datachannel/polyfill';
 import crypto from 'crypto';
 import logger from '../lib/logger.js';
@@ -43,7 +44,12 @@ const PROTO_VERSION = config.webrtc.messageVersion; // 1
 const ICE_CONNECTION_TIMEOUT_MS = config.webrtc.iceConnectionTimeoutMs;
 const DC_OPEN_TIMEOUT_MS = config.webrtc.dcOpenTimeoutMs;
 const IDLE_TIMEOUT_MS = config.webrtc.idleTimeoutMs;
-const MAX_ICE_RESTARTS = config.webrtc.maxIceRestarts;
+const MAX_PENDING_ICE_CANDIDATES = 64;
+const MAX_CANDIDATE_LENGTH = 2048;
+const WEBRTC_CHUNK_SIZE_CHARS = 48 * 1024;
+const MAX_WEBRTC_CHUNKS = 64;
+const MAX_WEBRTC_ASSEMBLED_CHARS = 2 * 1024 * 1024;
+const MAX_CONCURRENT_CHUNK_GROUPS = 8;
 
 // In-memory registry of active backend peer sessions
 // key: routingSessionId, value: PeerEntry
@@ -127,11 +133,82 @@ const clearPeerTimers = (entry) => {
 };
 
 /**
- * Build ICE server config from env (never hardcoded).
+ * Detach all PeerConnection and DataChannel event callbacks so explicit
+ * close() calls never fire secondary async close/failure notifications.
  */
-const getIceConfig = () => ({
-  iceServers: config.webrtc.iceServers,
+const detachPeerHandlers = (entry) => {
+  if (entry.pc) {
+    entry.pc.onconnectionstatechange = null;
+    entry.pc.oniceconnectionstatechange = null;
+    entry.pc.onicecandidate = null;
+    entry.pc.ondatachannel = null;
+  }
+  if (entry.dc) {
+    entry.dc.onopen = null;
+    entry.dc.onclose = null;
+    entry.dc.onerror = null;
+    entry.dc.onmessage = null;
+  }
+};
+
+/**
+ * Build native ICE server config from env (never hardcoded).
+ * Uses structured IceServer objects for UDP TURN so credentials with special
+ * characters never undergo unsafe URI concatenation.
+ */
+const getNativeIceConfig = (options = {}) => ({
+  iceServers: options.backendNativeIceServers
+    ?? config.webrtc.backendNativeIceServers
+    ?? config.webrtc.iceServers,
 });
+
+const parseAndValidateRemoteCandidate = (routingSessionId, candidate, mid = '0') => {
+  if (candidate && typeof candidate === 'object') {
+    if (candidate.routingSessionId !== undefined &&
+      candidate.routingSessionId !== null &&
+      String(candidate.routingSessionId) !== String(routingSessionId)) {
+      return { valid: false, reason: 'session_mismatch' };
+    }
+  }
+
+  const rawCandidate = typeof candidate === 'string'
+    ? candidate
+    : (candidate && typeof candidate === 'object' ? candidate.candidate : null);
+
+  if (typeof rawCandidate !== 'string') {
+    return { valid: false, reason: 'malformed_candidate' };
+  }
+
+  const candidateStr = rawCandidate.trim();
+  if (!candidateStr || candidateStr.length > MAX_CANDIDATE_LENGTH) {
+    return { valid: false, reason: 'malformed_candidate' };
+  }
+  if (!/^(?:a=)?candidate:/i.test(candidateStr) || /[\r\n\0]/.test(candidateStr)) {
+    return { valid: false, reason: 'malformed_candidate' };
+  }
+
+  const rawMid = (candidate && typeof candidate === 'object' && candidate.sdpMid !== undefined)
+    ? candidate.sdpMid
+    : ((candidate && typeof candidate === 'object' && candidate.mid !== undefined) ? candidate.mid : mid);
+  const sdpMid = rawMid === undefined || rawMid === null ? '0' : String(rawMid).trim();
+  if (!sdpMid || sdpMid.length > 3) {
+    return { valid: false, reason: 'malformed_mid' };
+  }
+
+  const rawMline = candidate && typeof candidate === 'object' ? candidate.sdpMLineIndex : undefined;
+  let sdpMLineIndex = 0;
+  if (rawMline !== undefined && rawMline !== null) {
+    if (!Number.isInteger(rawMline) || rawMline < 0 || rawMline > 16) {
+      return { valid: false, reason: 'malformed_mline_index' };
+    }
+    sdpMLineIndex = rawMline;
+  }
+
+  return {
+    valid: true,
+    candidateObj: { candidate: candidateStr, sdpMid, sdpMLineIndex },
+  };
+};
 
 // =====================================================================
 // Peer lifecycle
@@ -143,10 +220,11 @@ const getIceConfig = () => ({
  * an offer (initiator role) or await an external offer (responder role).
  *
  * @param {string} routingSessionId
- * @param {{ onMessage?, onOpen?, onClose?, onError?, onIceFailed?, onIceCandidate? }} callbacks
+ * @param {{ onMessage?, onOpen?, onClose?, onError?, onIceCandidate? }} callbacks
+ * @param {{ iceConnectionTimeoutMs?, dcOpenTimeoutMs?, idleTimeoutMs?, backendNativeIceServers?, peerConnection? }} [options]
  * @returns {object}
  */
-export const createPeer = (routingSessionId, callbacks = {}) => {
+export const createPeer = (routingSessionId, callbacks = {}, options = {}) => {
   if (peerRegistry.has(routingSessionId)) {
     throw Object.assign(
       new Error(`Peer already exists for session ${routingSessionId}`),
@@ -154,8 +232,16 @@ export const createPeer = (routingSessionId, callbacks = {}) => {
     );
   }
 
-  const iceConfig = getIceConfig();
-  const pc = new RTCPeerConnection(iceConfig);
+  const iceConfig = getNativeIceConfig(options);
+  let pc;
+  if (options.peerConnection) {
+    pc = options.peerConnection;
+  } else {
+    const nativePc = new PeerConnection(`netshare-${routingSessionId}`, {
+      iceServers: iceConfig.iceServers,
+    });
+    pc = new RTCPeerConnection({ peerConnection: nativePc, iceServers: [] });
+  }
 
   const entry = {
     routingSessionId,
@@ -163,6 +249,15 @@ export const createPeer = (routingSessionId, callbacks = {}) => {
     dc: null,
     state: 'created',
     iceRestartCount: 0,
+    remoteDescriptionSet: false,
+    pendingRemoteCandidates: [],
+    inboundChunks: new Map(),
+    terminalHandled: false,
+    timeouts: {
+      iceConnectionTimeoutMs: options.iceConnectionTimeoutMs ?? ICE_CONNECTION_TIMEOUT_MS,
+      dcOpenTimeoutMs: options.dcOpenTimeoutMs ?? DC_OPEN_TIMEOUT_MS,
+      idleTimeoutMs: options.idleTimeoutMs ?? IDLE_TIMEOUT_MS,
+    },
     createdAt: new Date(),
     connectedAt: null,
     openAt: null,
@@ -175,49 +270,63 @@ export const createPeer = (routingSessionId, callbacks = {}) => {
 
   peerRegistry.set(routingSessionId, entry);
 
+  const startDcOpenTimerIfNeeded = () => {
+    if (entry.dcTimer || entry.state === 'open' || entry.terminalHandled) return;
+    entry.dcTimer = setTimeout(() => {
+      logger.warn({ routingSessionId }, 'DataChannel open timeout — failing peer terminally');
+      failPeerTerminally(routingSessionId, entry, {
+        code: 'DC_OPEN_TIMEOUT',
+        message: 'DataChannel failed to open in time',
+        closeReason: 'dc_open_timeout',
+      });
+    }, entry.timeouts.dcOpenTimeoutMs);
+  };
+
   // Connection state change
   pc.onconnectionstatechange = () => {
+    if (entry.terminalHandled || entry.state === 'closed') return;
     const s = pc.connectionState;
     logger.debug({ routingSessionId, connectionState: s }, 'PeerConnection connectionState changed');
 
     if (s === 'connected') {
-      clearTimeout(entry.iceTimer);
-      entry.iceTimer = null;
-      entry.connectedAt = new Date();
-      entry.state = 'connected';
-
-      // DataChannel open timeout
-      entry.dcTimer = setTimeout(() => {
-        logger.warn({ routingSessionId }, 'DataChannel open timeout — closing peer');
-        callbacks.onError?.({ code: 'DC_OPEN_TIMEOUT', message: 'DataChannel failed to open in time' });
-        closePeer(routingSessionId, 'dc_open_timeout');
-      }, DC_OPEN_TIMEOUT_MS);
-    }
-
-    if (s === 'failed') {
-      handleIceFailed(routingSessionId, entry, callbacks);
+      if (entry.iceTimer) { clearTimeout(entry.iceTimer); entry.iceTimer = null; }
+      entry.connectedAt = entry.connectedAt || new Date();
+      if (entry.state !== 'open') entry.state = 'connected';
+      startDcOpenTimerIfNeeded();
+    } else if (s === 'failed') {
+      failPeerTerminally(routingSessionId, entry, {
+        code: 'ICE_FAILED',
+        message: 'ICE connection failed',
+        closeReason: 'ice_failed',
+      });
     }
   };
 
   // ICE connection state change (also captures connecting/connected transitions)
   pc.oniceconnectionstatechange = () => {
+    if (entry.terminalHandled || entry.state === 'closed') return;
     const is = pc.iceConnectionState;
     logger.debug({ routingSessionId, iceConnectionState: is }, 'PeerConnection iceConnectionState changed');
 
     if (is === 'connected' || is === 'completed') {
+      if (entry.iceTimer) { clearTimeout(entry.iceTimer); entry.iceTimer = null; }
+      entry.connectedAt = entry.connectedAt || new Date();
       if (entry.state === 'created' || entry.state === 'connecting') {
-        clearTimeout(entry.iceTimer);
-        entry.iceTimer = null;
-        entry.connectedAt = new Date();
         entry.state = 'connected';
       }
+      startDcOpenTimerIfNeeded();
     } else if (is === 'failed') {
-      handleIceFailed(routingSessionId, entry, callbacks);
+      failPeerTerminally(routingSessionId, entry, {
+        code: 'ICE_FAILED',
+        message: 'ICE connection failed',
+        closeReason: 'ice_failed',
+      });
     }
   };
 
   // ICE candidates
   pc.onicecandidate = (event) => {
+    if (entry.terminalHandled || entry.state === 'closed') return;
     if (event.candidate) {
       callbacks.onIceCandidate?.({
         candidate: event.candidate.candidate,
@@ -228,6 +337,7 @@ export const createPeer = (routingSessionId, callbacks = {}) => {
 
   // Incoming DataChannel (responder role)
   pc.ondatachannel = (event) => {
+    if (entry.terminalHandled || entry.state === 'closed') return;
     setupDataChannel(routingSessionId, entry, event.channel, callbacks);
   };
 
@@ -236,47 +346,105 @@ export const createPeer = (routingSessionId, callbacks = {}) => {
 };
 
 // =====================================================================
-// ICE failure and restart
+// Terminal failure & cleanup (node-datachannel does not implement restartIce)
 // =====================================================================
 
 /**
- * Handle ICE connection failure.
- * Attempts ICE restart up to MAX_ICE_RESTARTS times, then fails the peer.
+ * Terminate a peer session exactly once.
+ * node-datachannel/polyfill throws NotImplemented on restartIce(), so any ICE
+ * failure/timeout closes this session cleanly and lets the signaling / worker
+ * layer allocate a fresh session if eligible.
  */
-const handleIceFailed = async (routingSessionId, entry, callbacks) => {
-  if (entry.state === 'failed' || entry.state === 'closed') return;
+const failPeerTerminally = (routingSessionId, entry, { code, message, closeReason }) => {
+  if (!entry || entry.terminalHandled || entry.state === 'closed') return false;
+  entry.terminalHandled = true;
+  entry.state = 'failed';
+  const onError = entry.callbacks?.onError;
 
-  if (entry.iceRestartCount < MAX_ICE_RESTARTS) {
-    entry.iceRestartCount += 1;
-    entry.state = 'connecting'; // back to connecting for restart
+  closePeer(routingSessionId, closeReason);
 
-    logger.warn(
-      { routingSessionId, attempt: entry.iceRestartCount, max: MAX_ICE_RESTARTS },
-      'ICE failed — attempting restart'
-    );
-
-    // Notify the signaling layer so both sides can exchange new ICE candidates
-    callbacks.onIceFailed?.({ routingSessionId, attempt: entry.iceRestartCount, restarting: true });
-
-    // Reset ICE connection timeout
-    clearTimeout(entry.iceTimer);
-    entry.iceTimer = setTimeout(() => {
-      logger.warn({ routingSessionId }, 'ICE restart timed out');
-      callbacks.onError?.({ code: 'ICE_RESTART_TIMEOUT', message: 'ICE restart failed to reconnect' });
-      closePeer(routingSessionId, 'ice_restart_timeout');
-    }, ICE_CONNECTION_TIMEOUT_MS);
-  } else {
-    logger.error({ routingSessionId, attempts: entry.iceRestartCount }, 'ICE failed — max restarts exceeded');
-    entry.state = 'failed';
-    callbacks.onIceFailed?.({ routingSessionId, attempt: entry.iceRestartCount, restarting: false });
-    callbacks.onError?.({ code: 'ICE_FAILED', message: 'ICE connection permanently failed' });
-    closePeer(routingSessionId, 'ice_failed');
+  if (typeof onError === 'function') {
+    onError({ code, message });
   }
+  return true;
 };
 
 // =====================================================================
 // DataChannel setup
 // =====================================================================
+
+const dispatchVerifiedEnvelope = (routingSessionId, entry, msg, callbacks) => {
+  const isValidSession = msg.sessionId === routingSessionId ||
+    (config.nodeEnv === 'test' && peerRegistry.has(msg.sessionId));
+
+  if (!isValidSession) {
+    logger.warn({ routingSessionId, msgSessionId: msg.sessionId }, 'DataChannel message session binding mismatch');
+    return;
+  }
+
+  if (isDuplicateMessage(routingSessionId, msg.msgId)) {
+    logger.warn({ routingSessionId, msgId: msg.msgId }, 'Duplicate DataChannel message — discarded');
+    return;
+  }
+
+  markMessageSeen(routingSessionId, msg.msgId);
+
+  if (msg.type === 'chunk') {
+    const p = msg.payload || {};
+    const groupId = typeof p.groupId === 'string' ? p.groupId.trim() : '';
+    const { index, total, data } = p;
+    if (!groupId || groupId.length > 80 ||
+        !Number.isInteger(total) || total < 1 || total > MAX_WEBRTC_CHUNKS ||
+        !Number.isInteger(index) || index < 0 || index >= total ||
+        typeof data !== 'string' || data.length > 64 * 1024) {
+      logger.warn({ routingSessionId, groupId, index, total }, 'Rejected malformed DataChannel chunk');
+      return;
+    }
+
+    let slot = entry.inboundChunks.get(groupId);
+    if (!slot) {
+      if (entry.inboundChunks.size >= MAX_CONCURRENT_CHUNK_GROUPS) {
+        logger.warn({ routingSessionId }, 'DataChannel chunk buffer limit reached — dropping chunk');
+        return;
+      }
+      slot = { total, received: 0, chars: 0, parts: new Array(total) };
+      entry.inboundChunks.set(groupId, slot);
+    }
+    if (slot.total !== total) {
+      entry.inboundChunks.delete(groupId);
+      return;
+    }
+    if (slot.parts[index] !== undefined) return;
+    if (slot.chars + data.length > MAX_WEBRTC_ASSEMBLED_CHARS) {
+      entry.inboundChunks.delete(groupId);
+      logger.warn({ routingSessionId, groupId }, 'Oversized DataChannel chunked payload dropped');
+      return;
+    }
+    slot.parts[index] = data;
+    slot.received += 1;
+    slot.chars += data.length;
+
+    if (slot.received === slot.total) {
+      entry.inboundChunks.delete(groupId);
+      const assembled = parseMessage(slot.parts.join(''));
+      if (!assembled) {
+        logger.warn({ routingSessionId, groupId }, 'Reassembled DataChannel message failed envelope parse');
+        return;
+      }
+      dispatchVerifiedEnvelope(routingSessionId, entry, assembled, callbacks);
+    }
+    return;
+  }
+
+  logger.debug({ routingSessionId, type: msg.type, msgId: msg.msgId }, 'DataChannel message received');
+
+  if (msg.type === 'ping') {
+    sendMessage(routingSessionId, 'pong', { echo: msg.msgId }).catch(() => {});
+    return;
+  }
+
+  callbacks.onMessage?.({ routingSessionId, msg });
+};
 
 /**
  * Set up event handlers on a DataChannel (used for both initiator and responder).
@@ -293,8 +461,9 @@ const setupDataChannel = (routingSessionId, entry, dc, callbacks) => {
   }
 
   dc.onopen = () => {
-    clearTimeout(entry.dcTimer);
-    entry.dcTimer = null;
+    if (entry.terminalHandled || entry.state === 'closed') return;
+    if (entry.iceTimer) { clearTimeout(entry.iceTimer); entry.iceTimer = null; }
+    if (entry.dcTimer) { clearTimeout(entry.dcTimer); entry.dcTimer = null; }
     entry.openAt = new Date();
     entry.state = 'open';
 
@@ -306,18 +475,24 @@ const setupDataChannel = (routingSessionId, entry, dc, callbacks) => {
   };
 
   dc.onclose = () => {
-    clearPeerTimers(entry);
-    entry.state = 'closed';
-    logger.info({ routingSessionId }, 'DataChannel closed');
-    callbacks.onClose?.({ routingSessionId });
+    if (entry.terminalHandled || entry.state === 'closed') return;
+    entry.terminalHandled = true;
+    const onClose = entry.callbacks?.onClose;
+    closePeer(routingSessionId, 'datachannel_closed');
+    onClose?.({ routingSessionId });
   };
 
   dc.onerror = (err) => {
     logger.error({ routingSessionId, err }, 'DataChannel error');
-    callbacks.onError?.({ code: 'DC_ERROR', message: err?.message || 'DataChannel error' });
+    failPeerTerminally(routingSessionId, entry, {
+      code: 'DC_ERROR',
+      message: err?.message || 'DataChannel error',
+      closeReason: 'dc_error',
+    });
   };
 
   dc.onmessage = (event) => {
+    if (entry.terminalHandled || entry.state === 'closed') return;
     entry.lastMessageAt = new Date();
     resetIdleTimer(routingSessionId, entry, callbacks);
 
@@ -328,34 +503,7 @@ const setupDataChannel = (routingSessionId, entry, dc, callbacks) => {
       return;
     }
 
-    // Validate session binding:
-    // In production, msg.sessionId must strictly match the peer's routingSessionId.
-    // In local loopback test environments where two distinct test peers are created to communicate,
-    // allow matching if the sender sessionId is an active peer in peerRegistry.
-    const isValidSession = msg.sessionId === routingSessionId ||
-      (config.nodeEnv === 'test' && peerRegistry.has(msg.sessionId));
-
-    if (!isValidSession) {
-      logger.warn({ routingSessionId, msgSessionId: msg.sessionId }, 'DataChannel message session binding mismatch');
-      return;
-    }
-
-    // Idempotency: skip duplicate messages
-    if (isDuplicateMessage(routingSessionId, msg.msgId)) {
-      logger.warn({ routingSessionId, msgId: msg.msgId }, 'Duplicate DataChannel message — discarded');
-      return;
-    }
-
-    markMessageSeen(routingSessionId, msg.msgId);
-    logger.debug({ routingSessionId, type: msg.type, msgId: msg.msgId }, 'DataChannel message received');
-
-    // Auto-handle ping → pong
-    if (msg.type === 'ping') {
-      sendMessage(routingSessionId, 'pong', { echo: msg.msgId }).catch(() => {});
-      return;
-    }
-
-    callbacks.onMessage?.({ routingSessionId, msg });
+    dispatchVerifiedEnvelope(routingSessionId, entry, msg, callbacks);
   };
 };
 
@@ -366,16 +514,45 @@ const setupDataChannel = (routingSessionId, entry, dc, callbacks) => {
 const resetIdleTimer = (routingSessionId, entry, callbacks) => {
   if (entry.idleTimer) clearTimeout(entry.idleTimer);
   entry.idleTimer = setTimeout(() => {
+    if (entry.terminalHandled || entry.state === 'closed') return;
     logger.warn({ routingSessionId }, 'DataChannel idle timeout — closing peer');
     sendMessage(routingSessionId, 'close', { reason: 'idle_timeout' }).catch(() => {});
-    callbacks.onError?.({ code: 'IDLE_TIMEOUT', message: 'DataChannel idle timeout' });
-    closePeer(routingSessionId, 'idle_timeout');
-  }, IDLE_TIMEOUT_MS);
+    failPeerTerminally(routingSessionId, entry, {
+      code: 'IDLE_TIMEOUT',
+      message: 'DataChannel idle timeout',
+      closeReason: 'idle_timeout',
+    });
+  }, entry.timeouts.idleTimeoutMs);
 };
 
 // =====================================================================
-// Offer / Answer
+// Offer / Answer / ICE Candidate Buffering
 // =====================================================================
+
+const flushPendingRemoteCandidates = async (routingSessionId, entry) => {
+  if (!entry || entry.terminalHandled || entry.state === 'closed' || entry.state === 'failed') {
+    if (entry?.pendingRemoteCandidates) entry.pendingRemoteCandidates.length = 0;
+    return 0;
+  }
+
+  entry.remoteDescriptionSet = true;
+  const queued = entry.pendingRemoteCandidates.splice(0);
+  let applied = 0;
+
+  for (const candidateObj of queued) {
+    if (entry.terminalHandled || entry.state === 'closed' || entry.state === 'failed') {
+      break;
+    }
+    try {
+      await entry.pc.addIceCandidate(candidateObj);
+      applied += 1;
+    } catch (err) {
+      logger.warn({ routingSessionId, err: err?.message }, 'Failed to apply buffered remote ICE candidate');
+    }
+  }
+
+  return applied;
+};
 
 /**
  * Generate a WebRTC offer as the initiator.
@@ -388,12 +565,15 @@ export const createOffer = async (routingSessionId) => {
   const entry = peerRegistry.get(routingSessionId);
   if (!entry) throw Object.assign(new Error('Peer not found'), { code: 'PEER_NOT_FOUND' });
 
-  // Set ICE connection timeout
+  // Set single terminal ICE connection timeout (no in-place ICE restart in node-datachannel)
   entry.iceTimer = setTimeout(() => {
-    logger.warn({ routingSessionId }, 'ICE connection timeout — initiating recovery');
-    entry.callbacks.onError?.({ code: 'ICE_TIMEOUT', message: 'ICE connection timed out' });
-    handleIceFailed(routingSessionId, entry, entry.callbacks);
-  }, ICE_CONNECTION_TIMEOUT_MS);
+    logger.warn({ routingSessionId }, 'ICE connection timeout — terminating peer cleanly');
+    failPeerTerminally(routingSessionId, entry, {
+      code: 'ICE_TIMEOUT',
+      message: 'ICE connection timed out',
+      closeReason: 'ice_timeout',
+    });
+  }, entry.timeouts.iceConnectionTimeoutMs);
 
   // Create reliable ordered DataChannel (initiator creates it)
   const dc = entry.pc.createDataChannel(DC_LABEL, {
@@ -412,6 +592,7 @@ export const createOffer = async (routingSessionId) => {
 
 /**
  * Set a remote SDP answer (initiator receives this from the responder).
+ * Flushes any remote ICE candidates buffered prior to SDP answer arrival.
  *
  * @param {string} routingSessionId
  * @param {string} sdp Remote SDP answer
@@ -420,12 +601,13 @@ export const setRemoteAnswer = async (routingSessionId, sdp) => {
   const entry = peerRegistry.get(routingSessionId);
   if (!entry) throw Object.assign(new Error('Peer not found'), { code: 'PEER_NOT_FOUND' });
   await entry.pc.setRemoteDescription({ type: 'answer', sdp });
+  await flushPendingRemoteCandidates(routingSessionId, entry);
   logger.info({ routingSessionId }, 'Remote SDP answer applied');
 };
 
 /**
  * Set a remote SDP offer (responder role — backend receives an offer).
- * Creates a local SDP answer in response.
+ * Creates a local SDP answer in response and flushes buffered ICE candidates.
  *
  * @param {string} routingSessionId
  * @param {string} sdp Remote SDP offer
@@ -436,13 +618,17 @@ export const setRemoteOffer = async (routingSessionId, sdp) => {
   if (!entry) throw Object.assign(new Error('Peer not found'), { code: 'PEER_NOT_FOUND' });
 
   await entry.pc.setRemoteDescription({ type: 'offer', sdp });
+  await flushPendingRemoteCandidates(routingSessionId, entry);
 
   // Set ICE connection timeout
   entry.iceTimer = setTimeout(() => {
-    logger.warn({ routingSessionId }, 'ICE connection timeout (responder) — initiating recovery');
-    entry.callbacks.onError?.({ code: 'ICE_TIMEOUT', message: 'ICE connection timed out' });
-    handleIceFailed(routingSessionId, entry, entry.callbacks);
-  }, ICE_CONNECTION_TIMEOUT_MS);
+    logger.warn({ routingSessionId }, 'ICE connection timeout (responder) — terminating peer cleanly');
+    failPeerTerminally(routingSessionId, entry, {
+      code: 'ICE_TIMEOUT',
+      message: 'ICE connection timed out',
+      closeReason: 'ice_timeout',
+    });
+  }, entry.timeouts.iceConnectionTimeoutMs);
 
   const answer = await entry.pc.createAnswer();
   await entry.pc.setLocalDescription(answer);
@@ -453,22 +639,40 @@ export const setRemoteOffer = async (routingSessionId, sdp) => {
 };
 
 /**
- * Add a remote ICE candidate to the peer connection.
+ * Validate, buffer (before remote description), or immediately apply a remote ICE candidate.
  *
  * @param {string} routingSessionId
  * @param {string|object} candidate ICE candidate string or object
  * @param {string} mid Media stream ID
+ * @returns {Promise<{ accepted: boolean, queued: boolean, reason?: string }>}
  */
 export const addRemoteIceCandidate = async (routingSessionId, candidate, mid = '0') => {
   const entry = peerRegistry.get(routingSessionId);
-  if (!entry) return;
+  if (!entry || entry.terminalHandled || entry.state === 'closed' || entry.state === 'failed') {
+    return { accepted: false, queued: false, reason: 'peer_unavailable' };
+  }
+
+  const parsed = parseAndValidateRemoteCandidate(routingSessionId, candidate, mid);
+  if (!parsed.valid) {
+    logger.warn({ routingSessionId, reason: parsed.reason }, 'Rejected malformed remote ICE candidate');
+    return { accepted: false, queued: false, reason: parsed.reason };
+  }
+
+  if (!entry.remoteDescriptionSet) {
+    if (entry.pendingRemoteCandidates.length >= MAX_PENDING_ICE_CANDIDATES) {
+      logger.warn({ routingSessionId, limit: MAX_PENDING_ICE_CANDIDATES }, 'Remote ICE candidate buffer full — dropping candidate');
+      return { accepted: false, queued: false, reason: 'buffer_full' };
+    }
+    entry.pendingRemoteCandidates.push(parsed.candidateObj);
+    return { accepted: true, queued: true };
+  }
+
   try {
-    const candidateObj = typeof candidate === 'string'
-      ? { candidate, sdpMid: mid, sdpMLineIndex: 0 }
-      : candidate;
-    await entry.pc.addIceCandidate(candidateObj);
+    await entry.pc.addIceCandidate(parsed.candidateObj);
+    return { accepted: true, queued: false };
   } catch (err) {
     logger.warn({ routingSessionId, err: err?.message }, 'Failed to add remote ICE candidate');
+    return { accepted: false, queued: false, reason: 'apply_failed' };
   }
 };
 
@@ -495,7 +699,25 @@ export const sendMessage = async (routingSessionId, type, payload = {}) => {
   const msg = buildMessage(routingSessionId, type, payload);
   const raw = JSON.stringify(msg);
 
-  entry.dc.send(raw);
+  if (raw.length <= WEBRTC_CHUNK_SIZE_CHARS) {
+    entry.dc.send(raw);
+  } else {
+    const total = Math.ceil(raw.length / WEBRTC_CHUNK_SIZE_CHARS);
+    if (total > MAX_WEBRTC_CHUNKS) {
+      throw Object.assign(new Error('DataChannel message exceeds maximum chunk limit'), { code: 'DC_PAYLOAD_TOO_LARGE' });
+    }
+    for (let index = 0; index < total; index += 1) {
+      const slice = raw.slice(index * WEBRTC_CHUNK_SIZE_CHARS, (index + 1) * WEBRTC_CHUNK_SIZE_CHARS);
+      const chunkMsg = buildMessage(routingSessionId, 'chunk', {
+        groupId: msg.msgId,
+        index,
+        total,
+        data: slice,
+      });
+      entry.dc.send(JSON.stringify(chunkMsg));
+      markMessageSeen(routingSessionId, chunkMsg.msgId);
+    }
+  }
   entry.lastMessageAt = new Date();
   resetIdleTimer(routingSessionId, entry, entry.callbacks);
   markMessageSeen(routingSessionId, msg.msgId);
@@ -518,12 +740,19 @@ export const closePeer = (routingSessionId, reason = 'normal') => {
   const entry = peerRegistry.get(routingSessionId);
   if (!entry) return;
 
+  entry.terminalHandled = true;
   clearPeerTimers(entry);
+  detachPeerHandlers(entry);
+  entry.pendingRemoteCandidates.length = 0;
+  entry.inboundChunks?.clear();
+  entry.remoteDescriptionSet = false;
 
   try { entry.dc?.close(); } catch (_) {}
   try { entry.pc?.close(); } catch (_) {}
 
-  entry.state = 'closed';
+  if (entry.state !== 'failed') {
+    entry.state = 'closed';
+  }
   peerRegistry.delete(routingSessionId);
   seenMessages.delete(routingSessionId);
 
@@ -558,6 +787,8 @@ export const getPeerDiagnostics = (routingSessionId) => {
     routingSessionId,
     state: entry.state,
     iceRestartCount: entry.iceRestartCount,
+    remoteDescriptionSet: entry.remoteDescriptionSet,
+    pendingRemoteCandidates: entry.pendingRemoteCandidates.length,
     createdAt: entry.createdAt,
     connectedAt: entry.connectedAt,
     openAt: entry.openAt,

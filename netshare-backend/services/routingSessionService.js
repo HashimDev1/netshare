@@ -133,7 +133,7 @@ export const createRoutingSession = async ({ taskId, nodeId, clientId }) => {
  * @returns {RoutingSession}
  * @throws on any failure
  */
-export const authorizeSignalingEvent = async (sessionId, plainToken, bindings = {}) => {
+export const authorizeSignalingEvent = async (sessionId, plainToken, bindings = {}, options = {}) => {
   // Load with authTokenHash (normally select: false)
   const session = await RoutingSession.findById(sessionId).select('+authTokenHash');
 
@@ -152,8 +152,8 @@ export const authorizeSignalingEvent = async (sessionId, plainToken, bindings = 
     throw Object.assign(new Error('Session task binding mismatch'), { code: 'BINDING_MISMATCH' });
   }
 
-  // Terminal states cannot accept signaling
-  if (['completed', 'failed', 'expired'].includes(session.status)) {
+  // Terminal states cannot accept signaling (unless explicit idempotent close check)
+  if (!options.allowTerminal && ['completed', 'failed', 'expired'].includes(session.status)) {
     throw Object.assign(
       new Error(`RoutingSession is terminal (${session.status})`),
       { code: 'SESSION_TERMINAL' }
@@ -408,6 +408,11 @@ export const completeRoutingSession = async (sessionId) => {
  * Fail a routing session with a specific close reason.
  */
 export const failRoutingSession = async (sessionId, closeReason, failureDetail = '') => {
+  const existing = await RoutingSession.findById(sessionId);
+  if (!existing) throw new Error('RoutingSession not found');
+  if (existing.status === 'completed' || existing.status === 'expired' || existing.status === 'failed') {
+    return existing;
+  }
   const { session } = await transitionRoutingSession(sessionId, 'failed', {
     reason: closeReason,
     rotate: false,

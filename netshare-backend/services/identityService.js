@@ -4,12 +4,10 @@ export const normalizePhone = value => {
   const phone = value.replace(/[\s()-]/g, '');
   return /^\+[1-9]\d{7,14}$/.test(phone) ? phone : '';
 };
-// Only the verified channel is an authentication identity; contact numbers
-// attached to email accounts must never become password-reset credentials.
+// Phone OTP verification is removed; only email addresses serve as authentication identities.
 export const findIdentity = value => {
   if (typeof value !== 'string' || !value.trim()) return Promise.resolve(null);
-  return value.includes('@') ? User.findOne({ email: value.trim().toLowerCase() })
-    : (normalizePhone(value) ? User.findOne({ phone: normalizePhone(value), verificationMethod: 'sms' }) : Promise.resolve(null));
+  return value.includes('@') ? User.findOne({ email: value.trim().toLowerCase() }) : Promise.resolve(null);
 };
 
 const emailIdentityFilter = { email: { $type: 'string', $gt: '' } };

@@ -6,6 +6,7 @@ export default defineConfig({
     testTimeout: 60000,
     hookTimeout: 60000,
     fileParallelism: false,
+    setupFiles: ['./tests/vitest.setup.js'],
     sequence: {
       setupFiles: 'list',
     },

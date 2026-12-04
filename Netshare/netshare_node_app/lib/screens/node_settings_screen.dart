@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../core/theme/app_theme.dart';
 import '../models/node_device_model.dart';
 import '../services/node_service.dart';
 import '../widgets/custom_button.dart';
@@ -34,6 +36,15 @@ class _NodeSettingsScreenState extends State<NodeSettingsScreen> {
         TextEditingController(text: widget.node.speedCapMbps.toString());
     maxTasksController =
         TextEditingController(text: widget.node.maxConcurrentTasks.toString());
+  }
+
+  @override
+  void dispose() {
+    regionController.dispose();
+    bandwidthController.dispose();
+    speedController.dispose();
+    maxTasksController.dispose();
+    super.dispose();
   }
 
   Future<void> updateSettings() async {
@@ -78,48 +89,95 @@ class _NodeSettingsScreenState extends State<NodeSettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: AppColors.canvas,
       appBar: AppBar(
-        title: const Text('Node Settings'),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'NETSHARE  /  CONFIG',
+              style: TextStyle(
+                color: AppColors.cyan.withValues(alpha: 0.8),
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(height: 2),
+            const Text(
+              'Node Settings',
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: AppColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            CustomTextField(
-              controller: regionController,
-              label: 'Region',
-              hint: 'Pakistan',
-              icon: Icons.location_on_outlined,
+            const Text(
+              'CONTRIBUTION THRESHOLDS',
+              style: TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.0,
+              ),
             ),
-            const SizedBox(height: 16),
-            CustomTextField(
-              controller: bandwidthController,
-              label: 'Bandwidth Limit MB',
-              hint: '2000',
-              icon: Icons.data_usage,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            CustomTextField(
-              controller: speedController,
-              label: 'Speed Cap Mbps',
-              hint: '20',
-              icon: Icons.speed,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            CustomTextField(
-              controller: maxTasksController,
-              label: 'Max Concurrent Tasks',
-              hint: '1',
-              icon: Icons.task_alt,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 26),
-            CustomButton(
-              text: 'Save Settings',
-              isLoading: isLoading,
-              onPressed: updateSettings,
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Column(
+                children: [
+                  CustomTextField(
+                    controller: regionController,
+                    label: 'Routing Region',
+                    hint: 'e.g. Pakistan, India, United States',
+                    icon: Icons.location_on_outlined,
+                  ),
+                  const SizedBox(height: 16),
+                  CustomTextField(
+                    controller: bandwidthController,
+                    label: 'Monthly Bandwidth Allocation (MB)',
+                    hint: '2000',
+                    icon: Icons.data_usage_rounded,
+                    keyboardType: TextInputType.number,
+                  ),
+                  const SizedBox(height: 16),
+                  CustomTextField(
+                    controller: speedController,
+                    label: 'Throughput Speed Cap (Mbps)',
+                    hint: '20',
+                    icon: Icons.speed_rounded,
+                    keyboardType: TextInputType.number,
+                  ),
+                  const SizedBox(height: 16),
+                  CustomTextField(
+                    controller: maxTasksController,
+                    label: 'Concurrent Execution Limit',
+                    hint: '1',
+                    icon: Icons.task_alt_rounded,
+                    keyboardType: TextInputType.number,
+                  ),
+                  const SizedBox(height: 22),
+                  CustomButton(
+                    text: 'Save Device Settings',
+                    icon: Icons.save_rounded,
+                    isLoading: isLoading,
+                    onPressed: updateSettings,
+                  ),
+                ],
+              ),
             ),
           ],
         ),

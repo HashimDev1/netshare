@@ -1,8 +1,4 @@
 import { useEffect, useState } from "react";
-import {
-  ArrowUpRight,
-  Globe2,
-} from "lucide-react";
 import { Link } from "react-router-dom";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
@@ -89,7 +85,7 @@ function ClientDashboard() {
           </div>
 
           <Link to="/client/submit-task" className="hero-action-btn">
-            Submit New Task <ArrowUpRight size={18} />
+            Submit New Task
           </Link>
         </div>
 
@@ -97,10 +93,6 @@ function ClientDashboard() {
           {stats.map((item) => {
             return (
               <div className={`stat-card ${item.color}`} key={item.title}>
-                <div className="stat-top">
-                  <span>+ Phase 1</span>
-                </div>
-
                 <h3>{item.value}</h3>
                 <p>{item.title}</p>
                 <small>{item.text}</small>
@@ -183,7 +175,6 @@ function ClientDashboard() {
             </div>
 
             <div className="network-card">
-              <Globe2 size={28} />
               <h3>Distributed Network</h3>
               <p>
                 Tasks are assigned to active node participants using

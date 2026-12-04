@@ -1,3 +1,11 @@
+"""
+NetShare Machine Learning Service — Node Suitability Ranking API
+================================================================
+Flask REST microservice exposing health, prediction, and candidate
+ranking endpoints. Replaces runtime training with validated artifact
+loading and enforces strict input bounds and deterministic fallbacks.
+"""
+
 import os
 from flask import Flask, request, jsonify
 from nodeRanking import ranker
@@ -7,54 +15,75 @@ app = Flask(__name__)
 
 @app.route("/health", methods=["GET"])
 def health():
+    """Health and model metadata inspection endpoint."""
+    meta = ranker.get_metadata()
+    return jsonify(meta), 200
+
+
+@app.route("/ready", methods=["GET"])
+def ready():
+    """Readiness probe for backend orchestrator."""
     return jsonify({
+        "ready": True,
         "service": "NetShare ML Ranking Microservice",
-        "status": "online",
-        "model": "synthetic RandomForestRegressor" if ranker.model is not None else "analytical fallback",
-        "trainingData": "synthetic" if ranker.model is not None else "none",
-        "features": ["latency", "bandwidth", "reliability", "successRate"],
+        "modelType": ranker.model_type,
+        "modelVersion": ranker.model_version,
+        "modelLoaded": ranker.model is not None,
     }), 200
 
 
 @app.route("/predict-score", methods=["POST"])
 def predict_score():
     """
-    Predict node score.
+    Predict node suitability score for a single candidate node.
     Payload:
     {
-      "latency": 45,
-      "bandwidth": 1500,
-      "reliability": 98,
-      "successRate": 99
+      "latency": 45.0,
+      "bandwidth": 1500.0,
+      "reliability": 98.0,
+      "successRate": 99.0
     }
     """
-    try:
-        data = request.get_json(force=True)
-        latency = float(data.get("latency", 50))
-        bandwidth = float(data.get("bandwidth", 2048))
-        reliability = float(data.get("reliability", 100))
-        success_rate = float(data.get("successRate", 100))
+    if not request.is_json and not request.data:
+        return jsonify({"status": "error", "message": "Expected JSON payload"}), 400
 
-        score = ranker.predict_score(latency, bandwidth, reliability, success_rate)
+    try:
+        data = request.get_json(force=True, silent=False)
+        if not isinstance(data, dict):
+            return jsonify({"status": "error", "message": "Payload must be a JSON object"}), 400
+
+        lat = data.get("latency")
+        bw = data.get("bandwidth")
+        rel = data.get("reliability")
+        succ = data.get("successRate")
+
+        # Validation occurs inside predict_score
+        score = ranker.predict_score(lat, bw, rel, succ)
+        validated_lat, validated_bw, validated_rel, validated_succ = ranker.validate_features(lat, bw, rel, succ)
 
         return jsonify({
             "status": "success",
             "nodeScore": score,
+            "modelVersion": ranker.model_version,
+            "modelType": ranker.model_type,
             "inputs": {
-                "latency": latency,
-                "bandwidth": bandwidth,
-                "reliability": reliability,
-                "successRate": success_rate,
+                "latency": validated_lat,
+                "bandwidth": validated_bw,
+                "reliability": validated_rel,
+                "successRate": validated_succ,
             },
         }), 200
+
+    except ValueError as ve:
+        return jsonify({"status": "error", "message": str(ve)}), 400
     except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 400
+        return jsonify({"status": "error", "message": "Internal error processing prediction"}), 500
 
 
 @app.route("/rank-nodes", methods=["POST"])
 def rank_nodes():
     """
-    Ranks an array of candidate nodes.
+    Ranks an array of candidate nodes by predicted suitability score.
     Payload:
     {
       "nodes": [
@@ -63,9 +92,20 @@ def rank_nodes():
       ]
     }
     """
+    if not request.is_json and not request.data:
+        return jsonify({"status": "error", "message": "Expected JSON payload"}), 400
+
     try:
-        data = request.get_json(force=True)
-        nodes = data.get("nodes", [])
+        data = request.get_json(force=True, silent=False)
+        if not isinstance(data, dict):
+            return jsonify({"status": "error", "message": "Payload must be a JSON object"}), 400
+
+        if "nodes" not in data:
+            return jsonify({"status": "error", "message": "Missing required field 'nodes'"}), 400
+
+        nodes = data.get("nodes")
+        if not isinstance(nodes, list):
+            return jsonify({"status": "error", "message": "Field 'nodes' must be an array"}), 400
 
         ranked = ranker.rank_nodes(nodes)
 
@@ -73,12 +113,32 @@ def rank_nodes():
             "status": "success",
             "count": len(ranked),
             "rankedNodes": ranked,
+            "modelVersion": ranker.model_version,
+            "source": "ML" if ranker.model is not None else "analytical_fallback",
         }), 200
+
+    except ValueError as ve:
+        return jsonify({"status": "error", "message": str(ve)}), 400
     except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 400
+        return jsonify({"status": "error", "message": "Internal error ranking nodes"}), 500
+
+
+@app.errorhandler(404)
+def not_found(_error):
+    return jsonify({"status": "error", "message": "Endpoint not found"}), 404
+
+
+@app.errorhandler(405)
+def method_not_allowed(_error):
+    return jsonify({"status": "error", "message": "Method not allowed"}), 405
+
+
+@app.errorhandler(500)
+def server_error(_error):
+    return jsonify({"status": "error", "message": "Internal server error"}), 500
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5001))
-    print(f"[NetShare ML] Starting service on port {port}...")
+    print(f"[NetShare ML] Starting service on port {port} (Model: {ranker.model_type})...")
     app.run(host="0.0.0.0", port=port, debug=False)

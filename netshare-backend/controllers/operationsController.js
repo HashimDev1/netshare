@@ -83,8 +83,16 @@ export const getReport = handle(async (req, res) => {
 });
 export const listNotifications = handle(async (req, res) => {
   const filter = { userId: req.user._id, ...filterStatus(req.query, ['read', 'unread']) };
-  res.json({ notifications: await Notification.find(filter).sort({ createdAt: -1, _id: -1 }).skip(page(req.query)).limit(50),
-    unreadCount: await Notification.countDocuments({ userId: req.user._id, status: 'unread' }), total: await Notification.countDocuments(filter) });
+  const limitRaw = Number.parseInt(req.query.limit, 10);
+  const limit = Number.isInteger(limitRaw) ? Math.max(1, Math.min(100, limitRaw)) : 50;
+  res.json({
+    notifications: await Notification.find(filter).sort({ createdAt: -1, _id: -1 }).skip(page(req.query)).limit(limit),
+    unreadCount: await Notification.countDocuments({ userId: req.user._id, status: 'unread' }),
+    total: await Notification.countDocuments(filter),
+  });
+});
+export const getUnreadNotificationCount = handle(async (req, res) => {
+  res.json({ unreadCount: await Notification.countDocuments({ userId: req.user._id, status: 'unread' }) });
 });
 export const readNotification = handle(async (req, res) => {
   validId(req.params.id);

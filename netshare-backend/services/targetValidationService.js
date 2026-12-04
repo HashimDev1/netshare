@@ -13,9 +13,19 @@ const BLOCKED_IP_RANGES = [
   { start: '10.0.0.0', end: '10.255.255.255' },
   { start: '172.16.0.0', end: '172.31.255.255' },
   { start: '192.168.0.0', end: '192.168.255.255' },
+  // CGNAT RFC6598
+  { start: '100.64.0.0', end: '100.127.255.255' },
   // Link-local
   { start: '169.254.0.0', end: '169.254.255.255' },
-  // Loopback
+  // Benchmarking / protocol assignments / documentation TEST-NETs
+  { start: '192.0.0.0', end: '192.0.0.255' },
+  { start: '192.0.2.0', end: '192.0.2.255' },
+  { start: '198.18.0.0', end: '198.19.255.255' },
+  { start: '198.51.100.0', end: '198.51.100.255' },
+  { start: '203.0.113.0', end: '203.0.113.255' },
+  // Multicast & reserved/broadcast
+  { start: '224.0.0.0', end: '255.255.255.255' },
+  // "This" network (0.0.0.0/8)
   { start: '0.0.0.0', end: '0.255.255.255' },
 ];
 
@@ -24,6 +34,8 @@ const BLOCKED_HOSTNAMES = [
   'metadata.google.internal',
   'metadata.gke.internal',
 ];
+
+const INTERNAL_HOSTNAME_SUFFIX_RE = /(?:^|\.)(?:localhost|local|internal|lan|home|arpa|onion|intranet|corp)$/i;
 
 const BLOCKED_EXACT_IPS = [
   '169.254.169.254', // Cloud metadata endpoint (AWS, GCP, Azure)
@@ -35,7 +47,7 @@ const ipToLong = (ip) => {
   return ip.split('.').reduce((acc, octet) => (acc << 8) + parseInt(octet, 10), 0) >>> 0;
 };
 
-const isPrivateIPv4 = (ip) => {
+export const isPrivateIPv4 = (ip) => {
   if (!net.isIPv4(ip)) return false;
   const ipLong = ipToLong(ip);
   return BLOCKED_IP_RANGES.some(range => {
@@ -45,19 +57,33 @@ const isPrivateIPv4 = (ip) => {
   });
 };
 
-const isBlockedIPv6 = (ip) => {
+export const isBlockedIPv6 = (ip) => {
   if (!net.isIPv6(ip)) return false;
-  const normalized = ip.toLowerCase();
-  // Block loopback, link-local, and unique local
-  return normalized === '::1' ||
-         normalized.startsWith('fe80:') ||
-         normalized.startsWith('fc') ||
-         normalized.startsWith('fd') ||
-         normalized === '::' ||
-         normalized.startsWith('::ffff:127.') ||
-         normalized.startsWith('::ffff:10.') ||
-         normalized.startsWith('::ffff:192.168.') ||
-         normalized.startsWith('::ffff:172.');
+  const normalized = ip.toLowerCase().split('%')[0];
+  if (normalized === '::1' ||
+      normalized === '::' ||
+      normalized.startsWith('fe80:') ||
+      normalized.startsWith('fe9') ||
+      normalized.startsWith('fea') ||
+      normalized.startsWith('feb') ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('ff') ||
+      normalized.startsWith('2001:db8:')) {
+    return true;
+  }
+  const dottedV4 = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(normalized);
+  if (dottedV4 && net.isIPv4(dottedV4[1])) {
+    return isPrivateIPv4(dottedV4[1]);
+  }
+  const hexV4 = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalized);
+  if (hexV4) {
+    const hi = parseInt(hexV4[1], 16);
+    const lo = parseInt(hexV4[2], 16);
+    const mappedV4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    return isPrivateIPv4(mappedV4);
+  }
+  return false;
 };
 
 const ALLOWED_DEFAULT_PORTS = [80, 443, 8080, 8443];
@@ -106,7 +132,7 @@ export const validateTarget = async (targetUrl, options = {}) => {
   // 4. Hostname checks
   const hostname = parsed.hostname.toLowerCase();
   
-  if (BLOCKED_HOSTNAMES.includes(hostname)) {
+  if (BLOCKED_HOSTNAMES.includes(hostname) || INTERNAL_HOSTNAME_SUFFIX_RE.test(hostname)) {
     return { valid: false, reason: 'Blocked hostname. Internal/local targets are not permitted.' };
   }
   

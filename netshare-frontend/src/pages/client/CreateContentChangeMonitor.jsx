@@ -14,6 +14,11 @@ import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useRegionAvailability } from "../../hooks/useRegionAvailability";
 import {
+  formatRegionOptionLabel,
+  getAvailableCountries,
+  pickLiveTargetRegion,
+} from "../../utils/regionOptions";
+import {
   isContentChangeMonitorCreationEnabled,
   validateContentChangeInput,
   generateContentChangeIdempotencyKey,
@@ -29,11 +34,15 @@ function CreateContentChangeMonitor() {
 
   const [form, setForm] = useState({
     targetUrl: "",
-    targetRegion: "Pakistan",
+    targetRegion: "",
     intervalMinutes: 15,
     maxRuns: 50,
     creditBudget: 500,
   });
+
+  const availableCountries = getAvailableCountries(availability.regions);
+  const hasAvailableCountry = availableCountries.length > 0;
+  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion);
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [walletBalance, setWalletBalance] = useState(null);
@@ -85,7 +94,7 @@ function CreateContentChangeMonitor() {
 
   // Fetch price estimate for 1 execution in target region
   useEffect(() => {
-    if (!form.targetRegion) return;
+    if (!activeRegion) return;
     const controller = new AbortController();
     let active = true;
 
@@ -97,12 +106,12 @@ function CreateContentChangeMonitor() {
       axiosInstance
         .post(
           "/tasks/estimate",
-          { targetRegion: form.targetRegion, executionLimit: 1 },
+          { targetRegion: activeRegion, executionLimit: 1 },
           { signal: controller.signal }
         )
         .then((res) => {
           if (!active) return;
-          const cost = Number(res.data?.estimatedCostCredits);
+          const cost = Number(res.data?.quote?.totalCredits ?? res.data?.estimatedCostCredits);
           if (Number.isFinite(cost) && cost > 0) {
             setPerRunCredits(cost);
             setForm((prev) => {
@@ -129,7 +138,7 @@ function CreateContentChangeMonitor() {
       active = false;
       controller.abort();
     };
-  }, [form.targetRegion]);
+  }, [activeRegion]);
 
   const handleChange = (field, value) => {
     setForm((prev) => {
@@ -172,7 +181,7 @@ function CreateContentChangeMonitor() {
     }
 
     const { valid, errors } = validateContentChangeInput(
-      form,
+      { ...form, targetRegion: activeRegion },
       perRunCredits
     );
     if (!valid) {
@@ -196,7 +205,7 @@ function CreateContentChangeMonitor() {
         "/content-change-monitors",
         {
           targetUrl: form.targetUrl.trim(),
-          targetRegion: form.targetRegion,
+          targetRegion: activeRegion,
           intervalMinutes: Number(form.intervalMinutes),
           maxRuns: Number(form.maxRuns),
           creditBudget: Number(form.creditBudget),
@@ -308,7 +317,7 @@ function CreateContentChangeMonitor() {
                   />
                 </div>
                 <small>
-                  Must be public HTTPS on port 443 without credentials. Supports HTML, JSON, or text up to 16 KiB.
+                  Must be public HTTPS on port 443 without credentials. Supports HTML, JSON, or text up to 1 MiB.
                 </small>
                 {fieldErrors.targetUrl && (
                   <span className="ccm-field-error-msg">{fieldErrors.targetUrl}</span>
@@ -322,30 +331,41 @@ function CreateContentChangeMonitor() {
                 </label>
                 <select
                   id="targetRegion"
-                  value={form.targetRegion}
+                  value={activeRegion}
                   onChange={(e) => handleChange("targetRegion", e.target.value)}
                   className="ps-select"
-                  disabled={submitting || !creationEnabled}
+                  disabled={submitting || !creationEnabled || !hasAvailableCountry}
                 >
-                  {availability.regions.length > 0 ? (
-                    availability.regions.map((r) => (
-                      <option key={r.name} value={r.name}>
-                        {r.name} {r.activeNodes > 0 ? `(${r.activeNodes} active nodes)` : "(0 active nodes)"}
-                      </option>
-                    ))
+                  {availability.regions?.length > 0 ? (
+                    availability.regions.map((country) => {
+                      const name = country.countryName || country.region;
+                      return (
+                        <option
+                          key={country.countryCode || name}
+                          value={name}
+                          disabled={!country.available}
+                        >
+                          {formatRegionOptionLabel(country)}
+                        </option>
+                      );
+                    })
                   ) : (
-                    <>
-                      <option value="Pakistan">Pakistan</option>
-                      <option value="UAE">UAE</option>
-                      <option value="USA">USA</option>
-                      <option value="UK">UK</option>
-                      <option value="India">India</option>
-                    </>
+                    <option value="">
+                      {availability.loading
+                        ? "Checking live node countries..."
+                        : "No verified node countries currently online"}
+                    </option>
                   )}
                 </select>
-                <small>
-                  Fetches execute strictly via verified decentralized Android edge nodes in the chosen geography.
-                </small>
+                {!availability.loading && !hasAvailableCountry ? (
+                  <small style={{ color: "#f59e0b" }}>
+                    No eligible verified nodes are currently connected in any country. Connect an Android node to unlock monitor creation.
+                  </small>
+                ) : (
+                  <small>
+                    Fetches execute strictly via verified decentralized Android edge nodes in the chosen geography.
+                  </small>
+                )}
                 {fieldErrors.targetRegion && (
                   <span className="ccm-field-error-msg">{fieldErrors.targetRegion}</span>
                 )}
@@ -425,7 +445,7 @@ function CreateContentChangeMonitor() {
                     disabled={submitting || !creationEnabled}
                   />
                   <small>
-                    Est. {perRunCredits} cr/run. Max {CONTENT_CHANGE_MONITOR_LIMITS.maxBudgetCredits} cr.
+                    Est. {perRunCredits} credits/run. Max {CONTENT_CHANGE_MONITOR_LIMITS.maxBudgetCredits} credits.
                   </small>
                   {fieldErrors.creditBudget && (
                     <span className="ccm-field-error-msg">{fieldErrors.creditBudget}</span>
@@ -439,7 +459,7 @@ function CreateContentChangeMonitor() {
                   type="submit"
                   className="ps-submit-button"
                   style={{ width: "100%", height: 50 }}
-                  disabled={submitting || !creationEnabled || !hasEnoughWalletBalance}
+                  disabled={submitting || !creationEnabled || !hasAvailableCountry || !activeRegion || !hasEnoughWalletBalance}
                 >
                   <Zap size={16} />
                   <span>{submitting ? "Scheduling Monitor..." : "Schedule Change Monitor"}</span>
@@ -487,7 +507,7 @@ function CreateContentChangeMonitor() {
                 <div className="ccm-breakdown-row">
                   <span className="ccm-breakdown-label">Wallet Balance</span>
                   <span className={`ccm-breakdown-val ${hasEnoughWalletBalance ? "" : "text-rose"}`}>
-                    {walletBalance !== null ? `${walletBalance} cr` : "--"}
+                    {walletBalance !== null ? `${walletBalance} credits` : "--"}
                   </span>
                 </div>
               </div>
@@ -516,7 +536,7 @@ function CreateContentChangeMonitor() {
                 </li>
                 <li>
                   <Layers size={15} style={{ color: "var(--ps-accent-teal)", flexShrink: 0 }} />
-                  <span><strong>16 KiB Hard Limit:</strong> Responses exceeding 16 KiB are gracefully truncated to preserve node memory integrity.</span>
+                  <span><strong>1 MiB Hard Limit:</strong> Responses exceeding 1 MiB are safely rejected to preserve node memory integrity.</span>
                 </li>
                 <li>
                   <Info size={15} style={{ color: "var(--ps-accent-teal)", flexShrink: 0 }} />

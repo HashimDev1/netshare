@@ -27,12 +27,13 @@ void main() {
                     '${methodCall.arguments['subnetRoute']}/${methodCall.arguments['prefixLength']}',
               };
             case 'stopService':
-              return <String, dynamic>{'status': 'disconnected'};
+              return <String, dynamic>{'status': 'stopping'};
             case 'getStatus':
               return <String, dynamic>{
                 'status': 'connected',
                 'hasPermission': true,
                 'routingScope': '10.254.1.0/24',
+                'routingSessionId': 'route-1',
                 'isRunning': true,
               };
             default:
@@ -116,11 +117,11 @@ void main() {
       expect(result['routingScope'], '10.254.1.0/24');
     });
 
-    test('stopService stops VPN and returns disconnected', () async {
+    test('stopService reports pending stop, not confirmed disconnection', () async {
       final result = await NetShareVpnBridge.stopService();
       expect(log, hasLength(1));
       expect(log.first.method, 'stopService');
-      expect(result['status'], 'disconnected');
+      expect(result['status'], 'stopping');
     });
 
     test('getStatus parses running VPN status correctly', () async {
@@ -131,6 +132,16 @@ void main() {
       expect(status.hasPermission, isTrue);
       expect(status.routingScope, '10.254.1.0/24');
       expect(status.isRunning, isTrue);
+      expect(status.routingSessionId, 'route-1');
+      expect(status.matchesConnectedSession('route-1'), isTrue);
+      expect(status.matchesConnectedSession('another-route'), isFalse);
+      final noPermission = VpnStatus.fromMap({
+        'status': 'connected',
+        'hasPermission': false,
+        'routingSessionId': 'route-1',
+        'isRunning': true,
+      });
+      expect(noPermission.matchesConnectedSession('route-1'), isFalse);
     });
 
     test('getStatus handles revoked state', () async {
@@ -149,6 +160,7 @@ void main() {
       expect(status.state, VpnState.revoked);
       expect(status.hasPermission, isFalse);
       expect(status.isRunning, isFalse);
+      expect(status.matchesConnectedSession('route-1'), isFalse);
     });
 
     test('VpnStatus and VpnEvent model serialization', () {

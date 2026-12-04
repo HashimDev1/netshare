@@ -15,14 +15,27 @@ import MyTasks from "../pages/client/MyTasks";
 import TaskDetails from "../pages/client/TaskDetails";
 import TaskResults from "../pages/client/TaskResults";
 import ClientWallet from "../pages/client/ClientWallet";
+import ClientNotifications from "../pages/client/ClientNotifications";
 import Marketplace from "../pages/client/Marketplace";
+import CartPage from "../pages/client/CartPage";
+import CheckoutPage from "../pages/client/CheckoutPage";
+import PaymentResultPage from "../pages/client/PaymentResultPage";
 import MyOrders from "../pages/client/MyOrders";
+import OrderDetails from "../pages/client/OrderDetails";
 import UptimeMonitors from "../pages/client/UptimeMonitors";
 import CreateUptimeMonitor from "../pages/client/CreateUptimeMonitor";
 import UptimeMonitorDetails from "../pages/client/UptimeMonitorDetails";
 import ContentChangeMonitors from "../pages/client/ContentChangeMonitors";
 import CreateContentChangeMonitor from "../pages/client/CreateContentChangeMonitor";
 import ContentChangeMonitorDetails from "../pages/client/ContentChangeMonitorDetails";
+import EcommerceMonitors from "../pages/client/EcommerceMonitors";
+import CreateEcommerceMonitor from "../pages/client/CreateEcommerceMonitor";
+import EcommerceMonitorDetails from "../pages/client/EcommerceMonitorDetails";
+import SslMonitors from "../pages/client/SslMonitors";
+import CreateSslMonitor from "../pages/client/CreateSslMonitor";
+import SslMonitorDetails from "../pages/client/SslMonitorDetails";
+import IntelligenceDashboard from "../pages/client/IntelligenceDashboard";
+import IntelligenceWorkspace from "../pages/client/IntelligenceWorkspace";
 
 import NodeDashboard from "../pages/node/NodeDashboard";
 import NodeParticipation from "../pages/node/NodeParticipation";
@@ -33,6 +46,8 @@ import AdminDashboard from "../pages/admin/AdminDashboard";
 import ManageUsers from "../pages/admin/ManageUsers";
 import ManageNodes from "../pages/admin/ManageNodes";
 import ManageTasks from "../pages/admin/ManageTasks";
+import ManageMonitors from "../pages/admin/ManageMonitors";
+import AdminIntelligence from "../pages/admin/AdminIntelligence";
 import Transactions from "../pages/admin/Transactions";
 import Payments from "../pages/admin/Payments";
 import Operations from '../pages/admin/Operations';
@@ -110,27 +125,16 @@ function AppRoutes() {
         }
       />
 
-      <Route
-        path="/node/marketplace"
-        element={
-          <ProtectedRoute>
-            <RoleRoute allowedRoles={["node_participant", "both", "admin"]}>
-              <Marketplace />
-            </RoleRoute>
-          </ProtectedRoute>
-        }
-      />
-
-      <Route
-        path="/node/orders"
-        element={
-          <ProtectedRoute>
-            <RoleRoute allowedRoles={["node_participant", "both", "admin"]}>
-              <MyOrders />
-            </RoleRoute>
-          </ProtectedRoute>
-        }
-      />
+      <Route path="/node/orders" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><MyOrders /></RoleRoute></ProtectedRoute>} />
+      <Route path="/node/marketplace" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><Marketplace /></RoleRoute></ProtectedRoute>} />
+      <Route path="/node/cart" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><CartPage /></RoleRoute></ProtectedRoute>} />
+      <Route path="/node/checkout" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><CheckoutPage /></RoleRoute></ProtectedRoute>} />
+      <Route path="/node/checkout/success" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><PaymentResultPage mode="success" /></RoleRoute></ProtectedRoute>} />
+      <Route path="/node/checkout/cancel" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><PaymentResultPage mode="cancelled" /></RoleRoute></ProtectedRoute>} />
+      <Route path="/node/checkout/pending" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><PaymentResultPage mode="pending" /></RoleRoute></ProtectedRoute>} />
+      <Route path="/node/checkout/failed" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><PaymentResultPage mode="failed" /></RoleRoute></ProtectedRoute>} />
+      <Route path="/node/orders/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><OrderDetails /></RoleRoute></ProtectedRoute>} />
+      <Route path="/node/profile" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both", "admin"]}><Profile /></RoleRoute></ProtectedRoute>} />
 
       {/* Client & Both Routes */}
       <Route
@@ -139,6 +143,39 @@ function AppRoutes() {
           <ProtectedRoute>
             <RoleRoute allowedRoles={["platform_client", "both"]}>
               <ClientDashboard />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/intelligence"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <IntelligenceDashboard />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/intelligence/new"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <IntelligenceDashboard initialCreateOpen />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/intelligence/projects/:id"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <IntelligenceWorkspace mode="detail" />
             </RoleRoute>
           </ProtectedRoute>
         }
@@ -248,6 +285,14 @@ function AppRoutes() {
         }
       />
 
+      <Route path="/client/ecommerce-monitors" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitors /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ecommerce-monitors/new" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><CreateEcommerceMonitor /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ecommerce-monitors/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitorDetails /></RoleRoute></ProtectedRoute>} />
+
+      <Route path="/client/ssl-monitors" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><SslMonitors /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ssl-monitors/new" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><CreateSslMonitor /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ssl-monitors/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><SslMonitorDetails /></RoleRoute></ProtectedRoute>} />
+
       <Route
         path="/client/wallet"
         element={
@@ -260,10 +305,21 @@ function AppRoutes() {
       />
 
       <Route
+        path="/client/notifications"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <ClientNotifications />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
         path="/client/marketplace"
         element={
           <ProtectedRoute>
-            <RoleRoute allowedRoles={["platform_client", "both", "node_participant", "admin"]}>
+            <RoleRoute allowedRoles={["platform_client", "both", "node_participant"]}>
               <Marketplace />
             </RoleRoute>
           </ProtectedRoute>
@@ -274,12 +330,20 @@ function AppRoutes() {
         path="/client/orders"
         element={
           <ProtectedRoute>
-            <RoleRoute allowedRoles={["platform_client", "both", "node_participant", "admin"]}>
+            <RoleRoute allowedRoles={["platform_client", "both", "node_participant"]}>
               <MyOrders />
             </RoleRoute>
           </ProtectedRoute>
         }
       />
+
+      <Route path="/client/cart" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both", "node_participant"]}><CartPage /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/checkout" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both", "node_participant"]}><CheckoutPage /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/checkout/success" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both", "node_participant"]}><PaymentResultPage mode="success" /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/checkout/cancel" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both", "node_participant"]}><PaymentResultPage mode="cancelled" /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/checkout/pending" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both", "node_participant"]}><PaymentResultPage mode="pending" /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/checkout/failed" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both", "node_participant"]}><PaymentResultPage mode="failed" /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/orders/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both", "node_participant"]}><OrderDetails /></RoleRoute></ProtectedRoute>} />
 
       <Route
         path="/client/profile"
@@ -332,6 +396,28 @@ function AppRoutes() {
           <ProtectedRoute>
             <RoleRoute allowedRoles={["admin"]}>
               <ManageTasks />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/admin/monitors"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["admin"]}>
+              <ManageMonitors />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/admin/intelligence"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["admin"]}>
+              <AdminIntelligence />
             </RoleRoute>
           </ProtectedRoute>
         }

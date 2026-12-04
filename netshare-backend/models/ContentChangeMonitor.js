@@ -47,13 +47,16 @@ const contentChangeMonitorSchema = new mongoose.Schema({
   //   'changed'   → content hash differs from baseline
   changeStatus:       { type: String, enum: ['no_change', 'changed'], default: null },
   baselineContentHash: { type: String, match: /^[a-f0-9]{64}$/, default: null },
+  baselineContentPreview: { type: String, maxlength: 2048, default: null },
   baselineObservedAt:  { type: Date, default: null },
   lastContentHash:     { type: String, match: /^[a-f0-9]{64}$/, default: null },
+  lastContentPreview:  { type: String, maxlength: 2048, default: null },
   lastContentType:     { type: String, maxlength: 100, default: null },
   totalChanges:        { type: Number, default: 0, min: 0 },
 
   // Lifecycle
-  status:     { type: String, enum: ['active', 'completed', 'budget_exhausted', 'cancelled'], default: 'active', index: true },
+  status:     { type: String, enum: ['active', 'paused', 'completed', 'budget_exhausted', 'cancelled'], default: 'active', index: true },
+  pausedAt:   { type: Date, default: null },
   nextRunAt:  { type: Date, default: null, index: true },
   lastRunAt:  { type: Date, default: null },
   terminalAt: { type: Date, default: null },

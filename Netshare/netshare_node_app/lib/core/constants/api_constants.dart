@@ -1,22 +1,14 @@
-class ApiConstants {
-  // Use http://10.0.2.2:8000/api for Android Emulator
-  // Use http://<laptop_ip>:8000/api for real device
-  // Use http://localhost:8000/api for Chrome/Web
+import '../config/backend_config.dart';
 
-  // Never commit a laptop's DHCP address here. Emulator builds use Android's
-  // host alias by default. Physical-device development should pass
-  // --dart-define=NETSHARE_API_URL=http://127.0.0.1:8000/api with
-  // `adb reverse tcp:8000 tcp:8000`, or provide a reachable LAN/HTTPS URL.
-  static const String baseUrl = String.fromEnvironment(
-    'NETSHARE_API_URL',
-    defaultValue: 'http://10.0.2.2:8000/api',
-  );
+class ApiConstants {
+  static String get baseUrl => BackendConfig.apiBaseUrl;
 
   // Auth
   static const String register = "/auth/register";
   static const String verifySignupOtp = "/auth/verify-signup-otp";
   static const String resendSignupOtp = "/auth/resend-signup-otp";
   static const String login = "/auth/login";
+  static const String logout = "/auth/logout";
   static const String me = "/auth/me";
   static const String forgotPassword = "/auth/forgot-password";
   static const String verifyResetOtp = "/auth/verify-reset-otp";
@@ -33,6 +25,10 @@ class ApiConstants {
   static const String startNode = "/nodes/start";
   static const String stopNode = "/nodes/stop";
   static const String assignedTask = "/nodes/assigned-task";
+  static const String nodeEvidence = "/nodes/evidence";
+  static const String egressEcho = "/nodes/egress-echo";
+  static const String verifyEgress = "/nodes/verify-egress";
+  static const String networkState = "/nodes/network-state";
 
   // Tasks
   static const String tasks = "/tasks";
@@ -40,9 +36,4 @@ class ApiConstants {
   // Wallet
   static const String wallet = "/wallet";
   static const String transactions = "/wallet/transactions";
-
-  // Marketplace
-  static const String marketplaceProducts = "/marketplace/products";
-  static const String marketplaceOrders = "/marketplace/orders";
-  static const String myMarketplaceOrders = "/marketplace/my-orders";
 }

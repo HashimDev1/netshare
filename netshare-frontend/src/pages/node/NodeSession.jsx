@@ -1,14 +1,7 @@
 import { useState, useEffect } from "react";
 import {
-  Clock,
-  HardDrive,
-  Activity,
-  Award,
-  Wifi,
-  ShieldCheck,
   Play,
   RotateCcw,
-  Zap,
 } from "lucide-react";
 import NodeLayout from "../../layouts/NodeLayout";
 import StatsCard from "../../components/common/StatsCard";
@@ -127,7 +120,6 @@ function NodeSession() {
         {/* Primary Telemetry Metric Cards */}
         <div className="session-metrics-grid">
           <StatsCard
-            icon={Clock}
             title="Connected Time"
             value={formatDuration(sessionData?.connectedDurationSec)}
             subtitle={`Started: ${
@@ -141,7 +133,6 @@ function NodeSession() {
           />
 
           <StatsCard
-            icon={Activity}
             title="Latency & Ping"
             value={sessionData?.latency != null ? `${sessionData.latency} ms` : 'Not measured'}
             subtitle="Round-trip response time"
@@ -151,7 +142,6 @@ function NodeSession() {
           />
 
           <StatsCard
-            icon={HardDrive}
             title="Bandwidth Consumed"
             value={`${sessionData?.bandwidthConsumedMB || 0} MB`}
             subtitle="Testing payload transferred"
@@ -161,9 +151,8 @@ function NodeSession() {
           />
 
           <StatsCard
-            icon={Award}
             title="Credits Generated"
-            value={`+${sessionData?.creditsGenerated || 0} PTS`}
+            value={`+${sessionData?.creditsGenerated || 0} Credits`}
             subtitle="Accrued in this session"
             badge="Earnings"
             badgeType="success"
@@ -177,7 +166,6 @@ function NodeSession() {
           <div className="telemetry-card">
             <div className="telemetry-card-header">
               <div className="header-title-wrap">
-                <Wifi size={18} className="icon-blue" />
                 <h3>Network Quality Diagnostics</h3>
               </div>
               <span className={`quality-pill quality-${String(sessionData?.networkQuality).toLowerCase()}`}>
@@ -244,7 +232,6 @@ function NodeSession() {
           <div className="telemetry-card">
             <div className="telemetry-card-header">
               <div className="header-title-wrap">
-                <Zap size={18} className="icon-amber" />
                 <h3>Assigned Task Execution</h3>
               </div>
               <span className="task-count-pill">
@@ -293,7 +280,6 @@ function NodeSession() {
               </div>
             ) : (
               <div className="no-task-assigned-state">
-                <ShieldCheck size={36} className="idle-shield" />
                 <h4>Node is in Idle Listening Mode</h4>
                 <p>
                   Waiting for incoming client tasks matching region{" "}

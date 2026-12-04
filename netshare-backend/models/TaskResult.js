@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { PUBLIC_DATA_FETCH_MAX_BYTES } from "../services/publicDataFetchService.js";
 
 const taskResultSchema = new mongoose.Schema(
   {
@@ -54,7 +55,7 @@ const taskResultSchema = new mongoose.Schema(
 
     latencyMs: {
       type: Number,
-      default: 0,
+      default: null, // null if unmeasured, NOT 0ms
     },
 
     packetLoss: {
@@ -72,22 +73,49 @@ const taskResultSchema = new mongoose.Schema(
       default: 200,
     },
 
+    provenance: {
+      type: String,
+      enum: ['physical_device', 'automated_test', 'simulated_dev', 'historical_unverified', 'historical_import'],
+      default: 'simulated_dev',
+      index: true,
+    },
+
     resultData: {
       type: mongoose.Schema.Types.Mixed,
       default: {},
     },
 
+    targetRegion: {
+      type: String,
+      default: '',
+    },
+
+    observedExitCountry: {
+      type: String,
+      default: 'Unknown',
+    },
+
+    observedExitCountryCode: {
+      type: String,
+      default: 'UNKNOWN',
+    },
+
+    observedNodeIp: {
+      type: String,
+      default: '',
+    },
+
     publicFetch: {
       contractVersion: { type: Number },
       content: { type: String, validate: {
-        validator: value => value == null || Buffer.byteLength(value, 'utf8') <= 16 * 1024,
-        message: 'Public fetch content exceeds 16 KiB',
+        validator: value => value == null || Buffer.byteLength(value, 'utf8') <= PUBLIC_DATA_FETCH_MAX_BYTES,
+        message: 'Public fetch content exceeds 1 MiB',
       } },
       contentType: { type: String, maxlength: 100 },
       httpStatus: { type: Number },
       sourceNodeId: { type: mongoose.Schema.Types.ObjectId, ref: 'NodeDevice' },
       executedAt: { type: Date },
-      responseSizeBytes: { type: Number, min: 0, max: 16 * 1024 },
+      responseSizeBytes: { type: Number, min: 0, max: PUBLIC_DATA_FETCH_MAX_BYTES },
       ttfbMs: { type: Number, min: 0 },
       totalTimeMs: { type: Number, min: 0 },
       finalUrl: { type: String, maxlength: 2048 },
@@ -122,7 +150,52 @@ const taskResultSchema = new mongoose.Schema(
       ttfbMs: { type: Number, min: 0 },
       pageLoadTimeMs: { type: Number, min: 0, max: 20000 },
       totalTimeMs: { type: Number, min: 0, max: 30000 },
+      pageInspection: { type: mongoose.Schema.Types.Mixed, default: null },
       error: { type: String, maxlength: 500 },
+    },
+
+    sslCheck: {
+      contractVersion: { type: Number },
+      finalUrl: { type: String, maxlength: 2048 },
+      hostname: { type: String, maxlength: 255 },
+      port: { type: Number, min: 1, max: 65535 },
+      trusted: { type: Boolean },
+      trustError: { type: String, maxlength: 500 },
+      subject: { type: String, maxlength: 500 },
+      issuer: { type: String, maxlength: 500 },
+      fingerprintSha256: { type: String, match: /^[a-f0-9]{64}$/ },
+      validFrom: { type: Date },
+      validTo: { type: Date },
+      daysRemaining: { type: Number },
+      tlsProtocol: { type: String, maxlength: 64 },
+      tlsHandshakeMs: { type: Number, min: 0 },
+      totalTimeMs: { type: Number, min: 0 },
+      sourceNodeId: { type: mongoose.Schema.Types.ObjectId, ref: 'NodeDevice' },
+      executedAt: { type: Date },
+      error: { type: String, maxlength: 500 },
+    },
+
+    intelligenceFetch: {
+      contractVersion: { type: Number },
+      finalUrl: { type: String, maxlength: 2048 },
+      contentType: { type: String, maxlength: 120 },
+      httpStatus: { type: Number, min: 0, max: 599 },
+      responseSizeBytes: { type: Number, min: 0, max: 4 * 1024 * 1024 },
+      content: { type: String, validate: {
+        validator: value => value == null || Buffer.byteLength(value, 'utf8') <= PUBLIC_DATA_FETCH_MAX_BYTES,
+        message: 'Inline intelligence document content exceeds 1 MiB',
+      } },
+      documentArtifact: {
+        artifactId: { type: String, match: /^[a-f0-9]{32}$/ },
+        contentType: { type: String, maxlength: 120 },
+        sizeBytes: { type: Number, min: 1, max: 4 * 1024 * 1024 },
+        sha256: { type: String, match: /^[a-f0-9]{64}$/ },
+      },
+      sourceNodeId: { type: mongoose.Schema.Types.ObjectId, ref: 'NodeDevice' },
+      executedAt: { type: Date },
+      ttfbMs: { type: Number, min: 0 },
+      totalTimeMs: { type: Number, min: 0 },
+      error: { type: String, maxlength: 1000 },
     },
 
     completedAt: {
@@ -136,5 +209,6 @@ const taskResultSchema = new mongoose.Schema(
 // Enforce exactly-once result persistence for a task on its assigned node,
 // including duplicate delivery handled by different backend processes.
 taskResultSchema.index({ taskId: 1, nodeId: 1 }, { unique: true });
+taskResultSchema.index({ provenance: 1, completedAt: -1 });
 
 export default mongoose.model("TaskResult", taskResultSchema);

@@ -1,0 +1,1398 @@
+import crypto from 'node:crypto';
+import mongoose from 'mongoose';
+import ResearchProject from '../models/ResearchProject.js';
+import CrawlFrontierItem from '../models/CrawlFrontierItem.js';
+import CollectedDocument from '../models/CollectedDocument.js';
+import AgentSession from '../models/AgentSession.js';
+import TestingTask from '../models/TestingTask.js';
+import RoutingSession from '../models/RoutingSession.js';
+import TaskResult from '../models/TaskResult.js';
+import Wallet from '../models/Wallet.js';
+import NodeDevice from '../models/NodeDevice.js';
+import { runTransaction } from '../lib/mongoTransaction.js';
+import { deductCredits, refundCredits } from './walletService.js';
+import { estimateTaskPrice } from './pricingService.js';
+import { resolveSupportedCountry } from './geoIpService.js';
+import { ensureRegionAvailable } from './regionAvailabilityService.js';
+import { enqueueTask } from './taskQueueService.js';
+import { PUBLIC_DATA_FETCH } from './publicDataFetchService.js';
+import {
+  BROWSER_PAGE_INSPECT,
+  BROWSER_PAGE_INSPECT_DEFAULTS,
+  isBrowserPageInspectAvailable,
+  validateBrowserPageInspectTarget,
+} from './browserPageInspectService.js';
+import { SSL_CERTIFICATE_CHECK, validateSslCheckTarget } from './sslCheckService.js';
+import { INTELLIGENCE_DOCUMENT_FETCH } from './intelligenceDocumentFetchService.js';
+import config from '../config/env.js';
+import { readDocumentArtifact } from './documentArtifactService.js';
+import { getIntelligenceObjectStore } from './storageAdapterService.js';
+import { extractCollectedDocument } from './intelligenceExtractionService.js';
+import {
+  canonicalizeUrl,
+  categorizeDiscoveredLink,
+  isDomainAllowed,
+  isUrlAllowedByRobots,
+  matchesExcludedPattern,
+  normalizeDomainRule,
+  parseRobotsTxt,
+  validatePublicCollectionUrl,
+} from './intelligenceUrlService.js';
+import { notifyAndPush, emitUserEvent } from './notificationService.js';
+import logger from '../lib/logger.js';
+
+export const COLLECTION_LIMITS = Object.freeze({
+  minPages: 1,
+  maxPages: 100,
+  minDepth: 0,
+  maxDepth: 3,
+  minBytes: 1024,
+  maxBytes: 4 * 1024 * 1024,
+  maxBudgetCredits: 100000,
+  maxFrontierItemsPerProject: 400,
+  maxExcludedPatterns: 30,
+  maxAllowedDomains: 15,
+  freshnessWindowMs: 24 * 60 * 60 * 1000,
+});
+
+const fail = (message, status = 400, code = 'INVALID_INTELLIGENCE_PROJECT') =>
+  Object.assign(new Error(message), { status, statusCode: status, code, isOperational: true });
+
+export const pickCollectionServiceType = ({ url, category, maxPageBytes = 1048576, preferDocumentFetch = false }) => {
+  const lower = String(url || '').toLowerCase();
+  const isHttp = lower.startsWith('http://');
+  const needsExtendedFormat =
+    preferDocumentFetch ||
+    isHttp ||
+    Number(maxPageBytes) > 1024 * 1024 ||
+    ['pdf', 'download', 'document'].includes(category) ||
+    /\.(?:pdf|csv|md|markdown)(?:[?#]|$)/i.test(lower);
+  return needsExtendedFormat ? INTELLIGENCE_DOCUMENT_FETCH : PUBLIC_DATA_FETCH;
+};
+
+export const recomputeProjectStats = async (projectId, session = null) => {
+  const q = CrawlFrontierItem.aggregate([
+    { $match: { projectId: new mongoose.Types.ObjectId(projectId), isRobotsFile: { $ne: true } } },
+    { $group: { _id: '$status', count: { $sum: 1 }, bytes: { $sum: { $ifNull: ['$responseSizeBytes', 0] } } } },
+  ]);
+  if (session) q.session(session);
+  const grouped = await q;
+  const counts = Object.fromEntries(grouped.map(g => [g._id, g.count]));
+  const totalBytes = grouped.reduce((acc, g) => acc + (g.bytes || 0), 0);
+  const discoveredLinks = grouped.reduce((acc, g) => acc + (g.count || 0), 0);
+  const selectedLinks = await CrawlFrontierItem.countDocuments({
+    projectId,
+    isRobotsFile: { $ne: true },
+    selected: true,
+  }).session(session);
+  const reusedPages = await CollectedDocument.countDocuments({
+    projectId,
+    collectionSource: 'CACHE_REUSE',
+  }).session(session);
+
+  const stats = {
+    discoveredLinks,
+    selectedLinks,
+    queuedPages: (counts.queued || 0) + (counts.collecting || 0),
+    collectedPages: counts.collected || 0,
+    failedPages: counts.failed || 0,
+    skippedPages: counts.skipped || 0,
+    blockedPages: counts.blocked || 0,
+    reusedPages,
+    totalBytes,
+  };
+
+  await ResearchProject.updateOne(
+    { _id: projectId },
+    {
+      $set: {
+        'stats.discoveredLinks': stats.discoveredLinks,
+        'stats.selectedLinks': stats.selectedLinks,
+        'stats.queuedPages': stats.queuedPages,
+        'stats.collectedPages': stats.collectedPages,
+        'stats.failedPages': stats.failedPages,
+        'stats.skippedPages': stats.skippedPages,
+        'stats.blockedPages': stats.blockedPages,
+        'stats.reusedPages': stats.reusedPages,
+        'stats.totalBytes': stats.totalBytes,
+      },
+    },
+    { session }
+  );
+  return stats;
+};
+
+export const createResearchProject = async ({ clientId, body }) => {
+  const title = String(body?.title || '').trim();
+  const objective = String(body?.objective || '').trim();
+  if (!title || title.length < 3 || title.length > 180) {
+    throw fail('Project title must be between 3 and 180 characters.');
+  }
+  if (!objective || objective.length < 10 || objective.length > 2500) {
+    throw fail('Research objective must be between 10 and 2500 characters.');
+  }
+
+  const urlCheck = await validatePublicCollectionUrl(body?.startUrl, { allowHttp: true });
+  if (!urlCheck.valid) {
+    throw fail(urlCheck.reason || 'Invalid or unsafe start URL.', 400, 'SECURITY_REJECTED');
+  }
+
+  const country = resolveSupportedCountry(body?.targetRegion || 'Pakistan');
+  if (!country) throw fail('A supported execution region is required.');
+  const regionName = country.countryName;
+
+  const collectionMode = body?.collectionMode === 'automatic' ? 'automatic' : 'controlled';
+  const maxPages = Number.isInteger(body?.maxPages) ? body.maxPages : Number.parseInt(body?.maxPages ?? 15, 10);
+  const crawlDepth = Number.isInteger(body?.crawlDepth) ? body.crawlDepth : Number.parseInt(body?.crawlDepth ?? 1, 10);
+  const maxPageBytes = Number.isInteger(body?.maxPageBytes) ? body.maxPageBytes : Number.parseInt(body?.maxPageBytes ?? (1024 * 1024), 10);
+  const maxCreditBudget = Number(body?.maxCreditBudget ?? 200);
+  const freqRaw = body?.collectionFrequencyMinutes;
+  const collectionFrequencyMinutes = freqRaw == null || freqRaw === ''
+    ? null
+    : Number.parseInt(freqRaw, 10);
+
+  if (!Number.isInteger(maxPages) || maxPages < COLLECTION_LIMITS.minPages || maxPages > COLLECTION_LIMITS.maxPages) {
+    throw fail(`maxPages must be an integer between ${COLLECTION_LIMITS.minPages} and ${COLLECTION_LIMITS.maxPages}.`);
+  }
+  if (!Number.isInteger(crawlDepth) || crawlDepth < COLLECTION_LIMITS.minDepth || crawlDepth > COLLECTION_LIMITS.maxDepth) {
+    throw fail(`crawlDepth must be an integer between ${COLLECTION_LIMITS.minDepth} and ${COLLECTION_LIMITS.maxDepth}.`);
+  }
+  if (!Number.isInteger(maxPageBytes) || maxPageBytes < COLLECTION_LIMITS.minBytes || maxPageBytes > COLLECTION_LIMITS.maxBytes) {
+    throw fail(`maxPageBytes must be between ${COLLECTION_LIMITS.minBytes} and ${COLLECTION_LIMITS.maxBytes} bytes.`);
+  }
+  if (!Number.isFinite(maxCreditBudget) || maxCreditBudget < 0 || maxCreditBudget > COLLECTION_LIMITS.maxBudgetCredits) {
+    throw fail(`maxCreditBudget must be between 0 and ${COLLECTION_LIMITS.maxBudgetCredits} credits.`);
+  }
+  if (collectionFrequencyMinutes != null && (!Number.isInteger(collectionFrequencyMinutes) || collectionFrequencyMinutes < 15 || collectionFrequencyMinutes > 10080)) {
+    throw fail('collectionFrequencyMinutes must be between 15 and 10080 minutes.');
+  }
+
+  const allowedDomains = [...new Set(
+    [
+      urlCheck.domain,
+      ...(Array.isArray(body?.allowedDomains) ? body.allowedDomains : String(body?.allowedDomains || '').split(','))
+        .map(normalizeDomainRule)
+        .filter(Boolean),
+    ]
+  )].slice(0, COLLECTION_LIMITS.maxAllowedDomains);
+
+  const excludedPatterns = (Array.isArray(body?.excludedPatterns)
+    ? body.excludedPatterns
+    : String(body?.excludedPatterns || '').split('\n'))
+    .map(p => String(p || '').trim())
+    .filter(Boolean)
+    .slice(0, COLLECTION_LIMITS.maxExcludedPatterns);
+
+  const perPageQuote = await estimateTaskPrice({ targetRegion: regionName, executionLimit: 1 });
+  const perPageCredits = Math.max(1, Number(perPageQuote?.quote?.totalCredits ?? 8));
+
+  const project = await runTransaction(async (session) => {
+    const [created] = await ResearchProject.create([{
+      clientId,
+      title,
+      objective,
+      startUrl: urlCheck.url,
+      canonicalStartUrl: urlCheck.canonicalUrl,
+      seedDomain: urlCheck.domain,
+      allowedDomains,
+      excludedPatterns,
+      targetRegion: regionName,
+      collectionMode,
+      maxPages,
+      crawlDepth,
+      maxPageBytes,
+      allowPdfDocuments: body?.allowPdfDocuments !== false,
+      reuseCachedDocuments: body?.reuseCachedDocuments !== false,
+      maxCreditBudget,
+      collectionFrequencyMinutes,
+      nextScheduledRunAt: collectionFrequencyMinutes ? new Date(Date.now() + collectionFrequencyMinutes * 60000) : null,
+      status: 'draft',
+      autoApprovePolicy: {
+        enabled: body?.autoApproveEnabled === true,
+        spendingLimitCredits: Math.max(0, Math.min(maxCreditBudget, Number(body?.autoApproveSpendingLimit ?? 50))),
+        largeSpendThresholdCredits: Math.max(10, Math.min(maxCreditBudget || 100, Number(body?.largeSpendThresholdCredits ?? 100))),
+        updatedAt: body?.autoApproveEnabled ? new Date() : null,
+      },
+    }], { session });
+
+    const robotsUrl = `${urlCheck.protocol}//${urlCheck.domain}/robots.txt`;
+    await CrawlFrontierItem.create([
+      {
+        projectId: created._id,
+        clientId,
+        url: robotsUrl,
+        canonicalUrl: robotsUrl,
+        domain: urlCheck.domain,
+        title: `robots.txt (${urlCheck.domain})`,
+        category: 'document',
+        depth: 0,
+        selected: true,
+        isRobotsFile: true,
+        status: 'selected',
+        estimatedCredits: perPageCredits,
+      },
+      {
+        projectId: created._id,
+        clientId,
+        url: urlCheck.url,
+        canonicalUrl: urlCheck.canonicalUrl,
+        domain: urlCheck.domain,
+        title,
+        category: categorizeDiscoveredLink(urlCheck.url, title, {
+          seedDomain: urlCheck.domain,
+          allowedDomains,
+        }),
+        depth: 0,
+        selected: true,
+        isRobotsFile: false,
+        status: 'selected',
+        estimatedCredits: perPageCredits,
+      },
+    ], { session, ordered: true });
+
+    await recomputeProjectStats(created._id, session);
+    return created;
+  });
+
+  return {
+    project: await ResearchProject.findById(project._id),
+    perPageEstimatedCredits: perPageCredits,
+  };
+};
+
+/**
+ * Atomically checks project/wallet budgets, reuses fresh historical documents if allowed,
+ * reserves credits via existing WalletService, and enqueues real TestingTask jobs.
+ */
+export const queueAndDispatchFrontierItems = async ({
+  projectId,
+  clientId,
+  frontierItemIds = null,
+  approvalId = null,
+  respectPerOriginDelay = false,
+  preferDocumentFetch = false,
+}) => {
+  const project = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
+  if (!project) throw fail('Research project not found.', 404, 'PROJECT_NOT_FOUND');
+
+  const priceRes = await estimateTaskPrice({ targetRegion: project.targetRegion, executionLimit: 1 });
+  const unitCost = Math.max(1, Number(priceRes?.quote?.totalCredits ?? 8));
+  const pricingVersion = priceRes?.quote?.version || 'rule-v1';
+
+  const query = {
+    projectId: project._id,
+    status: { $in: ['discovered', 'selected'] },
+  };
+  if (Array.isArray(frontierItemIds) && frontierItemIds.length > 0) {
+    query._id = { $in: frontierItemIds };
+  } else {
+    query.selected = true;
+  }
+
+  let candidates = await CrawlFrontierItem.find(query).sort({ isRobotsFile: -1, depth: 1, createdAt: 1 });
+  if (candidates.length === 0) {
+    return { dispatchedTasks: [], reusedCount: 0, skippedCount: 0, unitCost };
+  }
+
+  const remainingPageCap = Math.max(0, project.maxPages - project.stats.collectedPages - project.stats.queuedPages);
+  const nonRobotCandidates = [];
+  const robotCandidates = [];
+  for (const item of candidates) {
+    if (item.isRobotsFile) robotCandidates.push(item);
+    else nonRobotCandidates.push(item);
+  }
+  candidates = [...robotCandidates, ...nonRobotCandidates.slice(0, remainingPageCap)];
+
+  if (respectPerOriginDelay && project.robotsPolicy?.crawlDelayMs) {
+    const delayMs = project.robotsPolicy.crawlDelayMs;
+    const now = Date.now();
+    const originEntries = Array.isArray(project.lastOriginRequestAt) ? project.lastOriginRequestAt : [];
+    candidates = candidates.filter(item => {
+      if (item.isRobotsFile) return true;
+      const entry = originEntries.find(e => e.domain === item.domain);
+      return !entry?.at || (now - new Date(entry.at).getTime() >= delayMs);
+    });
+    if (candidates.length === 0) {
+      return { dispatchedTasks: [], reusedCount: 0, skippedCount: 0, unitCost, deferredForPoliteness: true };
+    }
+  }
+
+  const reusedDocs = [];
+  const skippedItems = [];
+  const tasksToEnqueue = [];
+
+  await runTransaction(async (session) => {
+    const lockedProject = await ResearchProject.findOne({ _id: project._id, clientId, deletedAt: null }).session(session);
+    if (!lockedProject) throw fail('Research project not found.', 404, 'PROJECT_NOT_FOUND');
+    const wallet = await Wallet.findOne({ userId: clientId }).session(session);
+    if (!wallet) throw fail('Wallet not found.', 404, 'WALLET_NOT_FOUND');
+
+    let remainingBudget = Math.max(0, lockedProject.maxCreditBudget - lockedProject.spentCredits - lockedProject.reservedCredits);
+    let remainingWallet = wallet.balance;
+    let regionChecked = false;
+
+    for (const candidate of candidates) {
+      const item = await CrawlFrontierItem.findOne({
+        _id: candidate._id,
+        projectId: lockedProject._id,
+        status: { $in: ['discovered', 'selected'] },
+      }).session(session);
+      if (!item) continue;
+
+      if (!item.isRobotsFile && !isUrlAllowedByRobots(lockedProject.robotsPolicy, item.url)) {
+        item.robotsAllowed = false;
+        item.status = 'blocked';
+        item.skipReason = 'Disallowed by site robots.txt directive';
+        await item.save({ session });
+        skippedItems.push(item);
+        continue;
+      }
+
+      const excludedMatch = matchesExcludedPattern(item.url, lockedProject.excludedPatterns);
+      if (!item.isRobotsFile && excludedMatch) {
+        item.status = 'skipped';
+        item.skipReason = `Matched excluded pattern '${excludedMatch}'`;
+        await item.save({ session });
+        skippedItems.push(item);
+        continue;
+      }
+
+      if (!item.isRobotsFile && item.depth > lockedProject.crawlDepth) {
+        item.status = 'skipped';
+        item.skipReason = `Exceeds configured crawl depth (${lockedProject.crawlDepth})`;
+        await item.save({ session });
+        skippedItems.push(item);
+        continue;
+      }
+
+      // Reusable collection deduplication across prior completed snapshots
+      if (!item.isRobotsFile && lockedProject.reuseCachedDocuments) {
+        const cached = await CollectedDocument.findOne({
+          clientId,
+          canonicalUrl: item.canonicalUrl,
+          extractionStatus: { $in: ['extracted', 'limited'] },
+          freshUntil: { $gt: new Date() },
+        }).sort({ executedAt: -1 }).session(session);
+
+        if (cached && String(cached.projectId) !== String(lockedProject._id)) {
+          const [cloned] = await CollectedDocument.create([{
+            projectId: lockedProject._id,
+            clientId,
+            frontierItemId: item._id,
+            taskId: cached.taskId,
+            sourceUrl: cached.sourceUrl,
+            finalUrl: cached.finalUrl,
+            canonicalUrl: cached.canonicalUrl,
+            domain: cached.domain,
+            documentType: cached.documentType,
+            contentType: cached.contentType,
+            httpStatus: cached.httpStatus,
+            responseSizeBytes: cached.responseSizeBytes,
+            contentSha256: cached.contentSha256,
+            rawStorageKey: cached.rawStorageKey,
+            title: cached.title,
+            description: cached.description,
+            author: cached.author,
+            publishedAt: cached.publishedAt,
+            siteName: cached.siteName,
+            language: cached.language,
+            headings: cached.headings,
+            paragraphs: cached.paragraphs,
+            blocks: cached.blocks,
+            links: cached.links,
+            tables: cached.tables,
+            images: cached.images,
+            extractedRecords: cached.extractedRecords,
+            plainText: cached.plainText,
+            wordCount: cached.wordCount,
+            pageCount: cached.pageCount,
+            csvHeaders: cached.csvHeaders,
+            csvRowCount: cached.csvRowCount,
+            extractionStatus: cached.extractionStatus,
+            extractionNote: `Reused fresh snapshot collected at ${new Date(cached.executedAt).toISOString()} without duplicate billing.`,
+            assignedNodeId: cached.assignedNodeId,
+            nodeExecutionStatus: cached.nodeExecutionStatus,
+            observedExitCountry: cached.observedExitCountry,
+            observedExitCountryCode: cached.observedExitCountryCode,
+            collectionSource: 'CACHE_REUSE',
+            reusedFromDocumentId: cached._id,
+            executedAt: cached.executedAt,
+            freshUntil: cached.freshUntil,
+          }], { session });
+
+          item.status = 'collected';
+          item.collectedDocumentId = cloned._id;
+          item.creditCost = 0;
+          item.httpStatus = cloned.httpStatus;
+          item.contentType = cloned.contentType;
+          item.responseSizeBytes = cloned.responseSizeBytes;
+          item.collectedAt = new Date();
+          await item.save({ session });
+          reusedDocs.push(cloned);
+          continue;
+        }
+      }
+
+      if (remainingBudget < unitCost) {
+        if (lockedProject.collectionMode === 'automatic') {
+          await CrawlFrontierItem.updateMany(
+            { projectId: lockedProject._id, isRobotsFile: { $ne: true }, status: 'selected' },
+            { $set: { status: 'skipped', skipReason: `Project credit budget (${lockedProject.maxCreditBudget} credits) exhausted` } },
+            { session }
+          );
+          break;
+        }
+        item.status = 'skipped';
+        item.skipReason = `Project credit budget (${lockedProject.maxCreditBudget} credits) exhausted`;
+        await item.save({ session });
+        skippedItems.push(item);
+        continue;
+      }
+      if (remainingWallet < unitCost) {
+        throw fail(`Insufficient wallet balance (${remainingWallet} credits) to reserve collection task (${unitCost} credits).`, 400, 'INSUFFICIENT_CREDITS');
+      }
+
+      const urlCheck = await validatePublicCollectionUrl(item.url, { allowHttp: true });
+      if (!urlCheck.valid) {
+        item.status = 'blocked';
+        item.failureReason = `SSRF / security validation rejected target: ${urlCheck.reason}`;
+        await item.save({ session });
+        skippedItems.push(item);
+        continue;
+      }
+
+      const serviceType = item.isRobotsFile
+        ? (item.url.startsWith('https://') ? PUBLIC_DATA_FETCH : INTELLIGENCE_DOCUMENT_FETCH)
+        : pickCollectionServiceType({
+            url: item.url,
+            category: item.category,
+            maxPageBytes: lockedProject.maxPageBytes,
+            preferDocumentFetch,
+          });
+
+      if (!regionChecked) {
+        await ensureRegionAvailable(lockedProject.targetRegion);
+        regionChecked = true;
+      }
+
+      const taskId = new mongoose.Types.ObjectId();
+      await deductCredits({
+        userId: clientId,
+        taskId,
+        amount: unitCost,
+        description: `NetShare Intelligence collection: ${item.url}`,
+        idempotencyKey: `task-submission:${taskId}`,
+        category: 'task_charge',
+        session,
+      });
+
+      const [task] = await TestingTask.create([{
+        _id: taskId,
+        clientId,
+        targetUrl: item.url,
+        method: 'GET',
+        serviceType,
+        targetRegion: lockedProject.targetRegion,
+        executionLimit: 1,
+        maxPageBytes: lockedProject.maxPageBytes,
+        estimatedCost: unitCost,
+        pricingSnapshot: { version: pricingVersion, unitCost, projectId: String(lockedProject._id) },
+        intelligenceProjectId: lockedProject._id,
+        intelligenceFrontierItemId: item._id,
+        intelligenceRunCost: unitCost,
+        status: 'pending',
+      }], { session });
+
+      remainingBudget -= unitCost;
+      remainingWallet -= unitCost;
+      lockedProject.reservedCredits += unitCost;
+      if (!Array.isArray(lockedProject.lastOriginRequestAt)) lockedProject.lastOriginRequestAt = [];
+      const existingOriginIdx = lockedProject.lastOriginRequestAt.findIndex(e => e.domain === item.domain);
+      if (existingOriginIdx >= 0) lockedProject.lastOriginRequestAt[existingOriginIdx].at = new Date();
+      else lockedProject.lastOriginRequestAt.push({ domain: item.domain, at: new Date() });
+
+      item.selected = true;
+      item.status = 'queued';
+      item.taskId = task._id;
+      item.approvalId = approvalId || item.approvalId;
+      item.dispatchedToQueueAt = null;
+      item.estimatedCredits = unitCost;
+      item.attempts += 1;
+      await item.save({ session });
+
+      tasksToEnqueue.push(task);
+    }
+
+    if (tasksToEnqueue.length > 0 || reusedDocs.length > 0) {
+      lockedProject.status = tasksToEnqueue.length > 0 ? 'collecting' : (lockedProject.collectionMode === 'controlled' ? 'awaiting_selection' : 'collecting');
+      lockedProject.lastCollectionAt = new Date();
+    }
+    await lockedProject.save({ session });
+    await recomputeProjectStats(lockedProject._id, session);
+  });
+
+  if (tasksToEnqueue.length > 0) {
+    await dispatchPendingIntelligenceTasks(project._id, { respectPerOriginDelay });
+  } else if (reusedDocs.length > 0 || skippedItems.length > 0) {
+    await checkProjectCompletionStatus(project._id);
+  }
+
+  emitUserEvent(String(clientId), 'intelligence:updated', { projectId: String(projectId) });
+  return {
+    dispatchedTasks: tasksToEnqueue.map(t => ({ _id: t._id, targetUrl: t.targetUrl, serviceType: t.serviceType, estimatedCost: t.estimatedCost })),
+    reusedCount: reusedDocs.length,
+    skippedCount: skippedItems.length,
+    unitCost,
+  };
+};
+
+/**
+ * Dispatches queued frontier tasks cleanly in robots-first order while respecting
+ * per-region Android VPN node slot capacity (preventing single-node VPN task collisions).
+ */
+export const dispatchPendingIntelligenceTasks = async (
+  projectId,
+  { delayMs = 0, respectPerOriginDelay = false } = {}
+) => {
+  const project = await ResearchProject.findById(projectId);
+  if (!project || ['cancelled', 'failed', 'paused'].includes(project.status)) {
+    return { dispatchedCount: 0 };
+  }
+
+  // Wait for in-flight robots.txt before releasing sibling URLs on the same project
+  const queuedOrActiveRobots = await CrawlFrontierItem.findOne({
+    projectId: project._id,
+    isRobotsFile: true,
+    status: { $in: ['queued', 'collecting'] },
+  }).sort({ createdAt: 1 });
+
+  if (queuedOrActiveRobots) {
+    if (queuedOrActiveRobots.dispatchedToQueueAt || !queuedOrActiveRobots.taskId) {
+      return { dispatchedCount: 0, waitingForRobots: true };
+    }
+    const claimedRobot = await CrawlFrontierItem.findOneAndUpdate(
+      { _id: queuedOrActiveRobots._id, status: 'queued', dispatchedToQueueAt: null },
+      { $set: { dispatchedToQueueAt: new Date() } },
+      { new: true }
+    );
+    if (claimedRobot?.taskId) {
+      const robotTask = await TestingTask.findById(claimedRobot.taskId);
+      if (robotTask && robotTask.status === 'pending') {
+        enqueueTask(robotTask, { delayMs }).catch(err =>
+          logger.error({ err: err.message, taskId: robotTask._id }, 'Failed enqueueing intelligence robots task')
+        );
+        return { dispatchedCount: 1, waitingForRobots: true };
+      }
+    }
+    return { dispatchedCount: 0, waitingForRobots: true };
+  }
+
+  // Check active eligible Android node count so 1 physical node never gets 2 overlapping VPN tasks
+  let regionSlotCap = 1;
+  try {
+    const regionAvail = await ensureRegionAvailable(project.targetRegion);
+    regionSlotCap = Math.max(1, Math.min(3, Number(regionAvail?.eligibleNodes || regionAvail?.onlineNodes || 1)));
+  } catch {
+    regionSlotCap = 1;
+  }
+
+  const staleThreshold = new Date(Date.now() - 3 * 60 * 1000);
+  const regionProjectIds = await ResearchProject.find({
+    targetRegion: project.targetRegion,
+    deletedAt: null,
+  }).distinct('_id');
+
+  const regionNodeIds = await NodeDevice.find({
+    status: 'active',
+    egressVerified: true,
+    $or: [{ egressCountryName: project.targetRegion }, { region: project.targetRegion }],
+  }).distinct('_id');
+
+  const [inFlightTasksCount, pendingDispatchedCount, activeRoutesCount] = await Promise.all([
+    TestingTask.countDocuments({
+      intelligenceProjectId: { $ne: null },
+      targetRegion: project.targetRegion,
+      status: { $in: ['pending', 'assigned', 'running'] },
+    }),
+    CrawlFrontierItem.countDocuments({
+      projectId: { $in: regionProjectIds },
+      dispatchedToQueueAt: { $ne: null, $gt: staleThreshold },
+      status: { $in: ['queued', 'collecting'] },
+    }),
+    regionNodeIds.length > 0
+      ? RoutingSession.countDocuments({
+          nodeId: { $in: regionNodeIds },
+          status: { $in: ['created', 'negotiating', 'active'] },
+        })
+      : Promise.resolve(0),
+  ]);
+
+  let availableSlots = Math.max(0, regionSlotCap - Math.max(inFlightTasksCount, pendingDispatchedCount, activeRoutesCount));
+  if (availableSlots <= 0) {
+    return { dispatchedCount: 0, deferredForCapacity: true };
+  }
+
+  const waitingItems = await CrawlFrontierItem.find({
+    projectId: project._id,
+    status: 'queued',
+    dispatchedToQueueAt: null,
+    taskId: { $ne: null },
+  }).sort({ isRobotsFile: -1, depth: 1, createdAt: 1 }).limit(availableSlots * 2);
+
+  let dispatchedCount = 0;
+  for (const item of waitingItems) {
+    if (availableSlots <= 0) break;
+
+    // Re-evaluate robots.txt directive if robots policy landed after pre-queuing
+    if (!item.isRobotsFile && project.robotsPolicy?.fetched && !isUrlAllowedByRobots(project.robotsPolicy, item.url)) {
+      await runTransaction(async (session) => {
+        const lockedItem = await CrawlFrontierItem.findOne({ _id: item._id, status: 'queued', dispatchedToQueueAt: null }).session(session);
+        const lockedTask = lockedItem?.taskId ? await TestingTask.findById(lockedItem.taskId).session(session) : null;
+        const lockedProj = await ResearchProject.findById(project._id).session(session);
+        if (!lockedItem || !lockedTask || !lockedProj) return;
+        const refundAmt = Math.max(0, Number(lockedTask.intelligenceRunCost ?? lockedTask.estimatedCost ?? 0));
+        if (refundAmt > 0 && lockedTask.status === 'pending') {
+          await refundCredits({
+            userId: lockedProj.clientId,
+            taskId: lockedTask._id,
+            amount: refundAmt,
+            description: `Robots.txt blocked before dispatch: ${lockedItem.url}`,
+            idempotencyKey: `intelligence-robots-refund:${lockedTask._id}`,
+            session,
+          });
+        }
+        lockedTask.status = 'cancelled';
+        lockedTask.failureReason = 'Disallowed by site robots.txt directive';
+        await lockedTask.save({ session });
+        lockedProj.reservedCredits = Math.max(0, lockedProj.reservedCredits - refundAmt);
+        lockedItem.robotsAllowed = false;
+        lockedItem.status = 'blocked';
+        lockedItem.skipReason = 'Disallowed by site robots.txt directive';
+        await lockedProj.save({ session });
+        await lockedItem.save({ session });
+        await recomputeProjectStats(lockedProj._id, session);
+      });
+      continue;
+    }
+
+    let effectiveDelay = delayMs;
+    if ((respectPerOriginDelay || project.collectionMode === 'automatic') && project.robotsPolicy?.crawlDelayMs > 0) {
+      const originEntries = Array.isArray(project.lastOriginRequestAt) ? project.lastOriginRequestAt : [];
+      const entry = originEntries.find(e => e.domain === item.domain);
+      const elapsed = entry?.at ? Date.now() - new Date(entry.at).getTime() : project.robotsPolicy.crawlDelayMs;
+      if (elapsed < project.robotsPolicy.crawlDelayMs) {
+        effectiveDelay = Math.max(effectiveDelay, Math.min(15000, project.robotsPolicy.crawlDelayMs - elapsed));
+      }
+    }
+
+    const claimed = await CrawlFrontierItem.findOneAndUpdate(
+      { _id: item._id, status: 'queued', dispatchedToQueueAt: null },
+      { $set: { dispatchedToQueueAt: new Date() } },
+      { new: true }
+    );
+    if (!claimed?.taskId) continue;
+
+    const task = await TestingTask.findById(claimed.taskId);
+    if (!task || task.status !== 'pending') continue;
+
+    await ResearchProject.updateOne(
+      { _id: project._id, 'lastOriginRequestAt.domain': claimed.domain },
+      { $set: { 'lastOriginRequestAt.$.at': new Date() } }
+    );
+    enqueueTask(task, { delayMs: effectiveDelay }).catch(err =>
+      logger.error({ err: err.message, taskId: task._id }, 'Failed enqueueing intelligence collection task')
+    );
+    dispatchedCount += 1;
+    availableSlots -= 1;
+  }
+
+  return { dispatchedCount };
+};
+
+/**
+ * Queues and dispatches a single project-linked NetShare service task (Page Inspection or SSL Check)
+ * through the standard credit reservation, TestingTask, BullMQ, and Android WebRTC pipeline.
+ */
+export const queueAndDispatchProjectServiceTask = async ({
+  projectId,
+  clientId,
+  serviceType,
+  targetUrl,
+  targetRegion = null,
+  browserPageInspect = null,
+}) => {
+  if (![BROWSER_PAGE_INSPECT, SSL_CERTIFICATE_CHECK].includes(serviceType)) {
+    const err = new Error(`Unsupported project service task type '${serviceType}'.`);
+    err.status = 400;
+    err.code = 'UNSUPPORTED_SERVICE_TYPE';
+    throw err;
+  }
+
+  const project = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
+  if (!project) {
+    const err = new Error('Research project not found.');
+    err.status = 404;
+    err.code = 'PROJECT_NOT_FOUND';
+    throw err;
+  }
+  if (['cancelled', 'failed', 'paused'].includes(project.status)) {
+    const err = new Error(`Cannot dispatch task on ${project.status} project.`);
+    err.status = 409;
+    err.code = 'PROJECT_INACTIVE';
+    throw err;
+  }
+
+  const urlCheck = await validatePublicCollectionUrl(targetUrl || project.startUrl, {
+    allowHttp: serviceType === BROWSER_PAGE_INSPECT,
+  });
+  if (!urlCheck.valid) {
+    const err = new Error(urlCheck.reason || 'Target URL rejected.');
+    err.status = 400;
+    err.code = 'SECURITY_REJECTED';
+    throw err;
+  }
+
+  if (serviceType === BROWSER_PAGE_INSPECT) {
+    if (!isBrowserPageInspectAvailable(config.browserPageInspectEnabled)) {
+      const err = new Error('Browser Page Inspection service is currently disabled on this deployment.');
+      err.status = 404;
+      err.code = 'SERVICE_UNAVAILABLE';
+      throw err;
+    }
+    await validateBrowserPageInspectTarget(urlCheck.url);
+  } else if (serviceType === SSL_CERTIFICATE_CHECK) {
+    if (config.sslCertificateMonitorEnabled !== true) {
+      const err = new Error('SSL Certificate Verification service is currently disabled on this deployment.');
+      err.status = 404;
+      err.code = 'SERVICE_UNAVAILABLE';
+      throw err;
+    }
+    await validateSslCheckTarget(urlCheck.url);
+  }
+
+  const effectiveRegion = resolveSupportedCountry(targetRegion || project.targetRegion)?.countryName || project.targetRegion;
+  await ensureRegionAvailable(effectiveRegion);
+
+  const pricingRes = await estimateTaskPrice({ targetRegion: effectiveRegion, executionLimit: 1 });
+  const unitCost = Math.max(1, Number(pricingRes?.quote?.totalCredits ?? 8));
+  const pricingVersion = pricingRes?.quote?.pricingVersion || 'pricing-v1';
+
+  const normalizedInspectOptions = serviceType === BROWSER_PAGE_INSPECT
+    ? {
+        contractVersion: 1,
+        viewport: { ...BROWSER_PAGE_INSPECT_DEFAULTS.viewport },
+        pageLoadTimeoutMs: BROWSER_PAGE_INSPECT_DEFAULTS.pageLoadTimeoutMs,
+        maxTextBytes: BROWSER_PAGE_INSPECT_DEFAULTS.maxTextBytes,
+        captureScreenshot: browserPageInspect?.captureScreenshot !== false,
+      }
+    : undefined;
+
+  let dispatchedTask = null;
+  await runTransaction(async (session) => {
+    const lockedProject = await ResearchProject.findOne({ _id: project._id, clientId, deletedAt: null }).session(session);
+    const wallet = await Wallet.findOne({ userId: clientId }).session(session);
+    const remainingBudget = Math.max(0, lockedProject.maxCreditBudget - lockedProject.spentCredits - lockedProject.reservedCredits);
+    if (remainingBudget < unitCost) {
+      const err = new Error(`Remaining project budget (${remainingBudget} credits) is below required cost (${unitCost} credits).`);
+      err.status = 400;
+      err.code = 'BUDGET_EXCEEDED';
+      throw err;
+    }
+    if (!wallet || wallet.balance < unitCost) {
+      const err = new Error('Insufficient wallet credits for execution.');
+      err.status = 400;
+      err.code = 'INSUFFICIENT_CREDITS';
+      throw err;
+    }
+
+    const taskId = new mongoose.Types.ObjectId();
+    await deductCredits({
+      userId: clientId,
+      taskId,
+      amount: unitCost,
+      description: `NetShare Intelligence ${serviceType}: ${urlCheck.url}`,
+      idempotencyKey: `task-submission:${taskId}`,
+      category: 'task_charge',
+      session,
+    });
+
+    const [createdTask] = await TestingTask.create([{
+      _id: taskId,
+      clientId,
+      targetUrl: urlCheck.url,
+      method: 'GET',
+      serviceType,
+      ...(normalizedInspectOptions ? { browserPageInspect: normalizedInspectOptions } : {}),
+      targetRegion: effectiveRegion,
+      executionLimit: 1,
+      estimatedCost: unitCost,
+      pricingSnapshot: { version: pricingVersion, unitCost, projectId: String(lockedProject._id) },
+      intelligenceProjectId: lockedProject._id,
+      intelligenceRunCost: unitCost,
+      status: 'pending',
+    }], { session });
+
+    lockedProject.reservedCredits += unitCost;
+    lockedProject.status = 'collecting';
+    lockedProject.lastCollectionAt = new Date();
+    await lockedProject.save({ session });
+    dispatchedTask = createdTask;
+  });
+
+  if (dispatchedTask) {
+    enqueueTask(dispatchedTask).catch(err =>
+      logger.error({ err: err.message, taskId: dispatchedTask._id }, 'Failed enqueueing project service task')
+    );
+    emitUserEvent(String(clientId), 'intelligence:updated', { projectId: String(project._id) });
+  }
+
+  return {
+    dispatchedTasks: dispatchedTask
+      ? [{ _id: dispatchedTask._id, targetUrl: dispatchedTask.targetUrl, serviceType: dispatchedTask.serviceType, estimatedCost: dispatchedTask.estimatedCost }]
+      : [],
+    reusedCount: 0,
+    skippedCount: 0,
+    unitCost,
+  };
+};
+
+/**
+ * Transactional settlement accounting inside taskSettlementService.settleTaskResult.
+ */
+export const settleIntelligenceTaskTransaction = async ({ task, taskWorkCompleted, session }) => {
+  if (!task?.intelligenceProjectId) return null;
+  const project = await ResearchProject.findById(task.intelligenceProjectId).session(session);
+  if (!project) return null;
+
+  const reserved = Math.max(0, Number(task.intelligenceRunCost ?? task.estimatedCost ?? 0));
+  project.reservedCredits = Math.max(0, project.reservedCredits - reserved);
+
+  if (!task.intelligenceFrontierItemId) {
+    if (taskWorkCompleted) project.spentCredits += reserved;
+    await project.save({ session });
+    return {
+      projectId: String(project._id),
+      frontierItemId: null,
+      serviceType: task.serviceType,
+      taskWorkCompleted,
+    };
+  }
+
+  const item = await CrawlFrontierItem.findById(task.intelligenceFrontierItemId).session(session);
+  if (!item) return null;
+
+  if (taskWorkCompleted) {
+    project.spentCredits += reserved;
+    item.creditCost = reserved;
+    item.status = 'collecting';
+  } else {
+    const msg = String(task.resultSummary?.message || 'Node execution failed');
+    const isTransient = /(?:ICE_TIMEOUT|serving another authorized task|ROUTE_EXPIRED|node went offline)/i.test(msg);
+    if (isTransient && (item.attempts || 0) < 2) {
+      item.status = 'selected';
+      item.taskId = null;
+      item.dispatchedToQueueAt = null;
+      item.failureReason = `Scheduled automatic retry after transient node collision (${msg.slice(0, 180)})`;
+    } else {
+      item.status = 'failed';
+      item.failureReason = msg;
+    }
+  }
+  await project.save({ session });
+  await item.save({ session });
+  await recomputeProjectStats(project._id, session);
+
+  return {
+    projectId: String(project._id),
+    frontierItemId: String(item._id),
+    taskWorkCompleted,
+  };
+};
+
+/**
+ * Transactional failure cleanup when a route/task fails before TaskResult settlement.
+ */
+export const failIntelligenceTaskTransaction = async ({ task, reason, session }) => {
+  if (!task?.intelligenceProjectId) return null;
+  const project = await ResearchProject.findById(task.intelligenceProjectId).session(session);
+  if (!project) return null;
+
+  const reserved = Math.max(0, Number(task.intelligenceRunCost ?? task.estimatedCost ?? 0));
+  project.reservedCredits = Math.max(0, project.reservedCredits - reserved);
+
+  if (!task.intelligenceFrontierItemId) {
+    await project.save({ session });
+    return { projectId: String(project._id), frontierItemId: null, serviceType: task.serviceType };
+  }
+
+  const item = await CrawlFrontierItem.findById(task.intelligenceFrontierItemId).session(session);
+  if (!item) return null;
+  const isTransientRouteError = /(?:ICE_TIMEOUT|serving another authorized task|ROUTE_EXPIRED|node went offline)/i.test(String(reason || ''));
+  if (isTransientRouteError && (item.attempts || 0) < 2) {
+    item.status = 'selected';
+    item.taskId = null;
+    item.dispatchedToQueueAt = null;
+    item.failureReason = `Scheduled automatic retry after transient transport interruption (${String(reason).slice(0, 180)})`;
+  } else {
+    item.status = 'failed';
+    item.failureReason = String(reason || 'Collection task failed').slice(0, 1000);
+  }
+  await item.save({ session });
+  await project.save({ session });
+  await recomputeProjectStats(project._id, session);
+  return { projectId: String(project._id), frontierItemId: String(item._id) };
+};
+
+export const handleIntelligenceRouteFailurePostCommit = async (projectId) => {
+  try {
+    const project = await ResearchProject.findById(projectId);
+    if (!project || ['cancelled', 'failed', 'paused'].includes(project.status)) return;
+    await dispatchPendingIntelligenceTasks(project._id, {
+      delayMs: 2500,
+      respectPerOriginDelay: project.collectionMode === 'automatic',
+    });
+    const retryItems = await CrawlFrontierItem.find({
+      projectId: project._id,
+      status: 'selected',
+      taskId: null,
+      attempts: { $gt: 0, $lt: 2 },
+    }).select('_id').limit(2);
+    if (retryItems.length > 0) {
+      await queueAndDispatchFrontierItems({
+        projectId: project._id,
+        clientId: project.clientId,
+        frontierItemIds: retryItems.map(r => r._id),
+        respectPerOriginDelay: project.collectionMode === 'automatic',
+      }).catch(err => logger.warn({ err: err.message, projectId }, 'Transient intelligence retry enqueue failed'));
+    }
+    await checkProjectCompletionStatus(project._id);
+    const waitingSession = await AgentSession.exists({
+      projectId: project._id,
+      'pendingResume.status': 'waiting_collection',
+    });
+    if (waitingSession) {
+      import('./intelligenceAgentService.js')
+        .then(({ resumeAgentSessionAfterCollection }) =>
+          resumeAgentSessionAfterCollection({ projectId: project._id })
+        )
+        .catch(() => {});
+    }
+  } catch (err) {
+    logger.warn({ err: err.message, projectId }, 'Intelligence post-failure continuation warning');
+  }
+};
+
+export const finalizeSettledProjectServiceTask = async ({ taskId, projectId, taskWorkCompleted }) => {
+  try {
+    const project = await ResearchProject.findById(projectId);
+    if (!project) return;
+    await checkProjectCompletionStatus(project._id);
+    if (project.status === 'collecting') {
+      const [activeFrontier, activeProjectTasks] = await Promise.all([
+        CrawlFrontierItem.countDocuments({ projectId: project._id, status: { $in: ['queued', 'collecting'] } }),
+        TestingTask.countDocuments({ intelligenceProjectId: project._id, status: { $in: ['pending', 'assigned', 'running'] } }),
+      ]);
+      if (activeFrontier === 0 && activeProjectTasks === 0) {
+        const refreshed = await ResearchProject.findById(project._id);
+        if (refreshed && refreshed.status === 'collecting') {
+          refreshed.status = (refreshed.stats?.collectedPages > 0 || taskWorkCompleted) ? 'completed' : 'awaiting_selection';
+          await refreshed.save();
+        }
+      }
+    }
+    emitUserEvent(String(project.clientId), 'intelligence:updated', {
+      projectId: String(project._id),
+      taskId: String(taskId),
+    });
+
+    const waitingSession = await AgentSession.exists({
+      projectId: project._id,
+      'pendingResume.status': 'waiting_collection',
+    });
+    if (waitingSession) {
+      import('./intelligenceAgentService.js')
+        .then(({ resumeAgentSessionAfterCollection }) =>
+          resumeAgentSessionAfterCollection({ projectId: project._id })
+        )
+        .catch((err) => logger.warn({ err: err?.message, projectId: project._id }, 'Post-service-task agent resume failed'));
+    }
+  } catch (err) {
+    logger.warn({ err: err.message, taskId, projectId }, 'Intelligence project service task finalization warning');
+  }
+};
+
+export const advanceAutomaticCollectionIfReady = async (projectId) => {
+  const project = await ResearchProject.findById(projectId);
+  if (!project || project.collectionMode !== 'automatic' || project.status !== 'collecting' || project.deletedAt) {
+    return;
+  }
+  const activeCount = await CrawlFrontierItem.countDocuments({
+    projectId: project._id,
+    status: { $in: ['queued', 'collecting'] },
+  });
+  if (activeCount > 0) {
+    await dispatchPendingIntelligenceTasks(project._id, { delayMs: 2500, respectPerOriginDelay: true });
+    return;
+  }
+  const pendingSelected = await CrawlFrontierItem.find({
+    projectId: project._id,
+    status: 'selected',
+  }).sort({ isRobotsFile: -1, depth: 1, createdAt: 1 }).limit(1).select('_id');
+  if (pendingSelected.length > 0) {
+    await queueAndDispatchFrontierItems({
+      projectId: project._id,
+      clientId: project.clientId,
+      frontierItemIds: pendingSelected.map(i => i._id),
+      respectPerOriginDelay: true,
+    }).catch(err => logger.warn({ err: err.message, projectId }, 'Automatic crawl next-hop warning'));
+  }
+};
+
+/**
+ * Post-commit extraction, raw storage separation, link discovery, and project status progression.
+ */
+export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, frontierItemId, taskWorkCompleted }) => {
+  try {
+    const [project, item, task, taskResult] = await Promise.all([
+      ResearchProject.findById(projectId),
+      CrawlFrontierItem.findById(frontierItemId),
+      TestingTask.findById(taskId),
+      TaskResult.findOne({ taskId }),
+    ]);
+    if (!project || !item || !task) return;
+
+    if (!taskWorkCompleted || !taskResult) {
+      // Per RFC 9309, missing /robots.txt (4xx except 429) means allow all rather than failing crawl
+      if (item.isRobotsFile && taskResult?.statusCode >= 400 && taskResult?.statusCode < 500 && taskResult?.statusCode !== 429) {
+        project.robotsPolicy = {
+          fetched: true,
+          status: `HTTP ${taskResult.statusCode} (no robots.txt; allow all)`,
+          crawlDelayMs: 0,
+          rules: [],
+          fetchedAt: new Date(),
+        };
+        item.status = 'collected';
+        item.httpStatus = taskResult.statusCode;
+        item.failureReason = null;
+        item.collectedAt = new Date();
+        await item.save();
+        await project.save();
+        await recomputeProjectStats(project._id);
+        await dispatchPendingIntelligenceTasks(project._id, { delayMs: 2500 });
+        await advanceAutomaticCollectionIfReady(project._id);
+        await checkProjectCompletionStatus(project._id);
+        emitUserEvent(String(project.clientId), 'intelligence:updated', { projectId: String(project._id) });
+        return;
+      }
+
+      if (item.status === 'selected') {
+        await handleIntelligenceRouteFailurePostCommit(project._id);
+        emitUserEvent(String(project.clientId), 'intelligence:updated', { projectId: String(project._id) });
+        return;
+      }
+
+      const concreteErr =
+        taskResult?.resultData?.error ||
+        taskResult?.intelligenceFetch?.error ||
+        taskResult?.publicFetch?.error ||
+        task.resultSummary?.message;
+      if (concreteErr && item.status === 'failed') {
+        item.failureReason = String(concreteErr).slice(0, 1000);
+        await item.save();
+        await recomputeProjectStats(project._id);
+      }
+      await dispatchPendingIntelligenceTasks(project._id, { delayMs: 2500 });
+      await advanceAutomaticCollectionIfReady(project._id);
+      await checkProjectCompletionStatus(project._id);
+      emitUserEvent(String(project.clientId), 'intelligence:updated', { projectId: String(project._id) });
+      return;
+    }
+
+    const fetchData = taskResult.intelligenceFetch?.httpStatus ? taskResult.intelligenceFetch : taskResult.publicFetch;
+    if (!fetchData) {
+      item.status = 'failed';
+      item.failureReason = 'No fetch payload stored in TaskResult';
+      await item.save();
+      await recomputeProjectStats(project._id);
+      await checkProjectCompletionStatus(project._id);
+      return;
+    }
+
+    let rawBuffer = null;
+    let rawText = fetchData.content || null;
+    let rawArtifactId = fetchData.documentArtifact?.artifactId || null;
+
+    if (rawArtifactId) {
+      const artifact = await readDocumentArtifact({ taskId: task._id, artifactId: rawArtifactId, userId: project.clientId, isAdmin: true });
+      rawBuffer = artifact.bytes;
+    } else if (typeof rawText === 'string') {
+      rawBuffer = Buffer.from(rawText, 'utf8');
+    } else {
+      rawBuffer = Buffer.alloc(0);
+    }
+
+    // Special path for robots.txt policy file
+    if (item.isRobotsFile) {
+      const text = rawBuffer.toString('utf8');
+      const parsedPolicy = parseRobotsTxt(text);
+      project.robotsPolicy = {
+        fetched: true,
+        status: `HTTP ${fetchData.httpStatus}`,
+        crawlDelayMs: parsedPolicy.crawlDelayMs,
+        rules: parsedPolicy.rules,
+        fetchedAt: new Date(),
+      };
+      item.status = 'collected';
+      item.httpStatus = fetchData.httpStatus;
+      item.contentType = fetchData.contentType;
+      item.responseSizeBytes = rawBuffer.length;
+      item.collectedAt = new Date();
+      await item.save();
+      await project.save();
+      await recomputeProjectStats(project._id);
+      await dispatchPendingIntelligenceTasks(project._id, { delayMs: 2500 });
+      await advanceAutomaticCollectionIfReady(project._id);
+      await checkProjectCompletionStatus(project._id);
+      emitUserEvent(String(project.clientId), 'intelligence:updated', { projectId: String(project._id) });
+      return;
+    }
+
+    // Store raw original bytes separately via StorageAdapter before cleaned extraction
+    let rawStorageKey = null;
+    try {
+      const rawHash = crypto.createHash('sha256').update(rawBuffer).digest('hex').slice(0, 24);
+      const ext = String(fetchData.contentType || '').includes('pdf') ? 'pdf' : 'raw';
+      const key = `raw/${project._id}/${item._id}-${rawHash}.${ext}`;
+      await getIntelligenceObjectStore().put(key, rawBuffer, {
+        projectId: String(project._id),
+        frontierItemId: String(item._id),
+        contentType: fetchData.contentType,
+      });
+      rawStorageKey = key;
+    } catch (storageErr) {
+      logger.warn({ err: storageErr.message, projectId: project._id }, 'Raw storage persistence warning; continuing extraction');
+    }
+
+    const extracted = await extractCollectedDocument({
+      rawBuffer,
+      rawText,
+      contentType: fetchData.contentType,
+      finalUrl: fetchData.finalUrl || item.url,
+      domain: item.domain,
+      allowedDomains: project.allowedDomains,
+      excludedPatterns: project.excludedPatterns,
+      allowExternalLinks: true,
+    });
+
+    const prevDoc = await CollectedDocument.findOne({ projectId: project._id, canonicalUrl: item.canonicalUrl });
+    const docUpdate = {
+      projectId: project._id,
+      clientId: project.clientId,
+      frontierItemId: item._id,
+      taskId: task._id,
+      sourceUrl: item.url,
+      finalUrl: fetchData.finalUrl || item.url,
+      canonicalUrl: item.canonicalUrl,
+      domain: item.domain,
+      ...extracted,
+      contentType: fetchData.contentType || 'text/html',
+      httpStatus: fetchData.httpStatus || 200,
+      rawStorageKey,
+      rawArtifactId,
+      previousContentSha256: prevDoc?.contentSha256 || null,
+      changedFromPrevious: Boolean(prevDoc?.contentSha256 && prevDoc.contentSha256 !== extracted.contentSha256),
+      assignedNodeId: taskResult.nodeId || task.assignedNodeId || null,
+      nodeExecutionStatus: task.status || 'settled',
+      observedExitCountry: taskResult.observedExitCountry || 'Unknown',
+      observedExitCountryCode: taskResult.observedExitCountryCode || 'UNKNOWN',
+      collectionSource: task.serviceType === INTELLIGENCE_DOCUMENT_FETCH ? 'INTELLIGENCE_DOCUMENT_FETCH' : 'PUBLIC_DATA_FETCH',
+      executedAt: fetchData.executedAt || taskResult.completedAt || new Date(),
+      freshUntil: new Date(Date.now() + COLLECTION_LIMITS.freshnessWindowMs),
+      failureReason: extracted.extractionStatus === 'blocked' ? extracted.extractionNote : null,
+    };
+
+    const collectedDoc = await CollectedDocument.findOneAndUpdate(
+      { projectId: project._id, canonicalUrl: item.canonicalUrl },
+      { $set: docUpdate },
+      { upsert: true, new: true }
+    );
+
+    item.status = extracted.extractionStatus === 'blocked' ? 'blocked' : 'collected';
+    item.title = extracted.title || item.title;
+    item.collectedDocumentId = collectedDoc._id;
+    item.httpStatus = fetchData.httpStatus || 200;
+    item.contentType = fetchData.contentType || null;
+    item.responseSizeBytes = rawBuffer.length;
+    item.failureReason = extracted.extractionStatus === 'blocked' ? extracted.extractionNote : null;
+    item.collectedAt = new Date();
+    await item.save();
+
+    // Link Discovery Engine — enqueue new unique links within configured depth
+    if (item.depth < project.crawlDepth && extracted.links?.length > 0) {
+      const existingCount = await CrawlFrontierItem.countDocuments({ projectId: project._id, isRobotsFile: { $ne: true } });
+      let room = Math.max(0, COLLECTION_LIMITS.maxFrontierItemsPerProject - existingCount);
+      const quoteRes = await estimateTaskPrice({ targetRegion: project.targetRegion, executionLimit: 1 }).catch(() => ({ quote: { totalCredits: 8 } }));
+      const discoveredUnitCost = Math.max(1, Number(quoteRes?.quote?.totalCredits ?? 8));
+
+      for (const link of extracted.links) {
+        if (room <= 0) break;
+        const canon = canonicalizeUrl(link.url, fetchData.finalUrl || item.url);
+        if (!canon) continue;
+        let domain;
+        try { domain = new URL(canon).hostname.toLowerCase(); } catch { continue; }
+        const allowedDomain = isDomainAllowed(domain, project.allowedDomains, project.seedDomain);
+        const category = categorizeDiscoveredLink(canon, link.label, {
+          seedDomain: project.seedDomain,
+          allowedDomains: project.allowedDomains,
+        });
+        if (!allowedDomain && category === 'external') continue;
+        if (category === 'pdf' && !project.allowPdfDocuments) continue;
+        const excl = matchesExcludedPattern(canon, project.excludedPatterns);
+        if (excl) continue;
+
+        const robotsAllowed = isUrlAllowedByRobots(project.robotsPolicy, canon);
+        try {
+          await CrawlFrontierItem.create({
+            projectId: project._id,
+            clientId: project.clientId,
+            url: canon,
+            canonicalUrl: canon,
+            domain,
+            title: String(link.label || '').slice(0, 300),
+            category,
+            depth: item.depth + 1,
+            parentUrl: item.url,
+            selected: project.collectionMode === 'automatic' && robotsAllowed,
+            robotsAllowed,
+            status: robotsAllowed ? (project.collectionMode === 'automatic' ? 'selected' : 'discovered') : 'blocked',
+            skipReason: robotsAllowed ? null : 'Disallowed by site robots.txt',
+            estimatedCredits: discoveredUnitCost,
+          });
+          room -= 1;
+        } catch (dupErr) {
+          if (dupErr?.code !== 11000) logger.warn({ err: dupErr.message }, 'Frontier insert error');
+        }
+      }
+    }
+
+    await recomputeProjectStats(project._id);
+    await dispatchPendingIntelligenceTasks(project._id, { delayMs: 2500 });
+    await advanceAutomaticCollectionIfReady(project._id);
+    await checkProjectCompletionStatus(project._id);
+    emitUserEvent(String(project.clientId), 'intelligence:updated', {
+      projectId: String(project._id),
+      documentId: String(collectedDoc._id),
+    });
+  } catch (err) {
+    logger.error({ err: err.message, taskId, projectId }, 'Intelligence post-settlement document processing failed');
+  }
+};
+
+export const checkProjectCompletionStatus = async (projectId) => {
+  const project = await ResearchProject.findById(projectId);
+  if (!project || ['cancelled', 'failed'].includes(project.status)) return project;
+
+  const activeCount = await CrawlFrontierItem.countDocuments({
+    projectId: project._id,
+    status: { $in: ['queued', 'collecting'] },
+  });
+  if (activeCount > 0) return project;
+
+  const selectedCount = await CrawlFrontierItem.countDocuments({
+    projectId: project._id,
+    isRobotsFile: { $ne: true },
+    status: 'selected',
+  });
+  const totalCollected = await CollectedDocument.countDocuments({ projectId: project._id });
+  const failedCount = await CrawlFrontierItem.countDocuments({
+    projectId: project._id,
+    isRobotsFile: { $ne: true },
+    status: 'failed',
+  });
+
+  if (project.collectionMode === 'automatic') {
+    const collectedNonRobots = await CrawlFrontierItem.countDocuments({
+      projectId: project._id,
+      isRobotsFile: { $ne: true },
+      status: 'collected',
+    });
+    const unitEstimateRes = await estimateTaskPrice({ targetRegion: project.targetRegion, executionLimit: 1 }).catch(() => ({ quote: { totalCredits: 8 } }));
+    const minUnitCost = Math.max(1, Number(unitEstimateRes?.quote?.totalCredits ?? 8));
+    const remainingBudget = Math.max(0, project.maxCreditBudget - project.spentCredits - project.reservedCredits);
+    const hitCapOrBudget = collectedNonRobots >= project.maxPages || remainingBudget < minUnitCost;
+    if (selectedCount > 0 && !hitCapOrBudget) {
+      return project;
+    }
+    if (selectedCount > 0 && hitCapOrBudget) {
+      await CrawlFrontierItem.updateMany(
+        { projectId: project._id, isRobotsFile: { $ne: true }, status: 'selected' },
+        {
+          $set: {
+            status: 'skipped',
+            skipReason: collectedNonRobots >= project.maxPages
+              ? `Reached project maxPages limit (${project.maxPages})`
+              : `Project credit budget (${project.maxCreditBudget}) reached`,
+          },
+        }
+      );
+      await recomputeProjectStats(project._id);
+    }
+    project.status = totalCollected === 0 && failedCount > 0 ? 'failed' : 'completed';
+  } else {
+    const discoveredRemaining = await CrawlFrontierItem.countDocuments({
+      projectId: project._id,
+      isRobotsFile: { $ne: true },
+      status: { $in: ['discovered', 'selected'] },
+    });
+    const collectedNonRobots = await CrawlFrontierItem.countDocuments({
+      projectId: project._id,
+      isRobotsFile: { $ne: true },
+      status: 'collected',
+    });
+    if (totalCollected === 0 && failedCount > 0 && discoveredRemaining === 0) {
+      project.status = 'failed';
+    } else if (collectedNonRobots >= project.maxPages || discoveredRemaining === 0) {
+      project.status = totalCollected > 0 ? 'completed' : 'awaiting_selection';
+    } else {
+      project.status = 'awaiting_selection';
+    }
+  }
+  await project.save();
+
+  emitUserEvent(String(project.clientId), 'intelligence:updated', {
+    projectId: String(project._id),
+    status: project.status,
+    collectedPages: totalCollected,
+  });
+
+  if (project.status === 'completed') {
+    notifyAndPush({
+      userId: project.clientId,
+      eventKey: `intelligence:${project._id}:completed:${project.stats.collectedPages}`,
+      type: 'intelligence_completed',
+      title: 'Research Collection Complete',
+      relatedType: 'intelligence_project',
+      relatedId: project._id,
+      message: `Collected ${project.stats.collectedPages} document(s) for "${project.title}".`,
+    }).catch(() => {});
+  }
+
+  // Resume any AgentSession paused waiting for this collection batch
+  try {
+    const waitingSession = await AgentSession.exists({
+      projectId: project._id,
+      'pendingResume.status': 'waiting_collection',
+    });
+    if (waitingSession) {
+      import('./intelligenceAgentService.js')
+        .then(({ resumeAgentSessionAfterCollection }) =>
+          resumeAgentSessionAfterCollection({ projectId: project._id })
+        )
+        .catch((err) => logger.warn({ err: err?.message, projectId: project._id }, 'Post-collection agent resume failed'));
+    }
+  } catch (err) {
+    logger.warn({ err: err?.message, projectId: project._id }, 'Agent waiting session lookup failed');
+  }
+
+  return project;
+};

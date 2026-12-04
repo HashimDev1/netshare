@@ -59,7 +59,16 @@ export default function Operations() {
         <h3>{item.alertType || `${item.relatedType} dispute`} — {item.status} {item.severity}</h3>
         <small>ID: {item._id} | User: {item.userId || item.relatedUserId} | Reference: {item.relatedId || item.relatedDeviceId}</small>
         <p>{item.description}</p>
-        {item.evidence && <pre>{JSON.stringify(item.evidence, null, 2)}</pre>}
+        {item.evidence && typeof item.evidence === 'object' ? (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8, margin: '8px 0' }}>
+            {Object.entries(item.evidence).map(([ek, evVal]) => (
+              <div key={ek} style={{ padding: '6px 8px', borderRadius: 6, background: 'rgba(255,255,255,0.04)', fontSize: 12 }}>
+                <span style={{ display: 'block', color: '#94a3b8', fontSize: 11 }}>{ek}</span>
+                <strong style={{ wordBreak: 'break-all' }}>{typeof evVal === 'object' ? JSON.stringify(evVal) : String(evVal)}</strong>
+              </div>
+            ))}
+          </div>
+        ) : null}
         <p>Admin note: {item.adminNote || 'None'}</p>
         {item.history?.map((entry, index) => <p key={index}>{entry.status}: {entry.note} ({new Date(entry.at).toLocaleString()})</p>)}
         {['open', 'under_review'].includes(item.status) && <>
@@ -78,9 +87,30 @@ export default function Operations() {
       <button disabled={busy} onClick={() => loadReport()}>View summary</button>
       <button disabled={busy} onClick={() => loadReport(true)}>Download CSV</button>
       {report && <><p>{report.basis}</p><p>{report.from} to {report.to} | New users: {report.newUsers}</p>
-        {Object.entries({ Tasks: report.tasks, Bandwidth: report.bandwidth, Payments: report.payments,
-          Orders: report.orders, Ledger: report.ledger, 'Current wallets': report.walletSnapshot }).map(([name, value]) =>
-          <article key={name}><h3>{name}</h3><pre>{JSON.stringify(value, null, 2)}</pre></article>)}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+          {Object.entries({ Tasks: report.tasks, Bandwidth: report.bandwidth, Payments: report.payments,
+            Orders: report.orders, Ledger: report.ledger, 'Current wallets': report.walletSnapshot }).map(([name, val]) => (
+            <article key={name} style={{ padding: 14, borderRadius: 10, border: '1px solid rgba(255,255,255,0.1)' }}>
+              <h3 style={{ marginTop: 0 }}>{name}</h3>
+              {val && typeof val === 'object' && !Array.isArray(val) ? (
+                <div style={{ display: 'grid', gap: 6, fontSize: 12.5 }}>
+                  {Object.entries(val).map(([k, v]) => (
+                    <div key={k} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: 4 }}>
+                      <span style={{ color: '#94a3b8' }}>{k}</span>
+                      <strong style={{ textAlign: 'right', wordBreak: 'break-all' }}>{typeof v === 'object' ? JSON.stringify(v) : String(v ?? '—')}</strong>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p>{String(val ?? 'No data')}</p>
+              )}
+              <details style={{ marginTop: 8 }}>
+                <summary style={{ fontSize: 11.5, color: '#94a3b8', cursor: 'pointer' }}>Raw JSON snapshot</summary>
+                <pre style={{ fontSize: 11 }}>{JSON.stringify(val, null, 2)}</pre>
+              </details>
+            </article>
+          ))}
+        </div>
       </>}
     </>}
   </div></AdminLayout>;

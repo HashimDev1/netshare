@@ -3,6 +3,10 @@ class NodeDeviceModel {
   final String deviceName;
   final String deviceId;
   final String region;
+  final String? countryCode;
+  final String? countryName;
+  final bool egressVerified;
+  final bool externalVpnDetected;
   final int bandwidthLimitMB;
   final int usedBandwidthMB;
   final int speedCapMbps;
@@ -17,6 +21,10 @@ class NodeDeviceModel {
     required this.deviceName,
     required this.deviceId,
     required this.region,
+    this.countryCode,
+    this.countryName,
+    this.egressVerified = false,
+    this.externalVpnDetected = false,
     required this.bandwidthLimitMB,
     required this.usedBandwidthMB,
     required this.speedCapMbps,
@@ -33,6 +41,10 @@ class NodeDeviceModel {
       deviceName: json['deviceName'] ?? '',
       deviceId: json['deviceId'] ?? '',
       region: json['region'] ?? '',
+      countryCode: json['egressCountryCode']?.toString() ?? json['countryCode']?.toString(),
+      countryName: json['egressCountryName']?.toString() ?? json['countryName']?.toString(),
+      egressVerified: json['egressVerified'] == true,
+      externalVpnDetected: json['externalVpnDetected'] == true,
       bandwidthLimitMB: (json['bandwidthLimitMB'] ?? 0).round(),
       usedBandwidthMB: (json['usedBandwidthMB'] ?? 0).round(),
       speedCapMbps: (json['speedCapMbps'] ?? 0).round(),

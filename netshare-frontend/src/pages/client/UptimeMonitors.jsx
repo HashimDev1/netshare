@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
+import { useSocket } from "../../context/socketState";
 import {
   isRegionalUptimeMonitorEnabled,
   getMonitorStatusMeta,
@@ -22,6 +23,7 @@ import "./UptimeMonitors.css";
 
 function UptimeMonitors() {
   const navigate = useNavigate();
+  const { socket } = useSocket();
   const [monitors, setMonitors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -37,11 +39,6 @@ function UptimeMonitors() {
       const capRes = await axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} }));
       const enabled = isRegionalUptimeMonitorEnabled(capRes.data);
       setFeatureEnabled(enabled);
-
-      if (!enabled) {
-        setLoading(false);
-        return;
-      }
 
       const res = await axiosInstance.get("/uptime-monitors");
       setMonitors(res.data?.monitors || []);
@@ -65,6 +62,15 @@ function UptimeMonitors() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onMonitorUpdated = () => {
+      void loadData();
+    };
+    socket.on("monitor:updated", onMonitorUpdated);
+    return () => socket.off("monitor:updated", onMonitorUpdated);
+  }, [socket]);
 
   const filteredMonitors = useMemo(() => {
     return monitors.filter((monitor) => {
@@ -390,12 +396,12 @@ function UptimeMonitors() {
                     <div className="uptime-stat-item">
                       <span className="uptime-stat-label">Budget</span>
                       <span className="uptime-stat-val">
-                        {monitor.spentCredits} / {monitor.creditBudget} cr
+                        {monitor.spentCredits} / {monitor.creditBudget} credits
                       </span>
                     </div>
                     <div className="uptime-stat-item">
                       <span className="uptime-stat-label">Price / Run</span>
-                      <span className="uptime-stat-val">{monitor.perRunCredits} cr</span>
+                      <span className="uptime-stat-val">{monitor.perRunCredits} credits</span>
                     </div>
                     <div className="uptime-stat-item">
                       <span className="uptime-stat-label">Next Run</span>

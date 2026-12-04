@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netshare_node_app/services/browser_page_inspect_executor.dart';
+import 'package:netshare_node_app/services/public_data_fetch_executor.dart';
 import 'package:netshare_node_app/services/secure_routing_protocol.dart';
+import 'package:netshare_node_app/services/vpn_service.dart';
 
 const _sessionId = 'route-12b';
 const _taskId = 'task-12b';
@@ -218,7 +221,7 @@ void main() {
       nodeId: 'node-12b',
       cancellation: BrowserPageInspectCancellation(),
     );
-    expect(browserPageInspectNetworkedRenderingAvailable, isFalse);
+    expect(browserPageInspectNetworkedRenderingAvailable, isTrue);
     expect(result.success, isFalse);
     expect(result.error, contains('blocked'));
     expect(lookups, 0);
@@ -266,4 +269,95 @@ void main() {
     expect(plan.dataChannelTransferAllowed, isFalse);
     expect(plan.artifactReference, isNull);
   });
+
+  test('executes controlled browser render and uploads PNG screenshot when TUN is ready', () async {
+    final uploader = _FakeScreenshotUploader();
+    final executor = BrowserPageInspectExecutor(
+      broker: BrowserResourceBroker(taskScopedEgressEnforced: true),
+      vpn: _FakeReadyVpn(),
+      renderer: _FakeBrowserRenderer(),
+      screenshotUploader: uploader,
+    );
+
+    final result = await executor.execute(
+      browserTask(),
+      nodeId: 'node-12b',
+      installedIps: ['8.8.8.8'],
+      cancellation: BrowserPageInspectCancellation(),
+    );
+
+    expect(result.success, isTrue);
+    expect(result.httpStatus, 200);
+    expect(result.pageTitle, 'Example Rendered Title');
+    expect(result.textContent, 'Hello world rendered text');
+    expect(result.screenshotArtifact?['artifactId'], '0123456789abcdef0123456789abcdef');
+    expect(uploader.calls, 1);
+  });
+}
+
+class _FakeReadyVpn implements PublicFetchVpn {
+  int _count = 0;
+  @override
+  Future<bool> ready(String sessionId) async => true;
+
+  @override
+  Future<Map<String, dynamic>> metrics() async {
+    _count += 1;
+    return {
+      'state': 'connected',
+      'routingSessionId': _sessionId,
+      'bytesIn': _count * 512,
+      'bytesOut': _count * 2048,
+      'packetsIn': _count * 2,
+      'packetsOut': _count * 4,
+    };
+  }
+
+  @override
+  Stream<VpnState> get states => const Stream.empty();
+}
+
+class _FakeBrowserRenderer implements BrowserRenderer {
+  @override
+  Future<BrowserRenderedCapture> render({
+    required AuthorizedTaskRequest task,
+    required BrowserPageInspectAuthorization authorization,
+    required List<String> installedIps,
+  }) async {
+    return BrowserRenderedCapture(
+      success: true,
+      finalUrl: task.targetUrl,
+      httpStatus: 200,
+      pageTitle: 'Example Rendered Title',
+      textContent: 'Hello world rendered text',
+      pngBytes: Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+      pngSha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      resourceCount: 2,
+      blockedResourceCount: 1,
+      transferredBytes: 1024,
+      ttfbMs: 12,
+      pageLoadTimeMs: 45,
+      totalTimeMs: 55,
+    );
+  }
+}
+
+class _FakeScreenshotUploader implements BrowserScreenshotUploader {
+  int calls = 0;
+  @override
+  Future<Map<String, dynamic>> upload({
+    required String taskId,
+    required String nodeId,
+    required String routingSessionId,
+    required Uint8List pngBytes,
+    required String sha256,
+  }) async {
+    calls += 1;
+    return {
+      'artifactId': '0123456789abcdef0123456789abcdef',
+      'contentType': 'image/png',
+      'sizeBytes': pngBytes.length,
+      'sha256': sha256,
+    };
+  }
 }

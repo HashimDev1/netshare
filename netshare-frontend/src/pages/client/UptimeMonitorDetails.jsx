@@ -14,26 +14,33 @@ import {
   Calendar,
   Layers,
   TrendingUp,
+  Download,
 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
+import { useSocket } from "../../context/socketState";
 import { MonitorEvidence } from "./ResultEvidence";
+import { downloadCsv, downloadJson } from "./monitorExport";
+import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
 import {
   formatUptimePercent,
   formatLatency,
   getMonitorStatusMeta,
+  getMonitorLifecycleActions,
   isRegionalUptimeMonitorEnabled,
 } from "./regionalUptimeView";
 import "./UptimeMonitorDetails.css";
 
 function UptimeMonitorDetails() {
   const { id } = useParams();
+  const { socket } = useSocket();
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [featureEnabled, setFeatureEnabled] = useState(true);
   const [cancelling, setCancelling] = useState(false);
+  const [stateBusy, setStateBusy] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelError, setCancelError] = useState("");
 
@@ -73,6 +80,32 @@ function UptimeMonitorDetails() {
     };
   }, [fetchDetails]);
 
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onMonitorUpdated = (event) => {
+      if (!event?.monitorId || event.monitorId === id) {
+        void fetchDetails();
+      }
+    };
+    socket.on("monitor:updated", onMonitorUpdated);
+    return () => socket.off("monitor:updated", onMonitorUpdated);
+  }, [socket, id, fetchDetails]);
+
+  const handleTogglePause = async (action) => {
+    try {
+      setStateBusy(true);
+      setCancelError("");
+      const res = await axiosInstance.put(`/uptime-monitors/${id}/${action}`);
+      if (res.data?.monitor) {
+        setData((prev) => ({ ...prev, monitor: res.data.monitor }));
+      }
+    } catch (err) {
+      setCancelError(err.response?.data?.message || `Failed to ${action} monitor.`);
+    } finally {
+      setStateBusy(false);
+    }
+  };
+
   const handleCancelMonitor = async () => {
     try {
       setCancelling(true);
@@ -101,6 +134,7 @@ function UptimeMonitorDetails() {
   const runs = data?.runs || [];
 
   const meta = monitor ? getMonitorStatusMeta(monitor.status) : null;
+  const actions = monitor ? getMonitorLifecycleActions(monitor.status) : null;
 
   return (
     <ClientLayout
@@ -134,7 +168,63 @@ function UptimeMonitorDetails() {
               <span>Refresh</span>
             </button>
 
-            {meta?.canCancel && featureEnabled && (
+            {monitor && (
+              <>
+                <button
+                  type="button"
+                  className="ps-btn-dark"
+                  onClick={() => downloadCsv(
+                    `uptime-monitor-${monitor._id}.csv`,
+                    ["Sequence", "Status", "Available", "HTTP Status", "Expected", "Latency (ms)", "Region", "Node Region", "Timestamp", "Error"],
+                    runs.map((r) => [
+                      r.sequence,
+                      r.status,
+                      r.availabilitySuccess === true ? "Yes" : r.availabilitySuccess === false ? "No" : "",
+                      r.httpStatus ?? "",
+                      r.expectedStatusCode ?? monitor.expectedStatusCode ?? "",
+                      r.responseLatencyMs ?? "",
+                      r.region || monitor.targetRegion || "",
+                      r.nodeRegion || "",
+                      r.completedAt || r.scheduledAt || "",
+                      r.errorReason || "",
+                    ])
+                  )}
+                >
+                  <Download size={14} /> <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  className="ps-btn-dark"
+                  onClick={() => downloadJson(`uptime-monitor-${monitor._id}.json`, data)}
+                >
+                  <Download size={14} /> <span>Export JSON</span>
+                </button>
+              </>
+            )}
+
+            {actions?.canPause && featureEnabled && (
+              <button
+                type="button"
+                className="ps-btn-dark"
+                disabled={stateBusy}
+                onClick={() => handleTogglePause("pause")}
+              >
+                <span>{stateBusy ? "Pausing..." : "Pause"}</span>
+              </button>
+            )}
+
+            {actions?.canResume && featureEnabled && (
+              <button
+                type="button"
+                className="ps-btn-white"
+                disabled={stateBusy}
+                onClick={() => handleTogglePause("resume")}
+              >
+                <span>{stateBusy ? "Resuming..." : "Resume"}</span>
+              </button>
+            )}
+
+            {actions?.canCancel && featureEnabled && (
               <button
                 type="button"
                 className="ps-btn-danger"
@@ -223,11 +313,78 @@ function UptimeMonitorDetails() {
                   </span>
                   {monitor.lastRunAt && (
                     <span className="uptime-meta-tag">
-                      Last Check {new Date(monitor.lastRunAt).toLocaleTimeString()}
+                      Last Check {new Date(monitor.lastRunAt).toLocaleString()}
                     </span>
                   )}
                 </div>
               </div>
+            </div>
+
+            {/* AI Incident & Reliability Explanation */}
+            <ServiceAiInsightCard
+              serviceType="REGIONAL_UPTIME_MONITOR"
+              targetId={id}
+              title="AI Incident & Reliability Explanation"
+              placeholder="Ask why downtime happened, how regional latency compares, or what to check next..."
+            />
+
+            {/* Visual Downtime & Availability Timeline */}
+            <div className="ps-card ps-table-panel-card" style={{ padding: 20 }}>
+              <div className="ps-panel-header-row" style={{ marginBottom: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <Activity size={17} style={{ color: "var(--ps-accent-teal)" }} />
+                  <h3 style={{ margin: 0, fontSize: 15, fontWeight: 650, color: "#fff" }}>
+                    Downtime &amp; Availability Timeline
+                  </h3>
+                </div>
+                <span className="ps-meta-label">
+                  {runs.length ? `LATEST ${Math.min(60, runs.length)} CHECKS` : "NO CHECKS RECORDED"}
+                </span>
+              </div>
+              {(() => {
+                const ordered = [...runs].sort((a, b) => a.sequence - b.sequence).slice(-60);
+                if (!ordered.length) {
+                  return (
+                    <div className="ps-empty-state">
+                      <p>Availability timeline segments will populate automatically once regional probe checks complete.</p>
+                    </div>
+                  );
+                }
+                return (
+                  <div>
+                    <div style={{ display: "flex", gap: 3, alignItems: "stretch", height: 28 }} role="img" aria-label={`Timeline of ${ordered.length} uptime checks`}>
+                      {ordered.map((r) => {
+                        const color = r.status === "completed"
+                          ? (r.availabilitySuccess === false ? "#f43f5e" : "#10b981")
+                          : r.status === "failed"
+                            ? "#f59e0b"
+                            : "#475569";
+                        const stateLabel = r.status === "completed"
+                          ? (r.availabilitySuccess === false ? "Unavailable" : "Available")
+                          : r.status;
+                        return (
+                          <div
+                            key={r._id || r.sequence}
+                            title={`Check #${r.sequence}: ${stateLabel}${r.responseLatencyMs != null ? ` · ${r.responseLatencyMs} ms` : ""}${r.completedAt ? ` · ${new Date(r.completedAt).toLocaleString()}` : ""}${r.errorReason ? ` (${r.errorReason})` : ""}`}
+                            style={{
+                              flex: 1,
+                              minWidth: 4,
+                              borderRadius: 4,
+                              background: color,
+                              opacity: 0.9,
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "#94a3b8", marginTop: 8, flexWrap: "wrap", gap: 8 }}>
+                      <span>Oldest shown (#{ordered[0]?.sequence})</span>
+                      <span>Legend: Green = Available · Red = Outage · Amber = Execution Failure</span>
+                      <span>Latest (#{ordered[ordered.length - 1]?.sequence})</span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Performance Metrics Cards */}
@@ -259,7 +416,7 @@ function UptimeMonitorDetails() {
                 </div>
                 <div className="ps-card-header-clean">
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <h2 className="ps-card-title">p50 Latency</h2>
+                    <h2 className="ps-card-title">Median Latency (p50)</h2>
                     <Clock size={16} style={{ color: "var(--ps-accent-emerald)" }} />
                   </div>
                   <span className="ps-meta-label">MEDIAN LATENCY</span>
@@ -278,7 +435,7 @@ function UptimeMonitorDetails() {
                 </div>
                 <div className="ps-card-header-clean">
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <h2 className="ps-card-title">p95 Latency</h2>
+                    <h2 className="ps-card-title">Tail Latency (p95)</h2>
                     <Clock size={16} style={{ color: "var(--ps-accent-violet)" }} />
                   </div>
                   <span className="ps-meta-label">TAIL LATENCY</span>
@@ -328,24 +485,24 @@ function UptimeMonitorDetails() {
                 <div className="uptime-budget-grid">
                   <div className="uptime-budget-item">
                     <span className="uptime-budget-label">Total Reserved</span>
-                    <span className="uptime-budget-val">{monitor.creditBudget} cr</span>
+                    <span className="uptime-budget-val">{monitor.creditBudget} credits</span>
                   </div>
                   <div className="uptime-budget-item">
                     <span className="uptime-budget-label">Spent Credits</span>
-                    <span className="uptime-budget-val spent">{monitor.spentCredits} cr</span>
+                    <span className="uptime-budget-val spent">{monitor.spentCredits} credits</span>
                   </div>
                   <div className="uptime-budget-item">
                     <span className="uptime-budget-label">Available</span>
-                    <span className="uptime-budget-val available">{monitor.availableCredits} cr</span>
+                    <span className="uptime-budget-val available">{monitor.availableCredits} credits</span>
                   </div>
                   <div className="uptime-budget-item">
                     <span className="uptime-budget-label">In-Flight Escrow</span>
-                    <span className="uptime-budget-val">{monitor.inFlightCredits} cr</span>
+                    <span className="uptime-budget-val">{monitor.inFlightCredits} credits</span>
                   </div>
                   {monitor.refundedCredits > 0 && (
                     <div className="uptime-budget-item">
                       <span className="uptime-budget-label">Refunded</span>
-                      <span className="uptime-budget-val">{monitor.refundedCredits} cr</span>
+                      <span className="uptime-budget-val">{monitor.refundedCredits} credits</span>
                     </div>
                   )}
                 </div>
@@ -446,6 +603,60 @@ function UptimeMonitorDetails() {
               </div>
             )}
 
+            {/* Outage & Recovery Incident Log */}
+            {Array.isArray(summary?.incidents) && (
+              <div className="ps-card ps-table-panel-card">
+                <div className="ps-panel-header-row">
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <AlertTriangle size={17} style={{ color: "var(--ps-accent-rose)" }} />
+                    <h3 style={{ margin: 0, fontSize: 15, fontWeight: 650, color: "#fff" }}>
+                      Outages &amp; Recovery History
+                    </h3>
+                  </div>
+                  <span className="ps-meta-label">
+                    {summary.incidents.length} {summary.incidents.length === 1 ? "INCIDENT" : "INCIDENTS"} DETECTED
+                  </span>
+                </div>
+                {summary.incidents.length === 0 ? (
+                  <div className="ps-empty-state">
+                    <p>No downtime or status-mismatch incidents recorded across measured checks.</p>
+                  </div>
+                ) : (
+                  <div className="ps-table-wrapper">
+                    <table className="ps-data-table">
+                      <thead>
+                        <tr>
+                          <th>State</th>
+                          <th>Started</th>
+                          <th>Recovered</th>
+                          <th>Checks</th>
+                          <th>HTTP / Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summary.incidents.map((inc, idx) => (
+                          <tr key={`${inc.startSequence}-${idx}`}>
+                            <td>
+                              <span className={`ps-badge ${inc.ongoing ? "failed" : "completed"}`}>
+                                {inc.ongoing ? "Ongoing outage" : "Recovered"}
+                              </span>
+                            </td>
+                            <td>{new Date(inc.startedAt).toLocaleString()}</td>
+                            <td>{inc.resolvedAt ? new Date(inc.resolvedAt).toLocaleString() : "—"}</td>
+                            <td>#{inc.startSequence}{inc.endSequence !== inc.startSequence ? `–#${inc.endSequence}` : ""} ({inc.checkCount})</td>
+                            <td style={{ color: "#fb7185", fontSize: 12 }}>
+                              {inc.lastHttpStatus ? `HTTP ${inc.lastHttpStatus} · ` : ""}
+                              {inc.lastErrorReason || "Probe failed"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Run Execution History Table */}
             <div className="ps-card ps-table-panel-card">
               <div className="ps-panel-header-row">
@@ -523,13 +734,17 @@ function UptimeMonitorDetails() {
                             <td>
                               <span style={{ color: "var(--ps-text-dim)", fontSize: 12 }}>
                                 {run.completedAt
-                                  ? new Date(run.completedAt).toLocaleTimeString([], {
+                                  ? new Date(run.completedAt).toLocaleString([], {
+                                      month: "short",
+                                      day: "numeric",
                                       hour: "2-digit",
                                       minute: "2-digit",
                                       second: "2-digit",
                                     })
                                   : run.scheduledAt
-                                  ? `Sched ${new Date(run.scheduledAt).toLocaleTimeString([], {
+                                  ? `Sched ${new Date(run.scheduledAt).toLocaleString([], {
+                                      month: "short",
+                                      day: "numeric",
                                       hour: "2-digit",
                                       minute: "2-digit",
                                     })}`

@@ -1,8 +1,32 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/config/backend_config.dart';
 import '../core/constants/api_constants.dart';
+
+enum ApiFailureKind {
+  unreachable,
+  timedOut,
+  authenticationRequired,
+  forbidden,
+  unavailable,
+  validation,
+  server,
+  invalidResponse,
+}
+
+class ApiException implements Exception {
+  final ApiFailureKind kind;
+  final String message;
+  final int? statusCode;
+
+  const ApiException(this.kind, this.message, {this.statusCode});
+
+  @override
+  String toString() => message;
+}
 
 class ApiService {
   static const _timeout = Duration(seconds: 20);
@@ -18,8 +42,10 @@ class ApiService {
   }
 
   static Future<void> clearToken() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('token');
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('token');
+    } catch (_) {}
   }
 
   static Future<Map<String, String>> _headers({bool auth = false}) async {
@@ -38,12 +64,15 @@ class ApiService {
   static Future<Map<String, dynamic>> get(
     String endpoint, {
     bool auth = false,
+    http.Client? client,
+    Duration timeout = _timeout,
   }) async {
     return _request(
-      http.get(
-        Uri.parse(ApiConstants.baseUrl + endpoint),
+      (client?.get ?? http.get)(
+        BackendConfig.apiUri(endpoint),
         headers: await _headers(auth: auth),
       ),
+      timeout: timeout,
     );
   }
 
@@ -51,13 +80,16 @@ class ApiService {
     String endpoint,
     Map<String, dynamic> body, {
     bool auth = false,
+    http.Client? client,
+    Duration timeout = _timeout,
   }) async {
     return _request(
-      http.post(
-        Uri.parse(ApiConstants.baseUrl + endpoint),
+      (client?.post ?? http.post)(
+        BackendConfig.apiUri(endpoint),
         headers: await _headers(auth: auth),
         body: jsonEncode(body),
       ),
+      timeout: timeout,
     );
   }
 
@@ -65,30 +97,39 @@ class ApiService {
     String endpoint,
     Map<String, dynamic> body, {
     bool auth = false,
+    http.Client? client,
+    Duration timeout = _timeout,
   }) async {
     return _request(
-      http.put(
-        Uri.parse(ApiConstants.baseUrl + endpoint),
+      (client?.put ?? http.put)(
+        BackendConfig.apiUri(endpoint),
         headers: await _headers(auth: auth),
         body: jsonEncode(body),
       ),
+      timeout: timeout,
     );
   }
 
   static Future<Map<String, dynamic>> _request(
-    Future<http.Response> request,
-  ) async {
+    Future<http.Response> request, {
+    Duration timeout = _timeout,
+  }) async {
     try {
-      return _handleResponse(await request.timeout(_timeout));
+      return _handleResponse(await request.timeout(timeout));
     } on TimeoutException {
-      throw Exception(
-        'Cannot reach the NetShare backend at ${ApiConstants.baseUrl}. '
-        'Check the development endpoint and network connection.',
+      throw const ApiException(
+        ApiFailureKind.timedOut,
+        'Connection timed out. Check the backend and USB connection, then retry.',
+      );
+    } on SocketException {
+      throw ApiException(
+        ApiFailureKind.unreachable,
+        'Backend unreachable at ${ApiConstants.baseUrl}.',
       );
     } on http.ClientException {
-      throw Exception(
-        'Cannot reach the NetShare backend at ${ApiConstants.baseUrl}. '
-        'Check the development endpoint and network connection.',
+      throw ApiException(
+        ApiFailureKind.unreachable,
+        'Backend unreachable at ${ApiConstants.baseUrl}.',
       );
     }
   }
@@ -100,17 +141,43 @@ class ApiService {
           ? jsonDecode(response.body) as Map<String, dynamic>
           : {};
     } catch (_) {
-      throw Exception('Invalid server response (${response.statusCode})');
+      throw ApiException(
+        ApiFailureKind.invalidResponse,
+        'Invalid server response (${response.statusCode}).',
+        statusCode: response.statusCode,
+      );
     }
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return data;
     }
 
-    throw Exception(
-      data['message'] ??
-          (data['error'] is Map ? data['error']['message'] : null) ??
-          'Request failed (${response.statusCode})',
+    if (response.statusCode == 401) {
+      unawaited(clearToken());
+    }
+
+    final serverMessage =
+        data['message']?.toString() ??
+        (data['error'] is Map
+            ? (data['error'] as Map)['message']?.toString()
+            : null);
+    final kind = switch (response.statusCode) {
+      401 => ApiFailureKind.authenticationRequired,
+      403 => ApiFailureKind.forbidden,
+      503 => ApiFailureKind.unavailable,
+      >= 400 && < 500 => ApiFailureKind.validation,
+      _ => ApiFailureKind.server,
+    };
+    final fallback = switch (response.statusCode) {
+      401 => 'Authentication required. Sign in again.',
+      403 => 'You are not authorized to perform this action.',
+      503 => 'Backend unavailable (HTTP 503). Please retry shortly.',
+      _ => 'Request failed (${response.statusCode}).',
+    };
+    throw ApiException(
+      kind,
+      serverMessage ?? fallback,
+      statusCode: response.statusCode,
     );
   }
 }

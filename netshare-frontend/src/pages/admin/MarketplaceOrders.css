@@ -1,3 +1,72 @@
-.admin-orders-page { width: 100%; }
-.amo-secondary { display: block; color: #818a93; font-size: 11px; margin-top: 4px; }
-.amo-user { display: flex; flex-direction: column; gap: 3px; }
+.admin-orders-page {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.amo-secondary {
+  display: block;
+  color: #818a93;
+  font-size: 11px;
+  margin-top: 4px;
+  word-break: break-all;
+}
+
+.amo-user {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.amo-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.amo-kpi-card {
+  background: #14171c;
+  border: 1px solid #262b33;
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.amo-kpi-card span {
+  font-size: 12px;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.amo-kpi-card strong {
+  font-size: 19px;
+  color: #ffffff;
+}
+
+.amo-kpi-card small {
+  font-size: 11.5px;
+  color: #5eead4;
+}
+
+.amo-mismatch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #fda4af;
+  font-size: 11px;
+  margin-top: 4px;
+}
+
+.amo-events-panel {
+  margin-top: 10px;
+}
+
+.amo-events-panel h3 {
+  margin: 0 0 10px;
+  color: #ffffff;
+  font-size: 16px;
+}

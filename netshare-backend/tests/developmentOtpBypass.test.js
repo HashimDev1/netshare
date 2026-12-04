@@ -31,6 +31,7 @@ afterAll(async () => {
 
 const enableBypass = () => {
   vi.stubEnv('NODE_ENV', 'development');
+  vi.stubEnv('ALLOW_UNVERIFIED_DEV_REGISTRATION', 'true');
   vi.stubEnv('DEV_SKIP_OTP_VERIFICATION', 'true');
 };
 
@@ -72,19 +73,35 @@ it('finishes an existing unverified account only after the right password, witho
   expect((await Wallet.findOne({ userId: user._id })).balance).toBe(500);
 });
 
-it('never bypasses OTP in production or when the flag is disabled', async () => {
-  vi.stubEnv('NODE_ENV', 'production');
-  vi.stubEnv('DEV_SKIP_OTP_VERIFICATION', 'true');
-  const body = signup('production');
-  const response = await request(app).post('/auth/register').send(body);
-  expect(response.status).toBe(201);
-  expect(response.body.token).toBeUndefined();
-  expect((await User.findOne({ email: body.email })).isVerified).toBe(false);
-
+it('never bypasses email verification via SMTP_ENABLED=false alone, and fails closed in production', async () => {
   vi.stubEnv('NODE_ENV', 'development');
+  vi.stubEnv('SMTP_ENABLED', 'false');
+  vi.stubEnv('ALLOW_UNVERIFIED_DEV_REGISTRATION', 'false');
   vi.stubEnv('DEV_SKIP_OTP_VERIFICATION', 'false');
-  const normal = await request(app).post('/auth/register').send(signup('disabled'));
-  expect(normal.status).toBe(201);
-  expect(normal.body.token).toBeUndefined();
-  expect((await User.findOne({ email: signup('disabled').email })).isVerified).toBe(false);
+  const devNoFlag = await request(app).post('/auth/register').send(signup('dev_no_flag'));
+  expect(devNoFlag.status).toBe(201);
+  expect(devNoFlag.body.token).toBeUndefined();
+  expect((await User.findOne({ email: signup('dev_no_flag').email })).isVerified).toBe(false);
+
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('SMTP_ENABLED', 'false');
+  const prodNoSmtp = await request(app).post('/auth/register').send(signup('prod_nosmtp'));
+  expect(prodNoSmtp.status).toBe(503);
+  expect(await User.findOne({ email: signup('prod_nosmtp').email })).toBeNull();
+
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('SMTP_ENABLED', 'true');
+  vi.stubEnv('ALLOW_UNVERIFIED_DEV_REGISTRATION', 'true');
+  const prodBypass = await request(app).post('/auth/register').send(signup('prod_bypass'));
+  expect(prodBypass.status).toBe(503);
+  expect(await User.findOne({ email: signup('prod_bypass').email })).toBeNull();
+
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('SMTP_ENABLED', 'true');
+  vi.stubEnv('ALLOW_UNVERIFIED_DEV_REGISTRATION', 'false');
+  vi.stubEnv('DEV_SKIP_OTP_VERIFICATION', 'false');
+  const prodStrict = await request(app).post('/auth/register').send(signup('production'));
+  expect(prodStrict.status).toBe(201);
+  expect(prodStrict.body.token).toBeUndefined();
+  expect((await User.findOne({ email: signup('production').email })).isVerified).toBe(false);
 });

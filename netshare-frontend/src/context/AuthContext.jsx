@@ -37,15 +37,24 @@ export const AuthProvider = ({ children }) => {
     setUser(user);
   };
 
-  const logout = () => {
-    localStorage.removeItem("netshare_token");
-    localStorage.removeItem("netshare_user");
-    setUser(null);
-    window.location.href = "/login";
+  const logout = async () => {
+    try {
+      const currentToken = localStorage.getItem("netshare_token");
+      if (currentToken) {
+        await axiosInstance.post("/auth/logout");
+      }
+    } catch {
+      // Best-effort server notification; client storage must always be cleared
+    } finally {
+      localStorage.removeItem("netshare_token");
+      localStorage.removeItem("netshare_user");
+      setUser(null);
+      window.location.href = "/login";
+    }
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, logout, authLoading }}>
+    <AuthContext.Provider value={{ user, token, login, logout, authLoading }}>
       {children}
     </AuthContext.Provider>
   );

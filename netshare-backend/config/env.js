@@ -1,18 +1,54 @@
 import dotenv from 'dotenv';
-dotenv.config();
 
-const requiredInProduction = ['MONGO_URI', 'JWT_SECRET', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM'];
+const isTestRuntime = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
+if (!isTestRuntime) {
+  dotenv.config();
+}
 
+const KNOWN_INSECURE_JWT_SECRETS = new Set([
+  'netshare_dev_secret_change_me',
+  'changeme',
+  'secret',
+  'default_secret',
+]);
+
+export const isUnverifiedDevRegistrationEnabled = (envVars = process.env) =>
+  envVars.ALLOW_UNVERIFIED_DEV_REGISTRATION === 'true' ||
+  envVars.DEV_SKIP_OTP_VERIFICATION === 'true';
+
+export const validateProductionSecurityConfig = (envVars = process.env) => {
+  if (envVars.NODE_ENV !== 'production') {
+    return { ok: true, errors: [] };
+  }
+  const errors = [];
+  if (isUnverifiedDevRegistrationEnabled(envVars)) {
+    errors.push('FATAL: ALLOW_UNVERIFIED_DEV_REGISTRATION / DEV_SKIP_OTP_VERIFICATION cannot be enabled in production.');
+  }
+  if (!envVars.MONGO_URI) {
+    errors.push('FATAL: Missing required environment variable: MONGO_URI');
+  }
+  if (!envVars.JWT_SECRET || envVars.JWT_SECRET.length < 32 || KNOWN_INSECURE_JWT_SECRETS.has(envVars.JWT_SECRET)) {
+    errors.push('FATAL: JWT_SECRET must be a strong unique secret of at least 32 characters in production');
+  }
+  if (envVars.SMTP_ENABLED === 'true') {
+    for (const key of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM']) {
+      if (!envVars[key]) {
+        errors.push(`FATAL: Missing required production SMTP environment variable: ${key}`);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
+};
+
+const smtpEnabledInEnv = process.env.SMTP_ENABLED === 'true';
 const isProduction = process.env.NODE_ENV === 'production';
 
-if (isProduction) {
-  const missing = requiredInProduction.filter(key => !process.env[key]);
-  if (missing.length > 0) {
-    console.error(`FATAL: Missing required environment variables: ${missing.join(', ')}`);
-    process.exit(1);
-  }
-  if (process.env.JWT_SECRET && process.env.JWT_SECRET.length < 32) {
-    console.error('FATAL: JWT_SECRET must be at least 32 characters in production');
+if (isProduction && !isTestRuntime) {
+  const validation = validateProductionSecurityConfig(process.env);
+  if (!validation.ok) {
+    for (const err of validation.errors) {
+      console.error(err);
+    }
     process.exit(1);
   }
 }
@@ -21,40 +57,234 @@ if (isProduction) {
 // WebRTC ICE configuration (STUN + TURN)
 // STUN: WEBRTC_STUN_URLS=stun:stun1.example.com:3478,stun:stun2.example.com:3478
 //        Falls back to Google public STUN only in non-production.
-// TURN: WEBRTC_TURN_URL, WEBRTC_TURN_USERNAME, WEBRTC_TURN_CREDENTIAL
-//        All three must be set together. Never hardcoded.
+// TURN: WEBRTC_TURN_URL (comma-separated turn:/turns: URIs),
+//        WEBRTC_TURN_USERNAME, WEBRTC_TURN_CREDENTIAL
+//        All three must be set together. Never hardcoded or logged.
 // ---------------------------------------------------------------------------
-const buildIceConfig = () => {
-  // Flat STUN URL strings (node-datachannel native format)
-  const stunUrls = process.env.WEBRTC_STUN_URLS
-    ? process.env.WEBRTC_STUN_URLS.split(',').map(s => s.trim()).filter(Boolean)
-    : (!isProduction ? ['stun:stun.l.google.com:19302'] : []);
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
+const WHITESPACE_PATTERN = /\s/;
+
+const parseAuthorityHostPort = (rawAuthority, defaultPort) => {
+  if (!rawAuthority || rawAuthority.includes('@') || rawAuthority.includes('/')) {
+    return null;
+  }
+
+  let hostname = '';
+  let port = defaultPort;
+
+  if (rawAuthority.startsWith('[')) {
+    const closeBracket = rawAuthority.indexOf(']');
+    if (closeBracket <= 1) return null;
+    hostname = rawAuthority.slice(1, closeBracket);
+    const rest = rawAuthority.slice(closeBracket + 1);
+    if (rest) {
+      if (!rest.startsWith(':')) return null;
+      const portStr = rest.slice(1);
+      if (!/^\d+$/.test(portStr)) return null;
+      port = Number.parseInt(portStr, 10);
+    }
+  } else {
+    const firstColon = rawAuthority.indexOf(':');
+    const lastColon = rawAuthority.lastIndexOf(':');
+    if (firstColon !== lastColon) return null;
+    if (firstColon !== -1) {
+      hostname = rawAuthority.slice(0, firstColon);
+      const portStr = rawAuthority.slice(firstColon + 1);
+      if (!/^\d+$/.test(portStr)) return null;
+      port = Number.parseInt(portStr, 10);
+    } else {
+      hostname = rawAuthority;
+    }
+  }
+
+  if (!hostname || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  return { hostname, port };
+};
+
+const parseStunUri = (rawUrl) => {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || CONTROL_CHAR_PATTERN.test(trimmed) || WHITESPACE_PATTERN.test(trimmed)) {
+    throw new Error(`Invalid STUN URL "${trimmed}": must be a valid stun: or stuns: URI without spaces.`);
+  }
+  const match = /^(stuns?):(?:\/\/)?(.+)$/i.exec(trimmed);
+  if (!match) {
+    throw new Error(`Invalid STUN URL "${trimmed}": expected stun: or stuns: scheme.`);
+  }
+  const scheme = match[1].toLowerCase();
+  const authorityPart = match[2];
+  if (authorityPart.includes('?') || authorityPart.includes('#')) {
+    throw new Error(`Invalid STUN URL "${trimmed}": unexpected query or fragment.`);
+  }
+  const parsed = parseAuthorityHostPort(authorityPart, scheme === 'stuns' ? 5349 : 3478);
+  if (!parsed) {
+    throw new Error(`Invalid STUN URL "${trimmed}": malformed host or port.`);
+  }
+  return `${scheme}:${authorityPart}`;
+};
+
+const parseTurnUri = (rawUrl) => {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || CONTROL_CHAR_PATTERN.test(trimmed) || WHITESPACE_PATTERN.test(trimmed)) {
+    throw new Error('Invalid TURN URL: must be a valid turn: or turns: URI without spaces or control characters.');
+  }
+  const match = /^(turns?):(?:\/\/)?([^?#]+?)(?:\?([^#]*))?$/i.exec(trimmed);
+  if (!match || trimmed.includes('#')) {
+    throw new Error('Invalid TURN URL: expected turn:<host>[:port][?transport=udp|tcp] or turns:<host>[:port][?transport=tcp].');
+  }
+
+  const scheme = match[1].toLowerCase();
+  const authorityPart = match[2];
+  const queryPart = match[3] || '';
+  const defaultPort = scheme === 'turns' ? 5349 : 3478;
+  const parsed = parseAuthorityHostPort(authorityPart, defaultPort);
+  if (!parsed) {
+    throw new Error('Invalid TURN URL: malformed host, port, or unexpected userinfo.');
+  }
+
+  let transport = scheme === 'turns' ? 'tcp' : 'udp';
+  if (queryPart) {
+    const params = new URLSearchParams(queryPart);
+    const keys = [...params.keys()];
+    if (keys.length !== 1 || keys[0] !== 'transport') {
+      throw new Error('Invalid TURN URL: only the transport=udp or transport=tcp query parameter is supported.');
+    }
+    const requested = (params.get('transport') || '').toLowerCase();
+    if (!['udp', 'tcp'].includes(requested)) {
+      throw new Error('Invalid TURN URL: transport must be udp or tcp.');
+    }
+    if (scheme === 'turns' && requested === 'udp') {
+      throw new Error('Invalid TURN URL: turns: URIs cannot specify transport=udp.');
+    }
+    transport = requested;
+  }
+
+  const relayType = scheme === 'turns'
+    ? 'TurnTls'
+    : (transport === 'tcp' ? 'TurnTcp' : 'TurnUdp');
+
+  return {
+    uri: `${scheme}:${authorityPart}${queryPart ? `?transport=${transport}` : ''}`,
+    scheme,
+    hostname: parsed.hostname,
+    port: parsed.port,
+    transport,
+    relayType,
+    backendUdpSupported: relayType === 'TurnUdp',
+  };
+};
+
+export const buildIceConfig = (envVars = process.env) => {
+  const envIsProduction = (envVars.NODE_ENV ?? process.env.NODE_ENV) === 'production';
+
+  // Flat STUN URL strings (node-datachannel native & W3C compatible)
+  const rawStun = envVars.WEBRTC_STUN_URLS;
+  const stunUrls = typeof rawStun === 'string' && rawStun.trim().length > 0
+    ? rawStun.split(',').map((s) => s.trim()).filter(Boolean).map(parseStunUri)
+    : (!envIsProduction ? ['stun:stun.l.google.com:19302'] : []);
 
   // W3C RTCIceServer format (for clients / Flutter app)
   const iceServersW3C = stunUrls.length > 0
     ? [{ urls: stunUrls }]
     : [];
 
-  // node-datachannel flat string format
+  // node-datachannel native structured ICE server entries (avoids unsafe URI credential concatenation)
+  const backendNativeIceServers = [...stunUrls];
   const iceServersFlat = [...stunUrls];
 
-  // TURN server — requires all three env vars (never hardcoded)
-  const turnUrl = process.env.WEBRTC_TURN_URL;
-  const turnUsername = process.env.WEBRTC_TURN_USERNAME;
-  const turnCredential = process.env.WEBRTC_TURN_CREDENTIAL;
+  const rawTurnUrl = typeof envVars.WEBRTC_TURN_URL === 'string' ? envVars.WEBRTC_TURN_URL : '';
+  const rawTurnUsername = typeof envVars.WEBRTC_TURN_USERNAME === 'string' ? envVars.WEBRTC_TURN_USERNAME : '';
+  const rawTurnCredential = typeof envVars.WEBRTC_TURN_CREDENTIAL === 'string' ? envVars.WEBRTC_TURN_CREDENTIAL : '';
 
+  const hasAnyTurnInput = Boolean(rawTurnUrl.trim() || rawTurnUsername.trim() || rawTurnCredential.trim());
   let turnConfig = null;
-  if (turnUrl && turnUsername && turnCredential) {
-    // W3C format for clients
-    iceServersW3C.push({ urls: turnUrl, username: turnUsername, credential: turnCredential });
-    // node-datachannel format (URL only; credentials passed separately)
-    iceServersFlat.push(turnUrl);
-    turnConfig = { url: turnUrl, username: turnUsername, credential: turnCredential };
-  } else if (isProduction && (!turnUrl || !turnUsername || !turnCredential)) {
+  let turnCapabilities = {
+    configured: false,
+    totalTurnUrls: 0,
+    udpTurnUrls: 0,
+    tcpTlsTurnUrls: 0,
+    backendUdpTurnSupported: false,
+    backendTcpTlsSupported: false,
+  };
+
+  if (hasAnyTurnInput) {
+    const turnUsername = rawTurnUsername.trim();
+    const turnCredential = rawTurnCredential.trim();
+
+    if (!rawTurnUrl.trim() || !turnUsername || !turnCredential) {
+      throw new Error(
+        'Incomplete TURN configuration: WEBRTC_TURN_URL, WEBRTC_TURN_USERNAME, and WEBRTC_TURN_CREDENTIAL must all be set together.'
+      );
+    }
+    if (CONTROL_CHAR_PATTERN.test(rawTurnUsername) || CONTROL_CHAR_PATTERN.test(rawTurnCredential)) {
+      throw new Error('Invalid TURN credentials: control characters are not permitted.');
+    }
+
+    const parsedTurnEntries = rawTurnUrl
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map(parseTurnUri);
+
+    if (parsedTurnEntries.length === 0) {
+      throw new Error('Invalid TURN configuration: WEBRTC_TURN_URL contains no valid TURN URIs.');
+    }
+
+    const w3cTurnUrls = parsedTurnEntries.map((entry) => entry.uri);
+    iceServersW3C.push({
+      urls: w3cTurnUrls.length === 1 ? w3cTurnUrls[0] : w3cTurnUrls,
+      username: turnUsername,
+      credential: turnCredential,
+    });
+
+    const udpEntries = parsedTurnEntries.filter((entry) => entry.backendUdpSupported);
+    const tcpTlsEntries = parsedTurnEntries.filter((entry) => !entry.backendUdpSupported);
+
+    for (const entry of udpEntries) {
+      backendNativeIceServers.push({
+        hostname: entry.hostname,
+        port: entry.port,
+        username: turnUsername,
+        password: turnCredential,
+        relayType: 'TurnUdp',
+      });
+    }
+    iceServersFlat.push(...w3cTurnUrls);
+
+    turnCapabilities = {
+      configured: true,
+      totalTurnUrls: parsedTurnEntries.length,
+      udpTurnUrls: udpEntries.length,
+      tcpTlsTurnUrls: tcpTlsEntries.length,
+      backendUdpTurnSupported: udpEntries.length > 0,
+      backendTcpTlsSupported: false, // node-datachannel (libjuice) does not support TCP/TLS TURN relays
+    };
+
+    if (tcpTlsEntries.length > 0 && envVars === process.env) {
+      console.warn(
+        '[Config] WARNING: node-datachannel (libjuice) does not support TCP/TLS TURN relays; ' +
+        'TCP/TLS TURN URIs are forwarded to Android clients only.'
+      );
+    }
+
+    turnConfig = {
+      url: w3cTurnUrls.length === 1 ? w3cTurnUrls[0] : w3cTurnUrls,
+      urls: w3cTurnUrls,
+      username: turnUsername,
+      credential: turnCredential,
+    };
+  } else if (envIsProduction && envVars === process.env) {
     console.warn('[Config] WARNING: TURN server not configured. ICE may fail behind symmetric NAT.');
   }
 
-  return { iceServersW3C, iceServersFlat, turnConfig };
+  return {
+    iceServersW3C,
+    iceServersFlat,
+    backendNativeIceServers,
+    turnConfig,
+    turnCapabilities,
+  };
 };
 
 const _iceConfig = buildIceConfig();
@@ -64,10 +294,59 @@ const boundedInt = (value, fallback, min, max) => {
   return Number.isInteger(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
 };
 
+const normalizedTrustedProxyIps = (process.env.TRUSTED_PROXY_IPS || '')
+  .split(',')
+  .map(s => s.trim().replace(/^::ffff:/, ''))
+  .filter(Boolean);
+const trustProxyEnabled = process.env.TRUST_PROXY === 'true' && normalizedTrustedProxyIps.length > 0;
+
+export const getSafepayConfig = (envVars = process.env) => {
+  const rawEnv = String(envVars.SAFEPAY_ENV || 'sandbox').trim().toLowerCase();
+  const environment = rawEnv === 'production' ? 'production' : 'sandbox';
+  const defaultHost = environment === 'production'
+    ? 'https://api.getsafepay.com'
+    : 'https://sandbox.api.getsafepay.com';
+  const frontendBase = String(envVars.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+  const apiKey = String(envVars.SAFEPAY_API_KEY || '').trim();
+  const secretKey = String(envVars.SAFEPAY_SECRET_KEY || '').trim();
+  const webhookSecret = String(envVars.SAFEPAY_WEBHOOK_SECRET || '').trim();
+  const host = String(envVars.SAFEPAY_HOST || defaultHost).trim().replace(/\/+$/, '');
+  const successUrl = String(envVars.SAFEPAY_SUCCESS_URL || `${frontendBase}/client/checkout/success`).trim();
+  const cancelUrl = String(envVars.SAFEPAY_CANCEL_URL || `${frontendBase}/client/checkout/cancel`).trim();
+  const missing = [];
+  if (!apiKey) missing.push('SAFEPAY_API_KEY');
+  if (!secretKey) missing.push('SAFEPAY_SECRET_KEY');
+  if (!webhookSecret) missing.push('SAFEPAY_WEBHOOK_SECRET');
+  if (!host.startsWith('https://')) missing.push('SAFEPAY_HOST');
+
+  return {
+    environment,
+    host,
+    apiKey,
+    secretKey,
+    webhookSecret,
+    successUrl,
+    cancelUrl,
+    configured: missing.length === 0,
+    webhookConfigured: Boolean(webhookSecret),
+    missing,
+  };
+};
+
+const _safepayConfig = getSafepayConfig();
+
 const config = Object.freeze({
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction,
   isDevelopment: !isProduction,
+  // Only honor proxy forwarding headers when BOTH TRUST_PROXY=true and an explicit proxy IP allowlist exist.
+  trustProxy: trustProxyEnabled,
+  expressTrustProxy: trustProxyEnabled ? normalizedTrustedProxyIps : false,
+  trustedProxyIps: normalizedTrustedProxyIps,
+  egressCountryMaxAgeMs: boundedInt(process.env.EGRESS_COUNTRY_MAX_AGE_MS, 15 * 60 * 1000, 30 * 1000, 60 * 60 * 1000),
+  geoip: Object.freeze({
+    mmdbPath: (process.env.GEOIP_MMDB_PATH || '').trim(),
+  }),
   publicDataFetchEnabled: process.env.PUBLIC_DATA_FETCH_ENABLED === 'true',
   browserPageInspectEnabled: process.env.BROWSER_PAGE_INSPECT_ENABLED === 'true',
   regionalUptimeMonitorEnabled: process.env.REGIONAL_UPTIME_MONITOR_ENABLED === 'true',
@@ -75,6 +354,30 @@ const config = Object.freeze({
   // Phase 14A — Content Change Monitor (disabled by default)
   contentChangeMonitorEnabled: process.env.CONTENT_CHANGE_MONITOR_ENABLED === 'true',
   contentChangeMonitorSchedulerIntervalMs: boundedInt(process.env.CONTENT_CHANGE_MONITOR_SCHEDULER_INTERVAL_MS, 15000, 5000, 60000),
+  // Phase 16A — E-commerce price and availability monitor (disabled by default).
+  ecommerceMonitorEnabled: process.env.ECOMMERCE_MONITOR_ENABLED === 'true',
+  ecommerceMonitorSchedulerIntervalMs: boundedInt(process.env.ECOMMERCE_MONITOR_SCHEDULER_INTERVAL_MS, 15000, 5000, 60000),
+  // SSL Certificate & TLS Health Monitor (disabled by default).
+  sslCertificateMonitorEnabled: process.env.SSL_CERTIFICATE_MONITOR_ENABLED === 'true',
+  sslCertificateMonitorSchedulerIntervalMs: boundedInt(process.env.SSL_CERTIFICATE_MONITOR_SCHEDULER_INTERVAL_MS, 15000, 5000, 60000),
+  intelligenceEnabled: process.env.INTELLIGENCE_ENABLED !== 'false',
+  intelligenceSchedulerIntervalMs: boundedInt(process.env.INTELLIGENCE_SCHEDULER_INTERVAL_MS, 5000, 2000, 30000),
+  aiProvider: Object.freeze({
+    provider: (process.env.AI_PROVIDER || 'none').trim().toLowerCase(),
+    model: (process.env.AI_MODEL || '').trim(),
+    baseUrl: (process.env.AI_BASE_URL || '').trim(),
+    apiKey: (process.env.AI_API_KEY || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || '').trim(),
+    timeoutMs: boundedInt(process.env.AI_TIMEOUT_MS, 25000, 3000, 60000),
+    maxRetries: boundedInt(process.env.AI_MAX_RETRIES, 1, 0, 3),
+    maxToolRounds: boundedInt(process.env.AI_MAX_TOOL_ROUNDS, 8, 1, 16),
+    maxRunDurationMs: boundedInt(process.env.AI_MAX_RUN_MS, 90000, 10000, 180000),
+    maxLlmRequestsPerRun: boundedInt(process.env.AI_MAX_LLM_REQUESTS_PER_RUN, 10, 1, 20),
+    maxContextChars: boundedInt(process.env.AI_MAX_CONTEXT_CHARS, 48000, 8000, 120000),
+  }),
+  intelligenceLimits: Object.freeze({
+    maxPlanSteps: boundedInt(process.env.INTELLIGENCE_MAX_PLAN_STEPS, 10, 3, 20),
+    maxPagesPerAgentBatch: boundedInt(process.env.INTELLIGENCE_MAX_PAGES_PER_BATCH, 25, 1, 100),
+  }),
   screenshotStorage: Object.freeze({
     provider: process.env.SCREENSHOT_STORAGE_PROVIDER || (isProduction ? 'external' : 'local'),
     localDirectory: process.env.SCREENSHOT_STORAGE_LOCAL_DIR || './private/screenshot-artifacts',
@@ -94,6 +397,8 @@ const config = Object.freeze({
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
   corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000').split(',').map(s => s.trim()).filter(Boolean),
   smtp: {
+    enabled: smtpEnabledInEnv,
+    configured: Boolean(smtpEnabledInEnv && process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
     host: process.env.SMTP_HOST || '',
     port: parseInt(process.env.SMTP_PORT || '587', 10),
     user: process.env.SMTP_USER || '',
@@ -107,29 +412,48 @@ const config = Object.freeze({
   },
   mlServiceUrl: process.env.ML_SERVICE_URL || 'http://localhost:5001',
   mlTimeoutMs: Math.min(5000, Math.max(100, parseInt(process.env.ML_TIMEOUT_MS || '750', 10) || 750)),
+  enableMlAllocation: process.env.ENABLE_ML_ALLOCATION === 'true',
+  enableMlShadowEvaluation: process.env.ENABLE_ML_SHADOW_EVALUATION === 'true',
+  mlCircuitBreakerCooldownMs: Math.max(1000, parseInt(process.env.ML_CIRCUIT_BREAKER_COOLDOWN_MS || '15000', 10) || 15000),
+  mlCircuitBreakerFailureThreshold: Math.max(1, parseInt(process.env.ML_CIRCUIT_BREAKER_THRESHOLD || '3', 10) || 3),
   logLevel: process.env.LOG_LEVEL || (isProduction ? 'info' : 'debug'),
   webrtc: {
     // W3C RTCIceServer format (for Flutter clients / browser)
     iceServers: _iceConfig.iceServersW3C,
-    // Flat string URL array (for node-datachannel PeerConnection)
+    // Flat string URL array
     iceServersFlat: _iceConfig.iceServersFlat,
+    // Native structured ICE servers for node-datachannel PeerConnection (no unsafe URI credential concat)
+    backendNativeIceServers: _iceConfig.backendNativeIceServers,
     // TURN config object (null if not configured)
     turnConfig: _iceConfig.turnConfig,
-    // Maximum time (ms) to wait for ICE to connect before restart
+    // Sanitized TURN transport capability metadata (never includes credentials)
+    turnCapabilities: _iceConfig.turnCapabilities,
+    // Maximum time (ms) to wait for ICE to connect before terminal failure (no in-place ICE restart in node-datachannel)
     iceConnectionTimeoutMs: parseInt(process.env.WEBRTC_ICE_TIMEOUT_MS || '10000', 10),
     // Maximum time (ms) to wait for DataChannel to open after ICE connected
     dcOpenTimeoutMs: parseInt(process.env.WEBRTC_DC_OPEN_TIMEOUT_MS || '10000', 10),
     // Maximum time (ms) before an idle DataChannel is auto-closed
     idleTimeoutMs: parseInt(process.env.WEBRTC_IDLE_TIMEOUT_MS || '300000', 10),
-    // Maximum ICE restart attempts before failing the session
+    // Legacy restart counter budget for signaling state machine
     maxIceRestarts: parseInt(process.env.WEBRTC_MAX_ICE_RESTARTS || '3', 10),
     // DataChannel message protocol version
     messageVersion: 1,
   },
+  safepay: Object.freeze({
+    environment: _safepayConfig.environment,
+    host: _safepayConfig.host,
+    successUrl: _safepayConfig.successUrl,
+    cancelUrl: _safepayConfig.cancelUrl,
+    configured: _safepayConfig.configured,
+    webhookConfigured: _safepayConfig.webhookConfigured,
+  }),
 });
 
 if (!isProduction && config.jwt.secret === 'netshare_dev_secret_change_me') {
   console.warn('[Config] WARNING: Using default JWT secret. Set JWT_SECRET for production.');
+}
+if (!isTestRuntime && !_safepayConfig.configured) {
+  console.warn(`[Config] WARNING: Safepay ${_safepayConfig.environment} payment processing disabled — missing: ${_safepayConfig.missing.join(', ')}`);
 }
 
 export default config;

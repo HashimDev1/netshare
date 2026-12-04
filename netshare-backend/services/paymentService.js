@@ -5,7 +5,7 @@ import CreditTransaction from "../models/CreditTransaction.js";
 import TopUpRequest from "../models/TopUpRequest.js";
 import WithdrawalRequest from "../models/WithdrawalRequest.js";
 import AdminLog from "../models/AdminLog.js";
-import { statusNotification } from './notificationService.js';
+import { statusNotification, emitUserEvent, buildNotificationLink } from './notificationService.js';
 
 const methods = new Set(["bank_transfer", "easypaisa", "jazzcash"]);
 const MAX_PROOF_BYTES = 2 * 1024 * 1024;
@@ -42,10 +42,12 @@ export const createTopUp = async (userId, input) => {
   if (!/^[A-Za-z0-9][A-Za-z0-9_\/-]{5,63}$/.test(reference)) throw paymentError(400, "Invalid payment reference");
   const proofData = validateProof(proofMime, proofBase64);
   try {
-    return await TopUpRequest.create({
+    const request = await TopUpRequest.create({
       userId, amount, paymentMethod, referenceNumber: reference,
       referenceKey: reference.toUpperCase(), proofMime, proofSize: proofData.length, proofData,
     });
+    emitUserEvent(userId, "wallet:updated", { reason: "topup_submitted" });
+    return request;
   } catch (error) {
     if (error.code === 11000) throw paymentError(409, "Payment reference already submitted");
     throw error;
@@ -87,34 +89,46 @@ const audit = async (session, adminId, action, targetId, details) => {
   await AdminLog.create([{ adminId, action, targetType: "wallet", targetId, details }], { session });
 };
 
-export const reviewTopUp = (id, adminId, decision, noteInput) => withFinancialTransaction(async (session) => {
-  if (!mongoose.isValidObjectId(id)) throw paymentError(400, "Invalid top-up ID");
-  if (!new Set(["approved", "rejected"]).has(decision)) throw paymentError(400, "Invalid decision");
-  const note = adminNote(noteInput, decision === "rejected");
-  const request = await TopUpRequest.findById(id).session(session);
-  if (!request) throw paymentError(404, "Top-up request not found");
-  if (request.status !== "pending") throw paymentError(409, "Top-up already reviewed");
+export const reviewTopUp = async (id, adminId, decision, noteInput) => {
+  const request = await withFinancialTransaction(async (session) => {
+    if (!mongoose.isValidObjectId(id)) throw paymentError(400, "Invalid top-up ID");
+    if (!new Set(["approved", "rejected"]).has(decision)) throw paymentError(400, "Invalid decision");
+    const note = adminNote(noteInput, decision === "rejected");
+    const reqDoc = await TopUpRequest.findById(id).session(session);
+    if (!reqDoc) throw paymentError(404, "Top-up request not found");
+    if (reqDoc.status !== "pending") throw paymentError(409, "Top-up already reviewed");
 
-  if (decision === "approved") {
-    const wallet = await Wallet.findOneAndUpdate({ userId: request.userId },
-      { $inc: { balance: request.amount } }, { new: true, session });
-    if (!wallet) throw paymentError(404, "Wallet not found");
-    await CreditTransaction.create([{
-      userId: request.userId, type: "credit", amount: request.amount,
-      description: `Verified top-up ${request._id}`, status: "completed",
-      idempotencyKey: `topup:${request._id}`,
-    }], { session });
-  }
-  request.status = decision;
-  request.adminNote = note;
-  request.reviewedBy = adminId;
-  request.reviewedAt = new Date();
-  await request.save({ session });
-  await audit(session, adminId, `TOPUP_${decision.toUpperCase()}`, request._id,
-    `Top-up ${request._id} ${decision}; ${note}`);
-  await statusNotification('topup', request, session);
+    if (decision === "approved") {
+      const wallet = await Wallet.findOneAndUpdate({ userId: reqDoc.userId },
+        { $inc: { balance: reqDoc.amount } }, { new: true, session });
+      if (!wallet) throw paymentError(404, "Wallet not found");
+      await CreditTransaction.create([{
+        userId: reqDoc.userId, type: "credit", amount: reqDoc.amount,
+        description: `Verified top-up ${reqDoc._id}`, status: "completed",
+        idempotencyKey: `topup:${reqDoc._id}`,
+      }], { session });
+    }
+    reqDoc.status = decision;
+    reqDoc.adminNote = note;
+    reqDoc.reviewedBy = adminId;
+    reqDoc.reviewedAt = new Date();
+    await reqDoc.save({ session });
+    await audit(session, adminId, `TOPUP_${decision.toUpperCase()}`, reqDoc._id,
+      `Top-up ${reqDoc._id} ${decision}; ${note}`);
+    await statusNotification('topup', reqDoc, session);
+    return reqDoc;
+  });
+  emitUserEvent(request.userId, 'wallet:updated', { reason: `topup_${decision}` });
+  emitUserEvent(request.userId, 'notification:new', {
+    type: 'topup_status',
+    title: `Top-up ${decision}`,
+    message: `Top-up ${request._id}: ${request.status}.`,
+    link: buildNotificationLink('topup', request._id),
+    relatedType: 'topup',
+    relatedId: request._id,
+  });
   return request;
-});
+};
 
 export const createWithdrawal = (userId, input) => withFinancialTransaction(async (session) => {
   const { amount, method, accountDetails, requestId } = input || {};

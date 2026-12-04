@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   browserScreenshotPath,
+  buildStructuredInspectionModel,
   isBrowserPageInspectEnabled,
   prepareBrowserPageInspectResult,
   validScreenshotReference,
 } from "../src/pages/client/browserPageInspectView.js";
+import { buildLineDiff, escapeCsvCell } from "../src/pages/client/monitorExport.js";
 
 const goodResult = (overrides = {}) => ({
   contractVersion: 1,
@@ -58,4 +60,45 @@ test("screenshot references are opaque metadata and build only the owner endpoin
 test("an invalid persisted artifact makes the browser result unavailable", () => {
   const view = prepareBrowserPageInspectResult(goodResult({ screenshotArtifact: { storagePath: "secret/path" } }), true);
   assert.equal(view.state, "invalid");
+});
+
+test("buildStructuredInspectionModel preserves v2 pageInspection and falls back safely for legacy records", () => {
+  const rich = buildStructuredInspectionModel(
+    goodResult({
+      pageInspection: {
+        overview: { pageTitle: "Rich", wordCount: 120 },
+        content: { headings: [{ level: "h1", text: "Hi" }], paragraphs: [{ headingRef: "Hi", text: "Body" }], lists: [], tables: [], images: [] },
+        structure: { navLinks: [], internalLinks: [], externalLinks: [], totalLinks: 0, sections: [] },
+        seo: { metaDescription: "Desc", canonicalUrl: "https://example.com" },
+        technical: { redirectHistory: [], responseHeaders: { server: "nginx" }, blockedResources: [], warnings: [] },
+      },
+    }),
+    "Body",
+    { targetRegion: "Pakistan" },
+    {}
+  );
+  assert.equal(rich.overview.pageTitle, "Rich");
+  assert.equal(rich.seo.metaDescription, "Desc");
+
+  const fallback = buildStructuredInspectionModel(
+    goodResult({ textContent: "Paragraph one.\n\nParagraph two." }),
+    "Paragraph one.\n\nParagraph two.",
+    { targetRegion: "Pakistan" },
+    {}
+  );
+  assert.equal(fallback.content.paragraphs.length, 2);
+  assert.equal(fallback.content.paragraphs[0].text, "Paragraph one.");
+  assert.equal(fallback.overview.targetRegion, "Pakistan");
+});
+
+test("monitorExport neutralizes CSV formula injection and builds clean line diffs", () => {
+  assert.equal(escapeCsvCell("=CMD()"), "'=CMD()");
+  assert.equal(escapeCsvCell("+100"), "'+100");
+  assert.equal(escapeCsvCell("hello, \"world\""), "\"hello, \"\"world\"\"\"");
+
+  const diff = buildLineDiff("Line A\nLine B", "Line A\nLine C");
+  assert.equal(diff.identical, false);
+  assert.ok(diff.changedLines >= 2);
+  assert.ok(diff.rows.some((r) => r.type === "removed" && r.text === "Line B"));
+  assert.ok(diff.rows.some((r) => r.type === "added" && r.text === "Line C"));
 });

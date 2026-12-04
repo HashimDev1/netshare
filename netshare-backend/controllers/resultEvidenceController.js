@@ -16,21 +16,55 @@ export const getClientResults = async (req, res) => {
         if (key === 'service') {
           if (req.query[key] === 'REGIONAL_UPTIME_MONITOR') filter.regionalUptimeMonitorId = { $ne: null };
           else if (req.query[key] === 'CONTENT_CHANGE_MONITOR') filter.contentChangeMonitorId = { $ne: null };
-          else Object.assign(filter, { serviceType: req.query[key], regionalUptimeMonitorId: null, contentChangeMonitorId: null });
+          else if (req.query[key] === 'ECOMMERCE_MONITOR') filter.ecommerceMonitorId = { $ne: null };
+          else if (req.query[key] === 'SSL_CERTIFICATE_MONITOR') filter.sslCertificateMonitorId = { $ne: null };
+          else Object.assign(filter, { serviceType: req.query[key], regionalUptimeMonitorId: null, contentChangeMonitorId: null, ecommerceMonitorId: null, sslCertificateMonitorId: null });
         } else filter[field] = req.query[key];
       }
     }
+    if (typeof req.query.q === 'string' && req.query.q.trim()) {
+      const q = req.query.q.trim();
+      if (q.length > 200) return res.status(400).json({ message: 'Invalid search query' });
+      const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (/^[a-f\d]{24}$/i.test(q)) {
+        filter.$or = [{ _id: q }, { targetUrl: { $regex: escaped, $options: 'i' } }];
+      } else {
+        filter.targetUrl = { $regex: escaped, $options: 'i' };
+      }
+    }
+    if (req.query.from || req.query.to) {
+      const createdAt = {};
+      if (req.query.from) {
+        const fromDate = new Date(req.query.from);
+        if (!Number.isFinite(fromDate.getTime())) return res.status(400).json({ message: 'Invalid from date' });
+        createdAt.$gte = fromDate;
+      }
+      if (req.query.to) {
+        const toRaw = String(req.query.to);
+        const toDate = /^\d{4}-\d{2}-\d{2}$/.test(toRaw) ? new Date(`${toRaw}T23:59:59.999Z`) : new Date(toRaw);
+        if (!Number.isFinite(toDate.getTime())) return res.status(400).json({ message: 'Invalid to date' });
+        createdAt.$lte = toDate;
+      }
+      filter.createdAt = createdAt;
+    }
     const [tasks, total, counts, services, regions] = await Promise.all([
-      TestingTask.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      TestingTask.find(filter)
+        .populate('assignedNodeId', 'egressCountryName egressCountryCode region')
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
       TestingTask.countDocuments(filter),
       TestingTask.aggregate([{ $match: owned }, { $group: { _id: '$status', count: { $sum: 1 } } }]),
       TestingTask.aggregate([{ $match: owned }, { $group: { _id: { $cond: [
         { $ne: [{ $ifNull: ['$regionalUptimeMonitorId', null] }, null] }, 'REGIONAL_UPTIME_MONITOR',
-        { $cond: [{ $ne: [{ $ifNull: ['$contentChangeMonitorId', null] }, null] }, 'CONTENT_CHANGE_MONITOR', '$serviceType'] },
+        { $cond: [{ $ne: [{ $ifNull: ['$contentChangeMonitorId', null] }, null] }, 'CONTENT_CHANGE_MONITOR',
+          { $cond: [{ $ne: [{ $ifNull: ['$ecommerceMonitorId', null] }, null] }, 'ECOMMERCE_MONITOR',
+            { $cond: [{ $ne: [{ $ifNull: ['$sslCertificateMonitorId', null] }, null] }, 'SSL_CERTIFICATE_MONITOR', '$serviceType'] }] }] },
       ] } } }]), TestingTask.distinct('targetRegion', owned),
     ]);
     const results = await TaskResult.find({ clientId: req.user._id, taskId: { $in: tasks.map(task => task._id) } })
-      .select('-publicFetch.content -browserPageInspect.textContent').lean();
+      .select('-publicFetch.content -browserPageInspect.textContent -observedNodeIp').lean();
     const byTask = new Map(results.map(result => [String(result.taskId), result]));
     const summary = { total: 0, completed: 0, failed: 0, pending: 0, cancelled: 0 };
     for (const row of counts) {
@@ -61,7 +95,7 @@ export const getNodeEvidence = async (req, res) => {
       earnedCredits: rewards[0]?.total ?? 0, rewardTransactions: rewards[0]?.count ?? 0,
       sessions: sessions.map(({ sessionId, status, startTime, endTime, creditsEarned, bandwidthUsedMB }) => ({ sessionId, status, startTime, endTime, creditsEarned, bandwidthUsedMB })),
       results: results.map(result => ({ taskId: result.taskId, serviceType: result.serviceType, targetUrl: result.targetUrl,
-        evidence: summarizeResult({ _id: result.taskId }, result) })),
+        evidence: summarizeResult({ _id: result.taskId }, result, { includeObservedNodeIp: true }) })),
       historyLimit: 100, tunNote: 'Only stored TUN deltas are shown. Older records may not contain counters. No loss or throughput is inferred.' });
   } catch {
     return res.status(500).json({ message: 'Could not load stored node evidence' });

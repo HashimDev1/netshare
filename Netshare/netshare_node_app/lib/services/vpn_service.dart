@@ -10,12 +10,14 @@ class VpnStatus {
   final VpnState state;
   final bool hasPermission;
   final String routingScope;
+  final String routingSessionId;
   final bool isRunning;
 
   const VpnStatus({
     required this.state,
     required this.hasPermission,
     required this.routingScope,
+    this.routingSessionId = '',
     required this.isRunning,
   });
 
@@ -24,6 +26,7 @@ class VpnStatus {
       state: _parseState(map['status']?.toString()),
       hasPermission: map['hasPermission'] == true,
       routingScope: map['routingScope']?.toString() ?? '10.254.1.0/24',
+      routingSessionId: map['routingSessionId']?.toString() ?? '',
       isRunning: map['isRunning'] == true,
     );
   }
@@ -43,6 +46,12 @@ class VpnStatus {
         return VpnState.unknown;
     }
   }
+
+  bool matchesConnectedSession(String sessionId) =>
+      state == VpnState.connected &&
+      hasPermission &&
+      isRunning &&
+      routingSessionId == sessionId;
 
   @override
   String toString() =>
@@ -65,6 +74,63 @@ class VpnEvent {
 
   @override
   String toString() => 'VpnEvent(state: $state, routingScope: $routingScope)';
+}
+
+class BatteryOptimizationStatus {
+  final bool verified;
+  final bool dozeExempt;
+  final bool backgroundRestricted;
+  final String manufacturer;
+  final String model;
+  final String androidRelease;
+  final int sdkInt;
+  final bool batteryListIntentSupported;
+  final bool appDetailsIntentSupported;
+  final bool requiresOemManualCheck;
+
+  const BatteryOptimizationStatus({
+    required this.verified,
+    required this.dozeExempt,
+    required this.backgroundRestricted,
+    this.manufacturer = '',
+    this.model = '',
+    this.androidRelease = '',
+    this.sdkInt = 0,
+    this.batteryListIntentSupported = false,
+    this.appDetailsIntentSupported = false,
+    this.requiresOemManualCheck = false,
+  });
+
+  factory BatteryOptimizationStatus.unverified() => const BatteryOptimizationStatus(
+    verified: false,
+    dozeExempt: false,
+    backgroundRestricted: false,
+  );
+
+  factory BatteryOptimizationStatus.fromMap(Map<dynamic, dynamic> map) {
+    return BatteryOptimizationStatus(
+      verified: map['verified'] == true,
+      dozeExempt: map['dozeExempt'] == true,
+      backgroundRestricted: map['backgroundRestricted'] == true,
+      manufacturer: map['manufacturer']?.toString() ?? '',
+      model: map['model']?.toString() ?? '',
+      androidRelease: map['androidRelease']?.toString() ?? '',
+      sdkInt: (map['sdkInt'] is num) ? (map['sdkInt'] as num).toInt() : 0,
+      batteryListIntentSupported: map['batteryListIntentSupported'] == true,
+      appDetailsIntentSupported: map['appDetailsIntentSupported'] == true,
+      requiresOemManualCheck: map['requiresOemManualCheck'] == true,
+    );
+  }
+
+  bool get isRestrictedOrUnverified => !verified || !dozeExempt || backgroundRestricted;
+
+  String get statusLabel {
+    if (!verified) return 'Status Unverified';
+    if (backgroundRestricted) return 'Background Restricted';
+    if (!dozeExempt) return 'Battery Optimization Active';
+    if (requiresOemManualCheck) return 'Doze Exempt (Check OEM Toggle)';
+    return 'Unrestricted (Doze Exempt)';
+  }
 }
 
 /// Flutter Platform-Channel Bridge for NetShare Android VpnService.
@@ -166,6 +232,7 @@ class NetShareVpnBridge {
         state: VpnState.disconnected,
         hasPermission: false,
         routingScope: '10.254.1.0/24',
+        routingSessionId: '',
         isRunning: false,
       );
     }
@@ -196,6 +263,73 @@ class NetShareVpnBridge {
         'routingScope': '10.254.1.0/24',
       };
     }
+  }
+
+  /// Check if battery optimization is disabled for this app.
+  /// Fails closed (`false`) if the platform status cannot be verified.
+  static Future<bool> isBatteryOptimizationIgnored() async {
+    try {
+      final bool? result = await _channel.invokeMethod<bool>(
+        'isBatteryOptimizationIgnored',
+      );
+      return result ?? false;
+    } on PlatformException catch (_) {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Reads detailed Android Doze / App Standby / OEM intent capability state.
+  static Future<BatteryOptimizationStatus> getBatteryOptimizationStatus() async {
+    try {
+      final Map<dynamic, dynamic>? raw = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('getBatteryOptimizationStatus');
+      if (raw != null && raw.isNotEmpty) {
+        return BatteryOptimizationStatus.fromMap(raw);
+      }
+      final legacyDozeExempt = await isBatteryOptimizationIgnored();
+      return BatteryOptimizationStatus(
+        verified: false,
+        dozeExempt: legacyDozeExempt,
+        backgroundRestricted: false,
+      );
+    } catch (_) {
+      return BatteryOptimizationStatus.unverified();
+    }
+  }
+
+  /// Launch Android system settings to allow user to manage battery optimization.
+  static Future<bool> openBatteryOptimizationSettings() async {
+    try {
+      final bool? result = await _channel.invokeMethod<bool>(
+        'openBatteryOptimizationSettings',
+      );
+      return result ?? false;
+    } on PlatformException catch (_) {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>> openBatteryOptimizationSettingsWithDetails() async {
+    try {
+      final Map<dynamic, dynamic>? raw = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('openBatteryOptimizationSettingsWithDetails');
+      if (raw != null) return Map<String, dynamic>.from(raw);
+    } catch (_) {}
+    final ok = await openBatteryOptimizationSettings();
+    return {'supported': ok, 'launched': ok, 'target': ok ? 'battery_optimization_list' : 'none'};
+  }
+
+  static Future<Map<String, dynamic>> openAppInfoSettingsWithDetails() async {
+    try {
+      final Map<dynamic, dynamic>? raw = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('openAppInfoSettingsWithDetails');
+      if (raw != null) return Map<String, dynamic>.from(raw);
+    } catch (_) {}
+    return {'supported': false, 'launched': false, 'target': 'none'};
   }
 
   /// Stream of real-time VPN status changes (e.g. connected, revoked, disconnected).

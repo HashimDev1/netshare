@@ -1,6 +1,7 @@
 import './ResultEvidence.css';
 
 import { displayMetric, displayDate } from './resultFormatting';
+import JsonStructuredViewer from '../../components/client/JsonStructuredViewer';
 
 export function Metric({ label, value, note }) {
   return <div className="ev-metric"><span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}</div>;
@@ -41,13 +42,112 @@ export function ResultEvidence({ task, evidence }) {
         <Metric label="Average latency" value={displayMetric(metrics.averageLatencyMs, 'ms')} note={`${metrics.latencySamples || 0} ${isDemo ? 'sample' : 'recorded'} ${metrics.latencySamples === 1 ? 'measurement' : 'measurements'}`} />
         <Metric label="Latency range" value={metrics.minLatencyMs == null ? 'Not recorded' : `${displayMetric(metrics.minLatencyMs)} – ${displayMetric(metrics.maxLatencyMs, 'ms')}`} />
         <Metric label="Transferred content" value={displayMetric(metrics.transferredBytes, 'bytes')} note="Response body bytes, not TUN traffic" />
+        <Metric label="Exit country" value={evidence.observedExitCountry || 'Not recorded'} note={evidence.observedExitCountryCode ? `ISO code: ${evidence.observedExitCountryCode}` : 'Country not detected'} />
       </section>
       {evidence.error && <div className="ev-notice" role="status">{evidence.error}</div>}
-      {task.serviceType === 'performance_testing' && <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution performance</h2><span>Average TTFB: {displayMetric(metrics.averageTtfbMs, 'ms')}</span></div><EvidenceChart rows={rows} demo={isDemo} /></section>}
-      {task.serviceType === 'accessibility_testing' && <section className="ev-panel"><h2>Accessibility observation</h2><p>{code > 0 ? `The target was reachable and returned HTTP ${code}.` : code === 0 ? 'The request did not receive an HTTP response.' : 'No HTTP reachability evidence was recorded.'} A reachable response can still be an HTTP error.</p><p>Requested region: {task.targetRegion || 'Not recorded'} · Outcome: {evidence.success == null ? 'Not recorded' : evidence.success ? 'Succeeded' : 'Failed'}</p></section>}
-      {task.serviceType === 'localization_testing' && <section className="ev-panel"><h2>Localization observations</h2><p>Observed language: {evidence.languages?.length ? evidence.languages.join(', ') : 'Not recorded'}</p><p>These are HTTP Content-Language and HTML lang observations. No location or translation accuracy is inferred.</p><details><summary>Recorded response headers and language metadata</summary><pre>{JSON.stringify(rows.map(row => ({ execution: row.execution, contentType: row.contentType, contentLanguage: row.serviceEvidence?.contentLanguage ?? null, htmlLanguage: row.serviceEvidence?.htmlLanguage ?? null, headers: row.serviceEvidence?.responseHeaders ?? null })), null, 2)}</pre></details></section>}
-      <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution history</h2><span>{rows.length} {isDemo ? 'sample' : 'recorded'} {rows.length === 1 ? 'run' : 'runs'}</span></div>{!rows.length ? <p>No individual execution records were stored for this result. Response metadata is shown separately where available.</p> : <div className="ev-table-scroll"><table className="ev-table"><thead><tr><th>Run</th><th>Outcome</th><th>HTTP</th><th>Latency</th><th>Bytes</th><th>Recorded time</th><th>Details</th></tr></thead><tbody>{rows.map((row, index) => <tr key={index}><td>#{row.execution}</td><td><span className={`ps-badge ${row.success === true ? 'completed' : row.success === false ? 'failed' : ''}`}>{row.success === true ? 'Succeeded' : row.success === false ? 'Failed' : 'Unknown'}</span></td><td>{row.statusCode === 0 ? 'No response' : row.statusCode ?? 'Not recorded'}</td><td>{displayMetric(row.latencyMs, 'ms')}</td><td>{displayMetric(row.responseSizeBytes)}</td><td>{displayDate(row.completedAt || row.startedAt)}</td><td><details><summary>Technical details</summary><pre>{JSON.stringify(row, null, 2)}</pre></details></td></tr>)}</tbody></table></div>}</section>
-      <section className="ev-panel"><h2>Recorded TUN evidence</h2>{tun.samples ? <><div className="ev-metrics"><Metric label="Bytes in" value={displayMetric(tun.bytesInDelta)} /><Metric label="Bytes out" value={displayMetric(tun.bytesOutDelta)} /><Metric label="Packets in" value={displayMetric(tun.packetsInDelta)} /><Metric label="Packets out" value={displayMetric(tun.packetsOutDelta)} /></div><p>{tun.samples} runs contain node-reported TUN deltas. These counters do not independently verify the source IP.</p></> : <p>TUN counters were not persisted in this record. Historical device logs are separate evidence; no byte or packet counts are reconstructed.</p>}</section>
+      {task.serviceType === 'performance_testing' && <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution performance</h2><span>Average TTFB: {displayMetric(metrics.averageTtfbMs, 'ms')} · Node exit: {evidence.observedExitCountry || 'Unspecified'}</span></div><EvidenceChart rows={rows} demo={isDemo} /><div style={{ marginTop: 14 }}><EvidenceChart rows={rows} valueKey="ttfbMs" label="Time to first byte (TTFB)" demo={isDemo} /></div></section>}
+      {task.serviceType === 'accessibility_testing' && (() => {
+        const latestAcc = [...rows].reverse().find(r => r.serviceEvidence)?.serviceEvidence || null;
+        return <section className="ev-panel">
+          <h2>Accessibility observation</h2>
+          <p>{code > 0 ? `The target was reachable and returned HTTP ${code}.` : code === 0 ? 'The request did not receive an HTTP response.' : 'No HTTP reachability evidence was recorded.'} A reachable response can still be an HTTP error.</p>
+          <p>Requested country: {task.targetRegion || 'Not recorded'} · Observed exit country: {evidence.observedExitCountry || 'Not recorded'}{evidence.observedExitCountryCode ? ` (${evidence.observedExitCountryCode})` : ''} · Outcome: {evidence.success == null ? 'Not recorded' : evidence.success ? 'Succeeded' : 'Failed'}</p>
+          {latestAcc && (latestAcc.hasHtmlLang !== undefined || latestAcc.hasDocumentTitle !== undefined || latestAcc.imageCount !== undefined) && (
+            <div className="ev-metrics" style={{ marginTop: 12 }}>
+              <Metric label="HTML lang attribute" value={latestAcc.hasHtmlLang === true ? 'Present' : latestAcc.hasHtmlLang === false ? 'Missing' : 'Not recorded'} />
+              <Metric label="Document <title>" value={latestAcc.hasDocumentTitle === true ? 'Present' : latestAcc.hasDocumentTitle === false ? 'Missing' : 'Not recorded'} />
+              <Metric label="<main> landmark" value={latestAcc.hasMainLandmark === true ? 'Present' : latestAcc.hasMainLandmark === false ? 'Missing' : 'Not recorded'} />
+              <Metric label="<h1> heading" value={latestAcc.hasH1Heading === true ? 'Present' : latestAcc.hasH1Heading === false ? 'Missing' : 'Not recorded'} />
+              <Metric label="Viewport <meta>" value={latestAcc.hasViewportMeta === true ? 'Present' : latestAcc.hasViewportMeta === false ? 'Missing' : 'Not recorded'} />
+              <Metric label="Images missing alt" value={latestAcc.imageCount != null ? `${latestAcc.imagesMissingAlt ?? 0} / ${latestAcc.imageCount}` : 'Not recorded'} />
+            </div>
+          )}
+        </section>;
+      })()}
+      {task.serviceType === 'localization_testing' && <section className="ev-panel">
+        <div className="ev-panel-heading"><h2>Localization observations</h2><span>Observed language: {evidence.languages?.length ? evidence.languages.join(', ') : 'Not recorded'}</span></div>
+        <p>HTTP Content-Language, HTML lang/dir, and hreflang observations collected by the regional exit node.</p>
+        {rows.length > 0 && (
+          <div className="ev-table-scroll" style={{ marginTop: 10 }}>
+            <table className="ev-table">
+              <thead><tr><th>Run</th><th>Content-Type</th><th>Content-Language</th><th>HTML lang</th><th>Dir</th><th>Hreflang</th></tr></thead>
+              <tbody>
+                {rows.map((row, idx) => (
+                  <tr key={idx}>
+                    <td>#{row.execution ?? idx + 1}</td>
+                    <td>{row.contentType || '—'}</td>
+                    <td>{row.serviceEvidence?.contentLanguage || '—'}</td>
+                    <td>{row.serviceEvidence?.htmlLanguage || '—'}</td>
+                    <td>{row.serviceEvidence?.textDirection || '—'}</td>
+                    <td>{row.serviceEvidence?.hreflangCount ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <details style={{ marginTop: 10 }}>
+          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: '#94a3b8' }}>Advanced Details (Response Headers &amp; Localization Metadata)</summary>
+          <div style={{ marginTop: 10 }}>
+            <JsonStructuredViewer
+              title="Localization Headers"
+              data={rows.map(row => ({
+                execution: row.execution,
+                contentType: row.contentType,
+                contentLanguage: row.serviceEvidence?.contentLanguage ?? null,
+                htmlLanguage: row.serviceEvidence?.htmlLanguage ?? null,
+                metaLanguage: row.serviceEvidence?.metaLanguage ?? null,
+                textDirection: row.serviceEvidence?.textDirection ?? null,
+                hreflangCount: row.serviceEvidence?.hreflangCount ?? null,
+              }))}
+              advancedLabel="Raw Localization JSON"
+            />
+          </div>
+        </details>
+      </section>}
+      {task.serviceType === 'SSL_CERTIFICATE_CHECK' && evidence.sslCheck && <section className="ev-panel">
+        <div className="ev-panel-heading"><h2>SSL / TLS Certificate Evidence</h2><span>{evidence.sslCheck.tlsProtocol || 'TLS'} · {evidence.sslCheck.hostname}:{evidence.sslCheck.port || 443}</span></div>
+        <div className="ev-metrics">
+          <Metric label="Trust status" value={evidence.sslCheck.trusted ? 'Trusted' : 'Untrusted / Alert'} />
+          <Metric label="Days remaining" value={evidence.sslCheck.daysRemaining != null ? `${evidence.sslCheck.daysRemaining} days` : 'Not recorded'} />
+          <Metric label="TLS handshake" value={displayMetric(evidence.sslCheck.tlsHandshakeMs, 'ms')} />
+          <Metric label="Valid from" value={displayDate(evidence.sslCheck.validFrom)} />
+          <Metric label="Valid until" value={displayDate(evidence.sslCheck.validTo)} />
+        </div>
+        {evidence.sslCheck.trustError && <div className="ev-notice" role="status">{evidence.sslCheck.trustError}</div>}
+        <div className="ev-table-scroll" style={{ marginTop: 12 }}>
+          <table className="ev-table">
+            <tbody>
+              <tr><th>Subject</th><td style={{ wordBreak: 'break-all' }}>{evidence.sslCheck.subject || 'Not recorded'}</td></tr>
+              <tr><th>Issuer</th><td style={{ wordBreak: 'break-all' }}>{evidence.sslCheck.issuer || 'Not recorded'}</td></tr>
+              <tr><th>SHA-256 Fingerprint</th><td style={{ wordBreak: 'break-all', fontFamily: 'monospace' }}>{evidence.sslCheck.fingerprintSha256 || 'Not recorded'}</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <details style={{ marginTop: 10 }}>
+          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: '#94a3b8' }}>Advanced Details (Certificate Technical Data)</summary>
+          <div style={{ marginTop: 10 }}>
+            <JsonStructuredViewer
+              title="X.509 Certificate Metadata"
+              data={{
+                hostname: evidence.sslCheck.hostname,
+                port: evidence.sslCheck.port || 443,
+                tlsProtocol: evidence.sslCheck.tlsProtocol,
+                trusted: evidence.sslCheck.trusted,
+                subject: evidence.sslCheck.subject,
+                issuer: evidence.sslCheck.issuer,
+                validFrom: evidence.sslCheck.validFrom,
+                validTo: evidence.sslCheck.validTo,
+                daysRemaining: evidence.sslCheck.daysRemaining,
+                fingerprintSha256: evidence.sslCheck.fingerprintSha256,
+              }}
+              advancedLabel="Raw Certificate JSON"
+            />
+          </div>
+        </details>
+      </section>}
+      <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution history</h2><span>{rows.length} {isDemo ? 'sample' : 'recorded'} {rows.length === 1 ? 'run' : 'runs'}</span></div>{!rows.length ? <p>No individual execution records were stored for this result. Response metadata is shown separately where available.</p> : <div className="ev-table-scroll"><table className="ev-table"><thead><tr><th>Run</th><th>Outcome</th><th>HTTP</th><th>Latency</th><th>TTFB</th><th>Bytes</th><th>Recorded time</th><th>Advanced Details</th></tr></thead><tbody>{rows.map((row, index) => <tr key={index}><td>#{row.execution}</td><td><span className={`ps-badge ${row.success === true ? 'completed' : row.success === false ? 'failed' : ''}`}>{row.success === true ? 'Succeeded' : row.success === false ? 'Failed' : 'Unknown'}</span></td><td>{row.statusCode === 0 ? 'No response' : row.statusCode ?? 'Not recorded'}</td><td>{displayMetric(row.latencyMs, 'ms')}</td><td>{displayMetric(row.ttfbMs, 'ms')}</td><td>{displayMetric(row.responseSizeBytes)}</td><td>{displayDate(row.completedAt || row.startedAt)}</td><td><details><summary>Structured metadata</summary><div style={{ marginTop: 6, minWidth: 260 }}><JsonStructuredViewer title={null} data={row} advancedLabel="Raw JSON" /></div></details></td></tr>)}</tbody></table></div>}</section>
+      <details className="ev-panel" open={Boolean(tun.samples)}><summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: 15 }}>Advanced Network Diagnostics (Interface Counters)</summary><div style={{ marginTop: 10 }}>{tun.samples ? <><div className="ev-metrics"><Metric label="Bytes in" value={displayMetric(tun.bytesInDelta)} /><Metric label="Bytes out" value={displayMetric(tun.bytesOutDelta)} /><Metric label="Packets in" value={displayMetric(tun.packetsInDelta)} /><Metric label="Packets out" value={displayMetric(tun.packetsOutDelta)} /></div><p>{tun.samples} runs contain node-reported traffic deltas. These counters do not independently verify the source IP.</p></> : <p>Interface traffic counters were not persisted in this record. No synthetic byte or packet counts are reconstructed.</p>}</div></details>
     </>}
   </div>;
 }
@@ -60,7 +160,7 @@ export function MonitorEvidence({ kind, data, demo = false }) {
   return <section className="ev-panel ev-monitor-evidence"><div className="ev-panel-heading"><h2>{uptime ? 'Availability and latency history' : 'Content observation timeline'}</h2><span>{demo ? 'DEMO DATA / sample monitor history' : 'Persisted monitor records'}</span></div>
     {uptime && <p>{summary.successfulChecks ?? 'Not recorded'} successful checks · {summary.unavailableChecks ?? 'Not recorded'} unavailable checks. HTTP mismatches count as downtime.</p>}
     {uptime && <EvidenceChart rows={runs.map(row => ({ ...row, latencyMs: row.responseLatencyMs }))} label="Probe latency" demo={demo} />}
-    {!uptime && <p>Changes compare SHA-256 hashes of recorded responses. Textual diffs are not available.</p>}
+    {!uptime && <p>Changes compare SHA-256 hashes of recorded responses; bounded 2 KiB baseline vs latest response snippets are shown when recorded.</p>}
     {recorded.length ? <ol className="ev-timeline">{[...recorded].reverse().map(row => <li key={row._id || row.sequence}><span className={`ev-timeline-dot ${row.status === 'failed' || uptime && row.availabilitySuccess === false ? 'is-failed' : ''}`} /><div><strong>Check #{row.sequence} · {uptime ? row.status === 'failed' ? 'Failed' : row.availabilitySuccess ? 'Available' : 'Unavailable' : row.status.replaceAll('_', ' ')}</strong><span>{displayDate(row.completedAt)} · {row.nodeRegion || row.region || 'Region not recorded'}</span>{row.contentHash && <code title={row.contentHash}>{row.contentHash}</code>}{row.errorReason && <p>{row.errorReason}</p>}</div></li>)}</ol> : <p>No completed or failed checks have been recorded.</p>}
   </section>;
 }

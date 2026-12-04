@@ -49,6 +49,7 @@ export const downloadScreenshotArtifact = async (req, res, next) => {
       taskId: req.params.id,
       artifactId: req.params.artifactId,
       userId: req.user._id,
+      isAdmin: req.user?.role === 'admin',
     });
     res.set({
       'Content-Type': artifact.contentType,

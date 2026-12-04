@@ -3,21 +3,35 @@ import 'api_service.dart';
 import 'foreground_node_service.dart';
 
 class AuthService {
+  static const Set<String> authorizedNodeRoles = {'node_participant', 'both'};
+
+  static bool isAuthorizedNodeRole(String? role) {
+    return role != null && authorizedNodeRoles.contains(role);
+  }
+
+  static String getRoleDeniedMessage(String? role) {
+    if (role == 'platform_client') {
+      return 'Access denied. Platform Client accounts must use the NetShare Web Console. This mobile application is exclusively for Node Participants.';
+    }
+    if (role == 'admin') {
+      return 'Access denied. Administrator accounts must use the NetShare Web Console. This mobile application is exclusively for Node Participants.';
+    }
+    return 'Access denied. This account has no supported Node Participant role.';
+  }
+
   static Future<Map<String, dynamic>> register({
     required String name,
     required String email,
     required String phone,
     required String password,
     String role = 'node_participant',
-    String verificationMethod = 'email',
   }) async {
     final data = await ApiService.post(ApiConstants.register, {
       'name': name,
       'email': email,
-      'phone': phone,
+      if (phone.isNotEmpty) 'phone': phone,
       'password': password,
       'role': role,
-      'verificationMethod': verificationMethod,
     });
     if (data['token'] != null) {
       await ApiService.saveToken(data['token']);
@@ -98,7 +112,13 @@ class AuthService {
   }
 
   static Future<void> logout() async {
-    await ForegroundNodeService.stop();
-    await ApiService.clearToken();
+    try {
+      await ApiService.post(ApiConstants.logout, {}, auth: true);
+    } catch (_) {
+      // Best-effort server notification; always clean up local state
+    } finally {
+      await ForegroundNodeService.stop();
+      await ApiService.clearToken();
+    }
   }
 }

@@ -15,12 +15,17 @@ import {
   Menu,
   X,
   ChevronDown,
-  User,
-  Plus,
   Clock,
   FileDiff,
+  Bell,
+  ShoppingCart,
+  Tag,
+  ShieldCheck,
+  BrainCircuit,
+  Sparkles,
 } from "lucide-react";
 import { useAuth } from "../context/authState";
+import { useCart } from "../context/cartState";
 import axiosInstance from "../api/axiosInstance";
 import NotificationBell from "../components/common/NotificationBell";
 import "./ClientLayout.css";
@@ -34,6 +39,7 @@ function ClientLayout({
   searchPlaceholder = "Search tasks, regions or URLs...",
 }) {
   const { user, logout } = useAuth();
+  const { itemCount: cartItemCount } = useCart();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -117,9 +123,6 @@ function ClientLayout({
       >
         <div className="client-sidebar-header">
           <Link to="/client/dashboard" className="client-brand-link">
-            <div className="client-brand-logo">
-              <span className="client-brand-glyph" />
-            </div>
             <div className="client-brand-info">
               <span className="client-brand-name">NetShare</span>
               <span className="client-brand-badge">CLIENT</span>
@@ -148,6 +151,29 @@ function ClientLayout({
           >
             <LayoutDashboard size={18} />
             <span>Overview</span>
+          </NavLink>
+
+          <div className="client-nav-group-label">NetShare Intelligence</div>
+
+          <NavLink
+            to="/client/intelligence"
+            end
+            className={({ isActive }) =>
+              `client-nav-item ${isActive ? "active" : ""}`
+            }
+          >
+            <BrainCircuit size={18} />
+            <span>Intelligence Hub</span>
+          </NavLink>
+
+          <NavLink
+            to="/client/intelligence/new"
+            className={({ isActive }) =>
+              `client-nav-item ${isActive ? "active" : ""}`
+            }
+          >
+            <Sparkles size={18} />
+            <span>New Research</span>
           </NavLink>
 
           <NavLink
@@ -214,6 +240,22 @@ function ClientLayout({
             <span>Content Change</span>
           </NavLink>
 
+          <NavLink
+            to="/client/ecommerce-monitors"
+            className={({ isActive }) => `client-nav-item ${isActive ? "active" : ""}`}
+          >
+            <Tag size={18} />
+            <span>E-commerce Monitoring</span>
+          </NavLink>
+
+          <NavLink
+            to="/client/ssl-monitors"
+            className={({ isActive }) => `client-nav-item ${isActive ? "active" : ""}`}
+          >
+            <ShieldCheck size={18} />
+            <span>SSL Monitors</span>
+          </NavLink>
+
           <div className="client-nav-group-label">Finance & Services</div>
 
           <NavLink
@@ -237,6 +279,16 @@ function ClientLayout({
           </NavLink>
 
           <NavLink
+            to="/client/cart"
+            className={({ isActive }) =>
+              `client-nav-item ${isActive ? "active" : ""}`
+            }
+          >
+            <ShoppingCart size={18} />
+            <span>Cart{cartItemCount > 0 ? ` (${cartItemCount})` : ""}</span>
+          </NavLink>
+
+          <NavLink
             to="/client/orders"
             className={({ isActive }) =>
               `client-nav-item ${isActive ? "active" : ""}`
@@ -256,6 +308,16 @@ function ClientLayout({
             <span>Disputes</span>
           </NavLink>
 
+          <NavLink
+            to="/client/notifications"
+            className={({ isActive }) =>
+              `client-nav-item ${isActive ? "active" : ""}`
+            }
+          >
+            <Bell size={18} />
+            <span>Notifications</span>
+          </NavLink>
+
           <div className="client-nav-group-label">Account</div>
 
           <NavLink
@@ -269,19 +331,8 @@ function ClientLayout({
           </NavLink>
         </nav>
 
-        {/* Sidebar Footer Card */}
+        {/* Sidebar Footer */}
         <div className="client-sidebar-footer">
-          <div className="client-network-pulse-card">
-            <div className="client-pulse-dot-wrap">
-              <span className="client-pulse-dot" />
-              <span className="client-pulse-ring" />
-            </div>
-            <div className="client-pulse-text">
-              <strong>Decentralized Mesh</strong>
-              <small>Zero-knowledge routing active</small>
-            </div>
-          </div>
-
           <button
             type="button"
             className="client-sidebar-logout-btn"
@@ -308,8 +359,10 @@ function ClientLayout({
             </button>
 
             <div className="client-header-title-box">
-              <span className="client-header-breadcrumb">{pageSubtitle}</span>
-              <h1 className="client-header-title">{pageTitle}</h1>
+              {pageSubtitle ? (
+                <span className="client-header-breadcrumb">{pageSubtitle}</span>
+              ) : null}
+              <h2 className="client-header-title">{pageTitle}</h2>
             </div>
           </div>
 
@@ -329,8 +382,20 @@ function ClientLayout({
           <div className="client-topbar-right">
             {/* Quick Action Button */}
             <Link to="/client/submit-task" className="client-topbar-cta">
-              <Plus size={15} />
               <span>Submit Task</span>
+            </Link>
+
+            {/* Shopping Cart Pill */}
+            <Link
+              to="/client/cart"
+              className="client-cart-pill"
+              title="View shopping cart"
+              aria-label={`Shopping cart (${cartItemCount} items)`}
+            >
+              <ShoppingCart size={16} />
+              {cartItemCount > 0 && (
+                <span className="client-cart-badge">{cartItemCount}</span>
+              )}
             </Link>
 
             {/* Wallet Balance Pill */}
@@ -339,9 +404,6 @@ function ClientLayout({
               className="client-wallet-pill"
               title="View wallet & transactions"
             >
-              <div className="client-wallet-pill-icon">
-                <Wallet size={15} />
-              </div>
               <div className="client-wallet-pill-body">
                 <span className="client-wallet-pill-val">
                   {walletBalance !== null ? walletBalance : "--"}
@@ -401,7 +463,6 @@ function ClientLayout({
                       role="menuitem"
                       onClick={() => setProfileDropdownOpen(false)}
                     >
-                      <User size={15} />
                       <span>Account Settings</span>
                     </Link>
 
@@ -411,8 +472,7 @@ function ClientLayout({
                       role="menuitem"
                       onClick={() => setProfileDropdownOpen(false)}
                     >
-                      <Wallet size={15} />
-                      <span>Wallet & Credits</span>
+                      <span>Wallet &amp; Credits</span>
                     </Link>
 
                     <Link
@@ -421,7 +481,6 @@ function ClientLayout({
                       role="menuitem"
                       onClick={() => setProfileDropdownOpen(false)}
                     >
-                      <ListChecks size={15} />
                       <span>My Testing Tasks</span>
                     </Link>
                   </div>
@@ -433,7 +492,6 @@ function ClientLayout({
                       role="menuitem"
                       onClick={handleLogout}
                     >
-                      <LogOut size={15} />
                       <span>Sign Out</span>
                     </button>
                   </div>

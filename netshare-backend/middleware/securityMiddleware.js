@@ -1,35 +1,124 @@
 
+import {
+  BROWSER_PAGE_INSPECT,
+  isBrowserPageInspectAvailable,
+} from "../services/browserPageInspectService.js";
+import { SSL_CERTIFICATE_CHECK } from "../services/sslCheckService.js";
+
 /**
  * Security Hardening Middleware for NetShare Distributed Infrastructure
  * Implements in-memory token-bucket / sliding window rate limiting, input sanitization,
  * task authorization, and node permission checks.
  */
 
-// Simple in-memory rate limiter per IP / identifier
-const requestCounts = new Map();
 const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
 const MAX_REQUESTS_PER_WINDOW = 120; // 120 requests per minute
+const AUTH_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const MAX_FAILED_LOGINS_PER_ACCOUNT = 5;
 
-export const rateLimiter = (req, res, next) => {
-  const ip = req.ip || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "global";
+const rateLimitStores = [];
+const loginFailureBuckets = new Map();
+
+const getClientIp = (req) => req.ip || req.socket?.remoteAddress || "global";
+
+const createWindowLimiter = ({ windowMs, max, message, skipInTest = false }) => {
+  const buckets = new Map();
+  rateLimitStores.push(buckets);
+  return (req, res, next) => {
+    if (skipInTest && (process.env.NODE_ENV === "test" || process.env.VITEST === "true")) {
+      return next();
+    }
+    const key = getClientIp(req);
+    const now = Date.now();
+    let entry = buckets.get(key);
+    if (!entry || now - entry.startTime > windowMs) {
+      entry = { count: 1, startTime: now };
+      buckets.set(key, entry);
+      return next();
+    }
+    entry.count++;
+    if (entry.count > max) {
+      return res.status(429).json({
+        message,
+        retryAfterSeconds: Math.ceil((entry.startTime + windowMs - now) / 1000),
+      });
+    }
+    return next();
+  };
+};
+
+export const rateLimiter = createWindowLimiter({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  max: MAX_REQUESTS_PER_WINDOW,
+  message: "Too many requests. Please slow down and retry in a minute.",
+});
+
+export const registerRateLimiter = createWindowLimiter({
+  windowMs: AUTH_WINDOW_MS,
+  max: 15,
+  message: "Too many registration attempts. Please try again later.",
+});
+
+export const loginRateLimiter = createWindowLimiter({
+  windowMs: AUTH_WINDOW_MS,
+  max: 30,
+  message: "Too many login attempts. Please try again later.",
+});
+
+export const forgotPasswordRateLimiter = createWindowLimiter({
+  windowMs: AUTH_WINDOW_MS,
+  max: 10,
+  message: "Too many password reset requests. Please try again later.",
+});
+
+const loginAttemptKey = (req, email) => {
+  const normalized = typeof email === "string" ? email.trim().toLowerCase() : "";
+  return `${getClientIp(req)}:${normalized}`;
+};
+
+export const checkLoginLockout = (req, res, next) => {
+  const email = req.body?.email;
+  if (typeof email !== "string" || !email.trim()) return next();
+  const key = loginAttemptKey(req, email);
+  const bucket = loginFailureBuckets.get(key);
+  if (!bucket) return next();
   const now = Date.now();
-
-  let clientData = requestCounts.get(ip);
-  if (!clientData || now - clientData.startTime > RATE_LIMIT_WINDOW_MS) {
-    clientData = { count: 1, startTime: now };
-    requestCounts.set(ip, clientData);
+  if (now - bucket.firstFailedAt > AUTH_WINDOW_MS) {
+    loginFailureBuckets.delete(key);
     return next();
   }
-
-  clientData.count++;
-  if (clientData.count > MAX_REQUESTS_PER_WINDOW) {
+  if (bucket.count >= MAX_FAILED_LOGINS_PER_ACCOUNT) {
     return res.status(429).json({
-      message: "Too many requests. Please slow down and retry in a minute.",
-      retryAfterSeconds: Math.ceil((clientData.startTime + RATE_LIMIT_WINDOW_MS - now) / 1000),
+      message: "Too many failed login attempts. Please try again later.",
+      retryAfterSeconds: Math.ceil((bucket.firstFailedAt + AUTH_WINDOW_MS - now) / 1000),
     });
   }
+  return next();
+};
 
-  next();
+export const recordFailedLoginAttempt = (req, email) => {
+  if (typeof email !== "string" || !email.trim()) return;
+  const key = loginAttemptKey(req, email);
+  const now = Date.now();
+  const bucket = loginFailureBuckets.get(key);
+  if (!bucket || now - bucket.firstFailedAt > AUTH_WINDOW_MS) {
+    loginFailureBuckets.set(key, { count: 1, firstFailedAt: now });
+  } else {
+    bucket.count += 1;
+  }
+};
+
+export const clearFailedLoginAttempts = (req, email) => {
+  if (typeof email !== "string" || !email.trim()) return;
+  loginFailureBuckets.delete(loginAttemptKey(req, email));
+};
+
+export const resetAuthRateLimitsForTests = () => {
+  if (process.env.NODE_ENV !== "test" && process.env.VITEST !== "true") {
+    throw new Error("Rate limit reset is restricted to test runtimes");
+  }
+  for (const store of rateLimitStores) store.clear();
+  loginFailureBuckets.clear();
 };
 
 /**
@@ -94,6 +183,12 @@ export const validateTaskSubmission = (req, res, next) => {
     "localization_testing",
     "performance_testing",
     ...(process.env.PUBLIC_DATA_FETCH_ENABLED === 'true' ? ['PUBLIC_DATA_FETCH'] : []),
+    ...(isBrowserPageInspectAvailable(process.env.BROWSER_PAGE_INSPECT_ENABLED === 'true')
+      ? [BROWSER_PAGE_INSPECT]
+      : []),
+    ...(process.env.SSL_CERTIFICATE_MONITOR_ENABLED === 'true'
+      ? [SSL_CERTIFICATE_CHECK]
+      : []),
   ];
   if (!supportedServices.includes(serviceType)) {
     return res.status(400).json({ message: "Unsupported service type" });

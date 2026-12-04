@@ -1,4 +1,5 @@
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useState, useEffect } from "react";
+import { NavLink, Link, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
   Users,
@@ -7,26 +8,40 @@ import {
   Wallet,
   Store,
   PackageCheck,
+  ShieldCheck,
+  BrainCircuit,
   LogOut,
-  Network,
+  Menu,
+  X,
 } from "lucide-react";
 import { useAuth } from "../context/authState";
-import NotificationBell from '../components/common/NotificationBell';
+import NotificationBell from "../components/common/NotificationBell";
 import "./AdminLayout.css";
 
 function AdminLayout({ children }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setMobileSidebarOpen(false);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [pathname]);
+
   const pageMeta = pathname.startsWith("/admin/marketplace/products")
-    ? ["Marketplace Products", "Manage the catalog and credit pricing."]
+    ? ["Marketplace Products", "Manage the catalog, PKR pricing, and digital vault."]
     : pathname.startsWith("/admin/marketplace/orders")
-      ? ["Marketplace Orders", "Review and fulfill customer orders."]
+      ? ["Marketplace Orders", "Review Safepay transactions and deliver customer orders."]
       : ({
           "/admin/dashboard": ["Admin Dashboard", "Monitor users, nodes, tasks, credits, and marketplace activity."],
           "/admin/users": ["Users", "Review accounts, roles, verification, and access."],
           "/admin/nodes": ["Nodes", "Monitor registered devices and network availability."],
           "/admin/tasks": ["Tasks", "Review execution activity and task outcomes."],
+          "/admin/monitors": ["Monitors", "Review and moderate scheduled client monitors across regions."],
+          "/admin/intelligence": ["Intelligence Oversight", "Inspect research projects, node provenance, AI provider telemetry, approvals, and exports."],
           "/admin/transactions": ["Transactions", "Audit credit movements across the platform."],
           "/admin/payments": ["Payments", "Review top ups and withdrawal requests."],
           "/admin/operations": ["Operations", "Review alerts, reports, and dispute cases."],
@@ -40,90 +55,117 @@ function AdminLayout({ children }) {
 
   return (
     <div className="admin-layout">
-      <aside className="admin-sidebar">
-        <div className="admin-logo">
-          <div className="admin-logo-icon">
-            <Network size={25} />
-          </div>
+      {mobileSidebarOpen && (
+        <div
+          className="admin-mobile-backdrop"
+          onClick={() => setMobileSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
 
-          <div>
-            <h2>NetShare</h2>
-            <p>Admin Panel</p>
-          </div>
+      <aside className={`admin-sidebar ${mobileSidebarOpen ? "mobile-open" : ""}`}>
+        <div className="admin-logo">
+          <Link to="/admin/dashboard" className="admin-brand-link">
+            <span className="admin-brand-name">NetShare</span>
+            <span className="admin-brand-badge">ADMIN</span>
+          </Link>
+          <button
+            type="button"
+            className="admin-mobile-close-btn"
+            onClick={() => setMobileSidebarOpen(false)}
+            aria-label="Close navigation"
+          >
+            <X size={20} />
+          </button>
         </div>
 
         <nav className="admin-nav">
           <span className="admin-nav-section-label">Platform</span>
           <NavLink to="/admin/dashboard">
-            <LayoutDashboard size={20} />
+            <LayoutDashboard size={18} />
             Dashboard
           </NavLink>
 
           <NavLink to="/admin/users">
-            <Users size={20} />
+            <Users size={18} />
             Users
           </NavLink>
 
           <NavLink to="/admin/nodes">
-            <Server size={20} />
+            <Server size={18} />
             Nodes
           </NavLink>
 
           <NavLink to="/admin/tasks">
-            <ListChecks size={20} />
+            <ListChecks size={18} />
             Tasks
           </NavLink>
 
-          <span className="admin-nav-section-label">Finance & Catalog</span>
+          <NavLink to="/admin/monitors">
+            <ShieldCheck size={18} />
+            Monitors
+          </NavLink>
+
+          <NavLink to="/admin/intelligence">
+            <BrainCircuit size={18} />
+            Intelligence
+          </NavLink>
+
+          <span className="admin-nav-section-label">Finance &amp; Catalog</span>
           <NavLink to="/admin/transactions">
-            <Wallet size={20} />
+            <Wallet size={18} />
             Transactions
           </NavLink>
 
           <NavLink to="/admin/payments">
-            <Wallet size={20} />
+            <Wallet size={18} />
             Payments
           </NavLink>
 
           <NavLink to="/admin/marketplace/products">
-            <Store size={20} />
+            <Store size={18} />
             Products
           </NavLink>
 
           <NavLink to="/admin/marketplace/orders">
-            <PackageCheck size={20} />
+            <PackageCheck size={18} />
             Orders
           </NavLink>
 
           <span className="admin-nav-section-label">Operations</span>
           <NavLink to="/admin/operations">
-            <ListChecks size={20} />
-            Alerts & Disputes
+            <ListChecks size={18} />
+            Alerts &amp; Disputes
           </NavLink>
         </nav>
 
-        <div className="admin-sidebar-card">
-          <h4>Admin Control</h4>
-          <p>Monitor users, nodes, tasks, credits, and marketplace orders.</p>
-        </div>
-
-        <button className="admin-logout-btn" onClick={handleLogout}>
-          <LogOut size={18} />
-          Logout
+        <button type="button" className="admin-logout-btn" onClick={handleLogout}>
+          <LogOut size={16} />
+          <span>Logout</span>
         </button>
       </aside>
 
       <main className="admin-main">
         <header className="admin-topbar">
-          <div>
-            <h3>{pageMeta[0]}</h3>
-            <p>{pageMeta[1]}</p>
+          <div className="admin-topbar-left">
+            <button
+              type="button"
+              className="admin-hamburger-btn"
+              onClick={() => setMobileSidebarOpen(true)}
+              aria-label="Open sidebar"
+            >
+              <Menu size={22} />
+            </button>
+            <div>
+              <h2>{pageMeta[0]}</h2>
+              {pageMeta[1] ? <p>{pageMeta[1]}</p> : null}
+            </div>
           </div>
 
           <div className="admin-topbar-right">
             <NotificationBell />
 
-            <div className="admin-user-pill">
+            <Link to="/admin/profile" className="admin-user-pill">
               <div className="admin-avatar">
                 {user?.name?.charAt(0)?.toUpperCase() || "A"}
               </div>
@@ -132,7 +174,7 @@ function AdminLayout({ children }) {
                 <h5>{user?.name || "Admin"}</h5>
                 <span>{user?.role || "admin"}</span>
               </div>
-            </div>
+            </Link>
           </div>
         </header>
 

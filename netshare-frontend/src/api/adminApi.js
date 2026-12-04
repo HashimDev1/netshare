@@ -23,6 +23,31 @@ export const getAdminTasks = async (params = {}) => {
   return res.data;
 };
 
+export const getAdminMonitors = async (params = {}) => {
+  const res = await axiosInstance.get("/admin/monitors", { params });
+  return res.data;
+};
+
+export const getAdminMonitorDetails = async (kind, id) => {
+  const res = await axiosInstance.get(`/admin/monitors/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`);
+  return res.data;
+};
+
+export const pauseAdminMonitor = async (kind, id) => {
+  const res = await axiosInstance.put(`/admin/monitors/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/pause`);
+  return res.data;
+};
+
+export const resumeAdminMonitor = async (kind, id) => {
+  const res = await axiosInstance.put(`/admin/monitors/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/resume`);
+  return res.data;
+};
+
+export const cancelAdminMonitor = async (kind, id) => {
+  const res = await axiosInstance.put(`/admin/monitors/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/cancel`);
+  return res.data;
+};
+
 export const getAdminTransactions = async (params = {}) => {
   const res = await axiosInstance.get("/admin/transactions", { params });
   return res.data;
@@ -45,5 +70,45 @@ export const getAdminLogs = async () => {
 
 export const addDemoCredit = async (payload) => {
   const res = await axiosInstance.post("/wallet/demo-credit", payload);
+  return res.data;
+};
+
+export const getAdminIntelligenceOverview = async () => {
+  const res = await axiosInstance.get("/admin/intelligence/overview");
+  return res.data;
+};
+
+export const getAdminIntelligenceProject = async (id) => {
+  const res = await axiosInstance.get(`/admin/intelligence/projects/${encodeURIComponent(id)}`);
+  return res.data;
+};
+
+export const pauseAdminIntelligenceProject = async (id, resume = false) => {
+  const res = await axiosInstance.post(`/admin/intelligence/projects/${encodeURIComponent(id)}/pause`, { resume });
+  return res.data;
+};
+
+export const cancelAdminIntelligenceProject = async (id) => {
+  const res = await axiosInstance.post(`/admin/intelligence/projects/${encodeURIComponent(id)}/cancel`);
+  return res.data;
+};
+
+export const getAdminAiHealth = async () => {
+  const res = await axiosInstance.get("/admin/intelligence/ai-health");
+  return res.data;
+};
+
+export const runAdminAiHealthCheck = async () => {
+  const res = await axiosInstance.post("/admin/intelligence/ai-health/check");
+  return res.data;
+};
+
+export const reloadAdminGeoIp = async () => {
+  const res = await axiosInstance.post("/admin/nodes/geoip-reload");
+  return res.data;
+};
+
+export const getAdminTelemetryObservability = async () => {
+  const res = await axiosInstance.get("/admin/telemetry/observability");
   return res.data;
 };

@@ -8,7 +8,6 @@ import {
   Store,
   PackageCheck,
   LogOut,
-  ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "../context/authState";
 import "./AdminLayout.css";
@@ -26,9 +25,6 @@ function AdminLayout({ children }) {
     <div className="admin-layout">
       <aside className="admin-sidebar">
         <div className="admin-logo">
-          <div className="admin-logo-icon">
-            <ShieldCheck size={24} />
-          </div>
           <div>
             <h2>NetShare</h2>
             <p>Admin Panel</p>

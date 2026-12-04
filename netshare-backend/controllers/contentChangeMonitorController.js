@@ -3,6 +3,8 @@ import {
   createContentChangeMonitor,
   listContentChangeMonitors,
   getContentChangeMonitor,
+  pauseContentChangeMonitor,
+  resumeContentChangeMonitor,
   cancelContentChangeMonitor,
 } from '../services/contentChangeMonitorService.js';
 
@@ -39,6 +41,22 @@ export const getMonitor = async (req, res) => {
     return result
       ? res.json(result)
       : res.status(404).json({ message: 'Monitor not found' });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const pauseMonitor = async (req, res) => {
+  if (!validId(req.params.id)) return res.status(404).json({ message: 'Monitor not found' });
+  try {
+    const result = await pauseContentChangeMonitor({ monitorId: req.params.id, clientId: req.user._id });
+    return result ? res.json(result) : res.status(404).json({ message: 'Monitor not found' });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const resumeMonitor = async (req, res) => {
+  if (!validId(req.params.id)) return res.status(404).json({ message: 'Monitor not found' });
+  try {
+    const result = await resumeContentChangeMonitor({ monitorId: req.params.id, clientId: req.user._id });
+    return result ? res.json(result) : res.status(404).json({ message: 'Monitor not found' });
   } catch (error) { return sendError(res, error); }
 };
 

@@ -11,9 +11,11 @@ import {
 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
-import { preparePublicFetchResult, publicFetchDownload } from "./publicDataFetchView.js";
+import { preparePublicFetchResult } from "./publicDataFetchView.js";
+import PublicFetchViewer from "./PublicFetchViewer.jsx";
 import BrowserPageInspectResult from "./BrowserPageInspectResult.jsx";
 import { ResultEvidence } from "./ResultEvidence";
+import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
 import "./TaskDetails.css";
 
 const terminalStates = new Set(["completed", "settled", "failed", "cancelled"]);
@@ -94,25 +96,6 @@ export default function TaskDetails() {
     ? preparePublicFetchResult(result?.publicFetch, detail, result?.success === true)
     : null;
 
-  const copyPublicFetch = async () => {
-    try {
-      await navigator.clipboard.writeText(publicFetch.content);
-      setError("");
-    } catch {
-      setError("Could not copy response content. Check clipboard permissions.");
-    }
-  };
-
-  const downloadPublicFetch = () => {
-    const file = publicFetchDownload(publicFetch.contentType, id);
-    const url = URL.createObjectURL(new Blob([publicFetch.content], { type: file.mimeType }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = file.filename;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
   return (
     <ClientLayout pageTitle="Task Details" pageSubtitle="">
       <div className="ps-details-page"><ReviewDataBanner />
@@ -135,14 +118,23 @@ export default function TaskDetails() {
               <span>Refresh</span>
             </button>
             {["completed", "settled", "failed"].includes(task?.status) && (
-              <button
-                type="button"
-                onClick={downloadReport}
-                className="ps-btn-white"
-              >
-                <Download size={15} />
-                <span>Download CSV</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="ps-btn-dark ps-no-print"
+                >
+                  <span>Print / PDF Report</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={downloadReport}
+                  className="ps-btn-white ps-no-print"
+                >
+                  <Download size={15} />
+                  <span>Download CSV</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -249,9 +241,17 @@ export default function TaskDetails() {
                 </div>
 
                 <div className="ps-meta-item">
+                  <span className="ps-meta-label">OBSERVED EXIT COUNTRY</span>
+                  <span className="ps-meta-value">
+                    {val(result?.observedExitCountry || 'Unknown')}
+                    {result?.observedExitCountryCode && result.observedExitCountryCode !== 'UNKNOWN' ? ` (${result.observedExitCountryCode})` : ''}
+                  </span>
+                </div>
+
+                <div className="ps-meta-item">
                   <span className="ps-meta-label">ASSIGNED NODE REGION</span>
                   <span className="ps-meta-value is-muted">
-                    {val(detail.nodeRegion || task.assignedNodeId?.region)}
+                    {val(detail.nodeRegion || task.assignedNodeId?.egressCountryName || task.assignedNodeId?.region)}
                   </span>
                 </div>
 
@@ -266,46 +266,18 @@ export default function TaskDetails() {
 
             {task.regionalUptimeMonitorId && <Link className="ps-btn-dark" to={`/client/uptime-monitors/${task.regionalUptimeMonitorId}`}>View parent uptime monitor history</Link>}
             {task.contentChangeMonitorId && <Link className="ps-btn-dark" to={`/client/content-monitors/${task.contentChangeMonitorId}`}>View parent content monitor history</Link>}
-            <ResultEvidence task={task} evidence={data.evidence} />
+            {task.ecommerceMonitorId && <Link className="ps-btn-dark" to={`/client/ecommerce-monitors/${task.ecommerceMonitorId}`}>View parent e-commerce monitor history</Link>}
+            {task.sslCertificateMonitorId && <Link className="ps-btn-dark" to={`/client/ssl-monitors/${task.sslCertificateMonitorId}`}>View parent SSL monitor history</Link>}
+            {task.intelligenceProjectId && <Link className="ps-btn-dark" to={`/client/intelligence/projects/${task.intelligenceProjectId}`}>Open research workspace</Link>}
 
             {isPublicFetch && result && (
-              <section className="ps-card ps-public-fetch-card" aria-labelledby="public-fetch-title">
-                <div className="ps-card-header-clean">
-                  <div>
-                    <h2 className="ps-card-title" id="public-fetch-title">Public response</h2>
-                    <span className="ps-meta-label">STORED NODE RESPONSE · SOURCE TEXT ONLY</span>
-                  </div>
-                  {publicFetch.state === "ready" && (
-                    <div className="ps-public-fetch-actions">
-                      <button type="button" className="ps-btn-dark" onClick={copyPublicFetch}><Copy size={14} /> Copy content</button>
-                      <button type="button" className="ps-btn-white" onClick={downloadPublicFetch}><Download size={14} /> Download</button>
-                    </div>
-                  )}
-                </div>
-                <div className="ps-public-fetch-metadata">
-                  <div><span>HTTP status</span><strong>{val(publicFetch.httpStatus)}</strong></div>
-                  <div><span>Content type</span><strong>{val(publicFetch.contentType)}</strong></div>
-                  <div><span>Response size</span><strong>{publicFetch.responseSizeBytes == null ? "Not measured" : `${publicFetch.responseSizeBytes} bytes`}</strong></div>
-                  <div><span>Target region</span><strong>{val(task.targetRegion)}</strong></div>
-                  <div><span>Node region</span><strong>{val(publicFetch.nodeRegion || detail.nodeRegion || task.assignedNodeId?.region)}</strong></div>
-                  <div><span>Executed</span><strong>{val(publicFetch.executedAt)}</strong></div>
-                  <div><span>Source node</span><strong>{val(publicFetch.sourceNodeId)}</strong></div>
-                  <div><span>Time to first byte</span><strong>{publicFetch.ttfbMs == null ? "Not measured" : `${publicFetch.ttfbMs} ms`}</strong></div>
-                  <div><span>Total response time</span><strong>{publicFetch.totalTimeMs == null ? "Not measured" : `${publicFetch.totalTimeMs} ms`}</strong></div>
-                  <div><span>Measured latency</span><strong>{result.latencyMs == null ? "Not measured" : `${result.latencyMs} ms`}</strong></div>
-                  <div><span>Bandwidth</span><strong>{result.bandwidthUsedMB == null ? "Not measured" : `${result.bandwidthUsedMB} MB`}</strong></div>
-                  <div><span>Packet loss</span><strong>{result.packetLoss == null ? "Not measured" : `${result.packetLoss}%`}</strong></div>
-                  <div className="ps-public-fetch-url"><span>Final URL</span><strong>{val(publicFetch.finalUrl)}</strong></div>
-                </div>
-                {publicFetch.state === "ready" ? (
-                  <pre className="ps-public-fetch-content" aria-label="Fetched response text">{publicFetch.content}</pre>
-                ) : (
-                  <div className={`ps-public-fetch-state is-${publicFetch.state}`} role="status">
-                    <strong>{publicFetch.state === "failed" ? "Fetch failed" : publicFetch.state === "missing" ? "No stored response" : publicFetch.state === "oversized" ? "Response rejected" : publicFetch.state === "empty" ? "Empty response" : "Response unavailable"}</strong>
-                    <span>{publicFetch.error || "The node did not return a readable response."}</span>
-                  </div>
-                )}
-              </section>
+              <PublicFetchViewer
+                task={task}
+                taskId={id}
+                detail={detail}
+                publicFetch={publicFetch}
+                onError={setError}
+              />
             )}
 
             {isBrowserInspect && result && (
@@ -317,6 +289,119 @@ export default function TaskDetails() {
                 task={task}
               />
             )}
+
+            {task.serviceType === "SSL_CERTIFICATE_CHECK" && (
+              <>
+                <ServiceAiInsightCard
+                  serviceType="SSL_CERTIFICATE_CHECK"
+                  targetId={id}
+                  title="AI SSL Check Analysis &amp; Warnings"
+                  placeholder="Ask about certificate validity, domain matching, or trust errors..."
+                />
+                <ResultEvidence task={task} evidence={data.evidence} />
+              </>
+            )}
+
+            {(isBrowserInspect || isPublicFetch) ? (
+              <details className="ps-card" style={{ padding: 18 }}>
+                <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: 14, color: "#94a3b8" }}>
+                  Advanced Details — Probe Execution Evidence &amp; Interface Telemetry
+                </summary>
+                <div style={{ marginTop: 14 }}>
+                  <ResultEvidence task={task} evidence={data.evidence} />
+                </div>
+              </details>
+            ) : (
+              task.serviceType !== "SSL_CERTIFICATE_CHECK" && <ResultEvidence task={task} evidence={data.evidence} />
+            )}
+
+            {/* Execution Timeline & Billing Metadata */}
+            <div className="ps-top-cards-row">
+              <section className="ps-card" style={{ padding: 22 }} aria-label="Execution timeline">
+                <div className="ps-card-header-clean" style={{ marginBottom: 14 }}>
+                  <h2 className="ps-card-title">Execution Timeline</h2>
+                  <span className="ps-meta-label">LIFECYCLE LOGS</span>
+                </div>
+                <div style={{ display: "grid", gap: 8, fontSize: 13 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                    <span style={{ color: "#94a3b8" }}>Submitted</span>
+                    <strong>{new Date(task.createdAt).toLocaleString()}</strong>
+                  </div>
+                  {data.timeline?.routingStartedAt && (
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span style={{ color: "#94a3b8" }}>Routing started</span>
+                      <strong>{new Date(data.timeline.routingStartedAt).toLocaleString()}</strong>
+                    </div>
+                  )}
+                  {result?.completedAt && (
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span style={{ color: "#94a3b8" }}>Completed</span>
+                      <strong>{new Date(result.completedAt).toLocaleString()}</strong>
+                    </div>
+                  )}
+                  {data.timeline?.closeReason && (
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span style={{ color: "#94a3b8" }}>Route close reason</span>
+                      <code>{data.timeline.closeReason}</code>
+                    </div>
+                  )}
+                  {Array.isArray(data.timeline?.stateHistory) && data.timeline.stateHistory.length > 0 && (
+                    <div style={{ borderTop: "1px solid #1f2937", paddingTop: 10, marginTop: 4, display: "grid", gap: 6 }}>
+                      {data.timeline.stateHistory.map((step, idx) => (
+                        <div key={idx} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
+                          <span style={{ color: "#cbd5e1" }}>{step.from} → <strong>{step.to}</strong> {step.reason ? `(${step.reason})` : ""}</span>
+                          <span style={{ color: "#64748b", whiteSpace: "nowrap" }}>{step.timestamp ? new Date(step.timestamp).toLocaleTimeString() : ""}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {Array.isArray(data.timeline?.sessionLogs) && data.timeline.sessionLogs.length > 0 && (
+                    <div style={{ borderTop: "1px solid #1f2937", paddingTop: 10, marginTop: 4, display: "grid", gap: 4 }}>
+                      {data.timeline.sessionLogs.map((entry, idx) => (
+                        <div key={idx} style={{ fontSize: 12, color: "#9ca3af" }}>
+                          {entry.message}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              <section className="ps-card" style={{ padding: 22 }} aria-label="Task billing information">
+                <div className="ps-card-header-clean" style={{ marginBottom: 14 }}>
+                  <h2 className="ps-card-title">Billing &amp; Ledger</h2>
+                  <Link to="/client/wallet" className="ps-meta-label" style={{ color: "#5eead4" }}>VIEW WALLET</Link>
+                </div>
+                <div style={{ display: "grid", gap: 8, fontSize: 13 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span style={{ color: "#94a3b8" }}>Authoritative task cost</span>
+                    <strong>{data.billing?.estimatedCost ?? task.estimatedCost} credits</strong>
+                  </div>
+                  {data.billing?.pricingSnapshot?.version && (
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span style={{ color: "#94a3b8" }}>Pricing engine</span>
+                      <code>{data.billing.pricingSnapshot.version}</code>
+                    </div>
+                  )}
+                  {(data.billing?.transactions || []).length === 0 ? (
+                    <p style={{ color: "#92979d", fontSize: 12.5, margin: "6px 0 0" }}>
+                      No linked credit ledger entries found for this task.
+                    </p>
+                  ) : (
+                    <div style={{ borderTop: "1px solid #1f2937", paddingTop: 10, marginTop: 4, display: "grid", gap: 8 }}>
+                      {data.billing.transactions.map((tx) => (
+                        <div key={tx._id} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 12.5 }}>
+                          <span style={{ color: "#d1d5db" }}>{tx.description}</span>
+                          <strong style={{ color: tx.type === "credit" ? "#10b981" : "#f43f5e", whiteSpace: "nowrap" }}>
+                            {tx.type === "credit" ? "+" : "-"}{tx.amount} credits
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
 
           </div>
         )}

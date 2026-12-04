@@ -1,10 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../core/config/ice_server_config.dart';
 import 'secure_routing_protocol.dart';
 import 'browser_page_inspect_executor.dart';
 import 'public_data_fetch_executor.dart';
+import 'intelligence_document_fetch_executor.dart';
+import 'ssl_check_executor.dart';
 import 'task_executor_service.dart';
 import 'vpn_service.dart';
 import 'stun_diagnostics.dart';
@@ -35,13 +39,15 @@ class AndroidWebRtcService {
       throw StateError('Secure route already exists for session $sessionId');
     }
 
-    final rawIceServers = offer['iceServers'];
-    final iceServers = rawIceServers is List
-        ? rawIceServers
-              .whereType<Map>()
-              .map((item) => Map<String, dynamic>.from(item))
-              .toList(growable: false)
-        : <Map<String, dynamic>>[];
+    final iceServers = IceServerConfig.resolveEffectiveIceServers(
+      backendRawIceServers: offer['iceServers'],
+    );
+    final iceAssessment = IceServerConfig.assess(iceServers);
+    onLog?.call(iceAssessment.summary);
+    for (final warning in iceAssessment.warnings) {
+      onLog?.call(warning);
+      debugPrint(warning);
+    }
 
     unawaited(StunDiagnostics.update(iceServers));
     final peerConnection = await createPeerConnection({
@@ -58,6 +64,7 @@ class AndroidWebRtcService {
     _peers[sessionId] = peer;
 
     peerConnection.onIceCandidate = (candidate) {
+      if (peer.disposed || peer.isTerminating) return;
       final value = candidate.candidate;
       if (value == null || value.isEmpty) return;
       emit('secure_route:ice_candidate', {
@@ -70,6 +77,10 @@ class AndroidWebRtcService {
     };
 
     peerConnection.onDataChannel = (channel) {
+      if (peer.disposed || peer.isTerminating) {
+        channel.close();
+        return;
+      }
       if (channel.label != secureRoutingDataChannelLabel) {
         channel.close();
         peer.fail('Unexpected DataChannel label');
@@ -79,12 +90,20 @@ class AndroidWebRtcService {
       onLog?.call('Secure DataChannel opened for session $sessionId');
     };
 
+    peerConnection.onIceConnectionState = (state) {
+      if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        peer.fail('ICE connection state: $state');
+      }
+    };
+
     peerConnection.onConnectionState = (state) {
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
           state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
         peer.fail('PeerConnection state: $state');
       }
     };
+
+    peer.startConnectTimeout();
 
     try {
       await peerConnection.setRemoteDescription(
@@ -157,9 +176,47 @@ class AndroidWebRtcService {
 
   static bool markTaskForExecution(String taskId) =>
       _executedTaskIds.add(taskId);
+
+  static const int maxChunkChars = 48 * 1024;
+  static const int maxChunks = 64;
+
+  /// Encodes a routing envelope and splits payloads exceeding SCTP-safe chunk
+  /// limits into sequential `chunk` envelopes matching backend reassembly.
+  static List<String> encodeAndChunkMessage(
+    SecureRoutingProtocol protocol,
+    String sessionId,
+    String type,
+    Map<String, dynamic> payload, {
+    int chunkSize = maxChunkChars,
+  }) {
+    final envelope = protocol.build(sessionId, type, payload);
+    final raw = envelope.encode();
+    if (raw.length <= chunkSize) {
+      return [raw];
+    }
+    final total = (raw.length + chunkSize - 1) ~/ chunkSize;
+    if (total > maxChunks) {
+      throw StateError('Outbound WebRTC message exceeds chunk cap');
+    }
+    final chunks = <String>[];
+    for (var i = 0; i < total; i++) {
+      final start = i * chunkSize;
+      final end = (start + chunkSize < raw.length) ? start + chunkSize : raw.length;
+      final chunkEnv = protocol.build(sessionId, 'chunk', {
+        'groupId': envelope.messageId,
+        'index': i,
+        'total': total,
+        'data': raw.substring(start, end),
+      });
+      chunks.add(chunkEnv.encode());
+    }
+    return chunks;
+  }
 }
 
 class _AndroidRoutePeer {
+  static const Duration _connectTimeout = Duration(seconds: 20);
+
   final String sessionId;
   final String authToken;
   final RTCPeerConnection peerConnection;
@@ -168,10 +225,14 @@ class _AndroidRoutePeer {
   final SecureRoutingProtocol protocol = SecureRoutingProtocol();
   final SecureRouteLifecycle lifecycle = SecureRouteLifecycle();
   RTCDataChannel? dataChannel;
+  Timer? connectTimer;
   bool disposed = false;
+  bool _terminating = false;
   bool taskInProgress = false;
   PublicFetchCancellation? fetchCancellation;
   BrowserPageInspectCancellation? browserCancellation;
+
+  bool get isTerminating => _terminating;
 
   _AndroidRoutePeer({
     required this.sessionId,
@@ -181,18 +242,34 @@ class _AndroidRoutePeer {
     required this.nodeId,
   });
 
+  void startConnectTimeout() {
+    connectTimer?.cancel();
+    connectTimer = Timer(_connectTimeout, () {
+      fail('WebRTC DataChannel connection timed out');
+    });
+  }
+
   void bindDataChannel(RTCDataChannel channel) {
+    if (disposed || _terminating) {
+      channel.close();
+      return;
+    }
+    connectTimer?.cancel();
+    connectTimer = null;
     dataChannel = channel;
     lifecycle.transition(SecureRouteState.open);
     channel.onMessage = (message) {
-      if (message.isBinary || message.text.length > 1024 * 1024) {
+      if (message.isBinary || message.text.length > 2 * 1024 * 1024) {
         fail('Binary or oversized DataChannel message rejected');
         return;
       }
       unawaited(_handleMessage(message.text));
     };
     channel.onDataChannelState = (state) {
-      if (state == RTCDataChannelState.RTCDataChannelClosed && !disposed) {
+      if (state == RTCDataChannelState.RTCDataChannelClosed &&
+          !disposed &&
+          lifecycle.state != SecureRouteState.resultSent &&
+          lifecycle.state != SecureRouteState.closed) {
         fail('DataChannel closed before route completion');
       }
     };
@@ -217,7 +294,10 @@ class _AndroidRoutePeer {
     } catch (error) {
       if (message.payload['serviceType'] == 'PUBLIC_DATA_FETCH' ||
           message.payload['serviceType'] ==
-              BrowserPageInspectAuthorization.serviceType) {
+              BrowserPageInspectAuthorization.serviceType ||
+          message.payload['serviceType'] == SslCheckAuthorization.serviceType ||
+          message.payload['serviceType'] ==
+              IntelligenceDocumentFetchAuthorization.serviceType) {
         fail('Invalid task authorization: $error');
         return;
       }
@@ -226,7 +306,10 @@ class _AndroidRoutePeer {
     }
 
     if ((task.serviceType == 'PUBLIC_DATA_FETCH' ||
-            task.serviceType == BrowserPageInspectAuthorization.serviceType) &&
+            task.serviceType == BrowserPageInspectAuthorization.serviceType ||
+            task.serviceType == SslCheckAuthorization.serviceType ||
+            task.serviceType ==
+                IntelligenceDocumentFetchAuthorization.serviceType) &&
         nodeId.isEmpty) {
       fail('Verified node identity is unavailable');
       return;
@@ -257,34 +340,16 @@ class _AndroidRoutePeer {
     try {
       await send('ack', {'receivedMsgId': message.messageId});
       final isFetch = task.serviceType == 'PUBLIC_DATA_FETCH';
+      final isIntelDocFetch =
+          task.serviceType ==
+          IntelligenceDocumentFetchAuthorization.serviceType;
       final isBrowserInspect =
           task.serviceType == BrowserPageInspectAuthorization.serviceType;
-      final fetchExecutor = isFetch ? PublicDataFetchExecutor() : null;
-      if (isBrowserInspect) {
-        // Do not start a VPN route or construct a WebView here. The browser
-        // executor fails closed before any DNS lookup, socket, or renderer
-        // exists until all Chromium traffic has an enforceable TUN boundary.
-        final cancellation = BrowserPageInspectCancellation();
-        browserCancellation = cancellation;
-        final result = await BrowserPageInspectExecutor().execute(
-          task,
-          nodeId: nodeId,
-          cancellation: cancellation,
-        );
-        if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) return;
-        await send(
-          'task_result',
-          result.toPayload(
-            taskId: task.taskId,
-            sessionId: sessionId,
-            nodeId: nodeId,
-            targetRegion: task.targetRegion,
-          ),
-        );
-        lifecycle.transition(SecureRouteState.resultSent);
-        return;
-      }
-      if (!isFetch) {
+      final isSslCheck = task.serviceType == SslCheckAuthorization.serviceType;
+      final isRestrictedHttpsTunTask =
+          isFetch || isBrowserInspect || isSslCheck || isIntelDocFetch;
+      final fetchExecutor = PublicDataFetchExecutor();
+      if (!isRestrictedHttpsTunTask) {
         final targetError = await TaskExecutorService.validateTarget(
           task.targetUrl,
           authorizedHost: task.authorizedHost,
@@ -314,13 +379,21 @@ class _AndroidRoutePeer {
         return;
       }
 
-      final authorizedIps = isFetch
-          ? (await fetchExecutor!.resolveRouteIps(
-              Uri.parse(task.targetUrl),
-              authorizedHost: task.authorizedHost,
-              authorizedPort: task.authorizedPort,
-              timeout: Duration(milliseconds: task.timeoutMs),
-            )).map((ip) => ip.address).toList()
+      final intelExecutor = IntelligenceDocumentFetchExecutor();
+      final authorizedIps = isRestrictedHttpsTunTask
+          ? (isIntelDocFetch
+              ? (await intelExecutor.resolveRouteIps(
+                  Uri.parse(task.targetUrl),
+                  authorizedHost: task.authorizedHost,
+                  authorizedPort: task.authorizedPort,
+                  timeout: Duration(milliseconds: task.timeoutMs),
+                )).map((ip) => ip.address).toList()
+              : (await fetchExecutor.resolveRouteIps(
+                  Uri.parse(task.targetUrl),
+                  authorizedHost: task.authorizedHost,
+                  authorizedPort: task.authorizedPort,
+                  timeout: Duration(milliseconds: task.timeoutMs),
+                )).map((ip) => ip.address).toList())
           : await TaskExecutorService.resolveAuthorizedIpv4(
               task.targetUrl,
               authorizedHost: task.authorizedHost,
@@ -334,6 +407,7 @@ class _AndroidRoutePeer {
       await NetShareVpnBridge.stopService().catchError(
         (_) => <String, dynamic>{},
       );
+      await _waitForVpnStopped();
       if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) {
         throw StateError('Routing session closed');
       }
@@ -346,12 +420,86 @@ class _AndroidRoutePeer {
         authorizedMethod: task.authorizedMethod,
         authorizedIps: authorizedIps,
       );
-      await _waitForVpn();
+      await _waitForVpn(sessionId);
+
+      if (isBrowserInspect) {
+        final cancellation = BrowserPageInspectCancellation();
+        browserCancellation = cancellation;
+        final result = await BrowserPageInspectExecutor(
+          broker: BrowserResourceBroker(taskScopedEgressEnforced: true),
+          vpn: AndroidPublicFetchVpn(),
+          renderer: NativeAndroidBrowserRenderer(),
+          screenshotUploader: HttpScreenshotUploader(),
+        ).execute(
+          task,
+          nodeId: nodeId,
+          installedIps: authorizedIps,
+          cancellation: cancellation,
+        );
+        if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) return;
+        await send(
+          'task_result',
+          result.toPayload(
+            taskId: task.taskId,
+            sessionId: sessionId,
+            nodeId: nodeId,
+            targetRegion: task.targetRegion,
+          ),
+        );
+        lifecycle.transition(SecureRouteState.resultSent);
+        return;
+      }
+
+      if (isSslCheck) {
+        final cancellation = PublicFetchCancellation();
+        fetchCancellation = cancellation;
+        final result = await SslCheckExecutor().execute(
+          task,
+          nodeId: nodeId,
+          installedIps: authorizedIps,
+          cancellation: cancellation,
+        );
+        if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) return;
+        await send(
+          'task_result',
+          result.toPayload(
+            taskId: task.taskId,
+            sessionId: sessionId,
+            nodeId: nodeId,
+            targetRegion: task.targetRegion,
+          ),
+        );
+        lifecycle.transition(SecureRouteState.resultSent);
+        return;
+      }
+
+      if (isIntelDocFetch) {
+        final cancellation = PublicFetchCancellation();
+        fetchCancellation = cancellation;
+        final result = await intelExecutor.execute(
+          task,
+          nodeId: nodeId,
+          installedIps: authorizedIps,
+          cancellation: cancellation,
+        );
+        if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) return;
+        await send(
+          'task_result',
+          result.toPayload(
+            taskId: task.taskId,
+            sessionId: sessionId,
+            nodeId: nodeId,
+            targetRegion: task.targetRegion,
+          ),
+        );
+        lifecycle.transition(SecureRouteState.resultSent);
+        return;
+      }
 
       if (isFetch) {
         final cancellation = PublicFetchCancellation();
         fetchCancellation = cancellation;
-        final result = await fetchExecutor!.execute(
+        final result = await fetchExecutor.execute(
           task,
           nodeId: nodeId,
           installedIps: authorizedIps,
@@ -383,6 +531,7 @@ class _AndroidRoutePeer {
               authorizedPort: task.authorizedPort,
               authorizedMethod: task.authorizedMethod,
               requireTunForwarding: true,
+              installedIps: authorizedIps,
             ),
       );
       final payload = result.toMap(task.taskId)
@@ -407,11 +556,10 @@ class _AndroidRoutePeer {
     }
   }
 
-  Future<void> _waitForVpn() async {
+  Future<void> _waitForVpn(String expectedRoutingSessionId) async {
     for (var attempt = 0; attempt < 50; attempt += 1) {
       final status = await NetShareVpnBridge.getStatus();
-      if (status.state == VpnState.connected &&
-          status.isRunning &&
+      if (status.matchesConnectedSession(expectedRoutingSessionId) &&
           await NetShareVpnBridge.isNetworkReady()) {
         return;
       }
@@ -421,6 +569,15 @@ class _AndroidRoutePeer {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     throw TimeoutException('VpnService did not become ready');
+  }
+
+  Future<void> _waitForVpnStopped() async {
+    for (var attempt = 0; attempt < 50; attempt += 1) {
+      final status = await NetShareVpnBridge.getStatus();
+      if (!status.isRunning && status.state != VpnState.connecting) return;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    throw TimeoutException('Previous VpnService did not stop');
   }
 
   Future<void> releaseVpn() =>
@@ -458,6 +615,57 @@ class _AndroidRoutePeer {
         ttfbMs: 0,
         pageLoadTimeMs: 0,
         totalTimeMs: 0,
+        error: error.length > 500 ? error.substring(0, 500) : error,
+        executedAt: DateTime.now().toUtc(),
+      ).toPayload(
+        taskId: task.taskId,
+        sessionId: sessionId,
+        nodeId: nodeId,
+        targetRegion: task.targetRegion,
+      );
+    }
+    if (task.serviceType == SslCheckAuthorization.serviceType) {
+      return SslCheckResult(
+        success: false,
+        finalUrl: task.targetUrl,
+        hostname: task.authorizedHost,
+        port: 443,
+        trusted: false,
+        trustError: null,
+        subject: null,
+        issuer: null,
+        fingerprintSha256: null,
+        validFrom: null,
+        validTo: null,
+        daysRemaining: null,
+        tlsProtocol: null,
+        tlsHandshakeMs: null,
+        totalTimeMs: 0,
+        downloadMB: 0,
+        uploadMB: 0,
+        tunForwarding: null,
+        error: error.length > 500 ? error.substring(0, 500) : error,
+        executedAt: DateTime.now().toUtc(),
+      ).toPayload(
+        taskId: task.taskId,
+        sessionId: sessionId,
+        nodeId: nodeId,
+        targetRegion: task.targetRegion,
+      );
+    }
+    if (task.serviceType == IntelligenceDocumentFetchAuthorization.serviceType) {
+      return IntelligenceDocumentFetchResult(
+        success: false,
+        httpStatus: 0,
+        content: null,
+        documentArtifact: null,
+        contentType: null,
+        finalUrl: task.targetUrl,
+        responseSizeBytes: 0,
+        ttfbMs: 0,
+        totalTimeMs: 0,
+        downloadMB: 0,
+        uploadMB: 0,
         error: error.length > 500 ? error.substring(0, 500) : error,
         executedAt: DateTime.now().toUtc(),
       ).toPayload(
@@ -512,14 +720,28 @@ class _AndroidRoutePeer {
   Future<void> send(String type, Map<String, dynamic> payload) async {
     final channel = dataChannel;
     if (channel == null) throw StateError('DataChannel is unavailable');
-    final envelope = protocol.build(sessionId, type, payload);
-    channel.send(RTCDataChannelMessage(envelope.encode()));
+    final messages = AndroidWebRtcService.encodeAndChunkMessage(
+      protocol,
+      sessionId,
+      type,
+      payload,
+    );
+    for (final raw in messages) {
+      await channel.send(RTCDataChannelMessage(raw));
+    }
   }
 
   void fail(String reason) {
-    if (disposed) return;
+    if (disposed || _terminating) return;
+    _terminating = true;
+    connectTimer?.cancel();
+    connectTimer = null;
     fetchCancellation?.cancel();
     browserCancellation?.cancel();
+    if (lifecycle.state == SecureRouteState.resultSent) {
+      unawaited(AndroidWebRtcService.closeSession(sessionId));
+      return;
+    }
     if (lifecycle.state != SecureRouteState.failed &&
         lifecycle.state != SecureRouteState.closed) {
       lifecycle.transition(SecureRouteState.failed);
@@ -536,6 +758,9 @@ class _AndroidRoutePeer {
   Future<void> dispose() async {
     if (disposed) return;
     disposed = true;
+    _terminating = true;
+    connectTimer?.cancel();
+    connectTimer = null;
     fetchCancellation?.cancel();
     browserCancellation?.cancel();
     if (lifecycle.state == SecureRouteState.executing) {
@@ -544,6 +769,12 @@ class _AndroidRoutePeer {
     if (lifecycle.state != SecureRouteState.closed) {
       lifecycle.transition(SecureRouteState.closed);
     }
+    peerConnection.onIceCandidate = null;
+    peerConnection.onDataChannel = null;
+    peerConnection.onIceConnectionState = null;
+    peerConnection.onConnectionState = null;
+    dataChannel?.onMessage = null;
+    dataChannel?.onDataChannelState = null;
     await releaseVpn();
     try {
       await dataChannel?.close();

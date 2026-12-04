@@ -20,6 +20,10 @@ import { HEALTH_CONFIG } from "../lib/nodeHealth.js";
 import { claimTaskOnNode, releaseUnstartedAssignment } from '../services/allocationClaimService.js';
 import { handleTaskFailure } from '../services/secureTaskRoutingService.js';
 import { markRegionalUptimeRunStarted } from '../services/regionalUptimeMonitorService.js';
+import { markContentChangeRunStarted } from '../services/contentChangeMonitorService.js';
+import { markEcommerceObservationStarted } from '../services/ecommerceMonitorService.js';
+import { markSslCertificateRunStarted } from '../services/sslCertificateMonitorService.js';
+import { notifyAndPush, emitUserEvent } from '../services/notificationService.js';
 
 let bullWorker = null;
 
@@ -44,7 +48,7 @@ export const processTaskJob = async (job) => {
   }
 
   // ML and JS fallback only return nodes that passed the same eligibility gate.
-  const ranking = await rankEligibleNodes(task.targetRegion);
+  const ranking = await rankEligibleNodes(task.targetRegion, { taskId: task._id });
   if (ranking.nodes.length === 0) {
     console.warn(`[TaskWorker] No available node found for task ${taskId} in region ${targetRegion}. Job will be retried.`);
     throw new Error(`No available active node found in region ${targetRegion}`);
@@ -69,7 +73,25 @@ export const processTaskJob = async (job) => {
 
   if (!selectedNode) throw new Error(`No eligible node capacity remained for task ${taskId}`);
   await markRegionalUptimeRunStarted(assignedTask);
+  await markContentChangeRunStarted(assignedTask);
+  await markEcommerceObservationStarted(assignedTask);
+  await markSslCertificateRunStarted(assignedTask);
   console.log(`[TaskWorker] Selected node ${selectedNode._id} via ${ranking.source}.`);
+
+  notifyAndPush({
+    userId: assignedTask.clientId,
+    eventKey: `task:${assignedTask._id}:assigned`,
+    type: "task_status",
+    title: "Node Allocated",
+    relatedType: "task",
+    relatedId: assignedTask._id,
+    message: `Assigned task to verified ${selectedNode.region} node (${ranking.source}).`,
+  }).catch(() => {});
+  emitUserEvent(assignedTask.clientId, "task:status", {
+    taskId: String(assignedTask._id),
+    status: "assigned",
+    nodeRegion: selectedNode.region,
+  });
 
   // 3. Create or update TaskSession
   let dispatchResult;

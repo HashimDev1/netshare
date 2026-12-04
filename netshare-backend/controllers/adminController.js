@@ -4,10 +4,50 @@ import TestingTask from "../models/TestingTask.js";
 import CreditTransaction from "../models/CreditTransaction.js";
 import AdminLog from "../models/AdminLog.js";
 import BandwidthUsage from '../models/BandwidthUsage.js';
+import NodeTelemetry from '../models/NodeTelemetry.js';
+import MlShadowEvaluation from '../models/MlShadowEvaluation.js';
 import Wallet from '../models/Wallet.js';
 import mongoose from 'mongoose';
 import { publicUser } from '../utils/publicUser.js';
 import { restrictAccount } from '../services/accountControlService.js';
+import operationalMetrics from '../lib/operationalMetrics.js';
+import config from '../config/env.js';
+import {
+  getGeoIpMetadata,
+  reloadGeoIpDatabase,
+  isCountryVerificationFresh,
+} from '../services/geoIpService.js';
+import RegionalUptimeMonitor from '../models/RegionalUptimeMonitor.js';
+import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
+import ContentChangeMonitor from '../models/ContentChangeMonitor.js';
+import ContentChangeRun from '../models/ContentChangeRun.js';
+import EcommerceMonitor from '../models/EcommerceMonitor.js';
+import EcommerceObservation from '../models/EcommerceObservation.js';
+import SslCertificateMonitor from '../models/SslCertificateMonitor.js';
+import SslCertificateRun from '../models/SslCertificateRun.js';
+import ResearchProject from '../models/ResearchProject.js';
+import MarketplaceOrder from '../models/MarketplaceOrder.js';
+import {
+  cancelRegionalUptimeMonitor,
+  pauseRegionalUptimeMonitor,
+  resumeRegionalUptimeMonitor,
+} from '../services/regionalUptimeMonitorService.js';
+import {
+  cancelContentChangeMonitor,
+  pauseContentChangeMonitor,
+  resumeContentChangeMonitor,
+} from '../services/contentChangeMonitorService.js';
+import {
+  cancelEcommerceMonitor,
+  pauseEcommerceMonitor,
+  resumeEcommerceMonitor,
+} from '../services/ecommerceMonitorService.js';
+import {
+  cancelSslCertificateMonitor,
+  pauseSslCertificateMonitor,
+  resumeSslCertificateMonitor,
+} from '../services/sslCertificateMonitorService.js';
+import { emitToNode, updateConnectedNodeSnapshot, broadcastNodeStatus } from '../services/socketService.js';
 
 export const getAdminDashboard = async (req, res) => {
   try {
@@ -24,9 +64,32 @@ export const getAdminDashboard = async (req, res) => {
     const completedTasks = await TestingTask.countDocuments({
       status: { $in: ['completed', 'settled'] },
     });
+    const failedTasks = await TestingTask.countDocuments({ status: 'failed' });
+    const totalTransactions = await CreditTransaction.countDocuments();
+
+    const [
+      uptimeActive,
+      contentActive,
+      ecomActive,
+      sslActive,
+      intelligenceTotal,
+      paidOrdersCount,
+      recentUsers,
+      recentTasks,
+    ] = await Promise.all([
+      RegionalUptimeMonitor.countDocuments({ status: 'active' }),
+      ContentChangeMonitor.countDocuments({ status: 'active' }),
+      EcommerceMonitor.countDocuments({ status: 'active' }),
+      SslCertificateMonitor.countDocuments({ status: 'active' }),
+      ResearchProject.countDocuments({ deletedAt: null }),
+      MarketplaceOrder.countDocuments({ paymentStatus: 'paid' }),
+      User.find().select('name email role status createdAt').sort({ createdAt: -1 }).limit(8).lean(),
+      TestingTask.find().select('targetUrl serviceType targetRegion status estimatedCost createdAt').populate('clientId', 'name email').sort({ createdAt: -1 }).limit(10).lean(),
+    ]);
 
     const creditTransactions = await CreditTransaction.find({
       type: "credit",
+      currency: { $ne: "PKR" },
     });
 
     const totalCreditsIssued = creditTransactions.reduce(
@@ -54,7 +117,14 @@ export const getAdminDashboard = async (req, res) => {
       totalTasks,
       activeTasks,
       completedTasks,
+      failedTasks,
+      totalTransactions,
       totalCreditsIssued,
+      monitorsSummary: { uptimeActive, contentActive, ecomActive, sslActive, totalActive: uptimeActive + contentActive + ecomActive + sslActive },
+      intelligenceSummary: { totalProjects: intelligenceTotal },
+      marketplaceSummary: { paidOrdersCount },
+      recentUsers: recentUsers.map(u => ({ ...publicUser(u), createdAt: u.createdAt })),
+      recentTasks,
     });
   } catch (error) {
     return res.status(500).json({
@@ -93,6 +163,17 @@ export const getAllUsers = async (req, res) => {
   }
 };
 
+const withEffectiveCountry = (doc, now = new Date()) => {
+  const obj = typeof doc?.toObject === 'function' ? doc.toObject() : { ...doc };
+  const egressFresh = isCountryVerificationFresh(obj, now, config.egressCountryMaxAgeMs);
+  return {
+    ...obj,
+    egressFresh,
+    effectiveCountryCode: egressFresh ? obj.egressCountryCode : 'UNKNOWN',
+    effectiveCountryName: egressFresh ? obj.egressCountryName : 'Unknown',
+  };
+};
+
 export const getAllNodes = async (req, res) => {
   try {
     const { status, region, search } = req.query;
@@ -106,9 +187,100 @@ export const getAllNodes = async (req, res) => {
       .populate("userId", "name email role")
       .sort({ createdAt: -1 });
 
-    return res.json({ nodes });
+    const now = new Date();
+    const enrichedNodes = nodes.map((doc) => withEffectiveCountry(doc, now));
+
+    return res.json({
+      nodes: enrichedNodes,
+      geoipMetadata: getGeoIpMetadata(),
+    });
   } catch (error) {
     return res.status(500).json({ message: "Failed to fetch nodes", error: error.message });
+  }
+};
+
+/**
+ * POST /api/admin/nodes/geoip-reload
+ * Reloads the offline GeoIP MMDB database, invalidates legacy geoip-lite or older MMDB
+ * country leases, and prompts connected nodes to re-verify egress against the new dataset.
+ */
+export const reloadAdminGeoIp = async (req, res) => {
+  try {
+    const metadata = reloadGeoIpDatabase();
+    const activeVersion = metadata.versionId;
+
+    const staleFilter = activeVersion
+      ? {
+          $or: [
+            { geoDetectionMethod: 'geoip_database' },
+            { geoProvider: 'geoip-lite' },
+            { geoDatabaseVersion: { $nin: ['', activeVersion] } },
+          ],
+        }
+      : {
+          $or: [
+            { geoDetectionMethod: 'geoip_database' },
+            { geoProvider: 'geoip-lite' },
+          ],
+        };
+
+    const staleNodes = await NodeDevice.find(staleFilter).select('_id status');
+    let invalidatedCount = 0;
+
+    if (staleNodes.length > 0) {
+      const result = await NodeDevice.updateMany(staleFilter, {
+        $set: {
+          egressVerified: false,
+          egressCountryCode: 'UNKNOWN',
+          egressCountryName: 'Unknown',
+          egressExpiresAt: null,
+          egressDetectionMethod: 'failed',
+          countryCode: 'UNKNOWN',
+          countryName: 'Unknown',
+          region: 'UNKNOWN',
+          geoConfidence: 'none',
+          geoDetectionMethod: 'stale_geoip_invalidated',
+          geoDatabaseVersion: '',
+        },
+      });
+      invalidatedCount = result.modifiedCount ?? staleNodes.length;
+
+      for (const stale of staleNodes) {
+        const nodeId = stale._id.toString();
+        updateConnectedNodeSnapshot({
+          _id: stale._id,
+          status: stale.status,
+          egressVerified: false,
+          egressCountryCode: 'UNKNOWN',
+          egressCountryName: 'Unknown',
+          countryCode: 'UNKNOWN',
+          countryName: 'Unknown',
+          region: 'UNKNOWN',
+          geoConfidence: 'none',
+        });
+        broadcastNodeStatus(nodeId, {
+          status: stale.status,
+          online: stale.status === 'active',
+          countryCode: 'UNKNOWN',
+          countryName: 'Unknown',
+          egressVerified: false,
+          reason: 'geoip_database_updated',
+          lastSeenAt: new Date(),
+        });
+        emitToNode(nodeId, 'node:egress_reverify_required', {
+          reason: 'geoip_database_updated',
+          databaseVersion: activeVersion || null,
+        });
+      }
+    }
+
+    return res.json({
+      reloaded: Boolean(metadata.available),
+      metadata,
+      invalidatedCount,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Failed to reload GeoIP database", error: error.message });
   }
 };
 
@@ -164,7 +336,13 @@ export const blockUser = async (req, res) => {
     }
 
     user.status = "blocked";
+    user.authorizationVersion = (user.authorizationVersion || 0) + 1;
     await user.save();
+
+    try {
+      const { disconnectAccountSockets } = await import('../services/socketService.js');
+      disconnectAccountSockets(user._id);
+    } catch {}
 
     await AdminLog.create({
       adminId: req.user._id,
@@ -240,7 +418,13 @@ export const getUserDetails = async (req, res) => {
       TestingTask.find({ clientId: user._id }).select('targetUrl status createdAt estimatedCost').sort({ createdAt: -1 }).limit(50),
       AdminLog.find({ targetType: 'user', targetId: user._id }).sort({ createdAt: -1 }).limit(50),
     ]);
-    return res.json({ user: publicUser(user), wallet, nodes, tasks, audit });
+    return res.json({
+      user: publicUser(user),
+      wallet,
+      nodes: nodes.map((doc) => withEffectiveCountry(doc)),
+      tasks,
+      audit,
+    });
   } catch { return res.status(500).json({ message: 'Unable to load user details' }); }
 };
 
@@ -252,4 +436,248 @@ export const restrictUser = async (req, res) => {
     disconnectAccountSockets(user._id);
     return res.json({ user: publicUser(user), message: 'Account restricted to read-only access' });
   } catch (error) { return res.status(error.status || 500).json({ message: error.status ? error.message : 'Restriction failed' }); }
+};
+
+export const getTelemetryObservability = async (req, res) => {
+  try {
+    const dbReadyState = mongoose.connection.readyState;
+    const summary = operationalMetrics.getMetricsSummary({ dbReadyState });
+
+    if (dbReadyState !== 1) {
+      return res.status(503).json({
+        ...summary,
+        message: "Database service degraded or disconnected",
+        databaseMetrics: null,
+      });
+    }
+
+    const [realNodes, fixtureNodes, totalTelemetry, nullLatencyTelemetry, validLatencyTelemetry, shadowCount] = await Promise.all([
+      NodeDevice.countDocuments({ provenance: 'physical_device' }),
+      NodeDevice.countDocuments({ provenance: { $in: ['automated_test', 'simulated_dev'] } }),
+      NodeTelemetry.countDocuments(),
+      NodeTelemetry.countDocuments({ latency: null }),
+      NodeTelemetry.countDocuments({ latency: { $ne: null } }),
+      MlShadowEvaluation.countDocuments(),
+    ]);
+
+    return res.json({
+      ...summary,
+      databaseMetrics: {
+        nodes: {
+          physicalDeviceCount: realNodes,
+          fixtureCount: fixtureNodes,
+        },
+        telemetry: {
+          totalRecords: totalTelemetry,
+          nullLatencyCount: nullLatencyTelemetry,
+          measuredLatencyCount: validLatencyTelemetry,
+          nullLatencyPercentage: totalTelemetry > 0 ? Number(((nullLatencyTelemetry / totalTelemetry) * 100).toFixed(1)) : 0,
+        },
+        shadowEvaluations: {
+          totalCount: shadowCount,
+          retentionDays: 30,
+        },
+      },
+    });
+  } catch (error) {
+    const dbReadyState = mongoose.connection?.readyState ?? 0;
+    const summary = operationalMetrics.getMetricsSummary({ dbReadyState });
+    return res.status(500).json({
+      ...summary,
+      message: "Failed to fetch telemetry observability",
+      error: error.message,
+    });
+  }
+};
+
+export const getAdminMonitors = async (req, res) => {
+  try {
+    const kindFilter = String(req.query.kind || '').trim();
+    const statusFilter = String(req.query.status || '').trim();
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
+    const query = statusFilter ? { status: statusFilter } : {};
+
+    const specs = [
+      { kind: 'ssl', model: SslCertificateMonitor, serviceType: 'SSL_CERTIFICATE_MONITOR', urlField: 'targetUrl', label: (m) => m.hostname || m.targetUrl },
+      { kind: 'uptime', model: RegionalUptimeMonitor, serviceType: 'REGIONAL_UPTIME_MONITOR', urlField: 'targetUrl', label: (m) => m.targetUrl },
+      { kind: 'content_change', model: ContentChangeMonitor, serviceType: 'CONTENT_CHANGE_MONITOR', urlField: 'targetUrl', label: (m) => m.targetUrl },
+      { kind: 'ecommerce', model: EcommerceMonitor, serviceType: 'ECOMMERCE_MONITOR', urlField: 'productUrl', label: (m) => m.productName || m.productUrl },
+    ].filter((spec) => !kindFilter || spec.kind === kindFilter);
+
+    const batches = await Promise.all(
+      specs.map(async (spec) => {
+        const docs = await spec.model
+          .find(query)
+          .populate('clientId', 'name email role')
+          .sort({ createdAt: -1 })
+          .limit(limit)
+          .lean();
+        return docs.map((doc) => ({
+          _id: String(doc._id),
+          kind: spec.kind,
+          serviceType: spec.serviceType,
+          title: spec.label(doc),
+          targetUrl: doc[spec.urlField] || '',
+          targetRegion: doc.targetRegion || '',
+          client: doc.clientId ? {
+            _id: String(doc.clientId._id || doc.clientId),
+            name: doc.clientId.name || '',
+            email: doc.clientId.email || '',
+          } : null,
+          status: doc.status,
+          scheduledRuns: doc.scheduledRuns ?? 0,
+          maxRuns: doc.maxRuns ?? 0,
+          completedRuns: doc.completedRuns ?? 0,
+          failedRuns: doc.failedRuns ?? 0,
+          creditBudget: doc.creditBudget ?? 0,
+          spentCredits: doc.spentCredits ?? 0,
+          refundedCredits: doc.refundedCredits ?? 0,
+          lastCertificateStatus: doc.lastCertificateStatus || null,
+          lastDaysRemaining: doc.lastDaysRemaining ?? null,
+          lastFailureCategory: doc.lastFailureCategory || null,
+          lastErrorReason: doc.lastErrorReason || null,
+          lastRunAt: doc.lastRunAt || doc.lastObservedAt || null,
+          nextRunAt: doc.nextRunAt || null,
+          createdAt: doc.createdAt,
+        }));
+      })
+    );
+
+    const monitors = batches.flat().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, limit);
+    return res.json({ monitors, total: monitors.length });
+  } catch (error) {
+    return res.status(500).json({ message: 'Failed to load monitors', error: error.message });
+  }
+};
+
+export const cancelAdminMonitor = async (req, res) => {
+  const { kind, id } = req.params;
+  if (!mongoose.isValidObjectId(id)) return res.status(400).json({ message: 'Invalid monitor ID' });
+  try {
+    let outcome = null;
+    if (kind === 'ssl') {
+      outcome = await cancelSslCertificateMonitor({ monitorId: id, adminOverride: true });
+    } else if (kind === 'uptime') {
+      const doc = await RegionalUptimeMonitor.findById(id).select('clientId').lean();
+      if (doc) outcome = await cancelRegionalUptimeMonitor({ monitorId: id, clientId: doc.clientId, adminOverride: true });
+    } else if (kind === 'content_change') {
+      const doc = await ContentChangeMonitor.findById(id).select('clientId').lean();
+      if (doc) outcome = await cancelContentChangeMonitor({ monitorId: id, clientId: doc.clientId, adminOverride: true });
+    } else if (kind === 'ecommerce') {
+      const doc = await EcommerceMonitor.findById(id).select('clientId').lean();
+      if (doc) outcome = await cancelEcommerceMonitor({ monitorId: id, clientId: doc.clientId, adminOverride: true });
+    } else {
+      return res.status(400).json({ message: 'Unsupported monitor type' });
+    }
+    if (!outcome) return res.status(404).json({ message: 'Monitor not found' });
+
+    await AdminLog.create({
+      adminId: req.user._id,
+      action: 'CANCEL_MONITOR',
+      details: `Admin cancelled ${kind} monitor ${id}`,
+      targetType: 'system',
+      targetId: id,
+    }).catch(() => {});
+
+    return res.json({ message: 'Monitor cancellation processed', ...outcome });
+  } catch (error) {
+    return res.status(error.status || 500).json({
+      message: error.status ? error.message : 'Failed to cancel monitor',
+    });
+  }
+};
+
+const MONITOR_ADMIN_SPECS = {
+  ssl: {
+    model: SslCertificateMonitor,
+    runModel: SslCertificateRun,
+    taskKey: 'sslCertificateMonitorId',
+    pause: pauseSslCertificateMonitor,
+    resume: resumeSslCertificateMonitor,
+  },
+  uptime: {
+    model: RegionalUptimeMonitor,
+    runModel: RegionalUptimeRun,
+    taskKey: 'regionalUptimeMonitorId',
+    pause: pauseRegionalUptimeMonitor,
+    resume: resumeRegionalUptimeMonitor,
+  },
+  content_change: {
+    model: ContentChangeMonitor,
+    runModel: ContentChangeRun,
+    taskKey: 'contentChangeMonitorId',
+    pause: pauseContentChangeMonitor,
+    resume: resumeContentChangeMonitor,
+  },
+  ecommerce: {
+    model: EcommerceMonitor,
+    runModel: EcommerceObservation,
+    taskKey: 'ecommerceMonitorId',
+    pause: pauseEcommerceMonitor,
+    resume: resumeEcommerceMonitor,
+  },
+};
+
+export const getAdminMonitorDetails = async (req, res) => {
+  const { kind, id } = req.params;
+  const spec = MONITOR_ADMIN_SPECS[kind];
+  if (!spec) return res.status(400).json({ message: 'Unsupported monitor type' });
+  if (!mongoose.isValidObjectId(id)) return res.status(400).json({ message: 'Invalid monitor ID' });
+
+  try {
+    const monitor = await spec.model.findById(id).populate('clientId', 'name email role').lean();
+    if (!monitor) return res.status(404).json({ message: 'Monitor not found' });
+
+    const [runs, tasks] = await Promise.all([
+      spec.runModel.find({ monitorId: id }).sort({ sequence: -1 }).limit(100).lean(),
+      TestingTask.find({ [spec.taskKey]: id })
+        .populate('assignedNodeId', 'deviceName region countryCode countryName status reliabilityScore')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+    ]);
+
+    const txTaskIds = [monitor._id, ...tasks.map((t) => t._id)];
+    const transactions = await CreditTransaction.find({ taskId: { $in: txTaskIds } })
+      .populate('userId', 'name email role')
+      .sort({ createdAt: -1 })
+      .limit(150)
+      .lean();
+
+    return res.json({
+      kind,
+      monitor,
+      runs,
+      tasks,
+      transactions,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: 'Failed to load monitor details', error: error.message });
+  }
+};
+
+export const toggleAdminMonitorPause = (action) => async (req, res) => {
+  const { kind, id } = req.params;
+  const spec = MONITOR_ADMIN_SPECS[kind];
+  if (!spec) return res.status(400).json({ message: 'Unsupported monitor type' });
+  if (!mongoose.isValidObjectId(id)) return res.status(400).json({ message: 'Invalid monitor ID' });
+
+  try {
+    const doc = await spec.model.findById(id).select('clientId').lean();
+    if (!doc) return res.status(404).json({ message: 'Monitor not found' });
+    const fn = action === 'pause' ? spec.pause : spec.resume;
+    const outcome = await fn({ monitorId: id, clientId: doc.clientId, adminOverride: true });
+    await AdminLog.create({
+      adminId: req.user._id,
+      action: action === 'pause' ? 'PAUSE_MONITOR' : 'RESUME_MONITOR',
+      details: `Admin ${action}d ${kind} monitor ${id}`,
+      targetType: 'system',
+      targetId: id,
+    }).catch(() => {});
+    return res.json({ message: `Monitor ${action} processed`, ...outcome });
+  } catch (error) {
+    return res.status(error.status || 500).json({
+      message: error.status ? error.message : `Failed to ${action} monitor`,
+    });
+  }
 };

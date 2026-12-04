@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'vpn_service.dart';
 
 class TaskExecutionResult {
@@ -64,10 +64,48 @@ class TaskExecutorService {
     required int latencyMs,
   }) {
     if (serviceType == 'accessibility_testing') {
-      return {
+      final result = <String, dynamic>{
         'httpReachable': true,
         'httpSuccess': statusCode >= 200 && statusCode < 400,
       };
+      final contentType = (headers['content-type'] ?? '').toLowerCase();
+      final isHtml = contentType.contains('text/html') || contentType.contains('application/xhtml+xml');
+
+      if (isHtml && bodyBytes.isNotEmpty) {
+        final sample = utf8.decode(
+          bodyBytes.take(32768).toList(),
+          allowMalformed: true,
+        );
+        result['hasHtmlLang'] = RegExp(
+          r'<html\b[^>]*\blang\s*=\s*["\x27][^"\x27]+',
+          caseSensitive: false,
+        ).hasMatch(sample);
+        result['hasDocumentTitle'] = RegExp(
+          r'<title\b[^>]*>[^<]+</title>',
+          caseSensitive: false,
+        ).hasMatch(sample);
+        result['hasMainLandmark'] = RegExp(
+          r'<main\b|\brole\s*=\s*["\x27]main["\x27]',
+          caseSensitive: false,
+        ).hasMatch(sample);
+        result['hasViewportMeta'] = RegExp(
+          r'<meta\b[^>]*\bname\s*=\s*["\x27]viewport["\x27]',
+          caseSensitive: false,
+        ).hasMatch(sample);
+        if (RegExp(
+          r'<h1\b[^>]*>[\s\S]*?</h1>',
+          caseSensitive: false,
+        ).hasMatch(sample)) {
+          result['hasH1Heading'] = true;
+        }
+        final imgTags = RegExp(r'<img\b[^>]*>', caseSensitive: false).allMatches(sample).toList();
+        result['imageCount'] = imgTags.length;
+        result['imagesMissingAlt'] = imgTags
+            .where((m) => !RegExp(r'\balt\s*=', caseSensitive: false).hasMatch(m.group(0) ?? ''))
+            .length;
+      }
+
+      return result;
     }
     if (serviceType == 'performance_testing') {
       return {
@@ -80,6 +118,9 @@ class TaskExecutorService {
     if (serviceType == 'localization_testing') {
       final contentType = headers['content-type'];
       String? htmlLanguage;
+      String? metaLanguage;
+      String? textDirection;
+      int hreflangCount = 0;
       if (contentType?.toLowerCase().startsWith('text/html') == true) {
         final sample = utf8.decode(
           bodyBytes.take(16384).toList(),
@@ -89,10 +130,25 @@ class TaskExecutorService {
           r'<html\b[^>]*\blang\s*=\s*["\x27]([^"\x27]+)',
           caseSensitive: false,
         ).firstMatch(sample)?.group(1);
+        textDirection = RegExp(
+          r'<html\b[^>]*\bdir\s*=\s*["\x27]([^"\x27]+)',
+          caseSensitive: false,
+        ).firstMatch(sample)?.group(1)?.toLowerCase();
+        metaLanguage = RegExp(
+          r'<meta\b[^>]*(?:http-equiv\s*=\s*["\x27]content-language["\x27]|name\s*=\s*["\x27]language["\x27])[^>]*\bcontent\s*=\s*["\x27]([^"\x27]+)',
+          caseSensitive: false,
+        ).firstMatch(sample)?.group(1);
+        hreflangCount = RegExp(
+          r'<link\b[^>]*\bhreflang\s*=\s*["\x27][^"\x27]+',
+          caseSensitive: false,
+        ).allMatches(sample).length;
       }
       return {
         'contentLanguage': headers['content-language'],
         'htmlLanguage': htmlLanguage,
+        'metaLanguage': ?metaLanguage,
+        'textDirection': ?textDirection,
+        if (hreflangCount > 0) 'hreflangCount': hreflangCount,
         'responseHeaders': {
           for (final key in ['content-language', 'content-type', 'vary'])
             if (headers[key] != null) key: headers[key],
@@ -228,6 +284,7 @@ class TaskExecutorService {
     required String authorizedHost,
     required int authorizedPort,
     required String authorizedMethod,
+    Future<List<InternetAddress>> Function(String host)? dnsLookup,
   }) async {
     final error = await validateTarget(
       targetUrl,
@@ -237,7 +294,12 @@ class TaskExecutorService {
     );
     if (error != null) throw StateError(error);
 
-    final addresses = await InternetAddress.lookup(authorizedHost);
+    final lookupFn = dnsLookup ?? InternetAddress.lookup;
+    final addresses = await lookupFn(authorizedHost);
+    if (addresses.isEmpty ||
+        addresses.any((address) => isPrivateOrBlockedIp(address.address))) {
+      throw StateError('DNS resolution returned unsafe or empty addresses');
+    }
     final ipv4 = addresses
         .where((address) => address.type == InternetAddressType.IPv4)
         .map((address) => address.address)
@@ -274,7 +336,9 @@ class TaskExecutorService {
     return error == null ? null : 'Unsafe redirect blocked: $error';
   }
 
-  /// Executes an HTTP Performance test on the target URL
+  /// Executes an HTTP Performance/Accessibility/Localization test on the target URL.
+  /// When [requireTunForwarding] is true, every TCP connection is pinned to an
+  /// authorized IPv4 address in [installedIps] so OS DNS cannot bypass tun0.
   static Future<TaskExecutionResult> executeHttpPerformanceTest(
     String targetUrl, {
     String serviceType = 'performance_testing',
@@ -284,6 +348,9 @@ class TaskExecutorService {
     String? authorizedMethod,
     int maxRedirects = 3,
     bool requireTunForwarding = false,
+    List<String>? installedIps,
+    Future<List<InternetAddress>> Function(String host)? dnsLookup,
+    HttpClient Function()? httpClientFactory,
   }) async {
     if (!const {
       'accessibility_testing',
@@ -331,12 +398,30 @@ class TaskExecutorService {
           },
         );
       }
+      if (installedIps == null || installedIps.isEmpty) {
+        return TaskExecutionResult(
+          success: false,
+          statusCode: 0,
+          latencyMs: 0,
+          bandwidthUsedMB: 0,
+          downloadBandwidthMB: 0,
+          uploadBandwidthMB: 0,
+          packetLoss: null,
+          successRate: 0,
+          resultData: const {
+            'error': 'Authorized TUN route is unavailable',
+          },
+        );
+      }
     }
 
     final startedAt = DateTime.now().toUtc();
     final stopwatch = Stopwatch()..start();
+    final lookupFn = dnsLookup ?? InternetAddress.lookup;
+    final client = (httpClientFactory ?? HttpClient.new)()
+      ..findProxy = ((_) => 'DIRECT')
+      ..connectionTimeout = Duration(milliseconds: timeoutMs);
 
-    final client = http.Client();
     try {
       var uri = Uri.parse(targetUrl);
       var redirectCount = 0;
@@ -346,19 +431,120 @@ class TaskExecutorService {
       // Query TUN metrics before request
       final tunBefore = await NetShareVpnBridge.getTunMetrics();
 
-      late http.Response response;
+      late int finalStatusCode;
+      late Map<String, String> responseHeaders;
+      late List<int> bodyBytes;
+
       while (true) {
-        final request = http.Request(method, uri)
-          ..followRedirects = false
-          ..maxRedirects = 0
-          ..headers['User-Agent'] = 'NetShare-Mobile-Agent/1.0'
-          ..headers['Accept'] = '*/*';
+        final resolved = await lookupFn(uri.host).timeout(
+          Duration(milliseconds: timeoutMs),
+        );
+        if (resolved.isEmpty ||
+            resolved.any((ip) => isPrivateOrBlockedIp(ip.address))) {
+          return TaskExecutionResult(
+            success: false,
+            statusCode: 0,
+            latencyMs: stopwatch.elapsedMilliseconds,
+            bandwidthUsedMB: 0,
+            downloadBandwidthMB: 0,
+            uploadBandwidthMB: 0,
+            packetLoss: null,
+            successRate: 0,
+            resultData: const {
+              'error': 'DNS resolved to an unsafe or empty destination',
+            },
+            startedAt: startedAt,
+            completedAt: DateTime.now().toUtc(),
+          );
+        }
+        final ipv4 = resolved
+            .where((ip) => ip.type == InternetAddressType.IPv4)
+            .toList(growable: false);
+        if (ipv4.isEmpty) {
+          return TaskExecutionResult(
+            success: false,
+            statusCode: 0,
+            latencyMs: stopwatch.elapsedMilliseconds,
+            bandwidthUsedMB: 0,
+            downloadBandwidthMB: 0,
+            uploadBandwidthMB: 0,
+            packetLoss: null,
+            successRate: 0,
+            resultData: const {
+              'error': 'Authorized host has no routed public IPv4 address',
+            },
+            startedAt: startedAt,
+            completedAt: DateTime.now().toUtc(),
+          );
+        }
+        if (installedIps != null &&
+            installedIps.isNotEmpty &&
+            ipv4.any((ip) => !installedIps.contains(ip.address))) {
+          return TaskExecutionResult(
+            success: false,
+            statusCode: 0,
+            latencyMs: stopwatch.elapsedMilliseconds,
+            bandwidthUsedMB: 0,
+            downloadBandwidthMB: 0,
+            uploadBandwidthMB: 0,
+            packetLoss: null,
+            successRate: 0,
+            resultData: const {
+              'error': 'DNS changed outside installed TUN routes',
+            },
+            startedAt: startedAt,
+            completedAt: DateTime.now().toUtc(),
+          );
+        }
 
-        final streamedResponse = await client
-            .send(request)
+        final pinnedIp = ipv4.first;
+        final expectedPort = uri.hasPort
+            ? uri.port
+            : (uri.scheme.toLowerCase() == 'https' ? 443 : 80);
+
+        client.connectionFactory = (url, proxyHost, proxyPort) async {
+          final targetPort = url.hasPort
+              ? url.port
+              : (url.scheme.toLowerCase() == 'https' ? 443 : 80);
+          if (proxyHost != null ||
+              proxyPort != null ||
+              url.host.toLowerCase() != uri.host.toLowerCase() ||
+              targetPort != expectedPort ||
+              (url.scheme.toLowerCase() != 'http' &&
+                  url.scheme.toLowerCase() != 'https')) {
+            throw const HttpException('Unauthorized socket destination');
+          }
+          final rawTask = await Socket.startConnect(pinnedIp, expectedPort);
+          if (url.scheme.toLowerCase() == 'https') {
+            return ConnectionTask.fromSocket(
+              rawTask.socket.then((socket) async {
+                try {
+                  return await SecureSocket.secure(socket, host: url.host);
+                } catch (_) {
+                  socket.destroy();
+                  rethrow;
+                }
+              }),
+              rawTask.cancel,
+            );
+          }
+          return rawTask;
+        };
+
+        final request = await client
+            .openUrl(method, uri)
             .timeout(Duration(milliseconds: timeoutMs));
+        request.followRedirects = false;
+        request.maxRedirects = 0;
+        request.persistentConnection = false;
+        request.headers.set(HttpHeaders.userAgentHeader, 'NetShare-Mobile-Agent/1.0');
+        request.headers.set(HttpHeaders.acceptHeader, '*/*');
 
-        final location = streamedResponse.headers['location'];
+        final ioResponse = await request.close().timeout(
+          Duration(milliseconds: timeoutMs),
+        );
+
+        final location = ioResponse.headers.value(HttpHeaders.locationHeader);
         final isRedirect =
             const [
               301,
@@ -366,25 +552,36 @@ class TaskExecutorService {
               303,
               307,
               308,
-            ].contains(streamedResponse.statusCode) &&
+            ].contains(ioResponse.statusCode) &&
             location != null;
 
         if (!isRedirect) {
-          // Observation only: elapsed time to final response headers, including redirects.
           responseHeadersMs = stopwatch.elapsedMilliseconds;
-          response = await http.Response.fromStream(
-            streamedResponse,
-          ).timeout(Duration(milliseconds: timeoutMs));
+          final headersMap = <String, String>{};
+          ioResponse.headers.forEach((name, values) {
+            if (values.isNotEmpty) {
+              headersMap[name.toLowerCase()] = values.join(', ');
+            }
+          });
+          final collected = BytesBuilder(copy: false);
+          await for (final chunk in ioResponse.timeout(
+            Duration(milliseconds: timeoutMs),
+          )) {
+            collected.add(chunk);
+          }
+          finalStatusCode = ioResponse.statusCode;
+          responseHeaders = headersMap;
+          bodyBytes = collected.takeBytes();
           break;
         }
 
-        await streamedResponse.stream.drain<void>().timeout(
+        await ioResponse.drain<void>().timeout(
           Duration(milliseconds: timeoutMs),
         );
         if (redirectCount >= maxRedirects) {
           return TaskExecutionResult(
             success: false,
-            statusCode: streamedResponse.statusCode,
+            statusCode: ioResponse.statusCode,
             latencyMs: stopwatch.elapsedMilliseconds,
             bandwidthUsedMB: 0,
             downloadBandwidthMB: 0,
@@ -398,14 +595,14 @@ class TaskExecutorService {
         final redirectError = await validateRedirect(
           uri.toString(),
           location,
-          authorizedHost: authorizedHost!,
-          authorizedPort: authorizedPort!,
+          authorizedHost: authorizedHost ?? uri.host,
+          authorizedPort: authorizedPort ?? expectedPort,
           authorizedMethod: method,
         );
         if (redirectError != null) {
           return TaskExecutionResult(
             success: false,
-            statusCode: streamedResponse.statusCode,
+            statusCode: ioResponse.statusCode,
             latencyMs: stopwatch.elapsedMilliseconds,
             bandwidthUsedMB: 0,
             downloadBandwidthMB: 0,
@@ -425,9 +622,9 @@ class TaskExecutorService {
       final tunAfter = await NetShareVpnBridge.getTunMetrics();
 
       final latencyMs = stopwatch.elapsedMilliseconds;
-      final bodySizeBytes = response.bodyBytes.length;
+      final bodySizeBytes = bodyBytes.length;
       final sizeMB = bodySizeBytes / (1024 * 1024);
-      final contentType = response.headers['content-type'];
+      final contentType = responseHeaders['content-type'];
 
       final packetsInDelta =
           ((tunAfter['packetsIn'] as num?) ?? 0) -
@@ -455,13 +652,13 @@ class TaskExecutorService {
         'bytesOutDelta=$bytesOutDelta confirmed=$tunConfirmed',
       );
       final isSuccess =
-          response.statusCode >= 200 &&
-          response.statusCode < 400 &&
+          finalStatusCode >= 200 &&
+          finalStatusCode < 400 &&
           (!requireTunForwarding || tunConfirmed);
 
       return TaskExecutionResult(
         success: isSuccess,
-        statusCode: response.statusCode,
+        statusCode: finalStatusCode,
         latencyMs: latencyMs,
         bandwidthUsedMB: downloadMB,
         downloadBandwidthMB: downloadMB,
@@ -469,7 +666,7 @@ class TaskExecutorService {
         packetLoss: null,
         successRate: isSuccess ? 100 : 0,
         resultData: {
-          'statusCode': response.statusCode,
+          'statusCode': finalStatusCode,
           'finalUrl': uri.toString(),
           'contentType': contentType,
           'contentLengthBytes': bodySizeBytes,
@@ -478,15 +675,15 @@ class TaskExecutorService {
           'packetLossMeasured': false,
           'serviceEvidence': serviceEvidence(
             serviceType: serviceType,
-            statusCode: response.statusCode,
-            headers: response.headers,
-            bodyBytes: response.bodyBytes,
+            statusCode: finalStatusCode,
+            headers: responseHeaders,
+            bodyBytes: bodyBytes,
             latencyMs: latencyMs,
           ),
           if (!isSuccess)
             'error': !tunConfirmed && requireTunForwarding
                 ? 'Authorized TUN forwarding was not confirmed'
-                : 'HTTP status ${response.statusCode}',
+                : 'HTTP status $finalStatusCode',
           'tunForwarding': {
             'active': tunAfter['state'] == 'connected',
             'confirmed': tunConfirmed,
@@ -520,7 +717,7 @@ class TaskExecutorService {
         completedAt: DateTime.now().toUtc(),
       );
     } finally {
-      client.close();
+      client.close(force: true);
     }
   }
 

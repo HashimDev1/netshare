@@ -5,8 +5,9 @@ import RoutingSession from '../models/RoutingSession.js';
 import NodeDevice from '../models/NodeDevice.js';
 import BandwidthUsage from '../models/BandwidthUsage.js';
 import ParticipationSession from '../models/ParticipationSession.js';
+import MlShadowEvaluation from '../models/MlShadowEvaluation.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
-import { addCredits } from './walletService.js';
+import { addCredits, refundFailedTaskCredits } from './walletService.js';
 import { calculateReward } from './rewardService.js';
 import { closePeer } from './webrtcPeerService.js';
 import config from '../config/env.js';
@@ -23,6 +24,28 @@ import {
   verifyScreenshotArtifact,
 } from './screenshotArtifactService.js';
 import { settleRegionalUptimeRun } from './regionalUptimeMonitorService.js';
+import { settleContentChangeRun } from './contentChangeMonitorService.js';
+import { settleEcommerceObservation } from './ecommerceMonitorService.js';
+import { settleSslCertificateRun } from './sslCertificateMonitorService.js';
+import {
+  SSL_CERTIFICATE_CHECK, SSL_CERTIFICATE_CHECK_VERSION,
+  assertSslCheckIdentity, validateSslCheckResult,
+} from './sslCheckService.js';
+import {
+  INTELLIGENCE_DOCUMENT_FETCH,
+  INTELLIGENCE_DOCUMENT_FETCH_VERSION,
+  assertIntelligenceDocumentIdentity,
+  validateIntelligenceDocumentResult,
+} from './intelligenceDocumentFetchService.js';
+import { verifyAndRegisterDocumentArtifact } from './documentArtifactService.js';
+import {
+  settleIntelligenceTaskTransaction,
+  finalizeSettledIntelligenceDocument,
+  finalizeSettledProjectServiceTask,
+} from './intelligenceCollectionService.js';
+import { resolveTrustedTaskProvenance } from '../lib/dataProvenance.js';
+import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
+import { notifyAndPush, emitUserEvent } from './notificationService.js';
 
 const invalid = (message, code = 'INVALID_RESULT') => Object.assign(new Error(message), { code });
 
@@ -56,19 +79,19 @@ const validatedResultData = (task, node, data) => {
   }
   const records = data.executions;
   if (!Array.isArray(records) || records.length > task.executionLimit || records.length > 100 ||
-      data.requestedExecutions !== task.executionLimit || data.attemptedExecutions !== records.length ||
-      !Number.isInteger(data.completedExecutions) || data.completedExecutions < 0 ||
-      data.completedExecutions > records.length || !finiteMetric(data.totalDurationMs, 300000)) {
+    data.requestedExecutions !== task.executionLimit || data.attemptedExecutions !== records.length ||
+    !Number.isInteger(data.completedExecutions) || data.completedExecutions < 0 ||
+    data.completedExecutions > records.length || !finiteMetric(data.totalDurationMs, 300000)) {
     throw invalid('Invalid execution records');
   }
   const target = new URL(task.targetUrl);
   const safeRecords = records.map((record, index) => {
     if (record?.execution !== index + 1 || typeof record.success !== 'boolean' ||
-        !Number.isInteger(record.statusCode) || !finiteMetric(record.statusCode, 599) ||
-        (record.latencyMs != null && !finiteMetric(record.latencyMs, 300000)) ||
-        (record.responseSizeBytes != null && !finiteMetric(record.responseSizeBytes, 1024 * 1024 * 1024)) ||
-        (record.downloadBandwidthMB != null && !finiteMetric(record.downloadBandwidthMB, 1024)) ||
-        (record.uploadBandwidthMB != null && !finiteMetric(record.uploadBandwidthMB, 1024))) {
+      !Number.isInteger(record.statusCode) || !finiteMetric(record.statusCode, 599) ||
+      (record.latencyMs != null && !finiteMetric(record.latencyMs, 300000)) ||
+      (record.responseSizeBytes != null && !finiteMetric(record.responseSizeBytes, 1024 * 1024 * 1024)) ||
+      (record.downloadBandwidthMB != null && !finiteMetric(record.downloadBandwidthMB, 1024)) ||
+      (record.uploadBandwidthMB != null && !finiteMetric(record.uploadBandwidthMB, 1024))) {
       throw invalid('Invalid execution record metrics');
     }
     let finalUrl = null;
@@ -87,7 +110,7 @@ const validatedResultData = (task, node, data) => {
     const startedAt = record.startedAt == null ? null : new Date(record.startedAt);
     const completedAt = record.completedAt == null ? null : new Date(record.completedAt);
     if ((startedAt && !Number.isFinite(startedAt.getTime())) ||
-        (completedAt && !Number.isFinite(completedAt.getTime()))) throw invalid('Invalid execution timestamp');
+      (completedAt && !Number.isFinite(completedAt.getTime()))) throw invalid('Invalid execution timestamp');
     const evidence = record.serviceEvidence;
     return {
       execution: record.execution, startedAt: startedAt?.toISOString() ?? null,
@@ -102,11 +125,27 @@ const validatedResultData = (task, node, data) => {
       serviceEvidence: evidence && typeof evidence === 'object' ? {
         contentLanguage: shortText(evidence.contentLanguage, 100),
         htmlLanguage: shortText(evidence.htmlLanguage, 100),
+        metaLanguage: evidence.metaLanguage != null ? shortText(evidence.metaLanguage, 100) : undefined,
+        textDirection: evidence.textDirection != null ? shortText(evidence.textDirection, 16) : undefined,
+        hreflangCount: Number.isInteger(evidence.hreflangCount) && finiteMetric(evidence.hreflangCount, 1000)
+          ? evidence.hreflangCount
+          : undefined,
         responseHeaders: evidence.responseHeaders && typeof evidence.responseHeaders === 'object'
           ? Object.fromEntries(['content-language', 'content-type', 'vary'].filter(key => typeof evidence.responseHeaders[key] === 'string')
             .map(key => [key, shortText(evidence.responseHeaders[key], 500)])) : null,
         httpReachable: evidence.httpReachable === true,
         httpSuccess: evidence.httpSuccess === true,
+        ...(typeof evidence.hasHtmlLang === 'boolean' ? { hasHtmlLang: evidence.hasHtmlLang } : {}),
+        ...(typeof evidence.hasDocumentTitle === 'boolean' ? { hasDocumentTitle: evidence.hasDocumentTitle } : {}),
+        ...(typeof evidence.hasMainLandmark === 'boolean' ? { hasMainLandmark: evidence.hasMainLandmark } : {}),
+        ...(typeof evidence.hasViewportMeta === 'boolean' ? { hasViewportMeta: evidence.hasViewportMeta } : {}),
+        ...(typeof evidence.hasH1Heading === 'boolean' ? { hasH1Heading: evidence.hasH1Heading } : {}),
+        ...(Number.isInteger(evidence.imageCount) && finiteMetric(evidence.imageCount, 100000)
+          ? { imageCount: evidence.imageCount }
+          : {}),
+        ...(Number.isInteger(evidence.imagesMissingAlt) && finiteMetric(evidence.imagesMissingAlt, 100000)
+          ? { imagesMissingAlt: evidence.imagesMissingAlt }
+          : {}),
         responseSizeBytes: finiteMetric(evidence.responseSizeBytes, 1024 * 1024 * 1024) ? evidence.responseSizeBytes : null,
         durationMs: finiteMetric(evidence.durationMs, 300000) ? evidence.durationMs : null,
       } : null,
@@ -139,110 +178,84 @@ export const settleTaskResult = async (routingSessionId, payload) => {
   const packetLoss = payload.packetLoss ?? null;
   const statusCode = payload.statusCode;
   for (const [name, value, max] of [['bandwidth', bandwidth, 1024], ['latency', latency, 300000],
-    ['upload', upload, 1024], ['successRate', successRate, 100], ['packetLoss', packetLoss, 100],
-    ['statusCode', statusCode, 599]]) {
+  ['upload', upload, 1024], ['successRate', successRate, 100], ['packetLoss', packetLoss, 100],
+  ['statusCode', statusCode, 599]]) {
     if (name === 'packetLoss' && value === null) continue;
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > max) throw invalid(`Invalid ${name}`);
   }
-  if (!Number.isInteger(statusCode) || (payload.success && (statusCode < 200 || statusCode >= 400))) {
-    throw invalid('Successful result must contain a successful HTTP status');
-  }
+      const isSslCertObservation = Boolean(payload.success && payload.resultData?.fingerprintSha256 && payload.statusCode === 0);
+      if (!Number.isInteger(statusCode) || (payload.success && !isSslCertObservation && (statusCode < 200 || statusCode >= 400))) {
+        throw invalid('Successful result must contain a successful HTTP status');
+      }
 
   let outcome;
-  try { outcome = await runTransaction(async transaction => {
-    const task = await TestingTask.findById(payload.taskId).session(transaction);
-    if (!task) throw invalid('Task not found', 'TASK_NOT_FOUND');
-    const route = await RoutingSession.findById(routingSessionId).session(transaction);
-    if (!route) throw invalid('RoutingSession not found', 'SESSION_NOT_FOUND');
-    if (String(route.taskId) !== String(task._id) || String(route.clientId) !== String(task.clientId) ||
-      !task.assignedNodeId || String(route.nodeId) !== String(task.assignedNodeId)) {
-      throw invalid('Task result does not match RoutingSession identity bindings', 'BINDING_MISMATCH');
-    }
-    if ((payload.routingSessionId && String(payload.routingSessionId) !== String(route._id)) ||
+  try {
+    outcome = await runTransaction(async transaction => {
+      const task = await TestingTask.findById(payload.taskId).session(transaction);
+      if (!task) throw invalid('Task not found', 'TASK_NOT_FOUND');
+      const route = await RoutingSession.findById(routingSessionId).session(transaction);
+      if (!route) throw invalid('RoutingSession not found', 'SESSION_NOT_FOUND');
+      if (String(route.taskId) !== String(task._id) || String(route.clientId) !== String(task.clientId) ||
+        !task.assignedNodeId || String(route.nodeId) !== String(task.assignedNodeId)) {
+        throw invalid('Task result does not match RoutingSession identity bindings', 'BINDING_MISMATCH');
+      }
+      if ((payload.routingSessionId && String(payload.routingSessionId) !== String(route._id)) ||
         (payload.targetRegion && payload.targetRegion !== task.targetRegion)) {
-      throw invalid('Result payload does not match the assigned route', 'BINDING_MISMATCH');
-    }
-    if (task.serviceType === PUBLIC_DATA_FETCH) assertPublicDataFetchIdentity(task, route, payload);
-    if (task.serviceType === BROWSER_PAGE_INSPECT) assertBrowserPageInspectIdentity(task, route, payload);
-    const existing = await TaskResult.findOne({ taskId: task._id }).session(transaction);
-    if (existing) return { taskResult: existing, settled: false };
-    if (!['assigned', 'running'].includes(task.status) || ['failed', 'expired', 'completed'].includes(route.status) ||
-      route.expiresAt <= new Date() || (config.isProduction && route.status !== 'active')) {
-      throw invalid('Task route is not active', 'INACTIVE_ROUTE');
-    }
-    const node = await NodeDevice.findById(route.nodeId).session(transaction);
-    if (!node) throw invalid('Node not found', 'NODE_NOT_FOUND');
-    if (bandwidth + upload > Math.max(0, node.bandwidthLimitMB - node.usedBandwidthMB)) throw invalid('Bandwidth limit exceeded');
-    const publicFetch = task.serviceType === PUBLIC_DATA_FETCH
-      ? await validatePublicDataFetchResult(task, route, payload) : null;
-    const browserInspect = task.serviceType === BROWSER_PAGE_INSPECT
-      ? await validateBrowserPageInspectResult(task, route, payload, { verifyScreenshotArtifact }) : null;
-    const resultData = browserInspect ? {
-      schemaVersion: BROWSER_PAGE_INSPECT_VERSION,
-      serviceType: BROWSER_PAGE_INSPECT,
-      targetRegion: task.targetRegion,
-      nodeRegion: node.region,
-      finalUrl: browserInspect.finalUrl,
-      httpStatus: browserInspect.httpStatus,
-      pageTitle: browserInspect.pageTitle,
-      viewport: browserInspect.viewport,
-      textSizeBytes: browserInspect.textSizeBytes,
-      screenshotArtifactId: browserInspect.screenshotArtifact?.artifactId ?? null,
-      resourceCount: browserInspect.resourceCount,
-      blockedResourceCount: browserInspect.blockedResourceCount,
-      transferredBytes: browserInspect.transferredBytes,
-      ttfbMs: browserInspect.ttfbMs,
-      pageLoadTimeMs: browserInspect.pageLoadTimeMs,
-      totalTimeMs: browserInspect.totalTimeMs,
-      error: browserInspect.error,
-    } : publicFetch ? {
-      schemaVersion: PUBLIC_DATA_FETCH_VERSION,
-      serviceType: PUBLIC_DATA_FETCH,
-      targetRegion: task.targetRegion,
-      nodeRegion: node.region,
-      finalUrl: publicFetch.finalUrl,
-      contentType: publicFetch.contentType,
-      responseSizeBytes: publicFetch.responseSizeBytes,
-      httpStatus: publicFetch.httpStatus,
-      ttfbMs: publicFetch.ttfbMs,
-      totalTimeMs: publicFetch.totalTimeMs,
-      error: publicFetch.error,
-    } : validatedResultData(task, node, payload.resultData);
-    if (resultData.schemaVersion === 2 &&
-        (payload.success !== (resultData.completedExecutions === task.executionLimit &&
-          resultData.attemptedExecutions === task.executionLimit) ||
-         successRate !== Math.round(resultData.completedExecutions / task.executionLimit * 100))) {
-      throw invalid('Result summary does not match execution records');
-    }
-
-    const [result] = await TaskResult.create([{
-      taskId: task._id, clientId: task.clientId, nodeId: node._id, nodeUserId: node.userId,
-      serviceType: task.serviceType, targetUrl: task.targetUrl, success: payload.success,
-      successRate, latencyMs: latency, packetLoss, bandwidthUsedMB: bandwidth,
-      statusCode, resultData, completedAt: new Date(),
-      ...(publicFetch ? { publicFetch: {
-        contractVersion: PUBLIC_DATA_FETCH_VERSION,
-        content: publicFetch.content,
-        contentType: publicFetch.contentType,
-        httpStatus: publicFetch.httpStatus,
-        sourceNodeId: node._id,
-        executedAt: publicFetch.executedAt,
-        responseSizeBytes: publicFetch.responseSizeBytes,
-        ttfbMs: publicFetch.ttfbMs,
-        totalTimeMs: publicFetch.totalTimeMs,
-        finalUrl: publicFetch.finalUrl,
-      } } : {}),
-      ...(browserInspect ? { browserPageInspect: {
-        contractVersion: BROWSER_PAGE_INSPECT_VERSION,
+        throw invalid('Result payload does not match the assigned route', 'BINDING_MISMATCH');
+      }
+      if (task.serviceType === PUBLIC_DATA_FETCH) assertPublicDataFetchIdentity(task, route, payload);
+      if (task.serviceType === BROWSER_PAGE_INSPECT) assertBrowserPageInspectIdentity(task, route, payload);
+      if (task.serviceType === SSL_CERTIFICATE_CHECK) assertSslCheckIdentity(task, route, payload);
+      if (task.serviceType === INTELLIGENCE_DOCUMENT_FETCH) assertIntelligenceDocumentIdentity(task, route, payload);
+      const existing = await TaskResult.findOne({ taskId: task._id }).session(transaction);
+      if (existing) return { taskResult: existing, settled: false };
+      if (!['assigned', 'running'].includes(task.status) || ['failed', 'expired', 'completed'].includes(route.status) ||
+        route.expiresAt <= new Date() || (config.isProduction && route.status !== 'active')) {
+        throw invalid('Task route is not active', 'INACTIVE_ROUTE');
+      }
+      const node = await NodeDevice.findById(route.nodeId).session(transaction);
+      if (!node) throw invalid('Node not found', 'NODE_NOT_FOUND');
+      if (bandwidth + upload > Math.max(0, node.bandwidthLimitMB - node.usedBandwidthMB)) throw invalid('Bandwidth limit exceeded');
+      const publicFetch = task.serviceType === PUBLIC_DATA_FETCH
+        ? await validatePublicDataFetchResult(task, route, payload) : null;
+      const intelligenceFetch = task.serviceType === INTELLIGENCE_DOCUMENT_FETCH
+        ? await validateIntelligenceDocumentResult(task, route, payload) : null;
+      const browserInspect = task.serviceType === BROWSER_PAGE_INSPECT
+        ? await validateBrowserPageInspectResult(task, route, payload, { verifyScreenshotArtifact }) : null;
+      const sslCheck = task.serviceType === SSL_CERTIFICATE_CHECK
+        ? await validateSslCheckResult(task, route, payload) : null;
+      const resultData = sslCheck ? {
+        schemaVersion: SSL_CERTIFICATE_CHECK_VERSION,
+        serviceType: SSL_CERTIFICATE_CHECK,
+        targetRegion: task.targetRegion,
+        nodeRegion: node.region,
+        finalUrl: sslCheck.finalUrl,
+        hostname: sslCheck.hostname,
+        port: sslCheck.port,
+        trusted: sslCheck.trusted,
+        trustError: sslCheck.trustError,
+        subject: sslCheck.subject,
+        issuer: sslCheck.issuer,
+        fingerprintSha256: sslCheck.fingerprintSha256,
+        validFrom: sslCheck.validFrom,
+        validTo: sslCheck.validTo,
+        daysRemaining: sslCheck.daysRemaining,
+        tlsProtocol: sslCheck.tlsProtocol,
+        tlsHandshakeMs: sslCheck.tlsHandshakeMs,
+        totalTimeMs: sslCheck.totalTimeMs,
+        tunForwarding: sslCheck.tunForwarding || null,
+        error: sslCheck.error,
+      } : browserInspect ? {
+        schemaVersion: BROWSER_PAGE_INSPECT_VERSION,
+        serviceType: BROWSER_PAGE_INSPECT,
+        targetRegion: task.targetRegion,
+        nodeRegion: node.region,
         finalUrl: browserInspect.finalUrl,
         httpStatus: browserInspect.httpStatus,
         pageTitle: browserInspect.pageTitle,
         viewport: browserInspect.viewport,
-        textContent: browserInspect.textContent,
         textSizeBytes: browserInspect.textSizeBytes,
-        screenshotArtifact: browserInspect.screenshotArtifact,
-        sourceNodeId: node._id,
-        executedAt: browserInspect.executedAt,
+        screenshotArtifactId: browserInspect.screenshotArtifact?.artifactId ?? null,
         resourceCount: browserInspect.resourceCount,
         blockedResourceCount: browserInspect.blockedResourceCount,
         transferredBytes: browserInspect.transferredBytes,
@@ -250,61 +263,286 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         pageLoadTimeMs: browserInspect.pageLoadTimeMs,
         totalTimeMs: browserInspect.totalTimeMs,
         error: browserInspect.error,
-      } } : {}),
-    }], { session: transaction });
-    if (browserInspect?.screenshotArtifact) {
-      await registerScreenshotArtifact({
-        reference: browserInspect.screenshotArtifact,
-        taskId: task._id,
-        nodeId: node._id,
-        routingSessionId: route._id,
-        taskResultId: result._id,
-        session: transaction,
-      });
-    }
-    const regionalUptimeRun = task.regionalUptimeRunId
-      ? await settleRegionalUptimeRun({ task, node, payload, session: transaction })
-      : null;
-    // Uptime probes measure unexpected HTTP codes as useful completed samples.
-    // Only a real HTTP response counts as completed node work; transport failures
-    // remain failed and release the reserved monitor unit.
-    const taskWorkCompleted = Boolean(payload.success || (regionalUptimeRun &&
-      Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599));
-    let reward = 0;
-    if (taskWorkCompleted) {
-      reward = Math.max(1, calculateReward({ bandwidthUsedMB: bandwidth, node, targetRegion: task.targetRegion }).reward);
-      await addCredits({ userId: node.userId, taskId: task._id, amount: reward,
-        description: `Secure task reward: ${task._id}`, idempotencyKey: `task-reward:${task._id}`,
-        withdrawable: true, session: transaction });
-    }
-    await BandwidthUsage.create([{ nodeId: node._id, taskId: task._id, sessionId: String(route._id),
-      uploadBandwidthMB: upload, downloadBandwidthMB: bandwidth, totalBandwidthMB: upload + bandwidth,
-      networkAvailability: 'available', timestamp: new Date() }], { session: transaction });
-    task.status = taskWorkCompleted ? 'settled' : 'failed';
-    task.resultSummary = { successRate, averageResponseTimeMs: latency, bandwidthConsumedMB: bandwidth,
-      message: taskWorkCompleted ? `Secure task completed. Reward: ${reward} credits.` : (resultData?.error || 'Secure task failed') };
-    await task.save({ session: transaction });
-    await TaskSession.updateOne({ taskId: task._id }, { $set: { status: taskWorkCompleted ? 'completed' : 'failed',
-      bandwidthUsedMB: bandwidth, latencyMs: latency }, $push: { logs: { message: task.resultSummary.message } } }, { session: transaction });
-    const previousState = route.status;
-    route.status = taskWorkCompleted ? 'completed' : 'failed';
-    route.endedAt = new Date();
-    route.closeReason = taskWorkCompleted ? 'task_completed' : 'task_failed';
-    route.stateHistory.push({ from: previousState, to: route.status, reason: task.resultSummary.message, timestamp: new Date() });
-    await route.save({ session: transaction });
-    node.usedBandwidthMB += bandwidth + upload;
-    node.currentActiveTasks = Math.max(0, node.currentActiveTasks - 1);
-    // Never resurrect a disconnected, disabled or blocked node.
-    if (['active', 'busy'].includes(node.status)) node.status = node.currentActiveTasks >= node.maxConcurrentTasks ? 'busy' : 'active';
-    await node.save({ session: transaction });
-    await ParticipationSession.updateOne({ deviceId: node._id, status: 'active' }, {
-      $inc: { bandwidthUsed: bandwidth + upload, bandwidthUsedMB: bandwidth + upload, creditsEarned: reward },
-      $set: { latency, packetLoss, activeTasksCount: node.currentActiveTasks },
-    }, { session: transaction });
-    return { taskResult: result, settled: taskWorkCompleted };
-  }); } catch (error) {
+      } : intelligenceFetch ? {
+        schemaVersion: INTELLIGENCE_DOCUMENT_FETCH_VERSION,
+        serviceType: INTELLIGENCE_DOCUMENT_FETCH,
+        targetRegion: task.targetRegion,
+        nodeRegion: node.region,
+        finalUrl: intelligenceFetch.finalUrl,
+        contentType: intelligenceFetch.contentType,
+        responseSizeBytes: intelligenceFetch.responseSizeBytes,
+        httpStatus: intelligenceFetch.httpStatus,
+        documentArtifactId: intelligenceFetch.documentArtifact?.artifactId ?? null,
+        ttfbMs: intelligenceFetch.ttfbMs,
+        totalTimeMs: intelligenceFetch.totalTimeMs,
+        error: intelligenceFetch.error,
+      } : publicFetch ? {
+        schemaVersion: PUBLIC_DATA_FETCH_VERSION,
+        serviceType: PUBLIC_DATA_FETCH,
+        targetRegion: task.targetRegion,
+        nodeRegion: node.region,
+        finalUrl: publicFetch.finalUrl,
+        contentType: publicFetch.contentType,
+        responseSizeBytes: publicFetch.responseSizeBytes,
+        httpStatus: publicFetch.httpStatus,
+        ttfbMs: publicFetch.ttfbMs,
+        totalTimeMs: publicFetch.totalTimeMs,
+        error: publicFetch.error,
+      } : validatedResultData(task, node, payload.resultData);
+      if (resultData.schemaVersion === 2 &&
+        (payload.success !== (resultData.completedExecutions === task.executionLimit &&
+          resultData.attemptedExecutions === task.executionLimit) ||
+          successRate !== Math.round(resultData.completedExecutions / task.executionLimit * 100))) {
+        throw invalid('Result summary does not match execution records');
+      }
+
+      const [result] = await TaskResult.create([{
+        taskId: task._id, clientId: task.clientId, nodeId: node._id, nodeUserId: node.userId,
+        serviceType: task.serviceType, targetUrl: task.targetUrl, success: payload.success,
+        successRate, latencyMs: latency, packetLoss, bandwidthUsedMB: bandwidth,
+        statusCode, resultData, completedAt: new Date(),
+        targetRegion: task.targetRegion,
+        observedExitCountry: (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN' && (!node.egressExpiresAt || new Date(node.egressExpiresAt).getTime() > Date.now()))
+          ? node.egressCountryName
+          : 'Unknown',
+        observedExitCountryCode: (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN' && (!node.egressExpiresAt || new Date(node.egressExpiresAt).getTime() > Date.now()))
+          ? node.egressCountryCode
+          : 'UNKNOWN',
+        observedNodeIp: (node.egressVerified ? node.egressIp : '') || node.observedIp || '',
+        provenance: resolveTrustedTaskProvenance({
+          node,
+          tunEvidence: (sslCheck?.tunForwarding?.confirmed ? sslCheck.tunForwarding : null) ||
+            (Array.isArray(resultData?.executions) ? resultData.executions.find(e => e.tunForwarding?.confirmed)?.tunForwarding : null),
+          publicFetch,
+          intelligenceFetch,
+          browserInspect,
+          sslCheck,
+        }),
+        ...(publicFetch ? {
+          publicFetch: {
+            contractVersion: PUBLIC_DATA_FETCH_VERSION,
+            content: publicFetch.content,
+            contentType: publicFetch.contentType,
+            httpStatus: publicFetch.httpStatus,
+            sourceNodeId: node._id,
+            executedAt: publicFetch.executedAt,
+            responseSizeBytes: publicFetch.responseSizeBytes,
+            ttfbMs: publicFetch.ttfbMs,
+            totalTimeMs: publicFetch.totalTimeMs,
+            finalUrl: publicFetch.finalUrl,
+          }
+        } : {}),
+        ...(intelligenceFetch ? {
+          intelligenceFetch: {
+            contractVersion: INTELLIGENCE_DOCUMENT_FETCH_VERSION,
+            finalUrl: intelligenceFetch.finalUrl,
+            contentType: intelligenceFetch.contentType,
+            httpStatus: intelligenceFetch.httpStatus,
+            responseSizeBytes: intelligenceFetch.responseSizeBytes,
+            content: intelligenceFetch.content || undefined,
+            documentArtifact: intelligenceFetch.documentArtifact || undefined,
+            sourceNodeId: node._id,
+            executedAt: intelligenceFetch.executedAt,
+            ttfbMs: intelligenceFetch.ttfbMs,
+            totalTimeMs: intelligenceFetch.totalTimeMs,
+            error: intelligenceFetch.error,
+          }
+        } : {}),
+        ...(browserInspect ? {
+          browserPageInspect: {
+            contractVersion: BROWSER_PAGE_INSPECT_VERSION,
+            finalUrl: browserInspect.finalUrl,
+            httpStatus: browserInspect.httpStatus,
+            pageTitle: browserInspect.pageTitle,
+            viewport: browserInspect.viewport,
+            textContent: browserInspect.textContent,
+            textSizeBytes: browserInspect.textSizeBytes,
+            screenshotArtifact: browserInspect.screenshotArtifact,
+            sourceNodeId: node._id,
+            executedAt: browserInspect.executedAt,
+            resourceCount: browserInspect.resourceCount,
+            blockedResourceCount: browserInspect.blockedResourceCount,
+            transferredBytes: browserInspect.transferredBytes,
+            ttfbMs: browserInspect.ttfbMs,
+            pageLoadTimeMs: browserInspect.pageLoadTimeMs,
+            totalTimeMs: browserInspect.totalTimeMs,
+            ...(browserInspect.pageInspection ? { pageInspection: browserInspect.pageInspection } : {}),
+            error: browserInspect.error,
+          }
+        } : {}),
+        ...(sslCheck ? {
+          sslCheck: {
+            contractVersion: SSL_CERTIFICATE_CHECK_VERSION,
+            finalUrl: sslCheck.finalUrl,
+            hostname: sslCheck.hostname,
+            port: sslCheck.port,
+            trusted: sslCheck.trusted,
+            trustError: sslCheck.trustError,
+            subject: sslCheck.subject,
+            issuer: sslCheck.issuer,
+            fingerprintSha256: sslCheck.fingerprintSha256,
+            validFrom: sslCheck.validFrom,
+            validTo: sslCheck.validTo,
+            daysRemaining: sslCheck.daysRemaining,
+            tlsProtocol: sslCheck.tlsProtocol,
+            tlsHandshakeMs: sslCheck.tlsHandshakeMs,
+            totalTimeMs: sslCheck.totalTimeMs,
+            sourceNodeId: node._id,
+            executedAt: sslCheck.executedAt,
+            error: sslCheck.error,
+          }
+        } : {}),
+      }], { session: transaction });
+      if (browserInspect?.screenshotArtifact) {
+        await registerScreenshotArtifact({
+          reference: browserInspect.screenshotArtifact,
+          taskId: task._id,
+          nodeId: node._id,
+          routingSessionId: route._id,
+          taskResultId: result._id,
+          session: transaction,
+        });
+      }
+      if (intelligenceFetch?.documentArtifact) {
+        await verifyAndRegisterDocumentArtifact({
+          reference: intelligenceFetch.documentArtifact,
+          taskId: task._id,
+          nodeId: node._id,
+          routingSessionId: route._id,
+          taskResultId: result._id,
+          session: transaction,
+        });
+      }
+      const regionalUptimeRun = task.regionalUptimeRunId
+        ? await settleRegionalUptimeRun({ task, node, payload, session: transaction })
+        : null;
+      const contentChangeRun = task.contentChangeRunId
+        ? await settleContentChangeRun({
+            task,
+            node,
+            payload: publicFetch ? {
+              ...payload,
+              statusCode: publicFetch.httpStatus,
+              latencyMs: publicFetch.totalTimeMs,
+              resultData: {
+                ...(payload.resultData || {}),
+                content: publicFetch.content,
+                contentType: publicFetch.contentType,
+                responseSizeBytes: publicFetch.responseSizeBytes,
+                error: publicFetch.error,
+              },
+            } : payload,
+            session: transaction,
+          })
+        : null;
+      const ecommerceObservation = task.ecommerceObservationId
+        ? await settleEcommerceObservation({ task, node, publicFetch, session: transaction })
+        : null;
+      const sslCertificateRun = task.sslCertificateRunId
+        ? await settleSslCertificateRun({ task, node, sslCheck, session: transaction })
+        : null;
+      const intelligenceCollection = task.intelligenceProjectId
+        ? await settleIntelligenceTaskTransaction({
+            task,
+            taskWorkCompleted: Boolean(payload.success),
+            session: transaction,
+          })
+        : null;
+      // Uptime probes measure unexpected HTTP codes as useful completed samples.
+      // Only a real HTTP response counts as completed node work; transport failures
+      // remain failed and release the reserved monitor unit.
+      const taskWorkCompleted = Boolean(payload.success || (regionalUptimeRun &&
+        Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599));
+      let reward = 0;
+      if (taskWorkCompleted) {
+        reward = Math.max(1, calculateReward({ bandwidthUsedMB: bandwidth, node, targetRegion: task.targetRegion }).reward);
+        await addCredits({
+          userId: node.userId, taskId: task._id, category: 'node_reward', amount: reward,
+          description: `Secure task reward: ${task._id}`, idempotencyKey: `task-reward:${task._id}`,
+          withdrawable: true, session: transaction
+        });
+      } else {
+        await refundFailedTaskCredits(task, {
+          reason: resultData?.error || 'Secure task execution failed',
+          session: transaction,
+        });
+      }
+      await BandwidthUsage.create([{
+        nodeId: node._id, taskId: task._id, sessionId: String(route._id),
+        uploadBandwidthMB: upload, downloadBandwidthMB: bandwidth, totalBandwidthMB: upload + bandwidth,
+        networkAvailability: 'available', timestamp: new Date()
+      }], { session: transaction });
+      task.status = taskWorkCompleted ? 'settled' : 'failed';
+      task.resultSummary = {
+        successRate, averageResponseTimeMs: latency, bandwidthConsumedMB: bandwidth,
+        message: taskWorkCompleted ? `Secure task completed. Reward: ${reward} credits.` : (resultData?.error || 'Secure task failed')
+      };
+      await task.save({ session: transaction });
+      await TaskSession.updateOne({ taskId: task._id }, {
+        $set: {
+          status: taskWorkCompleted ? 'completed' : 'failed',
+          bandwidthUsedMB: bandwidth, latencyMs: latency
+        }, $push: { logs: { message: task.resultSummary.message } }
+      }, { session: transaction });
+      const previousState = route.status;
+      route.status = taskWorkCompleted ? 'completed' : 'failed';
+      route.endedAt = new Date();
+      route.closeReason = taskWorkCompleted ? 'task_completed' : 'task_failed';
+      route.stateHistory.push({ from: previousState, to: route.status, reason: task.resultSummary.message, timestamp: new Date() });
+      await route.save({ session: transaction });
+      node.usedBandwidthMB += bandwidth + upload;
+      node.currentActiveTasks = Math.max(0, node.currentActiveTasks - 1);
+      // Never resurrect a disconnected, disabled or blocked node.
+      if (['active', 'busy'].includes(node.status)) node.status = node.currentActiveTasks >= node.maxConcurrentTasks ? 'busy' : 'active';
+      await node.save({ session: transaction });
+      await ParticipationSession.updateOne({ deviceId: node._id, status: 'active' }, {
+        $inc: { bandwidthUsed: bandwidth + upload, bandwidthUsedMB: bandwidth + upload, creditsEarned: reward },
+        $set: { latency, packetLoss, activeTasksCount: node.currentActiveTasks },
+      }, { session: transaction });
+      return {
+        taskResult: result,
+        settled: taskWorkCompleted,
+        clientId: String(task.clientId),
+        taskId: String(task._id),
+        taskServiceType: task.serviceType,
+        estimatedCost: task.estimatedCost || 0,
+        isMonitor: Boolean(task.regionalUptimeRunId || task.contentChangeRunId || task.ecommerceObservationId || task.sslCertificateRunId),
+        regionalUptimeRun: regionalUptimeRun ? {
+          _id: String(regionalUptimeRun._id),
+          monitorId: String(regionalUptimeRun.monitorId),
+          sequence: regionalUptimeRun.sequence,
+          availabilitySuccess: regionalUptimeRun.availabilitySuccess,
+          httpStatus: regionalUptimeRun.httpStatus,
+          errorReason: regionalUptimeRun.errorReason,
+        } : null,
+        contentChangeRun: contentChangeRun ? {
+          _id: String(contentChangeRun._id),
+          monitorId: String(contentChangeRun.monitorId),
+          status: contentChangeRun.status,
+        } : null,
+        ecommerceObservation: ecommerceObservation ? {
+          _id: String(ecommerceObservation._id),
+          monitorId: String(ecommerceObservation.monitorId),
+          status: ecommerceObservation.status,
+          priceDirection: ecommerceObservation.priceDirection,
+          stockAvailable: ecommerceObservation.stockAvailable,
+        } : null,
+        sslCertificateRun: sslCertificateRun ? {
+          _id: String(sslCertificateRun._id),
+          monitorId: String(sslCertificateRun.monitorId),
+          status: sslCertificateRun.status,
+          certificateStatus: sslCertificateRun.certificateStatus,
+          daysRemaining: sslCertificateRun.daysRemaining,
+          fingerprintChanged: sslCertificateRun.fingerprintChanged,
+          errorReason: sslCertificateRun.errorReason,
+        } : null,
+        intelligenceCollection,
+      };
+    });
+  } catch (error) {
     if (!error.code || error.status === 503 || error.status === 409) {
-      await recordAlert({ dedupKey: `settlement-review:${payload.taskId}`, alertType: 'settlement_failure',
+      await recordAlert({
+        dedupKey: `settlement-review:${payload.taskId}`, alertType: 'settlement_failure',
         relatedTaskId: payload.taskId, severity: 'high', description: 'Secure task settlement failed; administrative review required.',
         evidence: { taskId: String(payload.taskId), routingSessionId: String(routingSessionId), financialEffects: 'rolled_back' },
       }).catch(alertError => logger.error({ err: alertError, taskId: payload.taskId }, 'Settlement review alert could not be persisted'));
@@ -320,5 +558,200 @@ export const settleTaskResult = async (routingSessionId, payload) => {
     ).catch(error => logger.error({ err: error, taskId: payload.taskId }, 'Screenshot artifact cleanup failed after settlement'));
   }
   closePeer(String(routingSessionId), 'task_result_committed');
+
+  if (outcome.clientId && outcome.taskId) {
+    const postHooks = [];
+    const statusKey = outcome.settled ? 'completed' : 'failed';
+    const refundNote = !outcome.settled && !outcome.isMonitor && outcome.estimatedCost > 0
+      ? ` Refunded ${outcome.estimatedCost} credits.`
+      : '';
+    postHooks.push(notifyAndPush({
+      userId: outcome.clientId,
+      eventKey: `task:${outcome.taskId}:${statusKey}`,
+      type: 'task_status',
+      title: outcome.settled ? 'Task Completed' : 'Task Failed',
+      relatedType: 'task',
+      relatedId: outcome.taskId,
+      message: `Task ${outcome.taskId} ${statusKey}.${refundNote}`,
+    }));
+    if (!outcome.settled && !outcome.isMonitor && outcome.estimatedCost > 0) {
+      postHooks.push(notifyAndPush({
+        userId: outcome.clientId,
+        eventKey: `wallet:refund:${outcome.taskId}`,
+        type: 'wallet_refund',
+        title: 'Task Credits Refunded',
+        relatedType: 'wallet',
+        relatedId: outcome.taskId,
+        message: `Refunded ${outcome.estimatedCost} credits for failed task ${outcome.taskId}.`,
+      }));
+      emitUserEvent(outcome.clientId, 'wallet:updated', { reason: 'task_refund' });
+    }
+    emitUserEvent(outcome.clientId, 'task:status', { taskId: outcome.taskId, status: outcome.settled ? 'settled' : 'failed' });
+
+    if (outcome.regionalUptimeRun) {
+      const r = outcome.regionalUptimeRun;
+      if (r.availabilitySuccess === false) {
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `uptime_monitor:${r.monitorId}:outage:${r._id}`,
+          type: 'monitor_outage',
+          title: 'Uptime Outage Detected',
+          relatedType: 'uptime_monitor',
+          relatedId: r.monitorId,
+          message: r.errorReason || `Endpoint unavailable (HTTP ${r.httpStatus ?? 'none'}).`,
+        }));
+      } else if (r.availabilitySuccess === true && r.sequence > 1) {
+        postHooks.push(
+          RegionalUptimeRun.findOne({ monitorId: r.monitorId, sequence: r.sequence - 1 })
+            .select('availabilitySuccess')
+            .lean()
+            .then((prev) => {
+              if (prev && prev.availabilitySuccess === false) {
+                return notifyAndPush({
+                  userId: outcome.clientId,
+                  eventKey: `uptime_monitor:${r.monitorId}:recovered:${r._id}`,
+                  type: 'monitor_recovery',
+                  title: 'Uptime Recovered',
+                  relatedType: 'uptime_monitor',
+                  relatedId: r.monitorId,
+                  message: `Endpoint recovered (HTTP ${r.httpStatus}).`,
+                });
+              }
+            })
+        );
+      }
+      emitUserEvent(outcome.clientId, 'monitor:updated', { kind: 'uptime', monitorId: r.monitorId });
+    }
+
+    if (outcome.contentChangeRun) {
+      const c = outcome.contentChangeRun;
+      if (c.status === 'changed') {
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `content_monitor:${c.monitorId}:changed:${c._id}`,
+          type: 'monitor_change',
+          title: 'Content Change Detected',
+          relatedType: 'content_monitor',
+          relatedId: c.monitorId,
+          message: `Monitored endpoint content changed on check #${c._id.slice(-6)}.`,
+        }));
+      }
+      emitUserEvent(outcome.clientId, 'monitor:updated', { kind: 'content_change', monitorId: c.monitorId });
+    }
+
+    if (outcome.ecommerceObservation) {
+      const e = outcome.ecommerceObservation;
+      if (['increase', 'decrease'].includes(e.priceDirection)) {
+        const pct = e.priceChangeBasisPoints != null ? ` (${(e.priceChangeBasisPoints / 100).toFixed(2)}%)` : '';
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `ecommerce_monitor:${e.monitorId}:price:${e._id}`,
+          type: 'monitor_change',
+          title: e.priceDirection === 'decrease' ? 'Price Drop Detected' : 'Price Increase Detected',
+          relatedType: 'ecommerce_monitor',
+          relatedId: e.monitorId,
+          message: `Observed ${e.currency} price ${e.priceDirection}${pct} on monitored product.`,
+        }));
+      }
+      if (e.stockChanged) {
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `ecommerce_monitor:${e.monitorId}:stock:${e._id}`,
+          type: 'monitor_change',
+          title: e.stockAvailable ? 'Product Back In Stock' : 'Product Out Of Stock',
+          relatedType: 'ecommerce_monitor',
+          relatedId: e.monitorId,
+          message: e.stockAvailable ? 'Product availability changed to In Stock.' : 'Product availability changed to Out of Stock.',
+        }));
+      }
+      if (e.descriptionChanged) {
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `ecommerce_monitor:${e.monitorId}:desc:${e._id}`,
+          type: 'monitor_change',
+          title: 'Product Description Updated',
+          relatedType: 'ecommerce_monitor',
+          relatedId: e.monitorId,
+          message: 'Monitored product description text changed from the previous observation.',
+        }));
+      }
+      if (e.status === 'failed') {
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `ecommerce_monitor:${e.monitorId}:failed:${e._id}`,
+          type: 'monitor_error',
+          title: 'E-Commerce Check Failed',
+          relatedType: 'ecommerce_monitor',
+          relatedId: e.monitorId,
+          message: e.errorReason || 'Scheduled e-commerce check failed.',
+        }));
+      }
+      emitUserEvent(outcome.clientId, 'monitor:updated', { kind: 'ecommerce', monitorId: e.monitorId });
+    }
+
+    if (outcome.sslCertificateRun) {
+      const s = outcome.sslCertificateRun;
+      if (['expired', 'untrusted', 'expiring_soon', 'changed', 'failed'].includes(s.certificateStatus)) {
+        const titleMap = {
+          expired: 'SSL Certificate Expired',
+          untrusted: 'SSL Trust Verification Failed',
+          expiring_soon: 'SSL Certificate Expiring Soon',
+          changed: 'SSL Certificate Fingerprint Changed',
+          failed: 'SSL Check Failed',
+        };
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `ssl_monitor:${s.monitorId}:${s.certificateStatus}:${s._id}`,
+          type: 'monitor_alert',
+          title: titleMap[s.certificateStatus],
+          relatedType: 'ssl_monitor',
+          relatedId: s.monitorId,
+          message: s.errorReason || (s.daysRemaining != null ? `Certificate expires in ${s.daysRemaining} day(s).` : 'Certificate alert detected.'),
+        }));
+      }
+      emitUserEvent(outcome.clientId, 'monitor:updated', { kind: 'ssl', monitorId: s.monitorId });
+    }
+
+    if (outcome.intelligenceCollection) {
+      if (outcome.intelligenceCollection.frontierItemId) {
+        postHooks.push(
+          finalizeSettledIntelligenceDocument({
+            taskId: outcome.taskId,
+            projectId: outcome.intelligenceCollection.projectId,
+            frontierItemId: outcome.intelligenceCollection.frontierItemId,
+            taskWorkCompleted: outcome.settled,
+          })
+        );
+      } else {
+        postHooks.push(
+          finalizeSettledProjectServiceTask({
+            taskId: outcome.taskId,
+            projectId: outcome.intelligenceCollection.projectId,
+            taskWorkCompleted: outcome.settled,
+          })
+        );
+      }
+    }
+
+    await Promise.allSettled(postHooks);
+  }
+
+  // Update linked shadow evaluation telemetry with verified task execution outcome
+  if (config.enableMlShadowEvaluation && outcome.taskResult) {
+    MlShadowEvaluation.updateOne(
+      { taskId: payload.taskId },
+      {
+        $set: {
+          taskOutcome: {
+            success: Boolean(payload.success),
+            statusCode: typeof payload.statusCode === 'number' ? payload.statusCode : null,
+            latencyMs: typeof payload.latencyMs === 'number' ? payload.latencyMs : (typeof payload.latency === 'number' ? payload.latency : null),
+            settledAt: new Date(),
+          },
+        },
+      }
+    ).catch(err => logger.debug({ err: err.message }, 'Could not link shadow evaluation outcome'));
+  }
+
   return outcome;
 };

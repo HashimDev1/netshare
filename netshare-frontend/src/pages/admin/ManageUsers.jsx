@@ -3,6 +3,7 @@ import { Search, RefreshCw, ShieldBan, ShieldCheck } from "lucide-react";
 import AdminLayout from "../../layouts/AdminLayout";
 import { getAdminUsers, getAdminUserDetails, restrictUser, blockUser, unblockUser } from "../../api/adminApi";
 import AdminPagination from "./AdminPagination";
+import { formatVerifiedNodeRegion } from "../../utils/nodeCountry";
 import "./ManageUsers.css";
 
 function ManageUsers() {
@@ -150,7 +151,7 @@ function ManageUsers() {
           <p>Wallet balance: {details.wallet?.balance ?? 'Not created'} · Earned: {details.wallet?.earnedCredits ?? 0}</p>
           <h4>Nodes (up to 100)</h4>
           {!details.nodes.length && <p>No registered nodes.</p>}
-          {details.nodes.map(node => <p key={node._id}>{node.deviceName} · {node.region} · {node.status} · {node.usedBandwidthMB} MB</p>)}
+          {details.nodes.map(node => <p key={node._id}>{node.deviceName} · {formatVerifiedNodeRegion(node)} · {node.status} · {node.usedBandwidthMB} MB</p>)}
           <h4>Latest tasks (up to 50)</h4>
           {!details.tasks.length && <p>No tasks.</p>}
           {details.tasks.map(task => <p key={task._id}>{task.targetUrl} · {task.status}</p>)}

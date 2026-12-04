@@ -80,7 +80,13 @@ export const changePassword = async (req, res) => {
     }
 
     req.user.password = await bcrypt.hash(newPassword, 10);
+    req.user.authorizationVersion = (req.user.authorizationVersion || 0) + 1;
     await req.user.save();
+
+    try {
+      const { disconnectAccountSockets } = await import('../services/socketService.js');
+      disconnectAccountSockets(req.user._id);
+    } catch {}
 
     return res.json({
       message: "Password changed successfully",

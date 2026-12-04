@@ -76,6 +76,13 @@ const memoryQueue = new InMemoryQueue("task-queue");
  * Initializes Redis connection and BullMQ queue
  */
 export const initTaskQueue = async () => {
+  const isTestRuntime =
+    (process.env.NODE_ENV === "test" || process.env.VITEST === "true") &&
+    process.env.ALLOW_REDIS_IN_TESTS !== "true";
+  if (isTestRuntime) {
+    isRedisAvailable = false;
+    return { isRedis: false, queue: memoryQueue };
+  }
   try {
     const redisClient = new IORedis({
       host: REDIS_HOST,
@@ -128,7 +135,7 @@ export const initTaskQueue = async () => {
 /**
  * Enqueue a task for dynamic allocation and real-time execution
  */
-export const enqueueTask = async (taskData) => {
+export const enqueueTask = async (taskData, options = {}) => {
   const payload = {
     taskId: taskData._id || taskData.taskId,
     targetUrl: taskData.targetUrl,
@@ -139,6 +146,7 @@ export const enqueueTask = async (taskData) => {
     clientId: taskData.clientId,
     createdAt: new Date().toISOString(),
   };
+  const delayMs = Number(options?.delayMs) > 0 ? Math.min(30000, Math.round(Number(options.delayMs))) : 0;
 
   if (isRedisAvailable && taskQueue) {
     try {
@@ -149,6 +157,7 @@ export const enqueueTask = async (taskData) => {
       jobId: String(payload.taskId),
       attempts: 3,
       backoff: { type: "exponential", delay: 3000 },
+      ...(delayMs > 0 ? { delay: delayMs } : {}),
     });
     return { queueType: "redis-bullmq", jobId: job.id };
     })();
@@ -162,9 +171,12 @@ export const enqueueTask = async (taskData) => {
     }
   }
   {
-    const job = await memoryQueue.add("execute-testing-task", payload, {
-      attempts: 3,
-    });
+    const runAdd = () => memoryQueue.add("execute-testing-task", payload, { attempts: 3 });
+    if (delayMs > 0 && !(process.env.NODE_ENV === 'test' || process.env.VITEST === 'true')) {
+      setTimeout(() => { runAdd().catch(() => {}); }, delayMs).unref?.();
+      return { queueType: "in-memory-queue", jobId: `delayed_${String(payload.taskId)}` };
+    }
+    const job = await runAdd();
     return { queueType: "in-memory-queue", jobId: job.id };
   }
 };

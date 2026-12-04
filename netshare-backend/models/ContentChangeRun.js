@@ -35,6 +35,7 @@ const contentChangeRunSchema = new mongoose.Schema({
 
   // Content snapshot (present only when status is first_observation, no_change, or changed)
   contentHash:      { type: String, match: /^[a-f0-9]{64}$/, default: null },
+  contentPreview:   { type: String, maxlength: 2048, default: null },
   contentType:      { type: String, maxlength: 100, default: null },
   responseSizeBytes:{ type: Number, min: 0, default: null },
   httpStatus:       { type: Number, min: 0, max: 599, default: null },

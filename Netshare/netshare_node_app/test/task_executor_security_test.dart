@@ -1,7 +1,10 @@
+import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netshare_node_app/services/task_executor_service.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('Phase 2E mobile target enforcement', () {
     test('blocks unrelated public host', () async {
       final error = await TaskExecutorService.validateTarget(
@@ -69,6 +72,70 @@ void main() {
         authorizedMethod: 'POST',
       );
       expect(error, contains('Unauthorized HTTP method'));
+    });
+
+    test('TUN-enforced executor rejects missing installedIps, IPv6-only DNS, and DNS outside installed routes', () async {
+      const channel = MethodChannel('io.netshare.node/vpn');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'getStatus') {
+              return <String, dynamic>{
+                'status': 'connected',
+                'isRunning': true,
+                'hasPermission': true,
+              };
+            }
+            if (call.method == 'getTunMetrics') {
+              return <String, dynamic>{
+                'state': 'connected',
+                'packetsIn': 0,
+                'bytesIn': 0,
+                'packetsOut': 0,
+                'bytesOut': 0,
+              };
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+
+      final missingIps = await TaskExecutorService.executeHttpPerformanceTest(
+        'https://example.com/',
+        authorizedHost: 'example.com',
+        authorizedPort: 443,
+        authorizedMethod: 'GET',
+        requireTunForwarding: true,
+        installedIps: const [],
+        dnsLookup: (_) async => [InternetAddress('93.184.216.34')],
+      );
+      expect(missingIps.success, isFalse);
+      expect(missingIps.resultData['error'], contains('TUN route is unavailable'));
+
+      final ipv6Only = await TaskExecutorService.executeHttpPerformanceTest(
+        'https://example.com/',
+        authorizedHost: 'example.com',
+        authorizedPort: 443,
+        authorizedMethod: 'GET',
+        requireTunForwarding: true,
+        installedIps: const ['93.184.216.34'],
+        dnsLookup: (_) async => [InternetAddress('2606:2800:220:1:248:1893:25c8:1946')],
+      );
+      expect(ipv6Only.success, isFalse);
+      expect(ipv6Only.resultData['error'], contains('no routed public IPv4'));
+
+      final dnsDrift = await TaskExecutorService.executeHttpPerformanceTest(
+        'https://example.com/',
+        authorizedHost: 'example.com',
+        authorizedPort: 443,
+        authorizedMethod: 'GET',
+        requireTunForwarding: true,
+        installedIps: const ['93.184.216.34'],
+        dnsLookup: (_) async => [InternetAddress('1.1.1.1')],
+      );
+      expect(dnsDrift.success, isFalse);
+      expect(dnsDrift.resultData['error'], contains('outside installed TUN routes'));
     });
   });
 }

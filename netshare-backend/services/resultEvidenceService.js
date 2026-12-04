@@ -1,7 +1,10 @@
 // Presentation calculations only. Never infer a measurement from a model default.
 export const measured = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 export const taskResultService = task => task.regionalUptimeMonitorId ? 'REGIONAL_UPTIME_MONITOR'
-  : task.contentChangeMonitorId ? 'CONTENT_CHANGE_MONITOR' : task.serviceType;
+  : task.contentChangeMonitorId ? 'CONTENT_CHANGE_MONITOR'
+  : task.ecommerceMonitorId ? 'ECOMMERCE_MONITOR'
+  : task.sslCertificateMonitorId ? 'SSL_CERTIFICATE_MONITOR'
+  : task.serviceType;
 const average = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 const samples = (rows, key) => rows.map(row => measured(row[key])).filter(value => value !== null);
 // Nearest-rank percentile over actual samples; null when no measurements exist.
@@ -14,7 +17,7 @@ export const evidenceOrigin = task => physicalTasks.has(String(task._id))
   ? { kind: 'recorded_physical', label: 'Recorded physical execution · Phase 10B', live: false }
   : { kind: 'persisted', label: 'Persisted execution record', live: false };
 
-export function summarizeResult(task, result) {
+export function summarizeResult(task, result, { includeObservedNodeIp = false } = {}) {
   const detail = result?.resultData || {};
   const records = Array.isArray(detail.executions) ? detail.executions : [];
   const executions = records.map(record => ({
@@ -27,21 +30,25 @@ export function summarizeResult(task, result) {
     error: record.error || null,
   }));
   const typed = result?.publicFetch?.contractVersion ? result.publicFetch
-    : result?.browserPageInspect?.contractVersion ? result.browserPageInspect : null;
+    : result?.browserPageInspect?.contractVersion ? result.browserPageInspect
+    : result?.sslCheck?.contractVersion ? result.sslCheck
+    : result?.intelligenceFetch?.contractVersion ? result.intelligenceFetch : null;
   const latencies = samples(executions, 'latencyMs');
   if (!latencies.length && typed && (result.success === true || typed.totalTimeMs > 0)) {
     const time = measured(typed.totalTimeMs);
     if (time !== null) latencies.push(time);
   }
   const ttfb = samples(executions, 'ttfbMs');
-  const ttfbValue = typed ? result.success === true || typed.ttfbMs > 0 ? typed.ttfbMs : null : detail.ttfbMs;
+  const ttfbValue = typed ? (result.success === true || (typed.ttfbMs ?? typed.tlsHandshakeMs) > 0 ? (typed.ttfbMs ?? typed.tlsHandshakeMs) : null) : detail.ttfbMs;
   if (!ttfb.length && measured(ttfbValue) !== null) ttfb.push(ttfbValue);
   const bytes = samples(executions, 'responseSizeBytes');
   const byteValue = typed ? result.success === true ? typed.responseSizeBytes ?? typed.transferredBytes : null : detail.responseSizeBytes;
   if (!bytes.length && measured(byteValue) !== null) {
     bytes.push(byteValue);
   }
-  const tunRecords = executions.map(row => row.tunForwarding).filter(Boolean);
+  const tunRecords = result?.resultData?.tunForwarding
+    ? [result.resultData.tunForwarding, ...executions.map(row => row.tunForwarding).filter(Boolean)]
+    : executions.map(row => row.tunForwarding).filter(Boolean);
   const counters = {};
   for (const key of ['bytesInDelta', 'bytesOutDelta', 'packetsInDelta', 'packetsOutDelta']) {
     const values = samples(tunRecords, key);
@@ -65,7 +72,12 @@ export function summarizeResult(task, result) {
       byteSamples: bytes.length,
     },
     tun: { ...counters, samples: tunRecords.length },
-    httpStatus: executions.length ? executions.at(-1).statusCode : typed?.httpStatus ?? detail.httpStatus ?? null,
+    targetRegion: task.targetRegion || null,
+    observedExitCountry: result?.observedExitCountry || detail.nodeRegion || null,
+    observedExitCountryCode: result?.observedExitCountryCode || null,
+    observedNodeIp: includeObservedNodeIp ? (result?.observedNodeIp || null) : null,
+    httpStatus: executions.length ? executions.at(-1).statusCode : typed?.httpStatus ?? detail.httpStatus ?? (result?.sslCheck ? (result.sslCheck.trusted ? 200 : 0) : null),
+    sslCheck: result?.sslCheck || (result?.resultData?.schemaVersion === 1 && result?.resultData?.serviceType === 'SSL_CERTIFICATE_CHECK' ? result.resultData : null),
     responseHeaders: executions.flatMap(row => row.serviceEvidence?.responseHeaders ? [row.serviceEvidence.responseHeaders] : []),
   };
 }

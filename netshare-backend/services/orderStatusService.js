@@ -12,9 +12,16 @@ export const changeOrderStatus = (id, adminId, status, note = '') => runTransact
   const order = await MarketplaceOrder.findById(id).session(session);
   if (!order) fail(404, 'Marketplace order not found');
   if (order.status === status) return order;
-  if (order.status !== 'pending') fail(409, 'Order already finalized');
+  if (!['pending', 'confirmed'].includes(order.status)) fail(409, 'Order already finalized');
+  if (order.paymentProvider === 'safepay' && status !== 'fulfilled') {
+    fail(409, 'Safepay order cancellations and refunds must be processed through Safepay');
+  }
   order.status = status; order.fulfilmentNote = note.trim();
-  if (status === 'fulfilled') { order.fulfilledBy = adminId; order.fulfilledAt = new Date(); }
+  if (status === 'fulfilled') {
+    order.fulfilledBy = adminId;
+    order.fulfilledAt = new Date();
+    if (order.orderStatus === 'confirmed') order.orderStatus = 'completed';
+  }
   if (status === 'cancelled' || status === 'rejected') {
     const wallet = await Wallet.findOneAndUpdate({ userId: order.userId },
       { $inc: { balance: order.creditsSpent } }, { new: true, session });

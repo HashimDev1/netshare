@@ -157,10 +157,20 @@ export function getRunStatusMeta(status) {
   }
 }
 
+export function getMonitorLifecycleActions(status) {
+  return {
+    canPause: status === "active",
+    canResume: status === "paused",
+    canCancel: status === "active" || status === "paused",
+  };
+}
+
 export function getMonitorStatusMeta(status) {
   switch (status) {
     case "active":
       return { label: "Active", className: "badge-active", canCancel: true };
+    case "paused":
+      return { label: "Paused", className: "badge-pending", canCancel: true };
     case "completed":
       return { label: "Completed", className: "badge-completed", canCancel: false };
     case "budget_exhausted":

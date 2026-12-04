@@ -1,27 +1,80 @@
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
+import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import Wallet from "../models/Wallet.js";
 import generateToken from "../utils/generateToken.js";
 import { isValidEmail, isStrongPassword, isValidPhone } from "../utils/validation.js";
 import { sendOtpEmail } from '../services/emailService.js';
 import { findIdentity, normalizePhone } from '../services/identityService.js';
-import { sendSmsOtp, smsAvailable } from '../services/smsService.js';
-const sendCode = (user, otp, purpose) => user.verificationMethod === 'sms'
-  ? sendSmsOtp(user.phone, otp, purpose) : sendOtpEmail(user.email, otp, purpose);
 import logger from '../lib/logger.js';
-import config from '../config/env.js';
+import config, { isUnverifiedDevRegistrationEnabled } from '../config/env.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { recordFailedOtpAttempt, resetOtpAttempts } from '../middleware/otpProtection.js';
+import { recordFailedLoginAttempt, clearFailedLoginAttempts } from '../middleware/securityMiddleware.js';
+import { revokeToken } from '../services/tokenRevocationService.js';
+
 // Helper to generate a 6-digit OTP
 const generateOTP = () => {
   return crypto.randomInt(100000, 1000000).toString();
 };
 
-// Explicit local-development escape hatch; production and tests retain OTP.
-const developmentOtpDisabled = () => !config.isProduction &&
-  process.env.NODE_ENV === 'development' &&
-  process.env.DEV_SKIP_OTP_VERIFICATION === 'true';
+const hashOtp = (otp) => crypto.createHash('sha256').update(otp).digest('hex');
+
+const otpHashesEqual = (storedHex, submittedHex) => {
+  if (typeof storedHex !== 'string' || typeof submittedHex !== 'string') return false;
+  if (storedHex.length !== 64 || submittedHex.length !== 64) return false;
+  const a = Buffer.from(storedHex, 'hex');
+  const b = Buffer.from(submittedHex, 'hex');
+  return a.length === 32 && b.length === 32 && crypto.timingSafeEqual(a, b);
+};
+
+// Explicit verification policy:
+// - Production fails closed if any dev bypass flag is enabled, or if SMTP is disabled on signup/OTP delivery.
+// - SMTP_ENABLED=false NEVER authorizes verification bypass on its own.
+// - Direct unverified registration requires NODE_ENV=development AND an explicit dev flag (ALLOW_UNVERIFIED_DEV_REGISTRATION=true or DEV_SKIP_OTP_VERIFICATION=true).
+const resolveVerificationPolicy = () => {
+  const isProd = process.env.NODE_ENV === 'production';
+  const isDev = process.env.NODE_ENV === 'development';
+  const smtpEnabled = process.env.SMTP_ENABLED === 'true';
+  const bypassRequested = isUnverifiedDevRegistrationEnabled(process.env);
+
+  if (isProd && bypassRequested) {
+    return {
+      failClosed: true,
+      status: 503,
+      message: 'Unverified registration bypass is forbidden in production.',
+      allowDirectDevBypass: false,
+      requireOtp: true,
+      isProd,
+      smtpEnabled,
+    };
+  }
+
+  if (isProd && !smtpEnabled) {
+    return {
+      failClosed: true,
+      status: 503,
+      message: 'Email verification is unavailable because SMTP is disabled in production.',
+      allowDirectDevBypass: false,
+      requireOtp: true,
+      isProd,
+      smtpEnabled,
+    };
+  }
+
+  const allowDirectDevBypass = !isProd && isDev && bypassRequested;
+  return {
+    failClosed: false,
+    allowDirectDevBypass,
+    requireOtp: !allowDirectDevBypass,
+    isProd,
+    smtpEnabled,
+  };
+};
+
+const isDevResponseEnvironment = () =>
+  process.env.NODE_ENV === 'development' && process.env.NODE_ENV !== 'production';
 
 const authUser = user => ({
   id: user._id,
@@ -31,11 +84,11 @@ const authUser = user => ({
   role: user.role,
 });
 
-// Standalone MongoDB cannot run the normal verification transaction. The
-// wallet upsert is idempotent, and password login can finish an interrupted
-// activation without creating or crediting the wallet twice.
-const activateDevelopmentAccount = async user => {
-  const balance = user.role === 'platform_client' || user.role === 'both' ? 500 : 0;
+// Idempotent direct-signup activation: provisions wallet without requiring a
+// replica-set transaction or SMTP OTP delivery.
+const activateDirectAccount = async user => {
+  const isProd = process.env.NODE_ENV === 'production';
+  const balance = !isProd && (user.role === 'platform_client' || user.role === 'both') ? 500 : 0;
   try {
     await Wallet.updateOne({ userId: user._id },
       { $setOnInsert: { userId: user._id, balance } }, { upsert: true });
@@ -50,27 +103,33 @@ const activateDevelopmentAccount = async user => {
 
 export const registerUser = async (req, res) => {
   try {
-    const { name, password, role, verificationMethod = 'email' } = req.body;
+    const { name, password, role, verificationMethod } = req.body;
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const phone = req.body.phone ? normalizePhone(req.body.phone) : '';
+    const phone = typeof req.body.phone === 'string' && req.body.phone ? normalizePhone(req.body.phone) : '';
 
-    if (!name || !password || !role || (!email && !phone)) {
+    if (verificationMethod === 'sms') {
+      return res.status(400).json({
+        message: 'Mobile number OTP verification is disabled. Register directly with your email and password.',
+      });
+    }
+
+    if (typeof name !== 'string' || !name.trim() || !email || typeof password !== 'string' || typeof role !== 'string') {
       return res.status(400).json({
         message: "Name, email, password and role are required",
       });
     }
 
-    if (email && !isValidEmail(email)) {
+    if (!isValidEmail(email)) {
       return res.status(400).json({ message: "Invalid email format" });
     }
 
     if (!isStrongPassword(password)) {
       return res.status(400).json({ 
-        message: "Password must be at least 8 characters long, contain an uppercase letter, a lowercase letter, and a number" 
+        message: "Password must be 8-128 characters long and contain an uppercase letter, a lowercase letter, and a number" 
       });
     }
 
-    if (req.body.phone && !phone) {
+    if (req.body.phone !== undefined && req.body.phone !== '' && (typeof req.body.phone !== 'string' || !phone)) {
       return res.status(400).json({ message: 'Use a unique international phone number such as +923001234567' });
     }
 
@@ -80,34 +139,36 @@ export const registerUser = async (req, res) => {
       return res.status(400).json({ message: "Invalid role selected" });
     }
 
-    if (!['email', 'sms'].includes(verificationMethod) || (verificationMethod === 'email' && !email) || (verificationMethod === 'sms' && !phone)) {
-      return res.status(400).json({ message: 'Select email verification with an email address or SMS OTP with a mobile number' });
+    if (verificationMethod && verificationMethod !== 'email') {
+      return res.status(400).json({ message: 'Only email registration is supported' });
     }
-    const skipOtp = developmentOtpDisabled();
-    if (verificationMethod === 'sms' && !skipOtp && !smsAvailable()) return res.status(503).json({ message: 'SMS verification is not configured' });
-    // Only the selected verification channel is an authentication identity.
-    const existingUser = await User.findOne(verificationMethod === 'sms'
-      ? { phone, verificationMethod: 'sms' }
-      : { email });
+
+    const policy = resolveVerificationPolicy();
+    if (policy.failClosed) {
+      return res.status(policy.status).json({ message: policy.message });
+    }
+
+    const requireOtp = policy.requireOtp;
+    const existingUser = await User.findOne({ email });
 
     if (existingUser) {
       return res.status(409).json({ message: existingUser.isVerified === false
-        ? skipOtp
-          ? 'Account already created. Sign in with your password to finish local activation.'
+        ? !requireOtp
+          ? 'Account already created. Sign in with your password to finish activation.'
           : 'Account already created but not verified. Request a new OTP.'
-        : verificationMethod === 'sms' ? 'Mobile number already registered' : 'Email already registered' });
+        : 'Email already registered' });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
-    const otp = skipOtp ? null : generateOTP();
-    const otpHash = otp ? crypto.createHash('sha256').update(otp).digest('hex') : null;
+    const otp = requireOtp ? generateOTP() : null;
+    const otpHash = otp ? hashOtp(otp) : null;
     const otpExpires = otp ? new Date(Date.now() + 10 * 60 * 1000) : null; // 10 minutes
 
     const user = await User.create({
-      name,
-      email: verificationMethod === 'email' ? email : undefined,
+      name: name.trim(),
+      email,
       phone,
-      verificationMethod,
+      verificationMethod: 'email',
       password: hashedPassword,
       role,
       isVerified: false,
@@ -116,59 +177,66 @@ export const registerUser = async (req, res) => {
       lastOtpSentAt: otp ? new Date() : undefined,
     });
 
-    if (skipOtp) {
-      await activateDevelopmentAccount(user);
-      logger.warn({ userId: user._id }, 'Development-only signup OTP bypass used');
+    if (!requireOtp) {
+      await activateDirectAccount(user);
+      logger.warn({ userId: user._id }, 'Development-only direct unverified registration bypass used');
       return res.status(201).json({
-        message: 'Registration successful in local development mode.',
+        message: 'Registration successful.',
         verificationRequired: false,
-        token: generateToken(user._id),
+        userId: user._id,
+        email: user.email,
+        token: generateToken(user),
         user: authUser(user),
       });
     }
 
     // Send OTP via email
     try {
-      await sendCode(user, otp, 'signup');
+      await sendOtpEmail(user.email, otp, 'signup');
     } catch (emailErr) {
       logger.warn({ userId: user._id }, 'Verification delivery failed');
       return res.status(503).json({ message: 'Account created but verification delivery failed. Retry using resend.', userId: user._id });
     }
 
     const response = {
-      message: 'Registration successful. Enter the verification code sent to your selected channel.',
+      message: 'Registration successful. Enter the verification code sent to your email.',
       userId: user._id,
       email: user.email,
-      identifier: verificationMethod === 'sms' ? user.phone : user.email,
-      verificationMethod,
+      identifier: user.email,
+      verificationMethod: 'email',
     };
 
-    if (process.env.NODE_ENV === "development") {
+    if (isDevResponseEnvironment()) {
       response.devOtp = otp;
     }
 
     return res.status(201).json(response);
   } catch (error) {
-    if (error.code === 11000) return res.status(409).json({ message: 'Email or mobile number already registered' });
+    if (error.code === 11000) return res.status(409).json({ message: 'Email already registered' });
+    logger.error({ err: error.message }, 'Registration failed');
     return res.status(500).json({
       message: "Registration failed",
-      error: error.message,
     });
   }
 };
 
 export const verifySignupOtp = async (req, res) => {
   try {
-    if (developmentOtpDisabled()) {
-      return res.status(409).json({ message: 'Signup OTP is disabled for local development. Sign in with your password instead.' });
+    const policy = resolveVerificationPolicy();
+    if (policy.failClosed && policy.reason === 'UNVERIFIED_BYPASS_FORBIDDEN_IN_PRODUCTION') {
+      return res.status(policy.status).json({ message: policy.message });
     }
     const { email, otp } = req.body;
 
-    if (!email || typeof otp !== 'string' || !/^\d{6}$/.test(otp)) {
+    if (typeof email !== 'string' || !email.trim() || typeof otp !== 'string' || !/^\d{6}$/.test(otp)) {
       return res.status(400).json({ message: "Email and OTP are required" });
     }
 
     const user = await findIdentity(email);
+
+    if (policy.allowDirectDevBypass && (!user || user.isVerified !== false || !user.signupOtpHash)) {
+      return res.status(409).json({ message: 'Signup OTP is disabled for local development. Sign in with your password instead.' });
+    }
 
     if (!user) {
       return res.status(404).json({ message: "User not found" });
@@ -178,13 +246,13 @@ export const verifySignupOtp = async (req, res) => {
       return res.status(400).json({ message: "User is already verified" });
     }
 
-    const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+    const otpHash = hashOtp(otp);
 
     if (!user.signupOtpHash || !user.signupOtpExpires || new Date() > user.signupOtpExpires) {
       return res.status(400).json({ message: "OTP has expired. Request a new code." });
     }
 
-    if (user.signupOtpHash !== otpHash) {
+    if (!otpHashesEqual(user.signupOtpHash, otpHash)) {
       await recordFailedOtpAttempt(user);
       return res.status(400).json({ message: "Invalid OTP. Use the latest code; requesting a new OTP replaces the previous one." });
     }
@@ -205,7 +273,7 @@ export const verifySignupOtp = async (req, res) => {
 
     return res.json({
       message: "Verification successful",
-      token: generateToken(user._id),
+      token: generateToken(user),
       user: {
         id: user._id,
         name: user.name,
@@ -224,12 +292,16 @@ export const verifySignupOtp = async (req, res) => {
 
 export const resendSignupOtp = async (req, res) => {
   try {
-    if (developmentOtpDisabled()) {
+    const policy = resolveVerificationPolicy();
+    if (policy.failClosed) {
+      return res.status(policy.status).json({ message: policy.message });
+    }
+    if (policy.allowDirectDevBypass) {
       return res.status(409).json({ message: 'Signup OTP is disabled for local development. Sign in with your password instead.' });
     }
     const { email } = req.body;
 
-    if (!email) {
+    if (typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ message: "Email is required" });
     }
 
@@ -244,7 +316,7 @@ export const resendSignupOtp = async (req, res) => {
     }
 
     const otp = generateOTP();
-    const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+    const otpHash = hashOtp(otp);
     const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
     user.signupOtpHash = otpHash;
@@ -254,7 +326,7 @@ export const resendSignupOtp = async (req, res) => {
 
     // Send OTP via email
     try {
-      await sendCode(user, otp, 'resend');
+      await sendOtpEmail(user.email, otp, 'resend');
     } catch (emailErr) {
       return res.status(503).json({ message: 'Verification delivery failed; retry later' });
     }
@@ -263,15 +335,15 @@ export const resendSignupOtp = async (req, res) => {
       message: "New OTP sent successfully",
     };
 
-    if (process.env.NODE_ENV === "development") {
+    if (isDevResponseEnvironment()) {
       response.devOtp = otp;
     }
 
     return res.json(response);
   } catch (error) {
+    logger.error({ err: error.message }, 'Failed to resend OTP');
     return res.status(500).json({
       message: "Failed to resend OTP",
-      error: error.message,
     });
   }
 };
@@ -280,7 +352,7 @@ export const loginUser = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    if (!email || !password) {
+    if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
       return res.status(400).json({
         message: "Email and password are required",
       });
@@ -289,44 +361,43 @@ export const loginUser = async (req, res) => {
     const user = await findIdentity(email);
 
     if (!user) {
+      recordFailedLoginAttempt(req, email);
       return res.status(401).json({ message: "Invalid email or password" });
     }
 
-    // Explicitly check for false to allow legacy users (undefined/true) to pass
-    if (user.isVerified === false && !developmentOtpDisabled()) {
-      return res.status(403).json({ message: "Please verify your email before logging in" });
+    const isMatch = typeof user.password === 'string' && await bcrypt.compare(password, user.password);
+
+    if (!isMatch) {
+      recordFailedLoginAttempt(req, email);
+      return res.status(401).json({ message: "Invalid email or password" });
     }
+
+    clearFailedLoginAttempts(req, email);
 
     if (user.status === "blocked") {
       return res.status(403).json({ message: "Your account is blocked" });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password);
+    const policy = resolveVerificationPolicy();
 
-    if (!isMatch) {
-      return res.status(401).json({ message: "Invalid email or password" });
-    }
-
+    // Only explicit non-production development bypass can complete activation of an unverified account.
     if (user.isVerified === false) {
-      await activateDevelopmentAccount(user);
+      if (!policy.allowDirectDevBypass || policy.isProd) {
+        return res.status(403).json({ message: "Please verify your email before logging in" });
+      }
+      await activateDirectAccount(user);
       logger.warn({ userId: user._id }, 'Development-only signup OTP bypass used for existing account');
     }
 
     return res.json({
       message: "Login successful",
-      token: generateToken(user._id),
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-      },
+      token: generateToken(user),
+      user: authUser(user),
     });
   } catch (error) {
+    logger.error({ err: error.message }, 'Login failed');
     return res.status(500).json({
       message: "Login failed",
-      error: error.message,
     });
   }
 };
@@ -335,19 +406,25 @@ export const forgotPassword = async (req, res) => {
   try {
     const { email } = req.body;
 
-    if (!email) {
+    if (typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ message: "Email is required" });
+    }
+
+    if (process.env.NODE_ENV === 'production' && process.env.SMTP_ENABLED !== 'true') {
+      return res.status(503).json({
+        message: "Password recovery email delivery is unavailable because SMTP is disabled in production.",
+      });
     }
 
     const user = await findIdentity(email);
 
-    if (!user) {
-      // Do not reveal if user exists or not
+    if (!user || user.status === 'blocked') {
+      // Do not reveal if user exists or account status
       return res.json({ message: "If that email address is in our database, we will send you an email to reset your password." });
     }
 
     const otp = generateOTP();
-    const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+    const otpHash = hashOtp(otp);
     const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
     user.resetOtpHash = otpHash;
@@ -357,7 +434,7 @@ export const forgotPassword = async (req, res) => {
 
     // Send OTP via email
     try {
-      await sendCode(user, otp, 'reset');
+      await sendOtpEmail(user.email, otp, 'reset');
     } catch (emailErr) {
       logger.warn({ err: emailErr, email: user.email }, 'Failed to send reset OTP email');
     }
@@ -366,15 +443,15 @@ export const forgotPassword = async (req, res) => {
       message: "If that email address is in our database, we will send you an email to reset your password.",
     };
 
-    if (process.env.NODE_ENV === "development") {
+    if (isDevResponseEnvironment()) {
       response.devOtp = otp;
     }
 
     return res.json(response);
   } catch (error) {
+    logger.error({ err: error.message }, 'Forgot password failed');
     return res.status(500).json({
       message: "Failed to process forgot password request",
-      error: error.message,
     });
   }
 };
@@ -383,36 +460,31 @@ export const verifyResetOtp = async (req, res) => {
   try {
     const { email, otp } = req.body;
 
-    if (!email || typeof otp !== 'string' || !/^\d{6}$/.test(otp)) {
+    if (typeof email !== 'string' || !email.trim() || typeof otp !== 'string' || !/^\d{6}$/.test(otp)) {
       return res.status(400).json({ message: "Email and OTP are required" });
     }
 
     const user = await findIdentity(email);
 
-    if (!user) {
+    if (!user || user.status === 'blocked') {
       return res.status(400).json({ message: "Invalid OTP or Email" });
     }
 
-    const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+    const otpHash = hashOtp(otp);
 
-    if (user.resetOtpHash !== otpHash || new Date() > user.resetOtpExpires) {
+    if (!user.resetOtpHash || !user.resetOtpExpires || new Date() > user.resetOtpExpires || !otpHashesEqual(user.resetOtpHash, otpHash)) {
       await recordFailedOtpAttempt(user);
       return res.status(400).json({ message: "Invalid or expired OTP" });
     }
-
-    // Since we verified the OTP, we can provide a short-lived token to reset password
-    // or just clear the OTP and expect the user to send the new password immediately.
-    // A simpler approach: return a success status, frontend can then call resetPassword
-    // passing the OTP again to authorize the reset.
 
     await resetOtpAttempts(user);
     return res.json({
       message: "OTP verified successfully. You can now reset your password.",
     });
   } catch (error) {
+    logger.error({ err: error.message }, 'Verify reset OTP failed');
     return res.status(500).json({
       message: "Failed to verify reset OTP",
-      error: error.message,
     });
   }
 };
@@ -421,43 +493,51 @@ export const resetPassword = async (req, res) => {
   try {
     const { email, otp, newPassword } = req.body;
 
-    if (!email || typeof otp !== 'string' || !/^\d{6}$/.test(otp) || !newPassword) {
+    if (typeof email !== 'string' || !email.trim() || typeof otp !== 'string' || !/^\d{6}$/.test(otp) || typeof newPassword !== 'string' || !newPassword) {
       return res.status(400).json({ message: "Email, OTP and new password are required" });
     }
 
     if (!isStrongPassword(newPassword)) {
       return res.status(400).json({ 
-        message: "Password must be at least 8 characters long, contain an uppercase letter, a lowercase letter, and a number" 
+        message: "Password must be 8-128 characters long and contain an uppercase letter, a lowercase letter, and a number" 
       });
     }
 
     const user = await findIdentity(email);
 
-    if (!user) {
+    if (!user || user.status === 'blocked') {
       return res.status(400).json({ message: "Invalid OTP or Email" });
     }
 
-    const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+    const otpHash = hashOtp(otp);
 
-    if (user.resetOtpHash !== otpHash || new Date() > user.resetOtpExpires) {
+    if (!user.resetOtpHash || !user.resetOtpExpires || new Date() > user.resetOtpExpires || !otpHashesEqual(user.resetOtpHash, otpHash)) {
       await recordFailedOtpAttempt(user);
       return res.status(400).json({ message: "Invalid or expired OTP" });
     }
 
     const changed = await User.findOneAndUpdate({ _id: user._id, resetOtpHash: otpHash,
-      resetOtpExpires: { $gte: new Date() } }, { $set: {
-      password: await bcrypt.hash(newPassword, 10), resetOtpHash: null, resetOtpExpires: null,
-      otpAttempts: 0, otpLockedUntil: null,
-    } });
+      resetOtpExpires: { $gte: new Date() } }, {
+      $set: {
+        password: await bcrypt.hash(newPassword, 10), resetOtpHash: null, resetOtpExpires: null,
+        otpAttempts: 0, otpLockedUntil: null,
+      },
+      $inc: { authorizationVersion: 1 },
+    });
     if (!changed) return res.status(409).json({ message: 'Reset OTP already consumed or expired' });
+
+    try {
+      const { disconnectAccountSockets } = await import('../services/socketService.js');
+      disconnectAccountSockets(user._id);
+    } catch {}
 
     return res.json({
       message: "Password reset successfully. You can now login.",
     });
   } catch (error) {
+    logger.error({ err: error.message }, 'Reset password failed');
     return res.status(500).json({
       message: "Failed to reset password",
-      error: error.message,
     });
   }
 };
@@ -467,4 +547,58 @@ export const getMe = async (req, res) => {
   return res.json({
     user: publicUser(req.user),
   });
+};
+
+export const logoutUser = async (req, res) => {
+  try {
+    let token = req.headers.authorization;
+    if (token && token.startsWith('Bearer ')) {
+      token = token.split(' ')[1];
+    }
+
+    if (!token) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'NO_TOKEN', message: 'No token provided', requestId: req.requestId },
+      });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(token, config.jwt.secret, { algorithms: ['HS256'], ignoreExpiration: true });
+    } catch {
+      return res.status(401).json({
+        success: false,
+        error: { code: 'INVALID_TOKEN', message: 'Invalid token signature', requestId: req.requestId },
+      });
+    }
+
+    await revokeToken(token, { reason: 'logout', userId: decoded.id });
+
+    try {
+      const { disconnectTokenSockets } = await import('../services/socketService.js');
+      disconnectTokenSockets(token);
+    } catch {}
+
+    return res.status(200).json({
+      success: true,
+      message: 'Logged out successfully',
+    });
+  } catch (error) {
+    if (error.code === 'REVOCATION_STORAGE_UNAVAILABLE') {
+      return res.status(503).json({
+        success: false,
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Logout service temporarily unavailable; please retry',
+          requestId: req.requestId,
+        },
+      });
+    }
+    logger.error({ err: error.message }, 'Failed to process logout');
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to process logout',
+    });
+  }
 };

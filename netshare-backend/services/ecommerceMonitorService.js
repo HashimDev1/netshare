@@ -1,0 +1,1141 @@
+import crypto from 'node:crypto';
+import mongoose from 'mongoose';
+import * as cheerio from 'cheerio';
+import EcommerceMonitor from '../models/EcommerceMonitor.js';
+import EcommerceObservation from '../models/EcommerceObservation.js';
+import TestingTask from '../models/TestingTask.js';
+import User from '../models/User.js';
+import Wallet from '../models/Wallet.js';
+import { addCredits, deductCredits } from './walletService.js';
+import { estimateTaskPrice } from './pricingService.js';
+import { validateTarget } from './targetValidationService.js';
+import { resolveSupportedCountry } from './geoIpService.js';
+import { ensureRegionAvailable } from './regionAvailabilityService.js';
+import { runTransaction } from '../lib/mongoTransaction.js';
+import config from '../config/env.js';
+import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
+import { notifyOnce } from './notificationService.js';
+
+export const ECOMMERCE_MONITOR = 'ECOMMERCE_MONITOR';
+export const ECOMMERCE_MONITOR_LIMITS = Object.freeze({
+  minIntervalMinutes: 5,
+  maxIntervalMinutes: 1440,
+  maxRuns: 500,
+  maxBudgetCredits: 50000,
+  maxActivePerClient: 25,
+  maxHistory: 500,
+  maxResponseBytes: PUBLIC_DATA_FETCH_MAX_BYTES,
+  maxPathDepth: 16,
+});
+
+const dangerousPathSegments = new Set(['__proto__', 'prototype', 'constructor']);
+const jsonNumberText = Symbol('netshare.jsonNumberText');
+const currencyCodes = new Set([
+  ...(typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('currency') : []),
+  // ISO 4217 currencies omitted from CLDR's regular-use list.
+  'CLF', 'XAF', 'XAG', 'XAU', 'XBA', 'XBB', 'XBC', 'XBD', 'XCD', 'XDR', 'XOF', 'XPD', 'XPF', 'XPT', 'XSU', 'XTS', 'XUA', 'XXX',
+]);
+const fractionDigitOverrides = Object.freeze({ PKR: 2 });
+
+const fail = (message, status = 400, code = 'INVALID_ECOMMERCE_MONITOR', failureCategory = null) =>
+  Object.assign(new Error(message), { status, code, ...(failureCategory ? { failureCategory } : {}) });
+
+const safeError = value => String(value || 'Observation could not be validated').slice(0, 1000)
+  .replace(/([?&](?:token|api[_-]?key|password|secret|credential|signature|auth)[^=]*=)[^&#\s]+/gi, '$1[redacted]')
+  .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [redacted]');
+
+const fractionDigitsFor = currency => {
+  const code = String(currency || '').toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code) || !currencyCodes.has(code) || code === 'XXX') {
+    throw fail('Currency must be a supported ISO 4217 currency code');
+  }
+  return fractionDigitOverrides[code] ?? new Intl.NumberFormat('en', {
+    style: 'currency', currency: code,
+  }).resolvedOptions().maximumFractionDigits;
+};
+
+/** Canonicalize a bounded dotted JSON path (e.g. items[0].price) or HTML extractor (auto, meta:..., css:...). */
+export const validateEcommerceFieldPath = (value, { optional = false } = {}) => {
+  if ((value == null || value === '') && optional) return null;
+  if (typeof value !== 'string' || value.length > 256 || !value.trim()) {
+    throw fail('A price/stock field path or HTML selector is required and must not exceed 256 characters');
+  }
+  const trimmed = value.trim();
+  if (/^(?:auto)$/i.test(trimmed)) return 'auto';
+  if (/^meta:[A-Za-z0-9_.:-]{1,120}$/i.test(trimmed) && !/(?:__proto__|prototype|constructor)/i.test(trimmed)) {
+    return `meta:${trimmed.slice(5).toLowerCase()}`;
+  }
+  if (/^css:[A-Za-z0-9_.*#\[\]="' :,-]{1,120}$/.test(trimmed) &&
+      !/(?:__proto__|prototype|constructor|<|>|javascript:|\$)/i.test(trimmed)) {
+    return `css:${trimmed.slice(4).trim()}`;
+  }
+  const path = trimmed.replace(/\[(0|[1-9]\d*)\]/g, '.$1');
+  const segments = path.split('.');
+  if (segments.length > ECOMMERCE_MONITOR_LIMITS.maxPathDepth || segments.some(segment =>
+    !/^(?:[A-Za-z_][A-Za-z0-9_-]*|0|[1-9]\d*)$/.test(segment) ||
+    (/^\d+$/.test(segment) && (!Number.isSafeInteger(Number(segment)) || Number(segment) > 100000)) ||
+    dangerousPathSegments.has(segment.toLowerCase()) || segment.startsWith('$')
+  )) throw fail('JSON field path contains an unsupported or unsafe property segment');
+  return segments.join('.');
+};
+
+const readOwnPath = (root, path) => {
+  if (!path) return { found: false, value: undefined };
+  let value = root;
+  for (const segment of path.split('.')) {
+    if (Array.isArray(value)) {
+      if (!/^(0|[1-9]\d*)$/.test(segment)) return { found: false, value: undefined };
+      const index = Number(segment);
+      if (!Number.isSafeInteger(index) || index >= value.length || !Object.hasOwn(value, segment)) return { found: false, value: undefined };
+      value = value[index];
+    } else if (value && typeof value === 'object' && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)) {
+      if (!Object.hasOwn(value, segment)) return { found: false, value: undefined };
+      value = value[segment];
+    } else return { found: false, value: undefined };
+  }
+  return { found: true, value };
+};
+
+const expandScientific = text => {
+  const match = /^(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(text);
+  if (!match) return text;
+  const [, whole, fraction = '', rawExponent] = match;
+  const exponent = Number(rawExponent);
+  if (!Number.isInteger(exponent) || Math.abs(exponent) > 32) return null;
+  const digits = whole + fraction;
+  const decimalAt = whole.length + exponent;
+  if (decimalAt <= 0) return `0.${'0'.repeat(-decimalAt)}${digits}`;
+  if (decimalAt >= digits.length) return `${digits}${'0'.repeat(decimalAt - digits.length)}`;
+  return `${digits.slice(0, decimalAt)}.${digits.slice(decimalAt)}`;
+};
+
+/** Converts a JSON decimal to exact integer minor units; no binary-float arithmetic is used for the conversion. */
+export const priceToMinorUnits = (value, currency) => {
+  const digits = fractionDigitsFor(currency);
+  let decimal;
+  if (value && typeof value === 'object' && typeof value[jsonNumberText] === 'string') {
+    decimal = expandScientific(value[jsonNumberText]);
+    if (decimal == null) throw fail('Price is outside the supported decimal range');
+  } else if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) throw fail('Price must be a finite non-negative decimal');
+    decimal = expandScientific(String(value));
+    if (decimal == null) throw fail('Price is outside the supported decimal range');
+  } else if (typeof value === 'string') decimal = value.trim();
+  else throw fail('Price field must contain a JSON number or decimal string');
+
+  if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(decimal)) throw fail('Price field is not a plain non-negative decimal');
+  const [whole, fraction = ''] = decimal.split('.');
+  if (fraction.length > digits) throw fail(`Price has more than ${digits} fractional digits for ${currency}`);
+  const scale = 10n ** BigInt(digits);
+  const minor = BigInt(whole) * scale + BigInt((fraction + '0'.repeat(digits)).slice(0, digits) || '0');
+  if (minor > BigInt(Number.MAX_SAFE_INTEGER)) throw fail('Price exceeds the supported minor-unit range');
+  return Number(minor);
+};
+
+// Parse bounded JSON while retaining the original lexeme of every numeric
+// token. This avoids IEEE-754 rounding before conversion into minor units.
+const parseJsonExactNumbers = text => {
+  let index = 0;
+  const whitespace = () => { while (/[ \t\n\r]/.test(text[index] || '')) index += 1; };
+  const parseString = () => {
+    const start = index++;
+    while (index < text.length) {
+      if (text[index] === '\\') { index += 2; continue; }
+      if (text[index++] === '"') return JSON.parse(text.slice(start, index));
+    }
+    throw new Error('unterminated JSON string');
+  };
+  const parseValue = depth => {
+    if (depth > 64) throw new Error('JSON nesting limit exceeded');
+    whitespace();
+    const ch = text[index];
+    if (ch === '"') return parseString();
+    if (ch === '{') {
+      index += 1; whitespace();
+      const object = Object.create(null);
+      if (text[index] === '}') { index += 1; return object; }
+      while (index < text.length) {
+        whitespace();
+        if (text[index] !== '"') throw new Error('invalid JSON object key');
+        const key = parseString(); whitespace();
+        if (text[index++] !== ':') throw new Error('invalid JSON object separator');
+        object[key] = parseValue(depth + 1); whitespace();
+        const separator = text[index++];
+        if (separator === '}') return object;
+        if (separator !== ',') throw new Error('invalid JSON object delimiter');
+      }
+      throw new Error('unterminated JSON object');
+    }
+    if (ch === '[') {
+      index += 1; whitespace();
+      const array = [];
+      if (text[index] === ']') { index += 1; return array; }
+      while (index < text.length) {
+        array.push(parseValue(depth + 1)); whitespace();
+        const separator = text[index++];
+        if (separator === ']') return array;
+        if (separator !== ',') throw new Error('invalid JSON array delimiter');
+      }
+      throw new Error('unterminated JSON array');
+    }
+    if (text.startsWith('true', index)) { index += 4; return true; }
+    if (text.startsWith('false', index)) { index += 5; return false; }
+    if (text.startsWith('null', index)) { index += 4; return null; }
+    const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(index));
+    if (number) { index += number[0].length; return { [jsonNumberText]: number[0] }; }
+    throw new Error('invalid JSON value');
+  };
+  const parsed = parseValue(0);
+  whitespace();
+  if (index !== text.length) throw new Error('trailing JSON content');
+  return parsed;
+};
+
+export const minorUnitsToDecimal = (minorUnits, fractionDigits) => {
+  if (!Number.isSafeInteger(minorUnits) || minorUnits < 0) return null;
+  const digits = Number.isInteger(fractionDigits) ? fractionDigits : 2;
+  if (digits === 0) return String(minorUnits);
+  const value = String(minorUnits).padStart(digits + 1, '0');
+  return `${value.slice(0, -digits)}.${value.slice(-digits)}`;
+};
+
+const percentageBasisPoints = (previous, current) => {
+  if (!Number.isSafeInteger(previous) || previous <= 0 || !Number.isSafeInteger(current)) return null;
+  const difference = BigInt(current) - BigInt(previous);
+  const numerator = difference * 10000n;
+  const denominator = BigInt(previous);
+  const sign = numerator < 0n ? -1n : 1n;
+  const absolute = numerator < 0n ? -numerator : numerator;
+  const rounded = ((absolute + denominator / 2n) / denominator) * sign;
+  if (rounded > BigInt(Number.MAX_SAFE_INTEGER) || rounded < BigInt(Number.MIN_SAFE_INTEGER)) return null;
+  return Number(rounded);
+};
+
+const percentFromBasisPoints = value => {
+  if (!Number.isSafeInteger(value)) return null;
+  const sign = value < 0 ? '-' : '';
+  const absolute = Math.abs(value);
+  return `${sign}${Math.floor(absolute / 100)}.${String(absolute % 100).padStart(2, '0')}`;
+};
+
+const classifyStock = value => {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) throw fail('Stock field must be a non-negative quantity or availability value');
+    return value > 0;
+  }
+  if (value && typeof value === 'object' && typeof value[jsonNumberText] === 'string') {
+    const decimal = expandScientific(value[jsonNumberText]);
+    if (decimal == null || !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(decimal)) throw fail('Stock field must be a non-negative quantity');
+    return Number(decimal) > 0;
+  }
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase();
+    const schemaTail = text.includes('/') ? text.split('/').pop() : text;
+    if (/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text)) return Number(text) > 0;
+    if ([
+      'true', 'yes', 'available', 'in stock', 'in_stock', 'instock',
+      'available for order', 'onlineonly', 'preorder', 'limitedavailability',
+    ].includes(schemaTail || text)) return true;
+    if ([
+      'false', 'no', 'unavailable', 'out of stock', 'out_of_stock', 'outofstock',
+      'sold out', 'sold_out', 'soldout', 'discontinued',
+    ].includes(schemaTail || text)) return false;
+    if (text.length <= 100) {
+      if (/\b(?:out\s+of\s+stock|sold\s+out|currently\s+unavailable|not\s+available|not\s+in\s+stock|discontinued)\b/i.test(text)) return false;
+      if (/\b(?:in\s+stock|available\s+for\s+order|only\s+\d+\s+left)\b/i.test(text)) return true;
+    }
+  }
+  throw fail('Stock field must be a boolean, non-negative quantity, or recognized availability string');
+};
+
+const sanitizeHttpUrl = (raw, baseUrl = '') => {
+  if (typeof raw !== 'string') return null;
+  const trimmed = decodeBasicEntities(raw).trim();
+  if (!trimmed || /^(?:javascript|vbscript|data|file|about):/i.test(trimmed)) return null;
+  try {
+    const resolved = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed);
+    if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return null;
+    return resolved.toString().slice(0, 1024);
+  } catch {
+    return null;
+  }
+};
+
+const safeDomain = url => {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+};
+
+const shortOptionalText = (value, max = 240) => {
+  if (typeof value !== 'string') return null;
+  const cleaned = decodeBasicEntities(value.replace(/<[^>]+>/g, ' '));
+  return cleaned ? cleaned.slice(0, max) : null;
+};
+
+const hashText = value => value ? crypto.createHash('sha256').update(value, 'utf8').digest('hex') : null;
+
+const publicMonitor = monitor => {
+  const value = monitor.toObject ? monitor.toObject() : { ...monitor };
+  delete value.__v;
+  delete value.clientId;
+  value.websiteDomain = value.websiteDomain || safeDomain(value.productUrl);
+  value.currentPrice = minorUnitsToDecimal(value.currentPriceMinorUnits, value.currencyFractionDigits);
+  value.previousPrice = minorUnitsToDecimal(value.previousPriceMinorUnits, value.currencyFractionDigits);
+  value.originalPrice = minorUnitsToDecimal(value.originalPriceMinorUnits, value.currencyFractionDigits);
+  value.priceChangePercent = percentFromBasisPoints(value.priceChangeBasisPoints);
+  return value;
+};
+
+const publicObservation = observation => {
+  const value = { ...observation };
+  delete value.__v;
+  delete value.taskId;
+  value.price = minorUnitsToDecimal(value.priceMinorUnits, value.currencyFractionDigits);
+  value.previousPrice = minorUnitsToDecimal(value.previousPriceMinorUnits, value.currencyFractionDigits);
+  value.originalPrice = minorUnitsToDecimal(value.originalPriceMinorUnits, value.currencyFractionDigits);
+  value.direction = value.priceDirection;
+  value.priceChangePercent = percentFromBasisPoints(value.priceChangeBasisPoints);
+  return value;
+};
+
+const safeHistoryObservation = (observation, fractionDigits) => publicObservation({ ...observation, currencyFractionDigits: fractionDigits });
+
+const failRun = (message, status = 400, code = 'INVALID_ECOMMERCE_MONITOR', failureCategory = null) =>
+  fail(message, status, code, failureCategory);
+
+export const ensureEcommerceMonitorEnabled = () => {
+  if (config.ecommerceMonitorEnabled !== true) throw failRun('E-commerce monitoring is unavailable', 404, 'SERVICE_UNAVAILABLE');
+};
+
+export const isEcommerceMonitorExecutable = () =>
+  config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true;
+
+const allowedSubmissionFields = new Set([
+  'productName', 'productUrl', 'targetRegion', 'priceFieldPath', 'currency', 'stockFieldPath',
+  'intervalMinutes', 'maxRuns', 'creditBudget',
+]);
+
+export const validateEcommerceMonitorSubmission = input => {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !allowedSubmissionFields.has(key))) {
+    throw failRun('Invalid monitor request or unsupported fields');
+  }
+  const productName = typeof input.productName === 'string' ? input.productName.trim() : '';
+  if (!productName || productName.length > 120) throw failRun('Product name must contain 1 to 120 characters');
+  if (typeof input.productUrl !== 'string' || !input.productUrl.trim() || input.productUrl.length > 2048) throw failRun('Product URL is required and must not exceed 2048 characters');
+  let parsed;
+  try { parsed = new URL(input.productUrl); } catch { throw failRun('Product URL is malformed'); }
+  if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443') || parsed.username || parsed.password || parsed.hash) {
+    throw failRun('Product URL must be a public HTTPS URL on port 443 without credentials or fragments');
+  }
+  if (typeof input.targetRegion !== 'string') throw failRun('Target region is required');
+  const country = resolveSupportedCountry(input.targetRegion);
+  if (!country) throw failRun('Target region is not supported');
+  const region = country.countryName;
+  if (!Number.isInteger(input.intervalMinutes) || input.intervalMinutes < ECOMMERCE_MONITOR_LIMITS.minIntervalMinutes || input.intervalMinutes > ECOMMERCE_MONITOR_LIMITS.maxIntervalMinutes) {
+    throw failRun(`Monitoring interval must be between ${ECOMMERCE_MONITOR_LIMITS.minIntervalMinutes} and ${ECOMMERCE_MONITOR_LIMITS.maxIntervalMinutes} minutes`);
+  }
+  if (!Number.isInteger(input.maxRuns) || input.maxRuns < 1 || input.maxRuns > ECOMMERCE_MONITOR_LIMITS.maxRuns) throw failRun(`Maximum runs must be between 1 and ${ECOMMERCE_MONITOR_LIMITS.maxRuns}`);
+  if (!Number.isInteger(input.creditBudget) || input.creditBudget < 1 || input.creditBudget > ECOMMERCE_MONITOR_LIMITS.maxBudgetCredits) throw failRun(`Credit budget must be between 1 and ${ECOMMERCE_MONITOR_LIMITS.maxBudgetCredits}`);
+  const currency = typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : '';
+  const currencyFractionDigits = fractionDigitsFor(currency);
+  const priceFieldPath = validateEcommerceFieldPath(input.priceFieldPath);
+  const stockFieldPath = validateEcommerceFieldPath(input.stockFieldPath, { optional: true });
+  if (stockFieldPath && stockFieldPath !== 'auto' && stockFieldPath === priceFieldPath) throw failRun('Price and stock paths must be different');
+  return {
+    productName,
+    productUrl: parsed.toString(),
+    targetRegion: region,
+    priceFieldPath,
+    stockFieldPath,
+    currency,
+    currencyFractionDigits,
+    intervalMinutes: input.intervalMinutes,
+    maxRuns: input.maxRuns,
+    creditBudget: input.creditBudget,
+  };
+};
+
+export const validateEcommerceMonitorTarget = async productUrl => {
+  const result = await validateTarget(productUrl, { allowedPorts: [443] });
+  if (!result.valid) throw failRun(`Product URL rejected: ${result.reason}`, 400, 'TARGET_REJECTED');
+  return result;
+};
+
+const refundAvailableCredits = async (monitor, session, { amount = monitor.availableCredits, keySuffix = 'close' } = {}) => {
+  if (!Number.isInteger(amount) || amount <= 0) return 0;
+  monitor.availableCredits -= amount;
+  monitor.refundedCredits += amount;
+  await monitor.save({ session });
+  await addCredits({
+    userId: monitor.clientId, taskId: monitor._id, amount,
+    description: 'Unused e-commerce monitor credits returned',
+    idempotencyKey: `ecommerce-refund:${monitor._id}:${keySuffix}:${monitor.refundedCredits}`, session
+  });
+  return amount;
+};
+
+const maybeFinishMonitor = async (monitor, session) => {
+  if (monitor.status === 'active' && monitor.inFlightRuns === 0 && monitor.scheduledRuns >= monitor.maxRuns) {
+    monitor.status = 'completed'; monitor.nextRunAt = null; monitor.terminalAt = new Date();
+  } else if (monitor.status === 'active' && monitor.inFlightRuns === 0 && monitor.availableCredits < monitor.perRunCredits && monitor.scheduledRuns < monitor.maxRuns) {
+    monitor.status = 'budget_exhausted'; monitor.nextRunAt = null; monitor.terminalAt = new Date();
+  }
+  if (!['active', 'paused'].includes(monitor.status) && monitor.inFlightRuns === 0 && monitor.availableCredits > 0) {
+    await refundAvailableCredits(monitor, session, { keySuffix: monitor.status });
+  } else await monitor.save({ session });
+};
+
+export const createEcommerceMonitor = async ({ clientId, input, idempotencyKey, now = new Date() }) => {
+  ensureEcommerceMonitorEnabled();
+  if (config.publicDataFetchEnabled !== true) throw failRun('Public JSON fetch is unavailable', 404, 'PUBLIC_DATA_FETCH_UNAVAILABLE');
+  const submission = validateEcommerceMonitorSubmission(input);
+  if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(idempotencyKey)) throw failRun('An Idempotency-Key header with 8 to 100 safe characters is required');
+  const requestHash = crypto.createHash('sha256').update(JSON.stringify(submission)).digest('hex');
+  await validateEcommerceMonitorTarget(submission.productUrl);
+  await ensureRegionAvailable(submission.targetRegion);
+  const pricing = await estimateTaskPrice({ targetRegion: submission.targetRegion, executionLimit: 1 });
+  const perRunCredits = pricing.quote.totalCredits;
+  if (submission.creditBudget < perRunCredits) throw failRun(`Credit budget must cover at least one run (${perRunCredits} credits)`);
+  if (submission.creditBudget > perRunCredits * submission.maxRuns) throw failRun(`Credit budget cannot exceed the maximum run cost of ${perRunCredits * submission.maxRuns} credits`);
+  if (submission.creditBudget > ECOMMERCE_MONITOR_LIMITS.maxBudgetCredits) throw failRun('Credit budget exceeds the service limit');
+
+  const create = () => runTransaction(async session => {
+    const prior = await EcommerceMonitor.findOne({ clientId, clientRequestKey: idempotencyKey }).session(session);
+    if (prior) {
+      if (prior.requestHash !== requestHash) throw failRun('Idempotency-Key was already used for a different monitor request', 409, 'IDEMPOTENCY_CONFLICT');
+      return prior;
+    }
+    const owner = await User.findOne({ _id: clientId, status: 'active', isVerified: true, role: { $in: ['platform_client', 'both'] } }).session(session);
+    if (!owner) throw failRun('Account cannot create e-commerce monitors', 403, 'ACCOUNT_NOT_AUTHORIZED');
+    const activeCount = await EcommerceMonitor.countDocuments({ clientId, status: { $in: ['active', 'paused'] } }).session(session);
+    if (activeCount >= ECOMMERCE_MONITOR_LIMITS.maxActivePerClient) throw failRun('Active e-commerce monitor quota reached', 429, 'MONITOR_QUOTA_EXCEEDED');
+    const wallet = await Wallet.findOne({ userId: clientId }).session(session);
+    if (!wallet || wallet.balance < submission.creditBudget) throw failRun('Insufficient credits for the approved monitor budget', 400, 'INSUFFICIENT_CREDITS');
+    const [monitor] = await EcommerceMonitor.create([{
+      clientId, clientRequestKey: idempotencyKey, requestHash, ...submission,
+      websiteDomain: safeDomain(submission.productUrl),
+      perRunCredits, availableCredits: submission.creditBudget, inFlightCredits: 0,
+      spentCredits: 0, refundedCredits: 0, pricingSnapshot: pricing.quote,
+      scheduledRuns: 0, inFlightRuns: 0, completedRuns: 0, failedRuns: 0,
+      status: 'active', nextRunAt: now,
+    }], { session });
+    await deductCredits({
+      userId: clientId, taskId: monitor._id, amount: submission.creditBudget,
+      description: `E-commerce monitor budget reserved (${submission.maxRuns} maximum checks)`,
+      idempotencyKey: `ecommerce-reserve:${monitor._id}`, session
+    });
+    return monitor;
+  });
+
+  try {
+    const monitor = await create();
+    return { monitor: publicMonitor(monitor), pricePerRunCredits: perRunCredits };
+  } catch (error) {
+    if (error.code !== 11000 && error.status !== 409) throw error;
+    const prior = await EcommerceMonitor.findOne({ clientId, clientRequestKey: idempotencyKey });
+    if (prior?.requestHash === requestHash) return { monitor: publicMonitor(prior), pricePerRunCredits: prior.perRunCredits };
+    if (prior) throw failRun('Idempotency-Key was already used for a different monitor request', 409, 'IDEMPOTENCY_CONFLICT');
+    throw error;
+  }
+};
+
+export const scheduleNextEcommerceObservation = async (monitorId, now = new Date()) => {
+  if (!isEcommerceMonitorExecutable()) return null;
+  const taskId = new mongoose.Types.ObjectId();
+  return runTransaction(async session => {
+    const candidate = await EcommerceMonitor.findOne({
+      _id: monitorId, status: 'active', nextRunAt: { $lte: now }, inFlightRuns: 0,
+      $expr: { $and: [{ $lt: ['$scheduledRuns', '$maxRuns'] }, { $gte: ['$availableCredits', '$perRunCredits'] }] }
+    }).session(session);
+    if (!candidate) {
+      const exhausted = await EcommerceMonitor.findOneAndUpdate({
+        _id: monitorId, status: 'active', nextRunAt: { $lte: now }, inFlightRuns: 0,
+        $expr: { $and: [{ $lt: ['$scheduledRuns', '$maxRuns'] }, { $lt: ['$availableCredits', '$perRunCredits'] }] }
+      },
+        { $set: { status: 'budget_exhausted', nextRunAt: null, terminalAt: now } }, { new: true, session });
+      if (exhausted?.availableCredits > 0) await refundAvailableCredits(exhausted, session, { keySuffix: 'budget-exhausted' });
+      return null;
+    }
+    const monitor = await EcommerceMonitor.findOneAndUpdate({
+      _id: candidate._id, status: 'active', scheduledRuns: candidate.scheduledRuns,
+      availableCredits: { $gte: candidate.perRunCredits }, inFlightRuns: 0, nextRunAt: { $lte: now }
+    },
+      {
+        $inc: { scheduledRuns: 1, inFlightRuns: 1, inFlightCredits: candidate.perRunCredits, availableCredits: -candidate.perRunCredits },
+        $set: { nextRunAt: new Date(+now + candidate.intervalMinutes * 60_000), lastRunAt: now }
+      }, { new: true, session });
+    if (!monitor) return null;
+    const sequence = monitor.scheduledRuns;
+    const costCredits = candidate.perRunCredits;
+    const [task] = await TestingTask.create([{
+      _id: taskId, clientId: monitor.clientId, targetUrl: monitor.productUrl, method: 'GET',
+      serviceType: 'PUBLIC_DATA_FETCH', targetRegion: monitor.targetRegion, executionLimit: 1,
+      estimatedCost: costCredits, pricingSnapshot: monitor.pricingSnapshot, status: 'pending',
+      ecommerceMonitorId: monitor._id, ecommerceObservationCost: costCredits,
+    }], { session });
+    const [observation] = await EcommerceObservation.create([{
+      monitorId: monitor._id, sequence, taskId: task._id, region: monitor.targetRegion,
+      costCredits, scheduledAt: now, currency: monitor.currency,
+      currencyFractionDigits: monitor.currencyFractionDigits, status: 'queued',
+    }], { session });
+    task.ecommerceObservationId = observation._id;
+    await task.save({ session });
+    return { task, observation };
+  });
+};
+
+export const markEcommerceObservationStarted = async (task, now = new Date()) => {
+  if (!task?.ecommerceObservationId) return false;
+  const result = await EcommerceObservation.updateOne({ _id: task.ecommerceObservationId, taskId: task._id, status: 'queued' }, { $set: { status: 'running', startedAt: now } });
+  return result.modifiedCount === 1;
+};
+
+const decodeBasicEntities = value => String(value || '')
+  .replace(/&amp;/gi, '&')
+  .replace(/&quot;/gi, '"')
+  .replace(/&#39;|&apos;/gi, "'")
+  .replace(/&lt;/gi, '<')
+  .replace(/&gt;/gi, '>')
+  .replace(/&nbsp;/gi, ' ')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+const normalizeHtmlPriceToken = raw => {
+  if (raw && typeof raw === 'object' && typeof raw[jsonNumberText] === 'string') return raw;
+  if (typeof raw === 'number') return raw;
+  const cleaned = decodeBasicEntities(raw).replace(/,/g, '');
+  const match = /(?:^|[^\d.])((?:0|[1-9]\d*)(?:\.\d+)?)(?:$|[^\d.])/.exec(cleaned);
+  if (!match) throw fail('HTML price field does not contain a valid decimal price');
+  return match[1];
+};
+
+const parseHtmlTagAttributes = tag => {
+  const attrs = Object.create(null);
+  const re = /([A-Za-z_:-][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let m;
+  while ((m = re.exec(tag)) !== null) {
+    attrs[m[1].toLowerCase()] = decodeBasicEntities(m[2] ?? m[3] ?? m[4] ?? '');
+  }
+  return attrs;
+};
+
+const collectJsonLdProducts = html => {
+  const docs = [];
+  const re = /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    try {
+      const parsed = parseJsonExactNumbers(m[1].trim());
+      docs.push(parsed);
+    } catch {
+      // Ignore invalid non-product JSON-LD blocks cleanly
+    }
+  }
+  const products = [];
+  const visit = node => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(visit); return; }
+    const typeVal = node['@type'];
+    const isProduct = typeof typeVal === 'string'
+      ? typeVal.toLowerCase() === 'product'
+      : Array.isArray(typeVal) && typeVal.some(t => String(t).toLowerCase() === 'product');
+    if (isProduct) products.push(node);
+    if (Array.isArray(node['@graph'])) node['@graph'].forEach(visit);
+  };
+  docs.forEach(visit);
+  return { docs, products };
+};
+
+const collectMetaTags = html => {
+  const meta = Object.create(null);
+  const re = /<meta\b[^>]*>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const attrs = parseHtmlTagAttributes(m[0]);
+    const content = attrs.content;
+    if (!content) continue;
+    for (const keyName of ['property', 'name', 'itemprop']) {
+      if (attrs[keyName]) meta[attrs[keyName].toLowerCase()] = content;
+    }
+  }
+  return meta;
+};
+
+export const querySimpleCssValue = (html, rawSelector) => {
+  const selector = String(rawSelector || '').trim();
+  if (!selector) return null;
+
+  // Try full CSS selector matching via cheerio first (supports combinators, nested classes, :nth-child, etc.)
+  try {
+    const $ = cheerio.load(html);
+    const el = $(selector).first();
+    if (el && el.length > 0) {
+      const contentAttr = el.attr('content');
+      if (contentAttr != null && String(contentAttr).trim()) return decodeBasicEntities(String(contentAttr));
+      const valAttr = el.attr('value');
+      if (valAttr != null && String(valAttr).trim() && el.is('data,input,meta')) return decodeBasicEntities(String(valAttr));
+      const text = decodeBasicEntities(el.text());
+      if (text) return text;
+    }
+  } catch {
+    // Fall back to lightweight pattern matching if selector uses syntax unsupported by css-select
+  }
+
+  const attrMatch = /^([a-z0-9*_-]*)\[([a-z0-9_:-]+)=["']?([^"'\]]+)["']?\]$/i.exec(selector);
+  const classMatch = /^([a-z0-9_-]*)\.([A-Za-z0-9_-]+)$/i.exec(selector);
+  const idMatch = /^([a-z0-9_-]*)#([A-Za-z0-9_-]+)$/i.exec(selector);
+  const tagMatch = /^([a-z][a-z0-9]*)$/i.exec(selector);
+
+  const openRe = /<([a-z][a-z0-9]*)\b([^>]*)>/gi;
+  let m;
+  while ((m = openRe.exec(html)) !== null) {
+    const tag = m[1].toLowerCase();
+    const attrs = parseHtmlTagAttributes(m[2] || '');
+    let matched = false;
+    if (idMatch && (!idMatch[1] || idMatch[1].toLowerCase() === tag) && attrs.id === idMatch[2]) matched = true;
+    else if (classMatch && (!classMatch[1] || classMatch[1].toLowerCase() === tag)) {
+      const classes = String(attrs.class || '').split(/\s+/);
+      if (classes.includes(classMatch[2])) matched = true;
+    } else if (attrMatch && (!attrMatch[1] || attrMatch[1] === '*' || attrMatch[1].toLowerCase() === tag)) {
+      if (String(attrs[attrMatch[2].toLowerCase()] || '').toLowerCase() === attrMatch[3].toLowerCase()) matched = true;
+    } else if (tagMatch && tagMatch[1].toLowerCase() === tag) {
+      matched = true;
+    }
+    if (!matched) continue;
+    if (attrs.content) return attrs.content;
+    const afterStart = m.index + m[0].length;
+    const closeIdx = html.indexOf(`</${m[1]}`, afterStart);
+    const snippet = closeIdx >= 0 ? html.slice(afterStart, closeIdx) : html.slice(afterStart, afterStart + 512);
+    const stripped = decodeBasicEntities(snippet.replace(/<[^>]+>/g, ' '));
+    if (stripped) return stripped;
+  }
+  return null;
+};
+
+const extractHtmlValue = (html, { docs, products }, meta, fieldPath, isStock = false) => {
+  if (!fieldPath) return { found: false, value: undefined };
+  if (fieldPath === 'auto') {
+    for (const prod of products) {
+      const offer = Array.isArray(prod.offers) ? prod.offers[0] : prod.offers;
+      if (!isStock) {
+        const candidate = offer?.priceSpecification?.price ?? offer?.price ?? offer?.lowPrice ?? prod.price;
+        if (candidate !== undefined) return { found: true, value: candidate };
+      } else if (offer?.availability !== undefined) {
+        return { found: true, value: offer.availability };
+      }
+    }
+    const metaKeys = isStock
+      ? ['product:availability', 'og:availability', 'availability']
+      : ['product:price:amount', 'og:price:amount', 'price:amount', 'price'];
+    for (const key of metaKeys) {
+      if (meta[key] !== undefined) return { found: true, value: meta[key] };
+    }
+    const itempropVal = querySimpleCssValue(html, isStock ? '[itemprop=availability]' : '[itemprop=price]');
+    if (itempropVal != null) return { found: true, value: itempropVal };
+    return { found: false, value: undefined };
+  }
+  if (fieldPath.startsWith('meta:')) {
+    const key = fieldPath.slice(5).toLowerCase();
+    return Object.hasOwn(meta, key) ? { found: true, value: meta[key] } : { found: false, value: undefined };
+  }
+  if (fieldPath.startsWith('css:')) {
+    const val = querySimpleCssValue(html, fieldPath.slice(4));
+    return val != null ? { found: true, value: val } : { found: false, value: undefined };
+  }
+  for (const container of [...products, ...docs]) {
+    const res = readOwnPath(container, fieldPath);
+    if (res.found) return res;
+  }
+  return { found: false, value: undefined };
+};
+
+const pickImageFromValue = (val, baseUrl) => {
+  if (!val) return null;
+  if (typeof val === 'string') return sanitizeHttpUrl(val, baseUrl);
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const url = pickImageFromValue(item, baseUrl);
+      if (url) return url;
+    }
+    return null;
+  }
+  if (typeof val === 'object') {
+    return sanitizeHttpUrl(val.url || val.src || val.contentUrl || '', baseUrl);
+  }
+  return null;
+};
+
+const pickJsonMetadata = (document, baseUrl) => {
+  const titleCandidates = ['title', 'name', 'productName', 'product.title', 'product.name', 'data.title', 'data.name'];
+  const imageCandidates = ['image', 'imageUrl', 'image_url', 'thumbnail', 'thumbnailUrl', 'images', 'product.image', 'product.images', 'data.image', 'data.thumbnail'];
+  const descCandidates = ['description', 'summary', 'product.description', 'data.description'];
+  const origPriceCandidates = ['originalPrice', 'compareAtPrice', 'compare_at_price', 'listPrice', 'list_price', 'mrp', 'regularPrice', 'product.originalPrice', 'product.compareAtPrice'];
+  const promoCandidates = ['promotion', 'promoLabel', 'promotionText', 'discountLabel', 'badge', 'product.promotion'];
+
+  const firstStr = paths => {
+    for (const p of paths) {
+      const r = readOwnPath(document, p);
+      if (r.found && typeof r.value === 'string' && r.value.trim()) return r.value;
+    }
+    return null;
+  };
+  let productImageUrl = null;
+  for (const p of imageCandidates) {
+    const r = readOwnPath(document, p);
+    if (r.found) {
+      productImageUrl = pickImageFromValue(r.value, baseUrl);
+      if (productImageUrl) break;
+    }
+  }
+  let originalPriceCandidate = null;
+  for (const p of origPriceCandidates) {
+    const r = readOwnPath(document, p);
+    if (r.found && r.value != null) { originalPriceCandidate = r.value; break; }
+  }
+  return {
+    extractedTitle: shortOptionalText(firstStr(titleCandidates), 240),
+    productImageUrl,
+    productDescription: shortOptionalText(firstStr(descCandidates), 600),
+    originalPriceCandidate,
+    promotionText: shortOptionalText(firstStr(promoCandidates), 160),
+  };
+};
+
+const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  let extractedTitle = meta['og:title'] || meta['twitter:title'] || (titleMatch ? titleMatch[1] : null);
+  let productImageUrl = sanitizeHttpUrl(meta['og:image'] || meta['twitter:image'] || '', baseUrl);
+  let productDescription = meta['product:description'] || meta['og:description'] || meta.description || null;
+  let originalPriceCandidate = meta['product:original_price:amount'] || meta['og:price:standard_amount'] || meta['price:original'] || null;
+  let promotionText = meta['product:sale'] || meta.discount || null;
+  let declaredCurrency = meta['product:price:currency'] || meta['og:price:currency'] || null;
+
+  for (const prod of products) {
+    if (!extractedTitle && typeof prod.name === 'string') extractedTitle = prod.name;
+    if (!productImageUrl) productImageUrl = pickImageFromValue(prod.image, baseUrl);
+    if (!productDescription && typeof prod.description === 'string') productDescription = prod.description;
+    const offer = Array.isArray(prod.offers) ? prod.offers[0] : prod.offers;
+    if (!declaredCurrency && typeof offer?.priceCurrency === 'string') declaredCurrency = offer.priceCurrency;
+    if (originalPriceCandidate == null && offer?.highPrice != null) originalPriceCandidate = offer.highPrice;
+    const spec = Array.isArray(offer?.priceSpecification) ? offer.priceSpecification : offer?.priceSpecification ? [offer.priceSpecification] : [];
+    for (const entry of spec) {
+      if (/ListPrice|OriginalPrice/i.test(String(entry?.priceType || '')) && entry?.price != null) {
+        originalPriceCandidate = entry.price;
+      }
+    }
+  }
+  if (!productImageUrl) {
+    const itemImg = querySimpleCssValue(html, '[itemprop=image]');
+    productImageUrl = sanitizeHttpUrl(itemImg || '', baseUrl);
+  }
+  if (!productDescription) productDescription = querySimpleCssValue(html, '[itemprop=description]');
+  if (!promotionText) promotionText = querySimpleCssValue(html, '[itemprop=discount]');
+  return {
+    extractedTitle: shortOptionalText(extractedTitle, 240),
+    productImageUrl,
+    productDescription: shortOptionalText(productDescription, 600),
+    originalPriceCandidate,
+    promotionText: shortOptionalText(promotionText, 160),
+    declaredCurrency: typeof declaredCurrency === 'string' ? declaredCurrency.trim().toUpperCase() : null,
+  };
+};
+
+const detectHtmlChallengeOrJsShell = (html = '') => {
+  const lower = String(html).toLowerCase();
+  if (/(?:cf-browser-verification|checking your browser|just a moment|attention required!\s*\|\s*cloudflare|g-recaptcha|hcaptcha|verify you are human|are you a human|robot or human)/i.test(lower)) {
+    return {
+      category: 'captcha_blocked',
+      reason: 'Target returned an anti-bot or CAPTCHA challenge page. NetShare cannot bypass security checks automatically.',
+    };
+  }
+  if (/(?:sign in to continue|please log in to view|authentication required)/i.test(lower) && html.length < 25000) {
+    return {
+      category: 'login_required',
+      reason: 'Target appears to require sign-in before displaying product details.',
+    };
+  }
+  const hasSpaRoot = /<(?:div|main)\b[^>]*(?:id=["'](?:__next|root|app)["'])[^>]*>\s*<\/(?:div|main)>/i.test(html);
+  const hasJsNotice = /enable javascript|requires javascript/i.test(lower);
+  if (hasSpaRoot || hasJsNotice) {
+    return {
+      category: 'js_rendered',
+      reason: 'Page loads pricing via client-side JavaScript rather than static HTML or JSON-LD. Use the store’s public JSON endpoint or Browser Page Inspection.',
+    };
+  }
+  return null;
+};
+
+const classifyFailureCategory = ({ publicFetch, errorCategory, reason }) => {
+  if (errorCategory) return errorCategory;
+  const httpStatus = publicFetch?.httpStatus;
+  const content = String(publicFetch?.content || '');
+  const challenge = detectHtmlChallengeOrJsShell(content);
+  if (challenge) return challenge.category;
+  if (httpStatus === 401) return 'login_required';
+  if (httpStatus === 403 || httpStatus === 429) return 'captcha_blocked';
+  if (Number.isInteger(httpStatus) && (httpStatus < 200 || httpStatus >= 300)) return 'http_error';
+  if (/currency/i.test(String(reason || ''))) return 'currency_mismatch';
+  if (/missing|selector|stock field must be|price field|decimal price/i.test(String(reason || ''))) return 'selector_missing';
+  if (/malformed|json or html/i.test(String(reason || ''))) return 'unsupported_content';
+  return 'network_error';
+};
+
+const computeOriginalAndDiscount = ({ originalPriceCandidate, priceMinorUnits, currency }) => {
+  if (originalPriceCandidate == null || originalPriceCandidate === '') {
+    return { originalPriceMinorUnits: null, discountPercent: null };
+  }
+  try {
+    const token = typeof originalPriceCandidate === 'string'
+      ? normalizeHtmlPriceToken(originalPriceCandidate)
+      : originalPriceCandidate;
+    const origMinor = priceToMinorUnits(token, currency);
+    if (!Number.isSafeInteger(origMinor) || origMinor <= priceMinorUnits || origMinor <= 0) {
+      return { originalPriceMinorUnits: null, discountPercent: null };
+    }
+    const pct = Math.min(99, Math.max(1, Math.round(((origMinor - priceMinorUnits) * 100) / origMinor)));
+    return { originalPriceMinorUnits: origMinor, discountPercent: pct };
+  } catch {
+    return { originalPriceMinorUnits: null, discountPercent: null };
+  }
+};
+
+const parseObservation = ({ monitor, publicFetch }) => {
+  if (!publicFetch || !Number.isInteger(publicFetch.httpStatus) || publicFetch.httpStatus < 200 || publicFetch.httpStatus >= 300 || typeof publicFetch.content !== 'string') {
+    const challenge = detectHtmlChallengeOrJsShell(publicFetch?.content || '');
+    if (challenge) throw failRun(challenge.reason, 400, 'INVALID_ECOMMERCE_MONITOR', challenge.category);
+    const httpCat = Number.isInteger(publicFetch?.httpStatus)
+      ? ([403, 429].includes(publicFetch.httpStatus) ? 'captcha_blocked' : publicFetch.httpStatus === 401 ? 'login_required' : 'http_error')
+      : 'network_error';
+    throw failRun(publicFetch?.error || `Product endpoint returned HTTP ${publicFetch?.httpStatus || 'error'}`, 400, 'INVALID_ECOMMERCE_MONITOR', httpCat);
+  }
+  if (Buffer.byteLength(publicFetch.content, 'utf8') > ECOMMERCE_MONITOR_LIMITS.maxResponseBytes) throw failRun('Product response exceeds 1 MiB', 400, 'INVALID_ECOMMERCE_MONITOR', 'unsupported_content');
+  const mediaType = String(publicFetch.contentType || '').split(';', 1)[0].trim().toLowerCase();
+  const isJson = /^application\/(?:json|[a-z0-9!#$&^_.+-]+\+json)$/.test(mediaType);
+  const isHtml = mediaType === 'text/html';
+  if (!isJson && !isHtml) throw failRun('Product endpoint did not return JSON or HTML', 400, 'INVALID_ECOMMERCE_MONITOR', 'unsupported_content');
+
+  const baseUrl = sanitizeHttpUrl(publicFetch.finalUrl || monitor.productUrl) || monitor.productUrl;
+  let priceMinorUnits;
+  let stockAvailable = null;
+  let metaDetails;
+  if (isJson) {
+    let document;
+    try { document = parseJsonExactNumbers(publicFetch.content); } catch { throw failRun('Product endpoint returned malformed JSON', 400, 'INVALID_ECOMMERCE_MONITOR', 'unsupported_content'); }
+    const priceField = readOwnPath(document, monitor.priceFieldPath);
+    if (!priceField.found) throw failRun('Configured price field was missing from the JSON response', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
+    priceMinorUnits = priceToMinorUnits(priceField.value, monitor.currency);
+    if (monitor.stockFieldPath) {
+      const stockField = readOwnPath(document, monitor.stockFieldPath);
+      if (!stockField.found) throw failRun('Configured stock field was missing from the JSON response', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
+      stockAvailable = classifyStock(stockField.value);
+    }
+    metaDetails = pickJsonMetadata(document, baseUrl);
+  } else {
+    const jsonLd = collectJsonLdProducts(publicFetch.content);
+    const meta = collectMetaTags(publicFetch.content);
+    metaDetails = pickHtmlMetadata(publicFetch.content, jsonLd, meta, baseUrl);
+    if (metaDetails.declaredCurrency && /^[A-Z]{3}$/.test(metaDetails.declaredCurrency) && metaDetails.declaredCurrency !== monitor.currency) {
+      throw failRun(`Page currency (${metaDetails.declaredCurrency}) does not match monitor currency (${monitor.currency})`, 400, 'INVALID_ECOMMERCE_MONITOR', 'currency_mismatch');
+    }
+    const priceField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.priceFieldPath, false);
+    if (!priceField.found) {
+      const challenge = detectHtmlChallengeOrJsShell(publicFetch.content);
+      if (challenge) throw failRun(challenge.reason, 400, 'INVALID_ECOMMERCE_MONITOR', challenge.category);
+      throw failRun('Configured price selector/metadata was missing from the HTML page', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
+    }
+    priceMinorUnits = priceToMinorUnits(normalizeHtmlPriceToken(priceField.value), monitor.currency);
+    if (monitor.stockFieldPath) {
+      const stockField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.stockFieldPath, true);
+      if (!stockField.found) throw failRun('Configured stock selector/metadata was missing from the HTML page', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
+      stockAvailable = classifyStock(stockField.value);
+    }
+  }
+  const { originalPriceMinorUnits, discountPercent } = computeOriginalAndDiscount({
+    originalPriceCandidate: metaDetails.originalPriceCandidate,
+    priceMinorUnits,
+    currency: monitor.currency,
+  });
+  return {
+    priceMinorUnits, stockAvailable, httpStatus: publicFetch.httpStatus,
+    originalPriceMinorUnits, discountPercent,
+    promotionText: metaDetails.promotionText || null,
+    extractedTitle: metaDetails.extractedTitle || null,
+    productImageUrl: metaDetails.productImageUrl || null,
+    productDescription: metaDetails.productDescription || null,
+    responseLatencyMs: Number.isFinite(publicFetch.totalTimeMs) ? publicFetch.totalTimeMs : null,
+    responseSizeBytes: Buffer.byteLength(publicFetch.content, 'utf8')
+  };
+};
+
+const setFailedObservation = async ({ observation, monitor, reason, failureCategory = null, httpStatus = null, latency = null, responseSizeBytes = null, node, session }) => {
+  const safeMsg = safeError(reason);
+  observation.status = 'failed';
+  observation.failureCategory = failureCategory || null;
+  observation.errorReason = safeMsg;
+  observation.httpStatus = Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null;
+  observation.responseLatencyMs = Number.isFinite(latency) ? latency : null;
+  observation.responseSizeBytes = Number.isInteger(responseSizeBytes) ? responseSizeBytes : null;
+  observation.nodeRegion = node?.region || null;
+  observation.completedAt = new Date();
+  await observation.save({ session });
+  monitor.inFlightRuns = Math.max(0, monitor.inFlightRuns - 1);
+  monitor.inFlightCredits = Math.max(0, monitor.inFlightCredits - observation.costCredits);
+  monitor.failedRuns += 1;
+  monitor.lastFailureCategory = failureCategory || null;
+  monitor.lastErrorReason = safeMsg;
+  if (monitor.status === 'active') monitor.availableCredits += observation.costCredits;
+  else {
+    monitor.refundedCredits += observation.costCredits;
+    await addCredits({
+      userId: monitor.clientId, taskId: monitor._id, amount: observation.costCredits,
+      description: 'Failed e-commerce observation credits returned',
+      idempotencyKey: `ecommerce-observation-refund:${observation._id}`, session
+    });
+  }
+  monitor.lastRunAt = observation.completedAt;
+  await maybeFinishMonitor(monitor, session);
+  return observation;
+};
+
+export const settleEcommerceObservation = async ({ task, node, publicFetch, session }) => {
+  if (!task?.ecommerceObservationId) return null;
+  const observation = await EcommerceObservation.findOne({
+    _id: task.ecommerceObservationId, taskId: task._id,
+    monitorId: task.ecommerceMonitorId, status: { $in: ['queued', 'running'] }
+  }).session(session);
+  const monitor = await EcommerceMonitor.findOne({ _id: task.ecommerceMonitorId, clientId: task.clientId }).session(session);
+  if (!observation || !monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < observation.costCredits ||
+    observation.costCredits !== task.ecommerceObservationCost || observation.currency !== monitor.currency ||
+    task.targetUrl !== monitor.productUrl || task.targetRegion !== monitor.targetRegion || task.serviceType !== 'PUBLIC_DATA_FETCH') {
+    throw failRun('E-commerce observation binding or reserved budget is invalid', 409, 'ECOMMERCE_OBSERVATION_BINDING');
+  }
+  let parsed;
+  try { parsed = parseObservation({ monitor, publicFetch }); }
+  catch (error) {
+    const category = classifyFailureCategory({ publicFetch, errorCategory: error.failureCategory, reason: error.message });
+    return setFailedObservation({
+      observation, monitor, reason: error.message, failureCategory: category, httpStatus: publicFetch?.httpStatus,
+      latency: publicFetch?.totalTimeMs, responseSizeBytes: publicFetch?.responseSizeBytes, node, session
+    });
+  }
+
+  const previousPriceMinorUnits = monitor.currentPriceMinorUnits;
+  const priceDirection = previousPriceMinorUnits == null ? 'initial'
+    : parsed.priceMinorUnits > previousPriceMinorUnits ? 'increase'
+      : parsed.priceMinorUnits < previousPriceMinorUnits ? 'decrease' : 'unchanged';
+  const priceChangeBasisPoints = previousPriceMinorUnits == null ? null : percentageBasisPoints(previousPriceMinorUnits, parsed.priceMinorUnits);
+  const prevStock = monitor.stockAvailable;
+  const stockChanged = typeof prevStock === 'boolean' && typeof parsed.stockAvailable === 'boolean' && prevStock !== parsed.stockAvailable;
+  const newDescHash = hashText(parsed.productDescription);
+  const descriptionChanged = Boolean(monitor.lastDescriptionHash && newDescHash && monitor.lastDescriptionHash !== newDescHash);
+
+  observation.status = 'observed';
+  observation.priceMinorUnits = parsed.priceMinorUnits;
+  observation.previousPriceMinorUnits = previousPriceMinorUnits;
+  observation.originalPriceMinorUnits = parsed.originalPriceMinorUnits;
+  observation.discountPercent = parsed.discountPercent;
+  observation.promotionText = parsed.promotionText;
+  observation.priceDirection = priceDirection;
+  observation.priceChangeBasisPoints = priceChangeBasisPoints;
+  observation.stockAvailable = parsed.stockAvailable;
+  observation.stockChanged = stockChanged;
+  observation.extractedTitle = parsed.extractedTitle;
+  observation.productImageUrl = parsed.productImageUrl;
+  observation.productDescription = parsed.productDescription;
+  observation.descriptionChanged = descriptionChanged;
+  observation.failureCategory = null;
+  observation.httpStatus = parsed.httpStatus;
+  observation.responseLatencyMs = parsed.responseLatencyMs;
+  observation.responseSizeBytes = parsed.responseSizeBytes;
+  observation.nodeRegion = node?.region || null;
+  observation.completedAt = new Date();
+  await observation.save({ session });
+
+  monitor.previousPriceMinorUnits = previousPriceMinorUnits;
+  monitor.currentPriceMinorUnits = parsed.priceMinorUnits;
+  monitor.originalPriceMinorUnits = parsed.originalPriceMinorUnits;
+  monitor.discountPercent = parsed.discountPercent;
+  monitor.promotionText = parsed.promotionText;
+  monitor.priceDirection = priceDirection;
+  monitor.priceChangeBasisPoints = priceChangeBasisPoints;
+  monitor.previousStockAvailable = prevStock;
+  monitor.stockAvailable = parsed.stockAvailable;
+  if (parsed.extractedTitle) monitor.extractedTitle = parsed.extractedTitle;
+  if (parsed.productImageUrl) monitor.productImageUrl = parsed.productImageUrl;
+  if (parsed.productDescription) {
+    monitor.productDescription = parsed.productDescription;
+    monitor.lastDescriptionHash = newDescHash;
+  }
+  monitor.descriptionChanged = descriptionChanged;
+  monitor.lastFailureCategory = null;
+  monitor.lastErrorReason = null;
+  monitor.lastObservedAt = observation.completedAt;
+  monitor.inFlightRuns -= 1;
+  monitor.inFlightCredits -= observation.costCredits;
+  monitor.completedRuns += 1;
+  monitor.spentCredits += observation.costCredits;
+  monitor.lastRunAt = observation.completedAt;
+  await maybeFinishMonitor(monitor, session);
+  return observation;
+};
+
+export const failEcommerceObservation = async ({ task, reason, session }) => {
+  if (!task?.ecommerceObservationId) return false;
+  const observation = await EcommerceObservation.findOne({
+    _id: task.ecommerceObservationId, taskId: task._id,
+    monitorId: task.ecommerceMonitorId, status: { $in: ['queued', 'running'] }
+  }).session(session);
+  if (!observation) return false;
+  const monitor = await EcommerceMonitor.findById(observation.monitorId).session(session);
+  if (!monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < observation.costCredits) return false;
+  await setFailedObservation({ observation, monitor, reason, failureCategory: 'network_error', session });
+  await notifyOnce({
+    userId: monitor.clientId,
+    eventKey: `ecommerce_monitor:${monitor._id}:failed:${observation._id}`,
+    type: 'monitor_error',
+    title: 'E-Commerce Check Failed',
+    relatedType: 'ecommerce_monitor',
+    relatedId: monitor._id,
+    message: `${monitor.productName}: ${safeError(reason)}`,
+  }, session).catch(() => {});
+  return true;
+};
+
+export const pauseEcommerceMonitor = async ({ monitorId, clientId, adminOverride = false, now = new Date() }) => {
+  if (!adminOverride) ensureEcommerceMonitorEnabled();
+  const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
+  const monitor = await EcommerceMonitor.findOne(filter);
+  if (!monitor) return null;
+  if (monitor.status !== 'active') return { monitor: publicMonitor(monitor), paused: false };
+  monitor.status = 'paused';
+  monitor.pausedAt = now;
+  monitor.nextRunAt = null;
+  await monitor.save();
+  return { monitor: publicMonitor(monitor), paused: true };
+};
+
+export const resumeEcommerceMonitor = async ({ monitorId, clientId, adminOverride = false, now = new Date() }) => {
+  if (!adminOverride) ensureEcommerceMonitorEnabled();
+  const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
+  const monitor = await EcommerceMonitor.findOne(filter);
+  if (!monitor) return null;
+  if (monitor.status !== 'paused') return { monitor: publicMonitor(monitor), resumed: false };
+  if (monitor.scheduledRuns >= monitor.maxRuns || monitor.availableCredits < monitor.perRunCredits) {
+    throw failRun('Monitor has no remaining runs or budget to resume', 409, 'MONITOR_EXHAUSTED');
+  }
+  monitor.status = 'active';
+  monitor.pausedAt = null;
+  monitor.nextRunAt = now;
+  await monitor.save();
+  return { monitor: publicMonitor(monitor), resumed: true };
+};
+
+export const cancelEcommerceMonitor = async ({ monitorId, clientId, adminOverride = false }) => runTransaction(async session => {
+  const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
+  const monitor = await EcommerceMonitor.findOne(filter).session(session);
+  if (!monitor) return null;
+  if (!['active', 'paused'].includes(monitor.status)) return { monitor: publicMonitor(monitor), cancelled: false };
+  monitor.status = 'cancelled'; monitor.nextRunAt = null; monitor.terminalAt = new Date();
+  const queued = await EcommerceObservation.find({ monitorId, status: 'queued' }).session(session);
+  for (const observation of queued) {
+    const task = await TestingTask.findOne({ _id: observation.taskId, status: 'pending' }).session(session);
+    if (!task) continue;
+    task.status = 'cancelled'; await task.save({ session });
+    observation.status = 'cancelled'; observation.errorReason = 'Monitor cancelled before dispatch'; observation.completedAt = new Date();
+    await observation.save({ session });
+    monitor.inFlightRuns = Math.max(0, monitor.inFlightRuns - 1);
+    monitor.inFlightCredits = Math.max(0, monitor.inFlightCredits - observation.costCredits);
+    monitor.availableCredits += observation.costCredits;
+  }
+  if (monitor.inFlightRuns === 0 && monitor.availableCredits > 0) await refundAvailableCredits(monitor, session, { keySuffix: 'cancel' });
+  else await monitor.save({ session });
+  return { monitor: publicMonitor(monitor), cancelled: true };
+});
+
+const observationSummary = observations => {
+  const valid = observations.filter(item => item.status === 'observed');
+  const failures = observations.filter(item => item.status === 'failed');
+  const stockKnown = valid.filter(item => typeof item.stockAvailable === 'boolean');
+  const trends = new Map();
+  for (const observation of [...valid].sort((a, b) => new Date(a.completedAt || a.scheduledAt) - new Date(b.completedAt || b.scheduledAt))) {
+    const date = new Date(observation.completedAt || observation.scheduledAt).toISOString().slice(0, 10);
+    const item = trends.get(date) || { date, observations: 0, priceMinorUnits: null, stockAvailable: null };
+    item.observations += 1;
+    item.priceMinorUnits = observation.priceMinorUnits;
+    item.stockAvailable = observation.stockAvailable;
+    trends.set(date, item);
+  }
+  return {
+    totalObservations: observations.length,
+    completedObservations: valid.length,
+    failedObservations: failures.length,
+    priceIncreases: valid.filter(item => item.priceDirection === 'increase').length,
+    priceDecreases: valid.filter(item => item.priceDirection === 'decrease').length,
+    unchangedPrices: valid.filter(item => item.priceDirection === 'unchanged').length,
+    availabilitySamples: stockKnown.length,
+    inStockObservations: stockKnown.filter(item => item.stockAvailable).length,
+    outOfStockObservations: stockKnown.filter(item => !item.stockAvailable).length,
+    priceHistory: valid.slice().sort((a, b) => a.sequence - b.sequence).map(item => ({
+      sequence: item.sequence, at: item.completedAt, region: item.region,
+      priceMinorUnits: item.priceMinorUnits, price: minorUnitsToDecimal(item.priceMinorUnits, item.currencyFractionDigits),
+      currency: item.currency, direction: item.priceDirection, priceChangePercent: percentFromBasisPoints(item.priceChangeBasisPoints),
+      stockAvailable: item.stockAvailable
+    })),
+    availabilityHistory: valid.filter(item => typeof item.stockAvailable === 'boolean').sort((a, b) => a.sequence - b.sequence).map(item => ({
+      sequence: item.sequence,
+      at: item.completedAt, region: item.region, stockAvailable: item.stockAvailable
+    })),
+    daily: [...trends.values()].sort((a, b) => a.date.localeCompare(b.date)),
+  };
+};
+
+export const getEcommerceMonitor = async ({ monitorId, clientId, historyLimit = 25 }) => {
+  const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId });
+  if (!monitor) return null;
+  const all = await EcommerceObservation.find({ monitorId }).sort({ sequence: -1 }).limit(ECOMMERCE_MONITOR_LIMITS.maxHistory).lean();
+  const limit = Math.min(ECOMMERCE_MONITOR_LIMITS.maxHistory, Math.max(1, Number(historyLimit) || 25));
+  const chronological = all.slice(0, limit).reverse().map(item => safeHistoryObservation(item, monitor.currencyFractionDigits));
+  return { monitor: publicMonitor(monitor), summary: observationSummary(all), observations: chronological };
+};
+
+export const listEcommerceMonitors = async ({ clientId, limit = 100 }) => {
+  const monitors = await EcommerceMonitor.find({ clientId }).sort({ createdAt: -1 }).limit(Math.min(100, Math.max(1, Number(limit) || 100))).lean();
+  return monitors.map(item => {
+    const { __v, clientId: ownerId, ...safe } = item;
+    safe.websiteDomain = safe.websiteDomain || safeDomain(safe.productUrl);
+    safe.currentPrice = minorUnitsToDecimal(safe.currentPriceMinorUnits, safe.currencyFractionDigits);
+    safe.previousPrice = minorUnitsToDecimal(safe.previousPriceMinorUnits, safe.currencyFractionDigits);
+    safe.originalPrice = minorUnitsToDecimal(safe.originalPriceMinorUnits, safe.currencyFractionDigits);
+    safe.priceChangePercent = percentFromBasisPoints(safe.priceChangeBasisPoints);
+    return safe;
+  });
+};
+
+export const getEcommerceHistory = async ({ monitorId, clientId, limit = 100, beforeSequence }) => {
+  const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId }).select('_id currencyFractionDigits').lean();
+  if (!monitor) return null;
+  const count = Math.min(ECOMMERCE_MONITOR_LIMITS.maxHistory, Math.max(1, Number(limit) || 100));
+  const query = { monitorId };
+  if (beforeSequence != null) {
+    if (!/^\d+$/.test(String(beforeSequence)) || Number(beforeSequence) < 1) throw failRun('beforeSequence must be a positive sequence number');
+    query.sequence = { $lt: Number(beforeSequence) };
+  }
+  const rows = await EcommerceObservation.find(query).sort({ sequence: -1 }).limit(count).lean();
+  const observations = rows.reverse().map(item => safeHistoryObservation(item, monitor.currencyFractionDigits));
+  return {
+    monitorId: String(monitor._id), observations,
+    nextBeforeSequence: rows.length === count ? rows[0]?.sequence ?? null : null
+  };
+};
+
+export default {
+  ECOMMERCE_MONITOR, ECOMMERCE_MONITOR_LIMITS, validateEcommerceFieldPath, priceToMinorUnits,
+  minorUnitsToDecimal, validateEcommerceMonitorSubmission, validateEcommerceMonitorTarget,
+  ensureEcommerceMonitorEnabled, isEcommerceMonitorExecutable, createEcommerceMonitor,
+  scheduleNextEcommerceObservation, markEcommerceObservationStarted, settleEcommerceObservation,
+  failEcommerceObservation, pauseEcommerceMonitor, resumeEcommerceMonitor, cancelEcommerceMonitor, getEcommerceMonitor, listEcommerceMonitors, getEcommerceHistory,
+};

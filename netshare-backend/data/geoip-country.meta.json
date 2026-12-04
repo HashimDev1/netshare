@@ -1,0 +1,17 @@
+{
+  "provider": "DB-IP Country Lite",
+  "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+  "attributionRequired": true,
+  "attributionText": "IP Geolocation by DB-IP (https://db-ip.com)",
+  "attributionHtml": "<a href=\"https://db-ip.com\">IP Geolocation by DB-IP</a>",
+  "sourceUrl": "https://download.db-ip.com/free/dbip-country-lite-2026-12.mmdb.gz",
+  "releaseMonth": "2026-12",
+  "databaseType": "DBIP-Country-Lite",
+  "buildEpoch": "2026-12-01T02:37:53.000Z",
+  "versionId": "DBIP-Country-Lite:2026-12-01T02:37:53.000Z",
+  "ipVersion": 6,
+  "nodeCount": 1393730,
+  "sha256": "83d74f5ddede7aa8a842e4025318f5428e06db969593a9210b92c80b17c09c1d",
+  "fileSizeBytes": 8412283,
+  "updatedAt": "2026-12-01T17:51:56.756Z"
+}

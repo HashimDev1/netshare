@@ -108,7 +108,7 @@
 .nh-logo {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 0;
   text-decoration: none;
   color: var(--nh-text-white);
   font-weight: 600;
@@ -120,20 +120,6 @@
 
 .nh-logo:hover {
   opacity: 0.82;
-}
-
-.nh-logo-mark {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  flex-shrink: 0;
-}
-
-.nh-logo-mark svg {
-  width: 26px;
-  height: 26px;
 }
 
 .nh-logo-text {
@@ -148,15 +134,16 @@
 .nh-nav-links {
   display: flex;
   align-items: center;
-  gap: clamp(16px, 1.55vw, 28px);
-  margin: 0 28px;
+  gap: clamp(14px, 1.4vw, 24px);
+  margin: 0 20px;
 }
 
 .nh-nav-link {
   color: var(--nh-text-secondary);
-  font-size: 0.94rem;
+  font-size: 0.92rem;
   font-weight: 500;
   text-decoration: none;
+  white-space: nowrap;
   transition: color 0.2s ease;
   cursor: pointer;
 }
@@ -426,7 +413,7 @@
 .nh-hero-section {
   position: relative;
   width: 100%;
-  padding: 100px 0 110px;
+  padding: 76px 0 92px;
   overflow: hidden;
 }
 

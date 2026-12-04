@@ -14,6 +14,7 @@ import {
   getAdminTransactions,
 } from "../../api/adminApi";
 import { useSocket } from "../../context/socketState";
+import { formatVerifiedNodeRegion } from "../../utils/nodeCountry";
 import "./AdminDashboard.css";
 
 function AdminDashboard() {
@@ -51,17 +52,24 @@ function AdminDashboard() {
       setMessage("");
 
       let dashboardData = null;
+      let dashboardError = "";
 
       try {
         dashboardData = await getAdminDashboard();
-      } catch {
+      } catch (dashErr) {
         dashboardData = null;
+        dashboardError =
+          dashErr.response?.data?.message ||
+          "Admin aggregate metrics could not be loaded; displaying fallback list counts.";
       }
 
       const usersData = await getAdminUsers();
       const nodesData = await getAdminNodes();
       const tasksData = await getAdminTasks();
       const transactionsData = await getAdminTransactions();
+      if (dashboardError) {
+        setMessage(dashboardError);
+      }
 
       const users = safeArray(usersData, ["users"]);
       const nodes = safeArray(nodesData, ["nodes"]);
@@ -121,7 +129,9 @@ function AdminDashboard() {
           dashboardData?.stats?.completedTasks ??
           completedTasks,
 
-        failedTasks,
+        failedTasks:
+          dashboardData?.failedTasks ??
+          failedTasks,
 
         totalTransactions:
           dashboardData?.totalTransactions ??
@@ -132,6 +142,10 @@ function AdminDashboard() {
           dashboardData?.totalCreditsIssued ??
           dashboardData?.stats?.totalCreditsIssued ??
           totalCreditsIssued,
+
+        monitorsSummary: dashboardData?.monitorsSummary || null,
+        intelligenceSummary: dashboardData?.intelligenceSummary || null,
+        marketplaceSummary: dashboardData?.marketplaceSummary || null,
       });
 
       setRecentUsers(users.slice(0, 5));
@@ -150,9 +164,9 @@ function AdminDashboard() {
     void Promise.resolve().then(loadDashboard);
   }, [loadDashboard]);
 
-  // Compute live regional distribution
+  // Compute live regional distribution using server-verified country state
   const regionalDistribution = nodesList.reduce((acc, node) => {
-    const region = node.region || "Global";
+    const region = formatVerifiedNodeRegion(node);
     acc[region] = (acc[region] || 0) + 1;
     return acc;
   }, {});
@@ -197,6 +211,18 @@ function AdminDashboard() {
         { label: "Transactions", value: stats.totalTransactions },
       ],
     },
+    ...(stats.monitorsSummary || stats.intelligenceSummary || stats.marketplaceSummary ? [{
+      title: "Services & Commerce",
+      accent: "#a855f7",
+      primaryLabel: "Active monitors",
+      primaryValue: stats.monitorsSummary?.totalActive ?? 0,
+      metrics: [
+        { label: "Monitor total", value: stats.monitorsSummary?.totalMonitors ?? 0 },
+        { label: "Research projects", value: stats.intelligenceSummary?.totalProjects ?? 0 },
+        { label: "Docs collected", value: stats.intelligenceSummary?.collectedDocuments ?? 0 },
+        { label: "Market orders", value: stats.marketplaceSummary?.totalOrders ?? 0 },
+      ],
+    }] : []),
   ];
 
   return (

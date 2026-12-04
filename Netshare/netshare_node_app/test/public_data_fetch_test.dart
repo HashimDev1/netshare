@@ -20,7 +20,7 @@ AuthorizedTaskRequest request({Map<String, dynamic> changes = const {}}) {
     'routingSessionId': sessionId,
     'targetUrl': target,
     'method': 'GET',
-    'maxResponseBytes': 16384,
+    'maxResponseBytes': PublicDataFetchAuthorization.maxBytes,
     'acceptedMediaTypes': ['application/json', 'text/html', 'text/plain'],
     'redirectPolicy': 'same-origin-https-only',
     'credentials': 'omit',
@@ -169,7 +169,7 @@ void main() {
             'routingSessionId': sessionId,
             'targetUrl': target,
             'method': 'GET',
-            'maxResponseBytes': 16384,
+            'maxResponseBytes': PublicDataFetchAuthorization.maxBytes,
             'acceptedMediaTypes': [
               'application/json',
               'text/html',
@@ -230,17 +230,68 @@ void main() {
     }
   });
 
-  test('stops when length or streamed body exceeds 16 KiB', () async {
-    final boundary = await run(FakeTransport([reply(200, 'a' * 16384)]));
+  test('handles compressed UTF-8 blogs boundedly and rejects oversized gzip bombs or invalid encoding', () async {
+    final compressedBlog = gzip.encode(utf8.encode('<h1>Compressed Article</h1><p>${'Hello ' * 500}</p>'));
+    final gzResult = await run(
+      FakeTransport([
+        PublicFetchResponse(
+          statusCode: 200,
+          contentType: 'text/html; charset=UTF-8',
+          contentEncoding: 'gzip',
+          location: null,
+          contentLength: compressedBlog.length,
+          body: Stream<List<int>>.value(compressedBlog),
+          close: () {},
+        ),
+      ]),
+    );
+    expect(gzResult.success, true);
+    expect(gzResult.content, contains('Compressed Article'));
+
+    // Zip-bomb exceeding 1 MiB decompressed must fail closed
+    final bomb = gzip.encode(List<int>.filled(PublicDataFetchAuthorization.maxBytes + 512, 65));
+    final bombResult = await run(
+      FakeTransport([
+        PublicFetchResponse(
+          statusCode: 200,
+          contentType: 'text/html',
+          contentEncoding: 'gzip',
+          location: null,
+          contentLength: bomb.length,
+          body: Stream<List<int>>.value(bomb),
+          close: () {},
+        ),
+      ]),
+    );
+    expect(bombResult.success, false);
+    expect(bombResult.error, contains('1 MiB'));
+  });
+
+  test('chunks large outbound WebRTC envelopes into SCTP-safe slices', () {
+    final chunks = AndroidWebRtcService.encodeAndChunkMessage(
+      SecureRoutingProtocol(),
+      sessionId,
+      'task_result',
+      {'content': 'x' * (120 * 1024)},
+    );
+    expect(chunks.length, greaterThan(2));
+    for (final chunkRaw in chunks) {
+      expect(chunkRaw.length, lessThanOrEqualTo(52 * 1024));
+    }
+  });
+
+  test('stops when length or streamed body exceeds 1 MiB', () async {
+    final limit = PublicDataFetchAuthorization.maxBytes;
+    final boundary = await run(FakeTransport([reply(200, 'a' * limit)]));
     expect(boundary.success, true);
-    expect(boundary.responseSizeBytes, 16384);
-    final tooLarge = 'a' * 16385;
+    expect(boundary.responseSizeBytes, limit);
+    final tooLarge = 'a' * (limit + 1);
     final declared = FakeTransport([reply(200, tooLarge)]);
     expect((await run(declared)).success, false);
     final streamed = FakeTransport([reply(200, tooLarge, length: -1)]);
     final result = await run(streamed);
     expect(result.success, false);
-    expect(result.error, contains('16 KiB'));
+    expect(result.error, contains('1 MiB'));
   });
 
   test(

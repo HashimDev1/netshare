@@ -1,8 +1,10 @@
 package com.example.netshare_node_app
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
@@ -30,25 +32,69 @@ import io.flutter.plugin.common.MethodChannel
  * - EventChannel: "io.netshare.node/vpn_events"
  *     - Streams real-time VPN state changes (e.g. connected, disconnected, onRevoke)
  */
-class MainActivity : FlutterActivity(), NetShareVpnService.VpnStateListener {
+class MainActivity : FlutterActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
-        private const val VPN_METHOD_CHANNEL = "io.netshare.node/vpn"
-        private const val VPN_EVENT_CHANNEL = "io.netshare.node/vpn_events"
+        private const val FOREGROUND_METHOD_CHANNEL = "io.netshare.node/foreground_ui"
         private const val VPN_REQUEST_CODE = 0x2026
         private const val PROOF_REQUEST_CODE = 0x2027
         private const val CSV_REQUEST_CODE = 0x2028
+        private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 0x2029
     }
 
     private var pendingPermissionResult: MethodChannel.Result? = null
-    private var eventSink: EventChannel.EventSink? = null
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private var pendingDocumentResult: MethodChannel.Result? = null
     private var pendingCsv: String? = null
     private var pendingPng: ByteArray? = null
 
+    override fun provideFlutterEngine(@NonNull context: Context): FlutterEngine? {
+        return NetShareNodeApplication.ensureEngine(context.applicationContext)
+    }
+
+    override fun shouldDestroyEngineWithHost(): Boolean {
+        // Keep the cached FlutterEngine alive so Socket.IO, heartbeats, and WebRTC
+        // task handlers continue uninterrupted when Activity is closed or backgrounded.
+        return false
+    }
+
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
+        // Ensure NetShareNodeApplication background channels exist; do not re-destroy engine.
+        NetShareNodeApplication.ensureEngine(applicationContext)
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FOREGROUND_METHOD_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "checkNotificationPermission" -> {
+                    val granted = if (Build.VERSION.SDK_INT >= 33) {
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                    } else {
+                        true
+                    }
+                    result.success(granted)
+                }
+                "requestNotificationPermission" -> {
+                    if (Build.VERSION.SDK_INT < 33) {
+                        result.success(true)
+                    } else if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                        result.success(true)
+                    } else if (pendingNotificationPermissionResult != null) {
+                        result.error("CONCURRENT_REQUEST", "Notification permission request already in progress", null)
+                    } else {
+                        pendingNotificationPermissionResult = result
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST_CODE)
+                    }
+                }
+                "moveToBackground" -> {
+                    val moved = moveTaskToBack(true)
+                    result.success(moved)
+                }
+                "openAppInfoSettings" -> {
+                    result.success(launchAppDetailsSettings())
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.netshare.app/documents").setMethodCallHandler { call, result ->
             if (pendingDocumentResult != null) {
                 result.error("DOCUMENT_BUSY", "A document operation is already in progress", null)
@@ -81,36 +127,45 @@ class MainActivity : FlutterActivity(), NetShareVpnService.VpnStateListener {
             } else result.notImplemented()
         }
 
-        // 1. MethodChannel for control actions
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VPN_METHOD_CHANNEL).setMethodCallHandler { call, result ->
-            handleMethodCall(call, result)
+        // Attach activity-UI helpers while application engine owns VPN & event channels cleanly
+        NetShareNodeApplication.setCurrentActivity(this)
+    }
+
+    fun launchVpnPermissionPrompt(prepareIntent: Intent, result: MethodChannel.Result) {
+        if (pendingPermissionResult != null) {
+            result.error("CONCURRENT_REQUEST", "A VPN permission request is already in progress", null)
+            return
         }
+        pendingPermissionResult = result
+        try {
+            startActivityForResult(prepareIntent, VPN_REQUEST_CODE)
+        } catch (e: Exception) {
+            pendingPermissionResult = null
+            result.error("INTENT_FAILED", "Failed to launch VPN permission intent: ${e.message}", null)
+        }
+    }
 
-        // 2. EventChannel for reactive status updates (connected, revoked, etc.)
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, VPN_EVENT_CHANNEL).setStreamHandler(
-            object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    eventSink = events
-                    // Emit immediate current state
-                    val currentPayload = mapOf(
-                        "state" to NetShareVpnService.currentState.name.lowercase(),
-                        "routingScope" to NetShareVpnService.currentRoutingScope
-                    )
-                    events?.success(currentPayload)
-                }
+    fun launchBatterySettingsFromChannel(): Map<String, Any?> = launchBatterySettingsIntent()
 
-                override fun onCancel(arguments: Any?) {
-                    eventSink = null
-                }
-            }
-        )
+    fun launchAppDetailsFromChannel(): Map<String, Any?> = mapOf(
+        "supported" to canResolveIntent(buildAppDetailsIntent()),
+        "launched" to launchAppDetailsSettings(),
+        "target" to "app_details"
+    )
 
-        // Attach listener to service
-        NetShareVpnService.addListener(this)
+    override fun onResume() {
+        super.onResume()
+        NetShareNodeApplication.setCurrentActivity(this)
     }
 
     override fun onDestroy() {
-        NetShareVpnService.removeListener(this)
+        if (NetShareNodeApplication.getCurrentActivity() === this) {
+            NetShareNodeApplication.setCurrentActivity(null)
+        }
+        pendingPermissionResult?.error("ACTIVITY_CLOSED", "Activity closed before VPN permission completed", null)
+        pendingPermissionResult = null
+        pendingNotificationPermissionResult?.error("ACTIVITY_CLOSED", "Activity closed before notification permission completed", null)
+        pendingNotificationPermissionResult = null
         pendingDocumentResult?.error("ACTIVITY_CLOSED", "Document activity closed; retry the operation", null)
         pendingDocumentResult = null
         pendingCsv = null
@@ -118,140 +173,16 @@ class MainActivity : FlutterActivity(), NetShareVpnService.VpnStateListener {
         super.onDestroy()
     }
 
-    private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        when (call.method) {
-            "checkPermission" -> {
-                val prepareIntent = VpnService.prepare(this)
-                val hasPermission = prepareIntent == null
-                result.success(hasPermission)
-            }
-
-            "requestPermission" -> {
-                val prepareIntent = VpnService.prepare(this)
-                if (prepareIntent == null) {
-                    // Permission already granted
-                    result.success(true)
-                } else {
-                    if (pendingPermissionResult != null) {
-                        result.error("CONCURRENT_REQUEST", "A VPN permission request is already in progress", null)
-                        return
-                    }
-                    pendingPermissionResult = result
-                    try {
-                        startActivityForResult(prepareIntent, VPN_REQUEST_CODE)
-                    } catch (e: Exception) {
-                        pendingPermissionResult = null
-                        result.error("INTENT_FAILED", "Failed to launch VPN permission intent: ${e.message}", null)
-                    }
-                }
-            }
-
-            "startService" -> {
-                val prepareIntent = VpnService.prepare(this)
-                if (prepareIntent != null) {
-                    result.error("PERMISSION_REQUIRED", "VPN permission must be granted before starting the service", null)
-                    return
-                }
-
-                val sessionName = call.argument<String>("sessionName") ?: NetShareVpnService.DEFAULT_SESSION_NAME
-                val virtualIp = call.argument<String>("virtualIp") ?: NetShareVpnService.DEFAULT_VIRTUAL_IP
-                val subnetRoute = call.argument<String>("subnetRoute") ?: NetShareVpnService.DEFAULT_SUBNET_ROUTE
-                val prefixLength = call.argument<Int>("prefixLength") ?: NetShareVpnService.DEFAULT_PREFIX_LENGTH
-                val routingSessionId = call.argument<String>("routingSessionId")
-                val authorizedHost = call.argument<String>("authorizedHost")
-                val authorizedPort = call.argument<Int>("authorizedPort")
-                val authorizedMethod = call.argument<String>("authorizedMethod") ?: "GET"
-                val authorizedIps = call.argument<List<String>>("authorizedIps") ?: emptyList()
-
-                if (routingSessionId.isNullOrBlank() ||
-                    authorizedHost.isNullOrBlank() ||
-                    authorizedPort == null ||
-                    authorizedMethod !in setOf("GET", "HEAD") ||
-                    authorizedIps.isEmpty()
-                ) {
-                    result.error("INVALID_AUTHORIZATION", "Task-specific routing authorization is required", null)
-                    return
-                }
-
-                val intent = Intent(this, NetShareVpnService::class.java).apply {
-                    action = NetShareVpnService.ACTION_START
-                    putExtra(NetShareVpnService.EXTRA_SESSION_NAME, sessionName)
-                    putExtra(NetShareVpnService.EXTRA_VIRTUAL_IP, virtualIp)
-                    putExtra(NetShareVpnService.EXTRA_SUBNET_ROUTE, subnetRoute)
-                    putExtra(NetShareVpnService.EXTRA_PREFIX_LENGTH, prefixLength)
-                    putExtra(NetShareVpnService.EXTRA_ROUTING_SESSION_ID, routingSessionId)
-                    putExtra(NetShareVpnService.EXTRA_AUTHORIZED_HOST, authorizedHost)
-                    putExtra(NetShareVpnService.EXTRA_AUTHORIZED_PORT, authorizedPort)
-                    putExtra(NetShareVpnService.EXTRA_AUTHORIZED_METHOD, authorizedMethod)
-                    putStringArrayListExtra(NetShareVpnService.EXTRA_AUTHORIZED_IPS, ArrayList(authorizedIps))
-                    putExtra("traffic_policy", call.argument<String>("trafficPolicy"))
-                }
-
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(intent)
-                    } else {
-                        startService(intent)
-                    }
-
-                    val routingScope = "$subnetRoute/$prefixLength"
-                    result.success(
-                        mapOf(
-                            "status" to "connecting",
-                            "virtualIp" to virtualIp,
-                            "routingScope" to routingScope
-                        )
-                    )
-                } catch (e: Exception) {
-                    result.error("START_FAILED", "Failed to start NetShare VpnService: ${e.message}", null)
-                }
-            }
-
-            "stopService" -> {
-                val intent = Intent(this, NetShareVpnService::class.java).apply {
-                    action = NetShareVpnService.ACTION_STOP
-                }
-                try {
-                    startService(intent)
-                    result.success(mapOf("status" to "disconnected"))
-                } catch (e: Exception) {
-                    result.error("STOP_FAILED", "Failed to stop NetShare VpnService: ${e.message}", null)
-                }
-            }
-
-            "getStatus" -> {
-                val prepareIntent = VpnService.prepare(this)
-                val hasPermission = prepareIntent == null
-                val state = NetShareVpnService.currentState
-                val isRunning = state == NetShareVpnService.State.CONNECTED
-
-                result.success(
-                    mapOf(
-                        "status" to state.name.lowercase(),
-                        "hasPermission" to hasPermission,
-                        "routingScope" to NetShareVpnService.currentRoutingScope,
-                        "isRunning" to isRunning
-                    )
-                )
-            }
-
-            "isVpnNetworkReady" -> {
-                val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                @Suppress("DEPRECATION")
-                val ready = connectivity.allNetworks.any { network ->
-                    connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
-                        connectivity.getNetworkInfo(network)?.isConnected == true &&
-                        connectivity.getLinkProperties(network)?.interfaceName == "tun0"
-                }
-                result.success(ready)
-            }
-
-            "getTunMetrics" -> {
-                val metrics = NetShareVpnService.getTunMetrics()
-                result.success(metrics)
-            }
-
-            else -> result.notImplemented()
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST_CODE) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingNotificationPermissionResult?.success(granted)
+            pendingNotificationPermissionResult = null
         }
     }
 
@@ -310,13 +241,100 @@ class MainActivity : FlutterActivity(), NetShareVpnService.VpnStateListener {
         }
     }
 
-    override fun onStateChanged(state: NetShareVpnService.State, routingScope: String) {
-        runOnUiThread {
-            val payload = mapOf(
-                "state" to state.name.lowercase(),
-                "routingScope" to routingScope
-            )
-            eventSink?.success(payload)
+    private fun canResolveIntent(intent: Intent): Boolean {
+        return try {
+            intent.resolveActivity(packageManager) != null
+        } catch (_: Exception) {
+            false
         }
     }
+
+    private fun buildAppDetailsIntent(): Intent {
+        return Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = android.net.Uri.fromParts("package", packageName, null)
+        }
+    }
+
+    private fun launchAppDetailsSettings(): Boolean {
+        val intent = buildAppDetailsIntent()
+        if (!canResolveIntent(intent)) return false
+        return try {
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun launchBatterySettingsIntent(): Map<String, Any?> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val batteryListIntent = Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            if (canResolveIntent(batteryListIntent)) {
+                try {
+                    startActivity(batteryListIntent)
+                    return mapOf(
+                        "supported" to true,
+                        "launched" to true,
+                        "target" to "battery_optimization_list",
+                        "fallbackUsed" to false
+                    )
+                } catch (_: Exception) {
+                    // Fall through cleanly to App Info details if OEM blocks the battery list activity.
+                }
+            }
+        }
+        val appDetailsSupported = canResolveIntent(buildAppDetailsIntent())
+        val appDetailsLaunched = launchAppDetailsSettings()
+        return mapOf(
+            "supported" to appDetailsSupported,
+            "launched" to appDetailsLaunched,
+            "target" to if (appDetailsLaunched) "app_details" else "none",
+            "fallbackUsed" to true
+        )
+    }
+
+    private fun readBatteryOptimizationStatus(): Map<String, Any?> {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val dozeExempt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && powerManager != null) {
+            try {
+                powerManager.isIgnoringBatteryOptimizations(packageName)
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            true
+        }
+        val backgroundRestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && activityManager != null) {
+            try {
+                activityManager.isBackgroundRestricted
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            false
+        }
+        val batteryListSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            canResolveIntent(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } else {
+            false
+        }
+        val appDetailsSupported = canResolveIntent(buildAppDetailsIntent())
+
+        return mapOf(
+            "verified" to true,
+            "dozeExempt" to dozeExempt,
+            "backgroundRestricted" to backgroundRestricted,
+            "unrestrictedRecommended" to (dozeExempt && !backgroundRestricted),
+            "manufacturer" to (Build.MANUFACTURER ?: ""),
+            "model" to (Build.MODEL ?: ""),
+            "androidRelease" to (Build.VERSION.RELEASE ?: ""),
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "batteryListIntentSupported" to batteryListSupported,
+            "appDetailsIntentSupported" to appDetailsSupported,
+            "requiresOemManualCheck" to NodeAgentStatePolicy.requiresOemBatteryGuidance(Build.MANUFACTURER ?: "")
+        )
+    }
+
+    private fun dummyAnchor() {}
 }

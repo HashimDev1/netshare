@@ -1,9 +1,46 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, Check } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Bell, Check, ArrowUpRight } from "lucide-react";
 import axios from "../../api/axiosInstance";
+import { useSocket } from "../../context/socketState";
+import { useAuth } from "../../context/authState";
 import "./NotificationBell.css";
 
+const notificationHref = (item, role) => {
+  if (item?.link) return item.link;
+  const id = item?.relatedId ? String(item.relatedId) : "";
+  const isAdmin = role === "admin";
+  const isNodeOnly = role === "node_participant";
+  switch (item?.relatedType) {
+    case "task":
+      return isAdmin ? "/admin/tasks" : isNodeOnly ? "/node/participation" : (id ? `/client/tasks/${id}` : "/client/tasks");
+    case "topup":
+    case "withdrawal":
+    case "wallet":
+      return isAdmin ? "/admin/payments" : isNodeOnly ? "/node/wallet" : "/client/wallet";
+    case "uptime_monitor":
+      return isAdmin ? "/admin/monitors" : (id ? `/client/uptime-monitors/${id}` : "/client/uptime-monitors");
+    case "content_monitor":
+      return isAdmin ? "/admin/monitors" : (id ? `/client/content-monitors/${id}` : "/client/content-monitors");
+    case "ecommerce_monitor":
+      return isAdmin ? "/admin/monitors" : (id ? `/client/ecommerce-monitors/${id}` : "/client/ecommerce-monitors");
+    case "ssl_monitor":
+      return isAdmin ? "/admin/monitors" : (id ? `/client/ssl-monitors/${id}` : "/client/ssl-monitors");
+    case "intelligence_project":
+      return isAdmin ? "/admin/intelligence" : (id ? `/client/intelligence/projects/${id}` : "/client/intelligence");
+    case "dispute":
+      return "/disputes";
+    case "order":
+      return isAdmin ? "/admin/marketplace/orders" : isNodeOnly ? "/node/orders" : "/client/orders";
+    default:
+      return isAdmin ? "/admin/dashboard" : isNodeOnly ? "/node/dashboard" : "/client/notifications";
+  }
+};
+
 export default function NotificationBell() {
+  const { socket } = useSocket();
+  const { user } = useAuth() || {};
+  const role = user?.role || "";
   const [open, setOpen] = useState(false);
   const [data, setData] = useState({ notifications: [], unreadCount: 0 });
   const [error, setError] = useState("");
@@ -39,6 +76,17 @@ export default function NotificationBell() {
       requestId.current += 1;
     };
   }, [refresh]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onNewNotification = () => {
+      void refresh();
+    };
+    socket.on("notification:new", onNewNotification);
+    return () => {
+      socket.off("notification:new", onNewNotification);
+    };
+  }, [socket, refresh]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -129,7 +177,17 @@ export default function NotificationBell() {
                 <article key={item._id} className="notification-item">
                   <span className="notification-item-dot" aria-hidden="true" />
                   <div className="notification-item-content">
-                    <p>{item.message}</p>
+                    <Link
+                      to={notificationHref(item, role)}
+                      onClick={() => {
+                        setOpen(false);
+                        void mark(item._id);
+                      }}
+                      style={{ color: "inherit", textDecoration: "none", display: "block" }}
+                    >
+                      {item.title && <strong style={{ display: "block", fontSize: 12, marginBottom: 2 }}>{item.title}</strong>}
+                      <p>{item.message}</p>
+                    </Link>
                     <div className="notification-item-footer">
                       <time dateTime={item.createdAt}>
                         {new Date(item.createdAt).toLocaleString()}
@@ -143,11 +201,21 @@ export default function NotificationBell() {
               ))}
             </div>
           )}
-          {data.unreadCount > 5 && (
-            <div className="notification-panel-footer">
-              Showing the 5 most recent of {data.unreadCount} unread
-            </div>
-          )}
+          <div className="notification-panel-footer" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span>
+              {data.unreadCount > 5
+                ? `Showing 5 of ${data.unreadCount} unread`
+                : "Activity log"}
+            </span>
+            <Link
+              to={role === "admin" ? "/admin/dashboard" : role === "node_participant" ? "/node/dashboard" : "/client/notifications"}
+              onClick={() => setOpen(false)}
+              style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "inherit", fontWeight: 600 }}
+            >
+              <span>{["platform_client", "both"].includes(role) ? "View all" : "Dashboard"}</span>
+              <ArrowUpRight size={13} />
+            </Link>
+          </div>
         </section>
       )}
     </div>

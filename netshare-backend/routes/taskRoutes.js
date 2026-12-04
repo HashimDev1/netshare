@@ -2,6 +2,7 @@ import express from "express";
 import {
   getClientDashboard,
   getTaskCapabilities,
+  getServiceStatus,
   createTask,
   getMyTasks,
   getTaskById,
@@ -23,6 +24,12 @@ import {
   uploadScreenshotArtifact,
   downloadScreenshotArtifact,
 } from '../controllers/screenshotArtifactController.js';
+import {
+  authorizeDocumentUpload,
+  uploadDocumentArtifact,
+  downloadDocumentArtifact,
+} from '../controllers/documentArtifactController.js';
+import { INTELLIGENCE_DOCUMENT_MAX_BYTES } from '../services/documentArtifactService.js';
 
 const router = express.Router();
 
@@ -31,6 +38,13 @@ router.get(
   protect,
   allowRoles("platform_client", "both"),
   getTaskCapabilities
+);
+
+router.get(
+  "/service-status",
+  protect,
+  allowRoles("platform_client", "both", "admin"),
+  getServiceStatus
 );
 
 router.get(
@@ -84,6 +98,30 @@ router.get(
   '/:id/browser-artifacts/:artifactId',
   protect,
   downloadScreenshotArtifact,
+);
+
+router.post(
+  '/:id/document-artifacts/upload-grant',
+  protect,
+  allowRoles('node_participant', 'both'),
+  authorizeDocumentUpload,
+);
+
+router.put(
+  '/:id/document-artifacts/:artifactId',
+  protect,
+  allowRoles('node_participant', 'both'),
+  express.raw({
+    type: ['application/pdf', 'text/csv', 'text/markdown', 'text/html', 'application/json', 'text/plain'],
+    limit: INTELLIGENCE_DOCUMENT_MAX_BYTES,
+  }),
+  uploadDocumentArtifact,
+);
+
+router.get(
+  '/:id/document-artifacts/:artifactId',
+  protect,
+  downloadDocumentArtifact,
 );
 
 router.post(

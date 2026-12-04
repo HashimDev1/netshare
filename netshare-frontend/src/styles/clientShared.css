@@ -576,7 +576,10 @@
 
 .ps-badge.completed,
 .ps-badge.settled,
-.ps-badge.success {
+.ps-badge.success,
+.ps-badge.paid,
+.ps-badge.confirmed,
+.ps-badge.fulfilled {
   background: rgba(16, 185, 129, 0.12);
   color: #34d399;
   border: 1px solid rgba(16, 185, 129, 0.25);
@@ -584,7 +587,9 @@
 
 .ps-badge.running,
 .ps-badge.assigned,
-.ps-badge.active {
+.ps-badge.active,
+.ps-badge.processing,
+.ps-badge.partially_completed {
   background: rgba(6, 182, 212, 0.12);
   color: #28c3d4;
   border: 1px solid rgba(6, 182, 212, 0.25);
@@ -594,6 +599,12 @@
   background: rgba(245, 158, 11, 0.12);
   color: #fbbf24;
   border: 1px solid rgba(245, 158, 11, 0.25);
+}
+
+.ps-badge.refunded {
+  background: rgba(168, 85, 247, 0.14);
+  color: #c084fc;
+  border: 1px solid rgba(168, 85, 247, 0.3);
 }
 
 .ps-badge.failed,

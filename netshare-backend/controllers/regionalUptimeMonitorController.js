@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import {
   createRegionalUptimeMonitor, listRegionalUptimeMonitors,
-  getRegionalUptimeMonitor, cancelRegionalUptimeMonitor,
+  getRegionalUptimeMonitor, pauseRegionalUptimeMonitor, resumeRegionalUptimeMonitor, cancelRegionalUptimeMonitor,
 } from '../services/regionalUptimeMonitorService.js';
 
 const sendError = (res, error) => res.status(error.status || 500).json({
@@ -29,6 +29,22 @@ export const getMonitor = async (req, res) => {
   try {
     const result = await getRegionalUptimeMonitor({ monitorId: req.params.id,
       clientId: req.user._id, historyLimit: req.query.limit });
+    return result ? res.json(result) : res.status(404).json({ message: 'Monitor not found' });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const pauseMonitor = async (req, res) => {
+  if (!validId(req.params.id)) return res.status(404).json({ message: 'Monitor not found' });
+  try {
+    const result = await pauseRegionalUptimeMonitor({ monitorId: req.params.id, clientId: req.user._id });
+    return result ? res.json(result) : res.status(404).json({ message: 'Monitor not found' });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const resumeMonitor = async (req, res) => {
+  if (!validId(req.params.id)) return res.status(404).json({ message: 'Monitor not found' });
+  try {
+    const result = await resumeRegionalUptimeMonitor({ monitorId: req.params.id, clientId: req.user._id });
     return result ? res.json(result) : res.status(404).json({ message: 'Monitor not found' });
   } catch (error) { return sendError(res, error); }
 };

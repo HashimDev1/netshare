@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { Send, Globe2, MapPin, Zap, ArrowLeft, RefreshCw } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
@@ -16,7 +16,7 @@ function SubmitTask() {
     targetUrl: "",
     method: "GET",
     serviceType: "accessibility_testing",
-    targetRegion: "Pakistan",
+    targetRegion: "",
     executionLimit: 5,
   });
 
@@ -30,32 +30,61 @@ function SubmitTask() {
   const [quoteRetry, setQuoteRetry] = useState(0);
   const [publicFetchEnabled, setPublicFetchEnabled] = useState(false);
   const [browserInspectEnabled, setBrowserInspectEnabled] = useState(false);
+  const [sslCheckEnabled, setSslCheckEnabled] = useState(false);
+  const [allocationMode, setAllocationMode] = useState("analytical_fallback");
+  const [walletBalance, setWalletBalance] = useState(null);
   const [viewport, setViewport] = useState("1365x768");
   const [pageLoadTimeoutMs, setPageLoadTimeoutMs] = useState(15000);
   const [captureScreenshot, setCaptureScreenshot] = useState(true);
+  const idempotencyKeyRef = useRef("");
+  const requestSignatureRef = useRef("");
 
   useEffect(() => {
     let active = true;
-    axiosInstance.get("/tasks/capabilities")
-      .then((response) => {
-        if (active) setPublicFetchEnabled(isPublicDataFetchEnabled(response.data));
-        if (active) setBrowserInspectEnabled(isBrowserPageInspectEnabled(response.data));
-      })
-      .catch(() => {
-        if (active) setPublicFetchEnabled(false);
-        if (active) setBrowserInspectEnabled(false);
-      });
+    Promise.allSettled([
+      axiosInstance.get("/tasks/capabilities?includeMeta=1"),
+      axiosInstance.get("/wallet"),
+    ]).then(([capRes, walletRes]) => {
+      if (!active) return;
+      if (capRes.status === "fulfilled") {
+        setPublicFetchEnabled(isPublicDataFetchEnabled(capRes.value?.data));
+        setBrowserInspectEnabled(isBrowserPageInspectEnabled(capRes.value?.data));
+        setSslCheckEnabled(capRes.value?.data?.sslCertificateCheckEnabled === true);
+        setAllocationMode(capRes.value?.data?.allocationMode || "analytical_fallback");
+      } else {
+        setPublicFetchEnabled(false);
+        setBrowserInspectEnabled(false);
+        setSslCheckEnabled(false);
+      }
+      if (walletRes.status === "fulfilled") {
+        setWalletBalance(walletRes.value?.data?.wallet?.balance ?? null);
+      }
+    });
     return () => { active = false; };
   }, []);
+
+  const availableCountries = (availability.regions || []).filter((c) => c.available);
+  const hasAvailableCountry = availableCountries.length > 0;
+  const activeRegion = availableCountries.find(
+    (c) => (c.countryName || c.region).toLowerCase() === form.targetRegion.toLowerCase()
+  )
+    ? form.targetRegion
+    : (availableCountries[0]
+        ? (availableCountries[0].countryName || availableCountries[0].region)
+        : "");
 
   const hasValidExecutionLimit =
     Number.isInteger(Number(form.executionLimit)) &&
     Number(form.executionLimit) >= 1 &&
     Number(form.executionLimit) <= 100;
 
+  const effectivePricing = activeRegion && hasValidExecutionLimit ? pricing : null;
+  const effectiveQuoteLoading = activeRegion && hasValidExecutionLimit ? quoteLoading : false;
+  const effectiveQuoteError = activeRegion ? quoteError : "";
+
   useEffect(() => {
     const limit = Number(form.executionLimit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !activeRegion) {
       return undefined;
     }
 
@@ -65,7 +94,7 @@ function SubmitTask() {
         setQuoteLoading(true);
         const res = await axiosInstance.post(
           "/tasks/estimate",
-          { targetRegion: form.targetRegion, executionLimit: limit },
+          { targetRegion: activeRegion, executionLimit: limit, serviceType: form.serviceType },
           { signal: controller.signal }
         );
         if (
@@ -93,7 +122,7 @@ function SubmitTask() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [form.executionLimit, form.targetRegion, quoteRetry]);
+  }, [form.executionLimit, form.serviceType, activeRegion, quoteRetry]);
 
   const handleChange = (e) => {
     if (e.target.name === "targetRegion" || e.target.name === "executionLimit") {
@@ -117,6 +146,9 @@ function SubmitTask() {
     if (e.target.name === "serviceType" && e.target.value === "BROWSER_PAGE_INSPECT") {
       nextForm.executionLimit = 1;
     }
+    if (e.target.name === "serviceType" && e.target.value === "SSL_CERTIFICATE_CHECK") {
+      nextForm.executionLimit = 1;
+    }
     setForm(nextForm);
   };
 
@@ -135,6 +167,10 @@ function SubmitTask() {
     }
     if (form.serviceType === "BROWSER_PAGE_INSPECT" && !browserInspectEnabled) {
       setError("Browser Page Inspect is coming soon and is not enabled by the backend.");
+      return;
+    }
+    if (form.serviceType === "SSL_CERTIFICATE_CHECK" && !sslCheckEnabled) {
+      setError("SSL Certificate Check is not enabled by the backend.");
       return;
     }
     let targetUrl;
@@ -157,6 +193,11 @@ function SubmitTask() {
            Number(form.executionLimit) !== 1)) {
         throw new Error("Browser Page Inspect requires one public HTTPS request on port 443.");
       }
+      if (form.serviceType === "SSL_CERTIFICATE_CHECK" &&
+          (targetUrl.protocol !== "https:" || (targetUrl.port && targetUrl.port !== "443") ||
+           Number(form.executionLimit) !== 1)) {
+        throw new Error("SSL Certificate Check requires one public HTTPS endpoint on port 443.");
+      }
     } catch {
       setError("Enter a valid public HTTP or HTTPS URL without embedded credentials.");
       return;
@@ -165,10 +206,16 @@ function SubmitTask() {
 
     try {
       const browserOption = viewport.split("x").map(Number);
-      const res = await axiosInstance.post("/tasks", {
-        ...form,
+      const isRestrictedService =
+        form.serviceType === "PUBLIC_DATA_FETCH" ||
+        form.serviceType === "BROWSER_PAGE_INSPECT" ||
+        form.serviceType === "SSL_CERTIFICATE_CHECK";
+      const payload = {
         targetUrl: targetUrl.toString(),
+        serviceType: form.serviceType,
+        targetRegion: activeRegion,
         executionLimit: Number(form.executionLimit),
+        ...(!isRestrictedService ? { method: form.method } : {}),
         ...(form.serviceType === "BROWSER_PAGE_INSPECT" ? {
           browserPageInspect: {
             contractVersion: 1,
@@ -178,13 +225,32 @@ function SubmitTask() {
             captureScreenshot,
           },
         } : {}),
+      };
+      const signature = JSON.stringify(payload);
+      if (!idempotencyKeyRef.current || requestSignatureRef.current !== signature) {
+        requestSignatureRef.current = signature;
+        idempotencyKeyRef.current =
+          globalThis.crypto?.randomUUID?.() ||
+          `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      }
+      const res = await axiosInstance.post("/tasks", payload, {
+        headers: {
+          "Idempotency-Key": idempotencyKeyRef.current,
+        },
       });
 
-      setMessage(res.data.message || "Task submitted successfully");
+      const createdTaskId = res.data?.task?._id;
+      idempotencyKeyRef.current = "";
+      requestSignatureRef.current = "";
+      setMessage(
+        createdTaskId
+          ? `${res.data.message || "Task submitted successfully"} (ID: ${createdTaskId})`
+          : res.data.message || "Task submitted successfully"
+      );
 
       setTimeout(() => {
-        navigate("/client/tasks");
-      }, 1200);
+        navigate(createdTaskId ? `/client/tasks/${createdTaskId}` : "/client/tasks");
+      }, 1000);
     } catch (err) {
       setError(
         err.response?.data?.message ||
@@ -235,9 +301,9 @@ function SubmitTask() {
 
             {message && <div className="ps-alert success">{message}</div>}
             {error && <div className="ps-alert error">{error}</div>}
-            {quoteError && (
+            {effectiveQuoteError && (
               <div className="ps-alert error">
-                <span>{quoteError}</span>
+                <span>{effectiveQuoteError}</span>
                 <button
                   type="button"
                   className="ps-btn-dark"
@@ -293,15 +359,31 @@ function SubmitTask() {
                     Basic Localization (Regional localized response audit)
                   </option>
                   <option value="PUBLIC_DATA_FETCH" disabled={!publicFetchEnabled}>
-                    Public Data Fetch{publicFetchEnabled ? " (16 KiB, text only)" : " (currently unavailable)"}
+                    Public Data Fetch{publicFetchEnabled ? " (1 MiB, full page / blog / JSON)" : " (currently unavailable)"}
                   </option>
                   <option value="BROWSER_PAGE_INSPECT" disabled={!browserInspectEnabled}>
                     Browser Page Inspect{browserInspectEnabled ? " (one HTTPS page)" : " (Coming Soon)"}
                   </option>
+                  <option value="SSL_CERTIFICATE_CHECK" disabled={!sslCheckEnabled}>
+                    SSL Certificate Check{sslCheckEnabled ? " (X.509 & TLS handshake)" : " (currently unavailable)"}
+                  </option>
                 </select>
                 <small>{form.serviceType === "BROWSER_PAGE_INSPECT"
-                  ? "Browser rendering is gated by backend capability and remains unavailable until secure execution is ready."
-                  : "Method is strictly GET. Executed through residential routing."}</small>
+                  ? (browserInspectEnabled
+                      ? "Renders HTTPS port 443 page via controlled Android WebView over TUN route, capturing bounded text and PNG screenshot."
+                      : "Unavailable: Browser inspection requires BROWSER_PAGE_INSPECT_ENABLED=true on backend.")
+                  : form.serviceType === "SSL_CERTIFICATE_CHECK"
+                    ? "Inspects live X.509 certificate validity, CA issuer, SHA-256 fingerprint, days remaining, and TLS handshake latency over node TUN."
+                    : form.serviceType === "PUBLIC_DATA_FETCH"
+                    ? "HTTPS port 443 public endpoints only (JSON/HTML/text <= 1 MiB, rendered in Reader & Preview). Pinned to node TUN IPv4."
+                    : form.serviceType === "localization_testing"
+                      ? "Executes GET from verified exit country and records HTTP Content-Language, HTML lang/dir, hreflang links, and localization headers."
+                      : form.serviceType === "performance_testing"
+                        ? "Measures HTTP status, latency, TTFB, response size, and verified TUN counters from the selected country."
+                        : "Checks regional HTTP reachability plus HTML accessibility checks (<html lang>, <title>, <main>, <h1>, viewport meta, <img alt>)."}</small>
+                <small style={{ display: "block", marginTop: 4, color: "#94a3b8" }}>
+                  Node selection: {allocationMode === "ml_primary" ? "ML Ranking Primary (with analytical fallback)" : "Deterministic Weighted Analytical Fallback"}
+                </small>
               </div>
 
               {!browserInspectEnabled && (
@@ -314,23 +396,27 @@ function SubmitTask() {
               )}
 
               {form.serviceType === "BROWSER_PAGE_INSPECT" && (
-                <>
-                  <div className="ps-form-group">
-                    <label htmlFor="browser-viewport">Viewport</label>
+                <div className="ps-browser-coming-soon">
+                  <div>
+                    <strong>Browser Page Inspect · Enabled</strong>
+                    <span>Controlled Android WebView renders same-origin HTTPS port 443 resources over TUN route.</span>
+                  </div>
+                  <label htmlFor="browser-viewport">
+                    Viewport
                     <select id="browser-viewport" className="ps-select" value={viewport} onChange={(event) => setViewport(event.target.value)}>
                       <option value="1280x720">1280 × 720</option>
                       <option value="1365x768">1365 × 768</option>
                       <option value="1920x1080">1920 × 1080</option>
                     </select>
-                  </div>
-                  <div className="ps-form-group">
-                    <label htmlFor="browser-timeout">Page load timeout</label>
+                  </label>
+                  <label htmlFor="browser-timeout">
+                    Page load timeout
                     <select id="browser-timeout" className="ps-select" value={pageLoadTimeoutMs} onChange={(event) => setPageLoadTimeoutMs(event.target.value)}>
                       {[5000, 10000, 15000, 20000].map((value) => <option key={value} value={value}>{value / 1000} seconds</option>)}
                     </select>
-                  </div>
+                  </label>
                   <label className="ps-browser-screenshot-toggle"><input type="checkbox" checked={captureScreenshot} onChange={(event) => setCaptureScreenshot(event.target.checked)} /> Include screenshot artifact</label>
-                </>
+                </div>
               )}
 
               {/* Region Selection */}
@@ -341,17 +427,37 @@ function SubmitTask() {
                   <select
                     id="task-target-region"
                     name="targetRegion"
-                    value={form.targetRegion}
+                    value={activeRegion}
                     onChange={handleChange}
                     className="ps-select"
+                    disabled={!hasAvailableCountry}
                   >
-                    <option value="Pakistan">Pakistan</option>
-                    <option value="UAE">UAE</option>
-                    <option value="USA">USA</option>
-                    <option value="UK">UK</option>
-                    <option value="India">India</option>
+                    {availability.regions && availability.regions.length > 0 ? (
+                      availability.regions.map((c) => {
+                        const name = c.countryName || c.region;
+                        const code = c.countryCode;
+                        return (
+                          <option
+                            key={code || name}
+                            value={name}
+                            disabled={!c.available}
+                          >
+                            {name} {code && code !== 'UNKNOWN' ? `(${code})` : ''} — {c.available ? `${c.eligibleNodes} node${c.eligibleNodes === 1 ? '' : 's'} available (${c.availableSlots} slot${c.availableSlots === 1 ? '' : 's'})` : c.onlineNodes > 0 ? `${c.onlineNodes} busy` : '0 nodes (offline)'}
+                          </option>
+                        );
+                      })
+                    ) : (
+                      <option value="">
+                        {availability.loading ? "Checking live node countries..." : "No verified node countries currently online"}
+                      </option>
+                    )}
                   </select>
                 </div>
+                {!availability.loading && !hasAvailableCountry && (
+                  <small style={{ color: "#f59e0b" }}>
+                    No eligible verified nodes are currently connected in any country. Connect an Android node to unlock execution.
+                  </small>
+                )}
               </div>
 
               {/* Execution Limit */}
@@ -366,7 +472,11 @@ function SubmitTask() {
                     min="1"
                     max="100"
                     value={form.executionLimit}
-                    disabled={form.serviceType === "PUBLIC_DATA_FETCH" || form.serviceType === "BROWSER_PAGE_INSPECT"}
+                    disabled={
+                      form.serviceType === "PUBLIC_DATA_FETCH" ||
+                      form.serviceType === "BROWSER_PAGE_INSPECT" ||
+                      form.serviceType === "SSL_CERTIFICATE_CHECK"
+                    }
                     onChange={handleChange}
                     className="ps-input"
                     required
@@ -383,8 +493,10 @@ function SubmitTask() {
                 <button
                   type="submit"
                   disabled={
-                    loading || quoteLoading || !pricing || !hasValidExecutionLimit ||
-                    (form.serviceType === "BROWSER_PAGE_INSPECT" && !browserInspectEnabled)
+                    loading || effectiveQuoteLoading || !activeRegion || !hasAvailableCountry || !effectivePricing || !hasValidExecutionLimit ||
+                    (form.serviceType === "BROWSER_PAGE_INSPECT" && !browserInspectEnabled) ||
+                    (form.serviceType === "SSL_CERTIFICATE_CHECK" && !sslCheckEnabled) ||
+                    (walletBalance !== null && effectivePricing && walletBalance < effectivePricing.totalCredits)
                   }
                   className="ps-submit-button"
                 >
@@ -392,6 +504,14 @@ function SubmitTask() {
                   <span>{loading ? "Submitting..." : "Submit Task"}</span>
                 </button>
               </div>
+              {walletBalance !== null && effectivePricing && walletBalance < effectivePricing.totalCredits && (
+                <div className="ps-alert error" role="alert" style={{ marginTop: 12 }}>
+                  <span>
+                    Insufficient wallet credits ({walletBalance} available vs {effectivePricing.totalCredits} required).{" "}
+                    <Link to="/client/wallet" style={{ color: "#ffffff", fontWeight: 600 }}>Add funds</Link>
+                  </span>
+                </div>
+              )}
               </div>
             </form>
           </div>
@@ -409,7 +529,7 @@ function SubmitTask() {
               <div className="ps-overview-region">
                 <RegionAvailabilityPanel
                   compact
-                  selectedRegion={form.targetRegion}
+                  selectedRegion={activeRegion}
                   availability={availability.regions}
                   loading={availability.loading}
                   refreshing={availability.refreshing}
@@ -431,16 +551,17 @@ function SubmitTask() {
               </div>
 
               <div className="ps-numeral" style={{ margin: "16px 0 10px" }}>
-                {quoteLoading
+                {effectiveQuoteLoading
                   ? "…"
                   : hasValidExecutionLimit
-                  ? `${pricing?.totalCredits ?? "—"} credits`
+                  ? `${effectivePricing?.totalCredits ?? "—"} credits`
                   : "—"}
               </div>
 
               <p className="ps-desc-text" style={{ fontSize: 13 }}>
                 Credits are reserved immediately upon submission and settled upon
-                verified task delivery.
+                verified task delivery.{" "}
+                {walletBalance !== null && `Wallet balance: ${walletBalance} credits.`}
               </p>
               </div>
 
@@ -463,7 +584,7 @@ function SubmitTask() {
                   <span className="ps-step-num">02</span>
                   <div>
                     <strong>Node Assignment</strong>
-                    <p>System allocates an active verified node in {form.targetRegion}.</p>
+                    <p>System allocates an active verified node in {activeRegion}.</p>
                   </div>
                 </div>
 

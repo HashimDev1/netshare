@@ -205,6 +205,27 @@ void main() {
           'durationMs': 17,
         },
       );
+      expect(
+        TaskExecutorService.serviceEvidence(
+          serviceType: 'accessibility_testing',
+          statusCode: 200,
+          headers: const {'content-type': 'text/html; charset=utf-8'},
+          bodyBytes:
+              '<html lang="en"><head><title>NetShare</title><meta name="viewport" content="width=device-width"></head><body><main><img alt="ok"><img src="a.png"></main></body></html>'
+                  .codeUnits,
+          latencyMs: 17,
+        ),
+        {
+          'httpReachable': true,
+          'httpSuccess': true,
+          'hasHtmlLang': true,
+          'hasDocumentTitle': true,
+          'hasMainLandmark': true,
+          'hasViewportMeta': true,
+          'imageCount': 2,
+          'imagesMissingAlt': 1,
+        },
+      );
     },
   );
   test(

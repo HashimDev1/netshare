@@ -1,0 +1,157 @@
+# ============================================================================
+# NetShare Staging Multi-Container Deployment Configuration
+# ============================================================================
+# Usage:
+#   1. Copy .env.staging.example to .env.staging and provide credentials.
+#   2. Generate MongoDB keyfile: openssl rand -base64 756 > deployment/mongodb.keyfile && chmod 400 deployment/mongodb.keyfile
+#   3. Run: docker compose -f docker-compose.staging.yml --env-file .env.staging up -d --build
+# ============================================================================
+
+services:
+  # ─── MongoDB Single-Node Replica Set (rs0 for ACID Task Transactions) ──────
+  mongo:
+    image: mongo:7.0
+    container_name: netshare-staging-mongo
+    restart: unless-stopped
+    entrypoint: ["/bin/bash", "/opt/netshare/mongo-start.sh"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?Set MONGO_ROOT_USERNAME in .env.staging}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env.staging}
+    secrets:
+      - mongodb_keyfile
+    volumes:
+      - mongo_staging_data:/data/db
+      - ./deployment/mongo-start.sh:/opt/netshare/mongo-start.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --username \"$$MONGO_INITDB_ROOT_USERNAME\" --password \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    networks:
+      - netshare-staging-net
+
+  mongo-init:
+    image: mongo:7.0
+    container_name: netshare-staging-mongo-init
+    restart: on-failure
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?Set MONGO_ROOT_USERNAME in .env.staging}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env.staging}
+    volumes:
+      - ./deployment/mongo-init.js:/opt/netshare/mongo-init.js:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - 'exec mongosh --host mongo --username "$$MONGO_INITDB_ROOT_USERNAME" --password "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet /opt/netshare/mongo-init.js'
+    depends_on:
+      mongo:
+        condition: service_started
+    networks:
+      - netshare-staging-net
+
+  # ─── Redis Distributed Task Queue (BullMQ) ─────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: netshare-staging-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-}"]
+    volumes:
+      - redis_staging_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD:-}\" ping || redis-cli ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - netshare-staging-net
+
+  # ─── Python ML Service (Optional ranking service, port 5001) ───────────────
+  ml-service:
+    build:
+      context: ./ml-service
+      dockerfile: Dockerfile
+    container_name: netshare-staging-ml
+    restart: unless-stopped
+    environment:
+      PORT: "5001"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:5001/health\")'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - netshare-staging-net
+
+  # ─── Express Backend Control Plane (Port 8000) ─────────────────────────────
+  backend:
+    build:
+      context: ./netshare-backend
+      dockerfile: Dockerfile
+    container_name: netshare-staging-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "8000"
+      MONGO_URI: ${MONGO_URI:?Set authenticated MONGO_URI with replicaSet=rs0}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env.staging}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-noreply@netshare.internal}
+      ML_SERVICE_URL: http://ml-service:5001
+      ML_TIMEOUT_MS: ${ML_TIMEOUT_MS:-750}
+      ENABLE_ML_ALLOCATION: ${ENABLE_ML_ALLOCATION:-false}
+      ENABLE_ML_SHADOW_EVALUATION: ${ENABLE_ML_SHADOW_EVALUATION:-false}
+      WEBRTC_STUN_URLS: ${WEBRTC_STUN_URLS:-stun:stun.l.google.com:19302}
+      WEBRTC_TURN_URL: ${WEBRTC_TURN_URL:-}
+      WEBRTC_TURN_USERNAME: ${WEBRTC_TURN_USERNAME:-}
+      WEBRTC_TURN_CREDENTIAL: ${WEBRTC_TURN_CREDENTIAL:-}
+    depends_on:
+      mongo:
+        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - netshare-staging-net
+
+  # ─── React Frontend / Reverse Proxy Ingress (Port 3000) ────────────────────
+  frontend:
+    build:
+      context: ./netshare-frontend
+      dockerfile: Dockerfile
+    container_name: netshare-staging-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - netshare-staging-net
+
+networks:
+  netshare-staging-net:
+    driver: bridge
+
+volumes:
+  mongo_staging_data:
+  redis_staging_data:
+
+secrets:
+  mongodb_keyfile:
+    file: ${MONGO_KEYFILE_PATH:-./deployment/mongodb.keyfile}

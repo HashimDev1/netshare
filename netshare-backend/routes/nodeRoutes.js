@@ -17,6 +17,9 @@ import {
   pauseParticipation,
   resumeParticipation,
   getAvailableRegions,
+  getEgressEcho,
+  verifyNodeEgress,
+  reportNetworkState,
 } from "../controllers/nodeController.js";
 import { protect } from "../middleware/authMiddleware.js";
 import { allowRoles } from "../middleware/roleMiddleware.js";
@@ -32,6 +35,28 @@ router.get(
   protect,
   allowRoles("platform_client", "both", "admin"),
   getAvailableRegions
+);
+
+// Server-controlled public IP echo and egress verification for participating nodes
+router.get(
+  "/egress-echo",
+  protect,
+  allowRoles(...allowedNodeRoles),
+  getEgressEcho
+);
+
+router.post(
+  "/verify-egress",
+  protect,
+  allowRoles(...allowedNodeRoles),
+  verifyNodeEgress
+);
+
+router.post(
+  "/network-state",
+  protect,
+  allowRoles(...allowedNodeRoles),
+  reportNetworkState
 );
 
 // Node Dashboard
@@ -94,8 +119,8 @@ router.put(
   stopParticipation
 );
 
-router.put('/pause', protect, pauseParticipation);
-router.put('/resume', protect, resumeParticipation);
+router.put('/pause', protect, allowRoles(...allowedNodeRoles), pauseParticipation);
+router.put('/resume', protect, allowRoles(...allowedNodeRoles), resumeParticipation);
 
 // Live Session Monitoring
 router.get(

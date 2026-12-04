@@ -1,13 +1,35 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../core/config/backend_config.dart';
+import '../core/config/ice_server_config.dart';
+import 'backend_connectivity_service.dart';
+import 'egress_probe_service.dart';
 import 'socket_service.dart';
 import 'node_service.dart';
 import 'vpn_service.dart';
-import '../core/constants/api_constants.dart';
 
 class ForegroundNodeService {
+  static const MethodChannel _backgroundChannel = MethodChannel(
+    'io.netshare.node/background_control',
+  );
+  static const MethodChannel _uiChannel = MethodChannel(
+    'io.netshare.node/foreground_ui',
+  );
+  static const EventChannel _foregroundEvents = EventChannel(
+    'io.netshare.node/foreground_events',
+  );
+  static const String _prefDesiredRunning = 'netshare_node_desired_running';
+
   static bool _isRunning = false;
+  static bool _bridgeInitialized = false;
+  static StreamSubscription<dynamic>? _nativeEventSub;
+
   static final ValueNotifier<bool> isRunningNotifier = ValueNotifier<bool>(
+    false,
+  );
+  static final ValueNotifier<bool> isOnlineNotifier = ValueNotifier<bool>(
     false,
   );
   static final List<String> executionLogs = [];
@@ -16,13 +38,252 @@ class ForegroundNodeService {
 
   static bool get isRunning => _isRunning;
 
-  /// Starts the node background worker & real-time connection
+  /// Initializes listeners to the Android persistent foreground service and
+  /// checks whether the OS already kept the native service running across
+  /// Activity close/recreate.
+  static Future<void> initBridge() async {
+    if (_bridgeInitialized) return;
+    _bridgeInitialized = true;
+
+    EgressProbeService.networkStateReader = getNativeNetworkState;
+    NodeSocketService.onEgressReverifyRequested = () {
+      unawaited(_verifyEgressAndSyncNotification(reason: 'server_requested'));
+    };
+
+    try {
+      await _nativeEventSub?.cancel();
+      _nativeEventSub = _foregroundEvents.receiveBroadcastStream().listen(
+        (dynamic raw) {
+          if (raw is! Map) return;
+          final event = raw['event']?.toString();
+          if (event == 'stop_requested') {
+            _addLog('Stop Participation tapped in system notification.');
+            unawaited(stop());
+          } else if (event == 'network_changed') {
+            final net = raw['network'] is Map
+                ? Map<String, dynamic>.from(raw['network'] as Map)
+                : <String, dynamic>{};
+            unawaited(_handleNativeNetworkTransition(net));
+          } else if (event == 'service_started') {
+            final wasRunning = _isRunning;
+            _isRunning = true;
+            isRunningNotifier.value = true;
+            if (!wasRunning) {
+              unawaited(_restoreRunningStateIfNeeded());
+            }
+          } else if (event == 'service_stopped') {
+            final stopReason = raw['reason']?.toString() ?? 'os_stopped';
+            unawaited(_handleUnexpectedServiceStop(reason: stopReason));
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Safe fallback in headless Dart / widget tests without Android plugins
+    }
+
+    await _restoreRunningStateIfNeeded();
+  }
+
+  static Future<void> _restoreRunningStateIfNeeded() async {
+    try {
+      final nativeRunning =
+          await _backgroundChannel.invokeMethod<bool>('isForegroundAgentRunning') ?? false;
+      final prefs = await SharedPreferences.getInstance();
+      final desired = prefs.getBool(_prefDesiredRunning) ?? false;
+
+      if (nativeRunning && desired) {
+        _isRunning = true;
+        isRunningNotifier.value = true;
+        _attachSocketCallbacks();
+        if (!NodeSocketService.isConnected) {
+          await NodeSocketService.connect(serverUrl: BackendConfig.socketOrigin);
+        }
+        EgressProbeService.startPeriodicVerification();
+        unawaited(_verifyEgressAndSyncNotification(reason: 'engine_reattach'));
+      }
+    } catch (_) {}
+  }
+
+  static Future<bool> checkNotificationPermission() async {
+    try {
+      return await _uiChannel.invokeMethod<bool>('checkNotificationPermission') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<bool> requestNotificationPermission() async {
+    try {
+      return await _uiChannel.invokeMethod<bool>('requestNotificationPermission') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<bool> moveToBackground() async {
+    try {
+      return await _uiChannel.invokeMethod<bool>('moveToBackground') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> openAppInfoSettings() async {
+    try {
+      return await _uiChannel.invokeMethod<bool>('openAppInfoSettings') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>> getNativeNetworkState() async {
+    try {
+      final raw = await _backgroundChannel.invokeMethod<dynamic>('getNetworkState');
+      if (raw is Map) {
+        return Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+    return <String, dynamic>{
+      'networkType': 'unknown',
+      'externalVpnActive': false,
+      'ownTunActive': false,
+      'isConnected': true,
+      'isValidated': true,
+    };
+  }
+
+  static Future<void> _persistDesiredRunning(bool desired) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefDesiredRunning, desired);
+    } catch (_) {}
+  }
+
+  static Future<void> _handleUnexpectedServiceStop({
+    required String reason,
+  }) async {
+    final wasRunning = _isRunning;
+    _isRunning = false;
+    isRunningNotifier.value = false;
+    isOnlineNotifier.value = false;
+    if (!wasRunning) return;
+
+    _addLog('Foreground node service stopped ($reason). Cleaning up session...');
+    EgressProbeService.stopPeriodicVerification();
+    EgressProbeService.markUnverified(reason: 'Service stopped ($reason)');
+    await _persistDesiredRunning(false);
+    await NodeSocketService.disconnect();
+    try {
+      await NodeService.stopParticipation();
+    } catch (_) {}
+  }
+
+  static void _attachSocketCallbacks() {
+    NodeSocketService.onLog = (log) {
+      _addLog(log);
+    };
+    NodeSocketService.onStatusChange = (isOnline) {
+      isOnlineNotifier.value = isOnline;
+      _addLog(
+        isOnline ? "Node Agent Status: ONLINE" : "Node Agent Status: OFFLINE",
+      );
+      if (isOnline && _isRunning && !EgressProbeService.current.verified) {
+        unawaited(_verifyEgressAndSyncNotification(reason: 'socket_reconnected'));
+      }
+      unawaited(_updateForegroundNotification());
+    };
+  }
+
+  static Future<void> _updateForegroundNotification() async {
+    if (!_isRunning) return;
+    final online = NodeSocketService.isConnected;
+    final egress = EgressProbeService.current;
+    final countryPart = egress.verified
+        ? '${egress.countryName} (${egress.countryCode})'
+        : 'Verifying exit IP...';
+    final title = online ? 'NetShare Node Active' : 'NetShare Node Reconnecting';
+    final detail = online
+        ? 'Ready for tasks • Exit: $countryPart'
+        : 'Waiting for execution-plane reconnect';
+    try {
+      await _backgroundChannel.invokeMethod('updateForegroundNotification', {
+        'title': title,
+        'detail': detail,
+      });
+    } catch (_) {}
+  }
+
+  static Future<void> _handleNativeNetworkTransition(Map<String, dynamic> net) async {
+    if (!_isRunning) return;
+    final networkType = net['networkType']?.toString() ?? 'unknown';
+    final externalVpn = net['externalVpnActive'] == true;
+    _addLog('Network switch detected ($networkType, externalVPN=$externalVpn). Refreshing connection & exit country...');
+    EgressProbeService.markUnverified(
+      networkType: networkType,
+      externalVpnActive: externalVpn,
+      reason: 'Re-verifying after network transition',
+    );
+    NodeSocketService.emitNetworkChanged(
+      networkType: networkType,
+      externalVpnActive: externalVpn,
+    );
+    try {
+      await NodeService.reportNetworkState(
+        networkType: networkType,
+        externalVpnActive: externalVpn,
+        invalidateCountry: true,
+      );
+    } catch (_) {}
+
+    if (net['isConnected'] == true) {
+      if (!NodeSocketService.isConnected) {
+        await NodeSocketService.reconnect();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await _verifyEgressAndSyncNotification(reason: 'network_changed', networkSnapshot: net);
+    } else {
+      await _updateForegroundNotification();
+    }
+  }
+
+  static Future<void> _verifyEgressAndSyncNotification({
+    required String reason,
+    Map<String, dynamic>? networkSnapshot,
+  }) async {
+    if (!_isRunning) return;
+    final status = await EgressProbeService.verifyNow(
+      reason: reason,
+      networkSnapshot: networkSnapshot,
+    );
+    if (status.verified) {
+      _addLog(
+        'Verified exit country: ${status.countryName} (${status.countryCode}) via ${status.detectionMethod} [${status.maskedIp}]',
+      );
+    } else {
+      _addLog(
+        'Exit country unverified (${status.countryCode})${status.error != null ? ': ${status.error}' : ''}',
+      );
+    }
+    await _updateForegroundNotification();
+  }
+
+  /// Starts the persistent native Android foreground node service & real-time connection
   static Future<void> start({String? customServerUrl, String? apiKey}) async {
     if (_isRunning) return;
 
+    await initBridge();
     _isRunning = true;
     isRunningNotifier.value = true;
     _addLog("Starting NetShare Mobile Node Agent...");
+
+    final hasNotificationPermission = await checkNotificationPermission();
+    if (!hasNotificationPermission) {
+      final granted = await requestNotificationPermission();
+      if (!granted) {
+        _addLog('Notification permission denied — Android may hide the persistent background indicator.');
+      }
+    }
 
     var vpnPermission = await NetShareVpnBridge.checkPermission();
     if (!vpnPermission) {
@@ -37,7 +298,6 @@ class ForegroundNodeService {
     }
 
     try {
-      // 1. Notify control plane that participation session is active
       await NodeService.startParticipation();
       _addLog("Participation session marked active in Control Plane.");
     } catch (e) {
@@ -47,30 +307,103 @@ class ForegroundNodeService {
       rethrow;
     }
 
-    // Determine server URL (stripping '/api' from ApiConstants.baseUrl)
-    final serverUrl =
-        customServerUrl ?? ApiConstants.baseUrl.replaceAll('/api', '');
+    try {
+      final localIce = IceServerConfig.assessBuildEnvironment();
+      if (!localIce.hasTurn) {
+        _addLog(
+          'WebRTC ICE: No build-time TURN override configured; relying on control-plane TURN delivery when sessions negotiate.',
+        );
+      } else {
+        _addLog(localIce.summary);
+      }
+    } on StateError catch (e) {
+      _addLog('WebRTC ICE configuration error: ${e.message}');
+      _isRunning = false;
+      isRunningNotifier.value = false;
+      rethrow;
+    }
 
-    NodeSocketService.onLog = (log) {
-      _addLog(log);
-    };
+    await _persistDesiredRunning(true);
+    try {
+      await _backgroundChannel.invokeMethod('startForegroundAgent', {
+        'title': 'NetShare Node Active',
+        'detail': 'Connecting to NetShare Execution Plane...',
+      });
+    } on MissingPluginException {
+      // Safe fallback in headless unit tests without registered Android channels
+    } on PlatformException catch (e) {
+      await _persistDesiredRunning(false);
+      _isRunning = false;
+      isRunningNotifier.value = false;
+      try {
+        await NodeService.stopParticipation();
+      } catch (_) {}
+      final message = e.message ?? 'Unable to start Android foreground service';
+      _addLog('Foreground service failed to start: $message');
+      throw StateError(message);
+    }
 
-    NodeSocketService.onStatusChange = (isOnline) {
+    final serverUrl = customServerUrl ?? BackendConfig.socketOrigin;
+    _attachSocketCallbacks();
+
+    final connected = await NodeSocketService.connect(
+      serverUrl: serverUrl,
+      apiKey: apiKey,
+    );
+    if (!connected) {
       _addLog(
-        isOnline ? "Node Agent Status: ONLINE" : "Node Agent Status: OFFLINE",
+        'Node participation is active, but signaling is offline. Auto-reconnect remains active.',
       );
-    };
+    }
 
-    // 2. Connect real-time socket
-    await NodeSocketService.connect(serverUrl: serverUrl, apiKey: apiKey);
+    EgressProbeService.startPeriodicVerification();
+    unawaited(_verifyEgressAndSyncNotification(reason: 'startup'));
   }
 
-  /// Stops the node background worker and disconnects
+  static Future<bool> retryConnection() async {
+    final health = await BackendConnectivityService.instance.check();
+    if (!health.isConnected) {
+      _addLog(health.message);
+      return false;
+    }
+    if (!_isRunning) return true;
+    final ok = await NodeSocketService.reconnect();
+    if (ok) {
+      unawaited(_verifyEgressAndSyncNotification(reason: 'manual_retry'));
+    }
+    return ok;
+  }
+
+  static Future<void> handleAppResume() async {
+    await initBridge();
+    final health = await BackendConnectivityService.instance.check();
+    if (_isRunning && health.isConnected && !NodeSocketService.isConnected) {
+      await NodeSocketService.reconnect();
+    }
+    if (_isRunning) {
+      unawaited(_verifyEgressAndSyncNotification(reason: 'app_resume'));
+    }
+  }
+
+  /// Stops the persistent native foreground node service and disconnects cleanly
   static Future<void> stop() async {
-    if (!_isRunning) return;
+    if (!_isRunning) {
+      await _persistDesiredRunning(false);
+      try {
+        await _backgroundChannel.invokeMethod('stopForegroundAgent');
+      } catch (_) {}
+      return;
+    }
 
     _addLog("Stopping NetShare Node Agent...");
+    EgressProbeService.stopPeriodicVerification();
+    EgressProbeService.markUnverified(reason: 'Participation stopped');
+    await _persistDesiredRunning(false);
     await NodeSocketService.disconnect();
+
+    try {
+      await _backgroundChannel.invokeMethod('stopForegroundAgent');
+    } catch (_) {}
 
     try {
       await NodeService.stopParticipation();
@@ -81,6 +414,7 @@ class ForegroundNodeService {
 
     _isRunning = false;
     isRunningNotifier.value = false;
+    isOnlineNotifier.value = false;
     _addLog("Node Agent is now offline.");
   }
 

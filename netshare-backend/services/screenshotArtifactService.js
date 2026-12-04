@@ -72,9 +72,70 @@ export class LocalPrivateScreenshotStore extends ScreenshotObjectStore {
   }
 }
 
+export class MongoGridFsScreenshotStore extends ScreenshotObjectStore {
+  constructor(bucketName = 'netshare_screenshot_artifacts') {
+    super();
+    this.bucketName = bucketName;
+  }
+
+  #bucket() {
+    if (!mongoose.connection?.db) {
+      throw artifactError('Screenshot storage database is unavailable', 503, 'STORAGE_UNAVAILABLE');
+    }
+    return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: this.bucketName });
+  }
+
+  async put(artifactId, bytes) {
+    if (!isArtifactId(artifactId)) throw artifactError('Invalid artifact identifier');
+    const bucket = this.#bucket();
+    const existing = await bucket.find({ filename: artifactId }).limit(1).toArray();
+    if (existing.length > 0) throw artifactError('Artifact object already exists', 409, 'DUPLICATE_ARTIFACT');
+    await new Promise((resolve, reject) => {
+      const stream = bucket.openUploadStream(artifactId, {
+        metadata: { contentType: 'image/png', sizeBytes: bytes.length, uploadedAt: new Date().toISOString() },
+      });
+      stream.once('finish', resolve);
+      stream.once('error', reject);
+      stream.end(bytes);
+    });
+  }
+
+  async get(artifactId) {
+    if (!isArtifactId(artifactId)) throw artifactError('Invalid artifact identifier');
+    const bucket = this.#bucket();
+    const files = await bucket.find({ filename: artifactId }).limit(1).toArray();
+    if (!files.length) throw artifactError('Screenshot artifact object not found', 404, 'ARTIFACT_NOT_FOUND');
+    return await new Promise((resolve, reject) => {
+      const chunks = [];
+      const stream = bucket.openDownloadStream(files[0]._id);
+      stream.on('data', chunk => chunks.push(chunk));
+      stream.once('end', () => resolve(Buffer.concat(chunks)));
+      stream.once('error', reject);
+    });
+  }
+
+  async delete(artifactId) {
+    if (!isArtifactId(artifactId)) return;
+    const bucket = this.#bucket();
+    const files = await bucket.find({ filename: artifactId }).toArray();
+    for (const file of files) {
+      await bucket.delete(file._id);
+    }
+  }
+
+  async exists(artifactId) {
+    if (!isArtifactId(artifactId)) return false;
+    const bucket = this.#bucket();
+    const files = await bucket.find({ filename: artifactId }).limit(1).toArray();
+    return files.length > 0;
+  }
+}
+
 let objectStore = !config.isProduction && config.screenshotStorage.provider === 'local'
   ? new LocalPrivateScreenshotStore(config.screenshotStorage.localDirectory)
-  : null;
+  : (config.screenshotStorage.provider === 'gridfs' || config.isProduction
+      ? new MongoGridFsScreenshotStore()
+      : null);
 
 export const configureScreenshotObjectStore = store => {
   if (store != null && !(store instanceof ScreenshotObjectStore)) {
@@ -295,14 +356,14 @@ export const cleanupScreenshotArtifacts = async ({ now = new Date(), limit = 100
   return { inspected: candidates.length, removed };
 };
 
-export const readScreenshotArtifact = async ({ taskId, artifactId, userId, now = new Date() }) => {
+export const readScreenshotArtifact = async ({ taskId, artifactId, userId, isAdmin = false, now = new Date() }) => {
   const store = requireStore();
   if (!validId(taskId) || !validId(userId) || !isArtifactId(artifactId)) {
     throw artifactError('Screenshot artifact was not found', 404, 'ARTIFACT_NOT_FOUND');
   }
   const task = await TestingTask.findById(taskId).select('clientId');
   if (!task) throw artifactError('Screenshot artifact was not found', 404, 'ARTIFACT_NOT_FOUND');
-  if (String(task.clientId) !== String(userId)) {
+  if (!isAdmin && String(task.clientId) !== String(userId)) {
     throw artifactError('Only the task owner may retrieve this screenshot', 403, 'ARTIFACT_ACCESS_DENIED');
   }
   const result = await TaskResult.findOne({ taskId,

@@ -30,6 +30,52 @@ const nodeDeviceSchema = new mongoose.Schema(
       trim: true,
     },
 
+    countryCode: {
+      type: String,
+      default: "UNKNOWN",
+      uppercase: true,
+      trim: true,
+      index: true,
+    },
+
+    countryName: {
+      type: String,
+      default: "Unknown",
+      trim: true,
+      index: true,
+    },
+
+    observedIp: {
+      type: String,
+      default: "",
+    },
+
+    geoDetectedAt: {
+      type: Date,
+      default: null,
+    },
+
+    geoDetectionMethod: {
+      type: String,
+      default: "unspecified",
+    },
+
+    geoProvider: {
+      type: String,
+      default: "",
+    },
+
+    geoDatabaseVersion: {
+      type: String,
+      default: "",
+    },
+
+    geoConfidence: {
+      type: String,
+      enum: ["high", "low", "none"],
+      default: "none",
+    },
+
     status: {
       type: String,
       enum: ['inactive', 'active', 'busy', 'paused', 'draining', 'offline', 'unhealthy'],
@@ -116,6 +162,103 @@ const nodeDeviceSchema = new mongoose.Schema(
       default: Date.now,
     },
 
+    connectionIp: {
+      type: String,
+      default: "",
+    },
+
+    connectionCountryCode: {
+      type: String,
+      default: "UNKNOWN",
+      uppercase: true,
+    },
+
+    connectionCountryName: {
+      type: String,
+      default: "Unknown",
+    },
+
+    connectionDetectedAt: {
+      type: Date,
+      default: null,
+    },
+
+    // Diagnostic-only device self-reported public IP (NEVER treated as backend-verified egress)
+    deviceObservedIp: {
+      type: String,
+      default: "",
+    },
+
+    deviceObservedCountryCode: {
+      type: String,
+      default: "UNKNOWN",
+      uppercase: true,
+    },
+
+    deviceObservedCountryName: {
+      type: String,
+      default: "Unknown",
+    },
+
+    deviceObservedAt: {
+      type: Date,
+      default: null,
+    },
+
+    egressIp: {
+      type: String,
+      default: "",
+    },
+
+    egressCountryCode: {
+      type: String,
+      default: "UNKNOWN",
+      uppercase: true,
+      index: true,
+    },
+
+    egressCountryName: {
+      type: String,
+      default: "Unknown",
+    },
+
+    egressDetectedAt: {
+      type: Date,
+      default: null,
+    },
+
+    egressExpiresAt: {
+      type: Date,
+      default: null,
+    },
+
+    egressDetectionMethod: {
+      type: String,
+      enum: ['none', 'backend_http_egress', 'local_loopback', 'untrusted_proxy_rejected', 'node_outbound_probe', 'socket_ip', 'stun_srflx', 'failed'],
+      default: 'none',
+    },
+
+    egressVerified: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+
+    taskEgressVerified: {
+      type: Boolean,
+      default: false,
+    },
+
+    externalVpnDetected: {
+      type: Boolean,
+      default: false,
+    },
+
+    lastNetworkType: {
+      type: String,
+      default: "unknown",
+    },
+
     apiKey: {
       type: String,
       unique: true,
@@ -139,8 +282,16 @@ const nodeDeviceSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    provenance: {
+      type: String,
+      enum: ['physical_device', 'automated_test', 'simulated_dev', 'historical_unverified', 'historical_import'],
+      default: 'simulated_dev',
+      index: true,
+    },
   },
   { timestamps: true }
 );
+
+nodeDeviceSchema.index({ provenance: 1, status: 1 });
 
 export default mongoose.model("NodeDevice", nodeDeviceSchema);

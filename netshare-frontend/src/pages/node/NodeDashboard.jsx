@@ -2,23 +2,10 @@ import NodeEvidencePanel from "./NodeEvidencePanel";
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import {
-  Activity,
-  HardDrive,
-  Upload,
-  Download,
-  ListOrdered,
-  Award,
-  ShieldCheck,
   Play,
   Square,
-  Clock,
-  ArrowUpRight,
-  Server,
-  Key,
   Copy,
   Check,
-  Radio,
-  Zap,
   RefreshCw,
 } from "lucide-react";
 import NodeLayout from "../../layouts/NodeLayout";
@@ -175,9 +162,6 @@ function NodeDashboard() {
     return (
       <NodeLayout>
         <div className="node-onboarding-card">
-          <div className="onboarding-icon">
-            <Server size={40} />
-          </div>
           <h2>Register Your Device Node</h2>
           <p>
             Connect your computer to the NetShare distributed network to start
@@ -306,7 +290,6 @@ function NodeDashboard() {
         <div className="realtime-status-pill">
           <div className="status-pill-indicator">
             <span className={`pill-dot ${isSocketConnected ? "live" : "offline"}`} />
-            <Radio size={14} className={isSocketConnected ? "text-green animate-pulse" : "text-gray"} />
             <span className="pill-text">
               Real-Time Execution Plane: <strong>{isSocketConnected ? "CONNECTED" : "CONNECTING..."}</strong>
             </span>
@@ -322,9 +305,7 @@ function NodeDashboard() {
             <div className="hero-status-row">
               <StatusBadge status={data?.status || "inactive"} />
               <span className="hero-region-badge">{data?.device?.region || "Global"}</span>
-              <span className="live-heartbeat-badge">
-                <Zap size={12} /> 10s Heartbeat Active
-              </span>
+              <span className="live-heartbeat-badge">10s Heartbeat Active</span>
             </div>
             <h2>
               Node is {isActive ? "Active & Sharing" : "Idle & Inactive"}
@@ -366,7 +347,6 @@ function NodeDashboard() {
         {/* Top Metric Cards */}
         <div className="node-metrics-grid">
           <StatsCard
-            icon={Activity}
             title="Participation Status"
             value={(data?.status || "inactive").toUpperCase()}
             subtitle={isActive ? "Ready for tasks" : "Sharing paused"}
@@ -376,9 +356,8 @@ function NodeDashboard() {
           />
 
           <StatsCard
-            icon={Award}
             title="Credits Earned Today"
-            value={`${data?.creditsEarned || 0} PTS`}
+            value={`${data?.creditsEarned || 0} Credits`}
             subtitle={`Balance: ${data?.walletBalance || 0} Credits`}
             badge="Dynamic Yield"
             badgeType="success"
@@ -386,7 +365,6 @@ function NodeDashboard() {
           />
 
           <StatsCard
-            icon={ListOrdered}
             title="Active Tasks"
             value={data?.activeTasks || 0}
             subtitle={`Max Capacity: ${data?.device?.maxConcurrentTasks || 1}`}
@@ -396,7 +374,6 @@ function NodeDashboard() {
           />
 
           <StatsCard
-            icon={ShieldCheck}
             title="Recorded task success"
             value={data.reliabilityScore == null ? 'Not measured' : `${data.reliabilityScore}%`}
             subtitle={(liveNodeMetrics?.latency ?? data.latencyMs) == null ? 'Latency: Not measured' : `Latency: ${liveNodeMetrics?.latency ?? data.latencyMs} ms`}
@@ -410,7 +387,6 @@ function NodeDashboard() {
         <div className="node-card" style={{ marginBottom: "1.5rem" }}>
           <div className="node-card-header">
             <div className="header-title">
-              <Key size={18} />
               <h3>Headless Node Agent Authentication</h3>
             </div>
             <button
@@ -464,7 +440,6 @@ function NodeDashboard() {
           <div className="node-card">
             <div className="node-card-header">
               <div className="header-title">
-                <HardDrive size={18} />
                 <h3>Daily Bandwidth Quota</h3>
               </div>
               <span className="quota-tag">
@@ -487,7 +462,6 @@ function NodeDashboard() {
 
             <div className="node-speed-row">
               <div className="speed-col">
-                <Upload size={16} className="speed-icon upload" />
                 <div>
                   <span className="speed-label">Upload Cap</span>
                   <span className="speed-val">
@@ -497,7 +471,6 @@ function NodeDashboard() {
               </div>
 
               <div className="speed-col">
-                <Download size={16} className="speed-icon download" />
                 <div>
                   <span className="speed-label">Download Cap</span>
                   <span className="speed-val">
@@ -512,11 +485,10 @@ function NodeDashboard() {
           <div className="node-card">
             <div className="node-card-header">
               <div className="header-title">
-                <Clock size={18} />
                 <h3>Session Telemetry</h3>
               </div>
               <Link to="/node/session" className="card-link">
-                View Live Session <ArrowUpRight size={14} />
+                View Live Session
               </Link>
             </div>
 
@@ -537,7 +509,7 @@ function NodeDashboard() {
                 <div className="session-data-row">
                   <span className="label">Credits Generated:</span>
                   <span className="val text-green">
-                    +{data.currentSession.creditsEarned} PTS
+                    +{data.currentSession.creditsEarned} Credits
                   </span>
                 </div>
                 <div className="session-data-row">
