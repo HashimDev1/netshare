@@ -125,32 +125,43 @@ class _NodeEvidenceScreenState extends State<NodeEvidenceScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  // 2x2 Evidence metrics grid
-                  GridView.count(
-                    crossAxisCount: 2,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    mainAxisSpacing: 10,
-                    crossAxisSpacing: 10,
-                    childAspectRatio: 2.0,
+                  // Compact responsive 2x2 Evidence metrics grid (intrinsic height avoids GridView overflow & offscreen push)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _buildSummaryCard(
-                        'Completed Tasks',
-                        evidenceValue(data['completedTasks']),
+                      Expanded(
+                        child: _buildSummaryCard(
+                          'Completed Tasks',
+                          evidenceValue(data['completedTasks']),
+                        ),
                       ),
-                      _buildSummaryCard(
-                        'Earned Credits',
-                        evidenceValue(data['earnedCredits'], 'credits'),
-                        color: AppColors.emerald,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _buildSummaryCard(
+                          'Earned Credits',
+                          evidenceValue(data['earnedCredits'], 'credits'),
+                          color: AppColors.emerald,
+                        ),
                       ),
-                      _buildSummaryCard(
-                        'Sessions',
-                        evidenceValue(data['participationSessions']),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: _buildSummaryCard(
+                          'Sessions',
+                          evidenceValue(data['participationSessions']),
+                        ),
                       ),
-                      _buildSummaryCard(
-                        'Reward Entries',
-                        evidenceValue(data['rewardTransactions']),
-                        color: AppColors.cyan,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _buildSummaryCard(
+                          'Reward Entries',
+                          evidenceValue(data['rewardTransactions']),
+                          color: AppColors.cyan,
+                        ),
                       ),
                     ],
                   ),

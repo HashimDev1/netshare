@@ -43,10 +43,10 @@ test("rejects invalid, empty, failed and oversized stored results", () => {
     responseSizeBytes: 2,
   }, {}, true).state, "invalid");
   assert.equal(preparePublicFetchResult({
-    content: "x".repeat(16385),
+    content: "x".repeat(1024 * 1024 + 1),
     contentType: "text/plain",
     httpStatus: 200,
-    responseSizeBytes: 16385,
+    responseSizeBytes: 1024 * 1024 + 1,
   }, {}, true).state, "oversized");
   assert.equal(preparePublicFetchResult({
     content: "abc",
@@ -62,9 +62,9 @@ test("rejects invalid, empty, failed and oversized stored results", () => {
   }, {}, true).state, "invalid");
 });
 
-test("download descriptors force HTML to a text file", () => {
+test("download descriptors return sanitized HTML extension and UTF-8 charset", () => {
   assert.deepEqual(publicFetchDownload("text/html", "abc"), {
-    filename: "netshare-task-abc.html.txt",
-    mimeType: "text/plain;charset=utf-8",
+    filename: "netshare-task-abc.html",
+    mimeType: "text/html;charset=utf-8",
   });
 });

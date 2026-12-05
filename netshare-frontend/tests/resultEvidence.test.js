@@ -16,12 +16,12 @@ test('malformed API responses do not silently become a successful zero-results p
   assert.throws(() => validateResultsPage({}), /incomplete/);
   assert.throws(() => validateResultsPage({ tasks: [], summary: { total:0 } }), /incomplete/);
 });
-test('HTML remains inert and download metadata forces a text source file', () => {
+test('HTML remains inert and download metadata uses UTF-8 HTML extension', () => {
   const content='<script>document.body.remove()</script><img src=x onerror=alert(1)>';
   const prepared=preparePublicFetchResult({content,contentType:'text/html',httpStatus:200,responseSizeBytes:new TextEncoder().encode(content).length},{},true);
   assert.equal(prepared.content,content); assert.equal(prepared.state,'ready');
-  assert.equal(publicFetchDownload('text/html','task').mimeType,'text/plain;charset=utf-8');
-  assert.match(publicFetchDownload('text/html','task').filename,/\.html\.txt$/);
+  assert.equal(publicFetchDownload('text/html','task').mimeType,'text/html;charset=utf-8');
+  assert.match(publicFetchDownload('text/html','task').filename,/\.html$/);
 });
 test('development fixture responses carry explicit sample provenance', async () => {
   const { demoResults, demoFetch }=await import('../src/pages/client/resultsDemoFixtures.js');

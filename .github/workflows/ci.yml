@@ -98,27 +98,7 @@ jobs:
         working-directory: netshare-backend
         env:
           MONGO_URI: mongodb://127.0.0.1:27017/netshare_ci_test_db?replicaSet=rs0
-        run: |
-          node -e '
-            import mongoose from "mongoose";
-            const uri = process.env.MONGO_URI;
-            async function verifyTransactions() {
-              await mongoose.connect(uri);
-              const session = await mongoose.startSession();
-              session.startTransaction();
-              const TestColl = mongoose.model("CiTransactionCheck", new mongoose.Schema({ name: String }));
-              await TestColl.create([{ name: "tx_check" }], { session });
-              await session.commitTransaction();
-              await session.endSession();
-              await mongoose.connection.dropCollection("citransactionchecks").catch(() => {});
-              await mongoose.disconnect();
-              console.log("SUCCESS: MongoDB single-node replica set ACID transactions verified.");
-            }
-            verifyTransactions().catch(err => {
-              console.error("FATAL: MongoDB transaction verification failed:", err);
-              process.exit(1);
-            });
-          '
+        run: node scripts/verifyCiTransactions.mjs
 
       - name: Run backend Vitest regression suite
         working-directory: netshare-backend
@@ -153,6 +133,10 @@ jobs:
       - name: Install frontend dependencies
         working-directory: netshare-frontend
         run: npm ci
+
+      - name: Run frontend ESLint
+        working-directory: netshare-frontend
+        run: npm run lint
 
       - name: Run frontend unit tests
         working-directory: netshare-frontend
@@ -253,7 +237,9 @@ jobs:
 
       - name: Run Android Kotlin Native Unit Tests (:app:testDebugUnitTest)
         working-directory: Netshare/netshare_node_app/android
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon
 
   # ─── Job 6: Dependency Audit & Secret Exclusion Verification ──────────────
   security-audit:
