@@ -38,6 +38,11 @@ export default function JsonStructuredViewer({ data, title = "Structured Data", 
         const columns = [...new Set(node.slice(0, 20).flatMap(item => Object.keys(item)))].slice(0, 8);
         return (
           <div className="ev-table-scroll">
+            {node.length > 50 && (
+              <div style={{ fontSize: 12, color: "#94a3b8", padding: "6px 10px" }}>
+                Showing first 50 of {node.length} records (open Raw JSON below for complete items).
+              </div>
+            )}
             <table className="ev-table">
               <thead>
                 <tr>{columns.map(col => <th key={col}>{humanizeKey(col)}</th>)}</tr>
@@ -102,12 +107,14 @@ export default function JsonStructuredViewer({ data, title = "Structured Data", 
     <div style={{ display: "grid", gap: 12 }}>
       {title && <strong style={{ fontSize: 13.5, color: "#e2e8f0" }}>{title}</strong>}
       {parsed !== null && parsed !== undefined ? renderStructuredNode(parsed) : (
-        <div className="ps-public-fetch-state">Payload is not valid JSON; expand Advanced Details below to view raw response.</div>
+        <div className="ps-public-fetch-state" style={{ padding: 10, borderRadius: 8, background: "rgba(15,23,42,0.5)", fontSize: 13, color: "#94a3b8" }}>
+          Payload is not valid JSON; expand Advanced Details below to view raw response.
+        </div>
       )}
       {fallbackRaw && (
         <details style={{ marginTop: 4 }}>
           <summary style={{ cursor: "pointer", fontSize: 12.5, color: "#94a3b8" }}>{advancedLabel}</summary>
-          <pre className="ps-public-fetch-content" style={{ marginTop: 8 }}>{fallbackRaw}</pre>
+          <pre className="ps-public-fetch-content" style={{ marginTop: 8, overflowX: "auto", padding: 10, borderRadius: 8, background: "#090d16", color: "#e2e8f0", fontSize: 12 }}>{fallbackRaw}</pre>
         </details>
       )}
     </div>

@@ -170,7 +170,11 @@ export const validateTarget = async (targetUrl, options = {}) => {
       }
     }
 
-    return { valid: true, resolvedIp: addresses[0].address };
+    return {
+      valid: true,
+      resolvedIp: addresses[0].address,
+      resolvedIps: addresses.map(a => a.address),
+    };
   } catch (dnsErr) {
     logger.warn({ hostname, err: dnsErr.message }, 'DNS resolution failed — target rejected');
     return { valid: false, reason: `DNS resolution failed: ${dnsErr.code || dnsErr.message}` };

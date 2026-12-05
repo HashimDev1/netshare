@@ -17,10 +17,22 @@ import {
 import { SSL_CERTIFICATE_CHECK } from './sslCheckService.js';
 import { validatePublicCollectionUrl } from './intelligenceUrlService.js';
 import config from '../config/env.js';
-import { createRegionalUptimeMonitor } from './regionalUptimeMonitorService.js';
-import { createContentChangeMonitor } from './contentChangeMonitorService.js';
-import { createEcommerceMonitor } from './ecommerceMonitorService.js';
-import { createSslCertificateMonitor } from './sslCertificateMonitorService.js';
+import {
+  createRegionalUptimeMonitor,
+  validateRegionalUptimeMonitorSubmission,
+} from './regionalUptimeMonitorService.js';
+import {
+  createContentChangeMonitor,
+  validateContentChangeMonitorSubmission,
+} from './contentChangeMonitorService.js';
+import {
+  createEcommerceMonitor,
+  validateEcommerceMonitorSubmission,
+} from './ecommerceMonitorService.js';
+import {
+  createSslCertificateMonitor,
+  validateSslCertificateMonitorSubmission,
+} from './sslCertificateMonitorService.js';
 import { notifyAndPush, emitUserEvent } from './notificationService.js';
 import logger from '../lib/logger.js';
 
@@ -28,6 +40,74 @@ export const APPROVAL_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes authoritative ser
 
 const fail = (message, status = 400, code = 'INVALID_APPROVAL') =>
   Object.assign(new Error(message), { status, statusCode: status, code, isOperational: true });
+
+export const normalizeMonitorPayloadFromConfig = (rawCfg = {}, project = null, defaultPerRunCredits = 10) => {
+  const cfg = rawCfg && typeof rawCfg === 'object' ? rawCfg : {};
+  const kind = String(cfg.kind || 'ecommerce').trim().toLowerCase();
+  const targetUrl = String(cfg.targetUrl || cfg.productUrl || project?.startUrl || '').trim();
+  const targetRegion = String(cfg.targetRegion || project?.targetRegion || 'Pakistan').trim();
+  const intervalMinutes = Number.isInteger(Number(cfg.intervalMinutes)) ? Number(cfg.intervalMinutes) : 60;
+  const maxRuns = Number.isInteger(Number(cfg.maxRuns)) ? Number(cfg.maxRuns) : 10;
+  const explicitBudget = cfg.creditBudget ?? cfg.maxBudgetCredits;
+  const perRun = Math.max(1, Number.isFinite(Number(defaultPerRunCredits)) ? Math.round(Number(defaultPerRunCredits)) : 10);
+  const creditBudget = (explicitBudget !== undefined && explicitBudget !== null && Number.isInteger(Number(explicitBudget)))
+    ? Number(explicitBudget)
+    : Math.max(perRun, Math.min(50000, maxRuns * perRun));
+
+  if (kind === 'uptime') {
+    return {
+      kind,
+      payload: {
+        targetUrl,
+        targetRegion,
+        expectedStatusCode: Number.isInteger(Number(cfg.expectedStatusCode)) ? Number(cfg.expectedStatusCode) : 200,
+        intervalMinutes,
+        maxRuns,
+        creditBudget,
+      },
+    };
+  }
+  if (kind === 'content_change') {
+    return {
+      kind,
+      payload: { targetUrl, targetRegion, intervalMinutes, maxRuns, creditBudget },
+    };
+  }
+  if (kind === 'ssl') {
+    return {
+      kind,
+      payload: {
+        targetUrl,
+        targetRegion,
+        warningDays: Number.isInteger(Number(cfg.warningDays)) ? Number(cfg.warningDays) : 30,
+        intervalMinutes,
+        maxRuns,
+        creditBudget,
+      },
+    };
+  }
+  return {
+    kind: 'ecommerce',
+    payload: {
+      productName: String(cfg.productName || project?.title || 'Monitored Product').trim().slice(0, 120),
+      productUrl: targetUrl,
+      targetRegion,
+      priceFieldPath: String(cfg.priceFieldPath || 'auto').trim(),
+      currency: String(cfg.currency || 'USD').trim().toUpperCase(),
+      ...(cfg.stockFieldPath ? { stockFieldPath: String(cfg.stockFieldPath).trim() } : {}),
+      intervalMinutes,
+      maxRuns,
+      creditBudget,
+    },
+  };
+};
+
+export const validateNormalizedMonitorConfig = (normalized) => {
+  if (normalized.kind === 'uptime') return validateRegionalUptimeMonitorSubmission(normalized.payload);
+  if (normalized.kind === 'content_change') return validateContentChangeMonitorSubmission(normalized.payload);
+  if (normalized.kind === 'ssl') return validateSslCertificateMonitorSubmission(normalized.payload);
+  return validateEcommerceMonitorSubmission(normalized.payload);
+};
 
 export const requestCollectionApproval = async ({
   projectId,
@@ -52,7 +132,22 @@ export const requestCollectionApproval = async ({
   const isFrontierAction = !['create_monitor', 'page_inspect', 'ssl_check'].includes(actionType);
   let validatedServiceTarget = null;
 
-  if (actionType === 'page_inspect') {
+  let normalizedMonitor = null;
+  if (actionType === 'create_monitor') {
+    const monRegion = String(monitorConfig?.targetRegion || project.targetRegion || 'Pakistan').trim();
+    const monPrice = await estimateTaskPrice({ targetRegion: monRegion, executionLimit: 1 }).catch(() => null);
+    const perRunCredits = Math.max(1, Number(monPrice?.quote?.totalCredits ?? 10));
+    normalizedMonitor = normalizeMonitorPayloadFromConfig(monitorConfig || {}, project, perRunCredits);
+    validateNormalizedMonitorConfig(normalizedMonitor);
+    if (normalizedMonitor.payload.creditBudget < perRunCredits) {
+      throw fail(`Monitor credit budget (${normalizedMonitor.payload.creditBudget}) must cover at least one run (${perRunCredits} credits).`, 400, 'INVALID_APPROVAL');
+    }
+    if (normalizedMonitor.payload.creditBudget > perRunCredits * normalizedMonitor.payload.maxRuns) {
+      throw fail(`Monitor credit budget (${normalizedMonitor.payload.creditBudget}) cannot exceed maximum run cost (${perRunCredits * normalizedMonitor.payload.maxRuns} credits).`, 400, 'INVALID_APPROVAL');
+    }
+    validatedServiceTarget = await validatePublicCollectionUrl(normalizedMonitor.payload.targetUrl || normalizedMonitor.payload.productUrl || project.startUrl, { allowHttp: false });
+    if (!validatedServiceTarget.valid) throw fail(validatedServiceTarget.reason, 400, 'SECURITY_REJECTED');
+  } else if (actionType === 'page_inspect') {
     if (!isBrowserPageInspectAvailable(config.browserPageInspectEnabled)) {
       throw fail('Browser Page Inspection service is unavailable on this deployment.', 404, 'SERVICE_UNAVAILABLE');
     }
@@ -64,6 +159,25 @@ export const requestCollectionApproval = async ({
     }
     validatedServiceTarget = await validatePublicCollectionUrl(monitorConfig?.targetUrl || project.startUrl, { allowHttp: false });
     if (!validatedServiceTarget.valid) throw fail(validatedServiceTarget.reason, 400, 'SECURITY_REJECTED');
+  }
+
+  // Prevent duplicate pending approvals & duplicate billing for identical in-flight requests
+  if (!isFrontierAction && validatedServiceTarget?.url) {
+    const dupQuery = {
+      projectId: project._id,
+      clientId,
+      actionType,
+      status: 'pending',
+      targetUrls: validatedServiceTarget.url,
+      expiresAt: { $gt: now },
+    };
+    if (actionType === 'create_monitor') {
+      dupQuery['monitorConfig.kind'] = (monitorConfig?.kind || 'ecommerce');
+    }
+    const existingDup = await CollectionApproval.findOne(dupQuery);
+    if (existingDup) {
+      return existingDup;
+    }
   }
 
   if (isFrontierAction) {
@@ -106,7 +220,7 @@ export const requestCollectionApproval = async ({
   const itemCount = isFrontierAction ? items.length : 1;
   const estimatedCredits = customEstimatedCredits != null
     ? Number(customEstimatedCredits)
-    : unitEstimatedCredits * itemCount;
+    : (normalizedMonitor ? Number(normalizedMonitor.payload.creditBudget) : unitEstimatedCredits * itemCount);
 
   const remainingProjectBudget = Math.max(0, project.maxCreditBudget - project.spentCredits - project.reservedCredits);
   if (actionType !== 'create_monitor' && estimatedCredits > remainingProjectBudget) {
@@ -276,14 +390,18 @@ export const approveCollectionRequest = async ({
     let summary;
     if (claimed.actionType === 'create_monitor') {
       const cfg = claimed.monitorConfig || {};
-      const kind = cfg.kind || 'ecommerce';
+      const monRegion = String(cfg.targetRegion || project.targetRegion || 'Pakistan').trim();
+      const monPrice = await estimateTaskPrice({ targetRegion: monRegion, executionLimit: 1 }).catch(() => null);
+      const perRunCredits = Math.max(1, Number(monPrice?.quote?.totalCredits ?? 10));
+      const normalized = normalizeMonitorPayloadFromConfig(cfg, project, perRunCredits);
       const idempotencyKey = `intel_${claimed._id}`;
       let monitorRes;
-      if (kind === 'uptime') monitorRes = await createRegionalUptimeMonitor({ clientId, input: cfg, idempotencyKey });
-      else if (kind === 'content_change') monitorRes = await createContentChangeMonitor({ clientId, input: cfg, idempotencyKey });
-      else if (kind === 'ssl') monitorRes = await createSslCertificateMonitor({ clientId, input: cfg, idempotencyKey });
-      else monitorRes = await createEcommerceMonitor({ clientId, input: cfg, idempotencyKey });
-      summary = { kind, monitorId: String(monitorRes._id || monitorRes.monitor?._id || '') };
+      if (normalized.kind === 'uptime') monitorRes = await createRegionalUptimeMonitor({ clientId, input: normalized.payload, idempotencyKey });
+      else if (normalized.kind === 'content_change') monitorRes = await createContentChangeMonitor({ clientId, input: normalized.payload, idempotencyKey });
+      else if (normalized.kind === 'ssl') monitorRes = await createSslCertificateMonitor({ clientId, input: normalized.payload, idempotencyKey });
+      else monitorRes = await createEcommerceMonitor({ clientId, input: normalized.payload, idempotencyKey });
+      const createdMonitorId = String(monitorRes._id || monitorRes.monitor?._id || '');
+      summary = { kind: normalized.kind, monitorId: createdMonitorId, dispatchedTasks: [] };
     } else if (claimed.actionType === 'page_inspect' || claimed.actionType === 'ssl_check') {
       const cfg = claimed.monitorConfig || {};
       summary = await queueAndDispatchProjectServiceTask({
@@ -310,6 +428,8 @@ export const approveCollectionRequest = async ({
         clientId,
         frontierItemIds: claimed.frontierItemIds,
         approvalId: claimed._id,
+        preferDocumentFetch: Boolean(claimed.monitorConfig?.preferDocumentFetch),
+        forceRefresh: Boolean(claimed.monitorConfig?.forceRefresh),
       });
     }
 
@@ -317,7 +437,57 @@ export const approveCollectionRequest = async ({
     claimed.executionSummary = summary;
     await claimed.save();
 
+    if (claimed.actionType === 'create_monitor') {
+      const remainingPending = await CollectionApproval.countDocuments({
+        projectId: project._id,
+        status: 'pending',
+        _id: { $ne: claimed._id },
+      });
+      if (remainingPending === 0) {
+        await ResearchProject.updateOne(
+          { _id: project._id, status: 'awaiting_approval' },
+          { $set: { status: (project.stats?.collectedPages || 0) > 0 ? 'completed' : 'awaiting_selection' } }
+        ).catch(() => {});
+      }
+      if (claimed.agentSessionId) {
+        await AgentSession.updateOne(
+          { _id: claimed.agentSessionId, clientId },
+          {
+            $set: {
+              ...(remainingPending === 0 ? { runStatus: 'completed', 'pendingResume.status': 'completed' } : {}),
+            },
+            $push: {
+              liveActivity: {
+                phase: 'completed',
+                label: `Recurring ${summary?.kind || ''} monitor activated (${summary?.monitorId || 'ok'})`,
+                status: 'completed',
+                toolName: 'CreateMonitoringRequest',
+                timestamp: new Date(),
+              },
+            },
+          }
+        ).catch(() => {});
+        emitUserEvent(String(clientId), 'intelligence:agent_activity', {
+          projectId: String(project._id),
+          sessionId: String(claimed.agentSessionId),
+          phase: 'completed',
+          label: `Monitor created (${summary?.kind || 'monitor'})`,
+          status: 'completed',
+          runStatus: remainingPending === 0 ? 'completed' : 'awaiting_approval',
+          timestamp: new Date(),
+        });
+      }
+    }
+
     if (claimed.agentSessionId && (summary?.dispatchedTasks?.length || 0) > 0) {
+      const actionToolMap = {
+        page_inspect: { toolName: 'RunPageInspection', label: 'Approval granted — running browser page inspection on Android network' },
+        ssl_check: { toolName: 'CheckSslCertificate', label: 'Approval granted — verifying SSL/TLS certificate on Android network' },
+      };
+      const meta = actionToolMap[claimed.actionType] || {
+        toolName: 'CollectWebPage',
+        label: `Approval granted — collecting ${claimed.frontierItemIds?.length || 1} page(s) on Android network`,
+      };
       await AgentSession.updateOne(
         { _id: claimed.agentSessionId, clientId },
         {
@@ -325,9 +495,9 @@ export const approveCollectionRequest = async ({
           $push: {
             liveActivity: {
               phase: 'collecting',
-              label: `Approval granted — collecting ${claimed.frontierItemIds?.length || 1} page(s) on Android network`,
+              label: meta.label,
               status: 'running',
-              toolName: 'CollectWebPage',
+              toolName: meta.toolName,
               timestamp: new Date(),
             },
           },
@@ -375,14 +545,27 @@ export const rejectCollectionRequest = async ({ approvalId, clientId, reason = '
     if (!existing) throw fail('Approval request not found.', 404, 'APPROVAL_NOT_FOUND');
     throw fail(`Cannot reject approval in status '${existing.status}'.`, 409, 'APPROVAL_FINALIZED');
   }
-  await ResearchProject.updateOne(
-    { _id: updated.projectId, status: 'awaiting_approval' },
-    { $set: { status: 'awaiting_selection' } }
-  );
-  await AgentSession.updateMany(
-    { projectId: updated.projectId, 'pendingResume.approvalId': updated._id },
-    { $set: { runStatus: 'idle', 'pendingResume.status': 'cancelled_by_client' } }
-  ).catch(() => {});
+  const otherPending = await CollectionApproval.countDocuments({
+    projectId: updated.projectId,
+    status: 'pending',
+    _id: { $ne: updated._id },
+  });
+  if (otherPending === 0) {
+    await ResearchProject.updateOne(
+      { _id: updated.projectId, status: 'awaiting_approval' },
+      { $set: { status: 'awaiting_selection' } }
+    );
+    await AgentSession.updateMany(
+      {
+        projectId: updated.projectId,
+        $or: [
+          { 'pendingResume.approvalId': updated._id },
+          { 'pendingResume.approvalIds': updated._id },
+        ],
+      },
+      { $set: { runStatus: 'idle', 'pendingResume.status': 'cancelled_by_client' } }
+    ).catch(() => {});
+  }
   emitUserEvent(String(clientId), 'intelligence:updated', {
     projectId: String(updated.projectId),
     approvalId: String(updated._id),
@@ -403,14 +586,27 @@ export const cancelCollectionRequest = async ({ approvalId, clientId }) => {
     { new: true }
   );
   if (!updated) throw fail('Pending approval not found or already finalized.', 409, 'APPROVAL_FINALIZED');
-  await ResearchProject.updateOne(
-    { _id: updated.projectId, status: 'awaiting_approval' },
-    { $set: { status: 'awaiting_selection' } }
-  );
-  await AgentSession.updateMany(
-    { projectId: updated.projectId, 'pendingResume.approvalId': updated._id },
-    { $set: { runStatus: 'idle', 'pendingResume.status': 'cancelled_by_client' } }
-  ).catch(() => {});
+  const otherPending = await CollectionApproval.countDocuments({
+    projectId: updated.projectId,
+    status: 'pending',
+    _id: { $ne: updated._id },
+  });
+  if (otherPending === 0) {
+    await ResearchProject.updateOne(
+      { _id: updated.projectId, status: 'awaiting_approval' },
+      { $set: { status: 'awaiting_selection' } }
+    );
+    await AgentSession.updateMany(
+      {
+        projectId: updated.projectId,
+        $or: [
+          { 'pendingResume.approvalId': updated._id },
+          { 'pendingResume.approvalIds': updated._id },
+        ],
+      },
+      { $set: { runStatus: 'idle', 'pendingResume.status': 'cancelled_by_client' } }
+    ).catch(() => {});
+  }
   emitUserEvent(String(clientId), 'intelligence:updated', {
     projectId: String(updated.projectId),
     approvalId: String(updated._id),
@@ -453,14 +649,27 @@ export const processDueCollectionApprovals = async (now = new Date()) => {
           { $set: { status: 'expired', decidedBy: 'system', decidedAt: now } }
         );
         if (res.modifiedCount > 0) summary.expired += 1;
-        await ResearchProject.updateOne(
-          { _id: app.projectId, status: 'awaiting_approval' },
-          { $set: { status: 'awaiting_selection' } }
-        );
-        await AgentSession.updateMany(
-          { projectId: app.projectId, 'pendingResume.approvalId': app._id },
-          { $set: { runStatus: 'idle', 'pendingResume.status': 'cancelled_by_client' } }
-        ).catch(() => {});
+        const otherPending = await CollectionApproval.countDocuments({
+          projectId: app.projectId,
+          status: 'pending',
+          _id: { $ne: app._id },
+        });
+        if (otherPending === 0) {
+          await ResearchProject.updateOne(
+            { _id: app.projectId, status: 'awaiting_approval' },
+            { $set: { status: 'awaiting_selection' } }
+          );
+          await AgentSession.updateMany(
+            {
+              projectId: app.projectId,
+              $or: [
+                { 'pendingResume.approvalId': app._id },
+                { 'pendingResume.approvalIds': app._id },
+              ],
+            },
+            { $set: { runStatus: 'idle', 'pendingResume.status': 'cancelled_by_client' } }
+          ).catch(() => {});
+        }
       }
     } catch (err) {
       summary.failed += 1;

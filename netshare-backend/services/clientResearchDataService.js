@@ -12,6 +12,7 @@ import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
 import SslCertificateMonitor from '../models/SslCertificateMonitor.js';
 import SslCertificateRun from '../models/SslCertificateRun.js';
 import { extractStructuredRecordsFromDocs } from './intelligenceAgentTools.js';
+import { summarizeResult } from './resultEvidenceService.js';
 
 export const QUALITY_DEFINITIONS = Object.freeze({
   high: 'HTTP 2xx / verified observation with rich structured fields and title.',
@@ -132,7 +133,13 @@ export const buildClientResearchDataset = async ({
 
   const taskById = new Map(projectTasks.map(t => [String(t._id), t]));
   const specialTasks = projectTasks.filter(
-    t => ['BROWSER_PAGE_INSPECT', 'SSL_CERTIFICATE_CHECK'].includes(t.serviceType) && ['completed', 'settled'].includes(t.status)
+    t => [
+      'BROWSER_PAGE_INSPECT',
+      'SSL_CERTIFICATE_CHECK',
+      'performance_testing',
+      'accessibility_testing',
+      'localization_testing',
+    ].includes(t.serviceType) && ['completed', 'settled', 'failed'].includes(t.status)
   );
   const specialTaskIds = specialTasks.map(t => t._id);
 
@@ -148,7 +155,9 @@ export const buildClientResearchDataset = async ({
       ? ScreenshotArtifact.find({ taskId: { $in: specialTaskIds } }).select('taskId artifactId contentType sizeBytes').lean()
       : Promise.resolve([]),
     specialTaskIds.length > 0
-      ? TaskResult.find({ taskId: { $in: specialTaskIds } }).select('taskId browserPageInspect sslCheck sslCertificateCheck summaryMetrics').lean()
+      ? TaskResult.find({ taskId: { $in: specialTaskIds } })
+          .select('taskId browserPageInspect sslCheck sslCertificateCheck summaryMetrics resultData observedExitCountry observedExitCountryCode provenance completedAt success')
+          .lean()
       : Promise.resolve([]),
     ecommerceMonitors.length > 0
       ? EcommerceObservation.find({ monitorId: { $in: ecommerceMonitors.map(m => m._id) } })
@@ -289,21 +298,68 @@ export const buildClientResearchDataset = async ({
     };
   });
 
-  // 2. Project-linked Browser Page Inspection & SSL Ad-Hoc Tasks
+  // 2. Project-linked Browser Page Inspection, SSL & Quality/Performance Tasks
+  const performanceSummaries = [];
+  const accessibilityAudits = [];
+  const localizationAudits = [];
   const taskEvidenceItems = specialTasks.map((task) => {
     const isInspect = task.serviceType === 'BROWSER_PAGE_INSPECT';
+    const isSsl = task.serviceType === 'SSL_CERTIFICATE_CHECK';
+    const isPerf = task.serviceType === 'performance_testing';
+    const isA11y = task.serviceType === 'accessibility_testing';
+    const isL10n = task.serviceType === 'localization_testing';
     const artifact = isInspect ? artifactByTaskId.get(String(task._id)) : null;
     const tr = resultByTaskId.get(String(task._id)) || null;
     const sslObj = tr?.sslCheck || tr?.sslCertificateCheck || null;
     const bpi = tr?.browserPageInspect || null;
+    const summaryEvidence = (!isInspect && !isSsl && tr) ? summarizeResult(task, tr) : null;
+
+    if (isPerf && summaryEvidence) {
+      performanceSummaries.push({
+        taskId: String(task._id),
+        targetUrl: task.targetUrl,
+        region: summaryEvidence.observedExitCountry || task.targetRegion || null,
+        collectedAt: summaryEvidence.recordedAt || task.updatedAt,
+        metrics: summaryEvidence.metrics,
+        httpStatus: summaryEvidence.httpStatus,
+        standardContract: summaryEvidence.standardContract,
+      });
+    } else if (isA11y && summaryEvidence) {
+      accessibilityAudits.push({
+        taskId: String(task._id),
+        targetUrl: task.targetUrl,
+        region: summaryEvidence.observedExitCountry || task.targetRegion || null,
+        collectedAt: summaryEvidence.recordedAt || task.updatedAt,
+        summary: summaryEvidence.accessibilitySummary,
+        httpStatus: summaryEvidence.httpStatus,
+        standardContract: summaryEvidence.standardContract,
+      });
+    } else if (isL10n && summaryEvidence) {
+      localizationAudits.push({
+        taskId: String(task._id),
+        targetUrl: task.targetUrl,
+        region: summaryEvidence.observedExitCountry || task.targetRegion || null,
+        collectedAt: summaryEvidence.recordedAt || task.updatedAt,
+        summary: summaryEvidence.localizationSummary,
+        httpStatus: summaryEvidence.httpStatus,
+        standardContract: summaryEvidence.standardContract,
+      });
+    }
+
     const summaryRaw = isInspect
       ? (bpi?.textContent || task.resultSummary?.notes || `Browser inspection completed for ${task.targetUrl}`)
-      : (sslObj
-          ? `SSL status: ${sslObj.trusted ? 'trusted' : 'untrusted'}, issuer: ${sslObj.issuer || 'unknown'}, daysRemaining: ${sslObj.daysRemaining ?? 'n/a'}`
-          : (task.resultSummary?.notes || `SSL check completed for ${task.targetUrl}`));
+      : isSsl
+        ? (sslObj
+            ? `SSL status: ${sslObj.trusted ? 'trusted' : 'untrusted'}, issuer: ${sslObj.issuer || 'unknown'}, daysRemaining: ${sslObj.daysRemaining ?? 'n/a'}`
+            : (task.resultSummary?.notes || `SSL check completed for ${task.targetUrl}`))
+        : isPerf
+          ? `Performance test (${task.targetUrl}): avg ${summaryEvidence?.metrics?.averageLatencyMs ?? 'n/a'}ms, p95 ${summaryEvidence?.metrics?.p95LatencyMs ?? 'n/a'}ms, HTTP ${summaryEvidence?.httpStatus ?? 'n/a'}`
+          : isA11y
+            ? `Accessibility scan (${task.targetUrl}): ${summaryEvidence?.accessibilitySummary?.issues?.length ?? 0} static HTML issue(s), missing alt=${summaryEvidence?.accessibilitySummary?.imagesMissingAlt ?? 'n/a'}`
+            : `Localization scan (${task.targetUrl}): htmlLang=${summaryEvidence?.localizationSummary?.htmlLanguages?.[0] || 'n/a'}, contentLang=${summaryEvidence?.localizationSummary?.contentLanguages?.[0] || 'n/a'}, hreflang=${summaryEvidence?.localizationSummary?.hreflangCount ?? 0}`;
 
     const website = safeDomainFromUrl(task.targetUrl);
-    const collectedTs = task.updatedAt || task.createdAt;
+    const collectedTs = tr?.completedAt || task.updatedAt || task.createdAt;
     const screenshotRef = artifact?.artifactId
       ? {
           artifactId: artifact.artifactId,
@@ -313,36 +369,54 @@ export const buildClientResearchDataset = async ({
         }
       : null;
 
-    const warnings = Array.isArray(bpi?.pageInspection?.technical?.warnings)
+    const warnings = isInspect && Array.isArray(bpi?.pageInspection?.technical?.warnings)
       ? bpi.pageInspection.technical.warnings.slice(0, 6)
-      : [];
+      : (Array.isArray(summaryEvidence?.standardContract?.warnings) ? summaryEvidence.standardContract.warnings.slice(0, 6) : []);
+
+    const kind = isInspect
+      ? 'page_inspection'
+      : isSsl
+        ? 'ssl_check'
+        : task.serviceType;
+    const collectionMethod = isInspect
+      ? 'android_node_browser_inspect'
+      : isSsl
+        ? 'android_node_ssl_check'
+        : `android_node_${task.serviceType}`;
 
     return {
       evidenceId: `EV-${String(task._id).slice(-8).toUpperCase()}`,
       clientId: ownerIdStr,
       projectId: projIdStr,
-      kind: isInspect ? 'page_inspection' : 'ssl_check',
+      kind,
       documentId: null,
       sourceUrl: task.targetUrl,
       website,
       title: bpi?.pageTitle || task.targetUrl,
       collectedAt: collectedTs,
       collectionTimestamp: collectedTs,
-      collectionMethod: isInspect ? 'android_node_browser_inspect' : 'android_node_ssl_check',
+      collectionMethod,
       service: task.serviceType,
       serviceType: task.serviceType,
       taskId: String(task._id),
       collectionTaskId: String(task._id),
       provenance: {
         nodeRef: maskNodeRef(task.assignedNodeId),
-        region: task.targetRegion || null,
+        region: tr?.observedExitCountry && tr.observedExitCountry !== 'Unknown'
+          ? tr.observedExitCountry
+          : (task.targetRegion || null),
+        recordProvenance: tr?.provenance || null,
         taskStatus: task.status,
       },
       nodeProvenance: {
         nodeRef: maskNodeRef(task.assignedNodeId),
-        region: task.targetRegion || null,
-        exitCountryCode: null,
-        detectionMethod: 'backend_http_egress',
+        region: tr?.observedExitCountry && tr.observedExitCountry !== 'Unknown'
+          ? tr.observedExitCountry
+          : (task.targetRegion || null),
+        exitCountryCode: tr?.observedExitCountryCode && tr.observedExitCountryCode !== 'UNKNOWN'
+          ? tr.observedExitCountryCode
+          : null,
+        detectionMethod: tr?.provenance || null,
         taskStatus: task.status,
       },
       excerpt: collapseSafeText(summaryRaw, 600),
@@ -360,17 +434,30 @@ export const buildClientResearchDataset = async ({
             linksCount: Number(bpi?.pageInspection?.structure?.totalLinks ?? 0),
             records: [],
           }
-        : {
-            trusted: sslObj?.trusted ?? null,
-            issuer: sslObj?.issuer || null,
-            subject: sslObj?.subject || null,
-            daysRemaining: sslObj?.daysRemaining ?? null,
-            tlsProtocol: sslObj?.tlsProtocol || null,
-            headingsCount: 0,
-            tablesCount: 0,
-            linksCount: 0,
-            records: [],
-          },
+        : isSsl
+          ? {
+              trusted: sslObj?.trusted ?? null,
+              issuer: sslObj?.issuer || null,
+              subject: sslObj?.subject || null,
+              daysRemaining: sslObj?.daysRemaining ?? null,
+              tlsProtocol: sslObj?.tlsProtocol || null,
+              headingsCount: 0,
+              tablesCount: 0,
+              linksCount: 0,
+              records: [],
+            }
+          : {
+              httpStatus: summaryEvidence?.httpStatus ?? null,
+              metrics: summaryEvidence?.metrics || null,
+              accessibilitySummary: summaryEvidence?.accessibilitySummary || null,
+              localizationSummary: summaryEvidence?.localizationSummary || null,
+              standardContract: summaryEvidence?.standardContract || null,
+              headingsCount: 0,
+              tablesCount: 0,
+              linksCount: 0,
+              records: [],
+            },
+      standardContract: summaryEvidence?.standardContract || null,
       originalEvidenceRef: {
         collection: 'TaskResult',
         recordId: tr?._id ? String(tr._id) : String(task._id),
@@ -380,10 +467,10 @@ export const buildClientResearchDataset = async ({
         screenshotEndpoint: screenshotRef?.endpointPath || null,
       },
       screenshotRef,
-      processingStatus: 'verified',
+      processingStatus: task.status === 'failed' ? 'failed' : 'verified',
       warnings,
       extractionWarnings: warnings,
-      quality: { level: 'medium', meaning: QUALITY_DEFINITIONS.meaning },
+      quality: { level: tr ? 'high' : 'low', meaning: QUALITY_DEFINITIONS.meaning },
     };
   });
 
@@ -769,6 +856,9 @@ export const buildClientResearchDataset = async ({
     evidence: allItems,
     products: normalizedProducts,
     uptimeSummaries,
+    performanceSummaries,
+    accessibilityAudits,
+    localizationAudits,
     documents: docs,
     projectTasks,
     qualityDefinitions: QUALITY_DEFINITIONS,
@@ -780,6 +870,9 @@ export const buildClientResearchDataset = async ({
       contentChangeMonitors: contentMonitors.length,
       uptimeMonitors: uptimeMonitors.length,
       sslMonitors: sslMonitors.length,
+      performanceTasks: performanceSummaries.length,
+      accessibilityTasks: accessibilityAudits.length,
+      localizationTasks: localizationAudits.length,
       nodeTasks: projectTasks.length,
       failedTasks: projectTasks.filter(t => t.status === 'failed').length,
     },

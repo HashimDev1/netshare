@@ -3,6 +3,7 @@ import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import RegionAvailabilityPanel from "../../components/client/RegionAvailabilityPanel";
 import { useRegionAvailability } from "../../hooks/useRegionAvailability";
+import { downloadCsv, downloadJson } from "./monitorExport";
 import "./NetworkAvailability.css";
 
 const statusBadgeClass = (status) => {
@@ -50,14 +51,35 @@ export default function NetworkAvailability() {
               Live node capacity, GeoIP country coverage, and real backend service readiness.
             </p>
           </div>
-          <button
-            type="button"
-            className="ps-btn-dark"
-            disabled={statusLoading}
-            onClick={() => void loadServiceStatus()}
-          >
-            {statusLoading ? "Refreshing..." : "Refresh Status"}
-          </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="ps-btn-dark"
+              disabled={!availability.regions?.length}
+              onClick={() => downloadCsv(
+                "netshare-regional-availability.csv",
+                ["Region", "Country Code", "Available", "Online Nodes", "Eligible Nodes", "Open Slots", "Avg Latency (ms)", "Reliability (%)"],
+                (availability.regions || []).map(r => [r.countryName || r.region, r.countryCode || "", r.available ? "Yes" : "No", r.onlineNodes ?? 0, r.eligibleNodes ?? 0, r.availableSlots ?? 0, r.averageLatencyMs ?? "", r.averageReliability ?? ""])
+              )}
+            >
+              Export CSV
+            </button>
+            <button
+              type="button"
+              className="ps-btn-dark"
+              onClick={() => downloadJson("netshare-regional-availability.json", { summary: availability.summary, regions: availability.regions, serviceStatus })}
+            >
+              Export JSON
+            </button>
+            <button
+              type="button"
+              className="ps-btn-dark"
+              disabled={statusLoading}
+              onClick={() => void loadServiceStatus()}
+            >
+              {statusLoading ? "Refreshing..." : "Refresh Status"}
+            </button>
+          </div>
         </div>
 
         <RegionAvailabilityPanel
@@ -87,8 +109,9 @@ export default function NetworkAvailability() {
           </div>
 
           {statusError && (
-            <div className="ps-alert error" role="alert">
+            <div className="ps-alert error" role="alert" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
               <span>{statusError}</span>
+              <button type="button" className="ps-btn-dark" onClick={() => void loadServiceStatus()}>Retry</button>
             </div>
           )}
 
@@ -96,7 +119,7 @@ export default function NetworkAvailability() {
             <div className="ps-loading-state">Inspecting backend service capabilities...</div>
           ) : serviceStatus ? (
             <div style={{ display: "grid", gap: 20 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 14 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))", gap: 14 }}>
                 {(serviceStatus.services || []).map((svc) => (
                   <article
                     key={svc.id}

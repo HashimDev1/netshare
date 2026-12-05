@@ -286,19 +286,40 @@ export const reloadAdminGeoIp = async (req, res) => {
 
 export const getAllTasks = async (req, res) => {
   try {
-    const { status, serviceType, region } = req.query;
+    const { status, serviceType, region, q } = req.query;
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.max(1, Math.min(200, Number.parseInt(req.query.limit, 10) || 100));
     const query = {};
 
-    if (status) query.status = status;
-    if (serviceType) query.serviceType = serviceType;
-    if (region) query.targetRegion = region;
+    if (status && status !== 'all') query.status = status;
+    if (serviceType && serviceType !== 'all') query.serviceType = serviceType;
+    if (region && region !== 'all') query.targetRegion = region;
+    if (typeof q === 'string' && q.trim()) {
+      const cleanQ = q.trim().slice(0, 200);
+      const escaped = cleanQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.$or = /^[a-f\d]{24}$/i.test(cleanQ)
+        ? [{ _id: cleanQ }, { targetUrl: { $regex: escaped, $options: 'i' } }]
+        : [{ targetUrl: { $regex: escaped, $options: 'i' } }];
+    }
 
-    const tasks = await TestingTask.find(query)
+    const total = await TestingTask.countDocuments(query);
+    let findQuery = TestingTask.find(query)
       .populate("clientId", "name email")
       .populate("assignedNodeId")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1, _id: -1 });
+    if (hasPagination) {
+      findQuery = findQuery.skip((page - 1) * limit).limit(limit);
+    } else {
+      findQuery = findQuery.limit(250);
+    }
+    const tasks = await findQuery;
 
-    return res.json({ tasks });
+    return res.json({
+      tasks,
+      total,
+      ...(hasPagination ? { page, limit, pages: Math.ceil(total / limit) } : {}),
+    });
   } catch (error) {
     return res.status(500).json({ message: "Failed to fetch tasks", error: error.message });
   }

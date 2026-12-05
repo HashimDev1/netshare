@@ -11,7 +11,7 @@ export function sanitizeSafeHttpUrl(rawUrl) {
 export function parseInlineTokens(text) {
   const input = String(text || "");
   const tokens = [];
-  const pattern = /(\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|`([^`]+)`|\*([^*]+)\*)/g;
+  const pattern = /(!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|`([^`]+)`|\*([^*]+)\*|\[((?:S|P|C)\d+|DOC-\d+)\])/g;
   let lastIndex = 0;
   let match;
 
@@ -19,19 +19,30 @@ export function parseInlineTokens(text) {
     if (match.index > lastIndex) {
       tokens.push({ type: "text", value: input.slice(lastIndex, match.index) });
     }
-    if (match[2] != null && match[3] != null) {
-      const safeUrl = sanitizeSafeHttpUrl(match[3]);
-      if (safeUrl) {
-        tokens.push({ type: "link", label: match[2], url: safeUrl });
+    if (match[1]?.startsWith("![") && match[3] != null) {
+      const safeImg = sanitizeSafeHttpUrl(match[3]);
+      if (safeImg) {
+        tokens.push({ type: "image", alt: match[2] || "image", url: safeImg });
       } else {
-        tokens.push({ type: "text", value: match[2] });
+        tokens.push({ type: "text", value: match[2] || "[blocked image]" });
       }
-    } else if (match[4] != null) {
-      tokens.push({ type: "bold", value: match[4] });
-    } else if (match[5] != null) {
-      tokens.push({ type: "code", value: match[5] });
+    } else if (match[4] != null && match[5] != null) {
+      const safeUrl = sanitizeSafeHttpUrl(match[5]);
+      if (safeUrl) {
+        tokens.push({ type: "link", label: match[4], url: safeUrl });
+      } else {
+        tokens.push({ type: "text", value: match[4] });
+      }
     } else if (match[6] != null) {
-      tokens.push({ type: "italic", value: match[6] });
+      tokens.push({ type: "bold", value: match[6] });
+    } else if (match[7] != null) {
+      tokens.push({ type: "strike", value: match[7] });
+    } else if (match[8] != null) {
+      tokens.push({ type: "code", value: match[8] });
+    } else if (match[9] != null) {
+      tokens.push({ type: "italic", value: match[9] });
+    } else if (match[10] != null) {
+      tokens.push({ type: "citation", ref: match[10] });
     }
     lastIndex = pattern.lastIndex;
   }
@@ -89,6 +100,13 @@ export function parseMarkdownBlocks(markdown) {
       continue;
     }
 
+    // Horizontal rule
+    if (/^(?:---|\*\*\*|___)$/.test(trimmed)) {
+      blocks.push({ type: "hr" });
+      i += 1;
+      continue;
+    }
+
     // Markdown table
     if (isTableRow(trimmed) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
       const headers = splitTableCells(trimmed);
@@ -113,14 +131,35 @@ export function parseMarkdownBlocks(markdown) {
       continue;
     }
 
-    // Unordered list
+    // Unordered list (supports task checkboxes and 1-level nested items)
     if (/^[-*]\s+/.test(trimmed)) {
       const items = [];
-      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
-        items.push(lines[i].trim().replace(/^[-*]\s+/, ""));
+      const structuredItems = [];
+      while (i < lines.length) {
+        const rawCur = lines[i];
+        const curTrim = rawCur.trim();
+        const isNested = /^\s{2,}[-*]\s+/.test(rawCur);
+        const isTop = !isNested && /^[-*]\s+/.test(curTrim);
+        if (!isTop && !(isNested && structuredItems.length > 0)) break;
+        const body = curTrim.replace(/^[-*]\s+/, "");
+        const taskMatch = body.match(/^\[( |x|X)\]\s+(.*)$/);
+        if (isNested) {
+          const parent = structuredItems[structuredItems.length - 1];
+          parent.children.push({
+            text: taskMatch ? taskMatch[2] : body,
+            checked: taskMatch ? taskMatch[1].toLowerCase() === "x" : null,
+          });
+        } else {
+          items.push(body);
+          structuredItems.push({
+            text: taskMatch ? taskMatch[2] : body,
+            checked: taskMatch ? taskMatch[1].toLowerCase() === "x" : null,
+            children: [],
+          });
+        }
         i += 1;
       }
-      blocks.push({ type: "ul", items });
+      blocks.push({ type: "ul", items, structuredItems });
       continue;
     }
 
@@ -141,6 +180,7 @@ export function parseMarkdownBlocks(markdown) {
       i < lines.length &&
       lines[i].trim() &&
       !lines[i].trim().startsWith("```") &&
+      !/^(?:---|\*\*\*|___)$/.test(lines[i].trim()) &&
       !/^#{1,4}\s+/.test(lines[i].trim()) &&
       !lines[i].trim().startsWith(">") &&
       !/^[-*]\s+/.test(lines[i].trim()) &&

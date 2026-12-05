@@ -1,5 +1,19 @@
 import { sanitizeUntrustedWebContent } from './aiProviderService.js';
 
+export const cleanEvidenceText = (text, maxLen = 1000) => {
+  const safe = String(text || '')
+    .replace(/<\/?UNTRUSTED_WEB_EVIDENCE[^>]*>/gi, '[ESCAPED_TAG]')
+    .replace(/<\s*(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\s*\1\s*>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\[\s*(?:TOOL_CALL|SYSTEM|FUNCTION_CALL)\s*:[^\]]*\]/gi, '[ESCAPED_DIRECTIVE]')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(?:sk-|AIza)[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_KEY]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return safe.length <= maxLen ? safe : `${safe.slice(0, maxLen - 1)}…`;
+};
+
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'are', 'was', 'were',
   'how', 'who', 'why', 'when', 'where', 'which', 'will', 'can', 'does', 'did',
@@ -52,9 +66,15 @@ const parseNumericPrice = (raw) => {
   if (!Number.isFinite(val)) return null;
   if (/\d\s*k\b/i.test(str)) val *= 1000;
   else if (/\d\s*m\b/i.test(str)) val *= 1_000_000;
-  const curMatch = str.match(/\b(PKR|Rs\.?|USD|EUR|GBP|Rupees)\b|\$|€|£/i);
-  const currency = curMatch ? curMatch[0].replace('Rs.', 'PKR').replace('$', 'USD').toUpperCase() : '';
-  return { value: val, currency, formatted: str };
+  const curMatch = str.match(/\b(PKR|Rs\.?|USD|EUR|GBP|Rupees)\b|[€£$]/i);
+  const rawCur = curMatch ? curMatch[0].toUpperCase() : '';
+  const currency = rawCur
+    .replace(/^RS\.?$/, 'PKR')
+    .replace(/^RUPEES$/, 'PKR')
+    .replace(/^\$$/, 'USD')
+    .replace(/^€$/, 'EUR')
+    .replace(/^£$/, 'GBP');
+  return { value: val, currency, formatted: cleanEvidenceText(str, 80) };
 };
 
 export const searchCollectionDocuments = (docs, query, limit = 10) => {
@@ -140,11 +160,11 @@ export const extractStructuredRecordsFromDocs = (docs) => {
           pageTitle: doc.title || doc.finalUrl,
           collectedAt,
           section: 'Structured Metadata / Dataset',
-          item: r.name || r.title || r.Model || doc.title,
-          price: r.price != null ? `${r.currency ? `${r.currency} ` : ''}${r.price}` : null,
+          item: cleanEvidenceText(r.name || r.title || r.Model || doc.title, 200),
+          price: r.price != null ? cleanEvidenceText(`${r.currency ? `${r.currency} ` : ''}${r.price}`, 60) : null,
           numericPrice: parsedPrice?.value ?? null,
-          currency: parsedPrice?.currency || (r.currency || ''),
-          availability: r.availability ?? (r.stock != null ? String(r.stock) : null),
+          currency: parsedPrice?.currency || (String(r.currency || '').toUpperCase()),
+          availability: r.availability ?? (r.stock != null ? cleanEvidenceText(String(r.stock), 60) : null),
           raw: r,
         });
       }
@@ -158,13 +178,13 @@ export const extractStructuredRecordsFromDocs = (docs) => {
           sourceUrl: doc.finalUrl || doc.sourceUrl,
           pageTitle: doc.title || doc.finalUrl,
           collectedAt,
-          section: p.headingRef || doc.title || 'Text Excerpt',
-          item: String(p.text).slice(0, 120),
+          section: cleanEvidenceText(p.headingRef || doc.title || 'Text Excerpt', 160),
+          item: cleanEvidenceText(String(p.text), 120),
           price: mentions[0],
           numericPrice: parsedPrice?.value ?? null,
           currency: parsedPrice?.currency || '',
           availability: /out of stock|unavailable/i.test(p.text) ? 'Out of stock' : (/in stock|available/i.test(p.text) ? 'In stock' : null),
-          excerpt: String(p.text).slice(0, 320),
+          excerpt: cleanEvidenceText(String(p.text), 320),
         });
       }
     }
@@ -179,13 +199,13 @@ export const extractStructuredRecordsFromDocs = (docs) => {
             sourceUrl: doc.finalUrl || doc.sourceUrl,
             pageTitle: doc.title || doc.finalUrl,
             collectedAt,
-            section: t.caption || 'Table Row',
-            item: String(row[0] || doc.title).slice(0, 120),
+            section: cleanEvidenceText(t.caption || 'Table Row', 160),
+            item: cleanEvidenceText(String(row[0] || doc.title), 120),
             price: mentions[0],
             numericPrice: parsedPrice?.value ?? null,
             currency: parsedPrice?.currency || '',
             availability: /out of stock|unavailable/i.test(joined) ? 'Out of stock' : (/in stock|available/i.test(joined) ? 'In stock' : null),
-            excerpt: joined.slice(0, 240),
+            excerpt: cleanEvidenceText(joined, 240),
           });
         }
       }
@@ -213,6 +233,7 @@ export const compareCollectedSources = (docs) => {
 
   const agreements = [];
   const disagreements = [];
+  let hasMixedCurrencies = false;
   const entityMap = new Map();
   for (const r of extracted) {
     const rawName = r.raw?.name || r.raw?.title || r.raw?.Model || r.item || '';
@@ -240,13 +261,19 @@ export const compareCollectedSources = (docs) => {
     if (withPrice.length >= 2 && distinctPrices.length === 1) {
       agreements.push(`Sources agree on '${key}' pricing: ${distinctPrices[0]} (${withPrice.map(x => x.url).join(', ')})`);
     } else if (distinctPrices.length > 1) {
-      const nums = withPrice.map(x => x.numericPrice).filter(v => v != null && v > 0);
+      const currenciesPresent = [...new Set(withPrice.map(x => String(x.currency || '').toUpperCase()).filter(Boolean))];
       let spreadNote = '';
-      if (nums.length >= 2) {
-        const minV = Math.min(...nums);
-        const maxV = Math.max(...nums);
-        const pct = (((maxV - minV) / minV) * 100).toFixed(1);
-        spreadNote = ` (spread: ${(maxV - minV).toLocaleString()} / +${pct}%)`;
+      if (currenciesPresent.length > 1) {
+        hasMixedCurrencies = true;
+        spreadNote = ` (incompatible currencies: ${currenciesPresent.join(' vs ')} — numeric spread omitted without exchange rate)`;
+      } else {
+        const nums = withPrice.map(x => x.numericPrice).filter(v => v != null && v > 0);
+        if (nums.length >= 2) {
+          const minV = Math.min(...nums);
+          const maxV = Math.max(...nums);
+          const pct = (((maxV - minV) / minV) * 100).toFixed(1);
+          spreadNote = ` (spread: ${(maxV - minV).toLocaleString()} / +${pct}%)`;
+        }
       }
       disagreements.push(`Conflicting price values for '${key}': ${withPrice.map(x => `${x.price} at ${x.url}`).join(' vs ')}${spreadNote}`);
     }
@@ -262,6 +289,7 @@ export const compareCollectedSources = (docs) => {
     sourceCount: docs.length,
     sources: [...bySource.values()],
     extractedCount: extracted.length,
+    mixedCurrencies: hasMixedCurrencies,
     agreements,
     disagreements,
   };
@@ -270,9 +298,37 @@ export const compareCollectedSources = (docs) => {
 /**
  * Deterministic numeric calculator so exact deltas, percentages, sums, min/max, and averages are never approximated.
  */
-export const calculateNumericMetrics = ({ values = [], operation = 'stats', labels = [] } = {}) => {
-  const nums = (Array.isArray(values) ? values : [])
-    .map(v => (typeof v === 'number' ? v : parseNumericPrice(v)?.value))
+export const calculateNumericMetrics = ({ values = [], operation = 'stats', labels = [], currencies = [] } = {}) => {
+  const rawCurrencies = (Array.isArray(currencies) ? currencies : [])
+    .map(c => String(c || '').trim().toUpperCase())
+    .filter(Boolean);
+  const distinctCurrencies = [...new Set(rawCurrencies)];
+  if (distinctCurrencies.length > 1) {
+    return {
+      valid: false,
+      currencyIncompatible: true,
+      currencies: distinctCurrencies,
+      error: `Cannot aggregate numbers across incompatible currencies (${distinctCurrencies.join(', ')}). Compare each currency separately.`,
+    };
+  }
+
+  const parsedEntries = (Array.isArray(values) ? values : []).map(v => {
+    if (typeof v === 'number') return { value: v, currency: '' };
+    const p = parseNumericPrice(v);
+    return { value: p?.value ?? null, currency: p?.currency || '' };
+  });
+  const parsedCurrencies = [...new Set(parsedEntries.map(e => e.currency).filter(Boolean))];
+  if (parsedCurrencies.length > 1) {
+    return {
+      valid: false,
+      currencyIncompatible: true,
+      currencies: parsedCurrencies,
+      error: `Cannot aggregate values with mixed currencies (${parsedCurrencies.join(', ')}).`,
+    };
+  }
+
+  const nums = parsedEntries
+    .map(e => e.value)
     .filter(v => typeof v === 'number' && Number.isFinite(v));
 
   if (nums.length === 0) {
@@ -292,6 +348,7 @@ export const calculateNumericMetrics = ({ values = [], operation = 'stats', labe
   return {
     valid: true,
     operation,
+    currency: distinctCurrencies[0] || parsedCurrencies[0] || null,
     count: nums.length,
     labeledValues: nums.map((v, idx) => ({ label: labels[idx] || `Item ${idx + 1}`, value: v })),
     min,
@@ -321,12 +378,12 @@ export const extractEntitiesAndSpecsFromDocs = (docs, focusKeys = []) => {
         return lowerFocus.some(k => lt.includes(k));
       })
       .slice(0, 8)
-      .map(t => t.slice(0, 220));
+      .map(t => cleanEvidenceText(t, 220));
 
     return {
       sourceRef: `S${idx + 1}`,
       documentId: String(d._id),
-      title: d.title || d.finalUrl,
+      title: cleanEvidenceText(d.title || d.finalUrl, 240),
       url: d.finalUrl || d.sourceUrl,
       domain: d.domain,
       documentType: d.documentType,
@@ -407,7 +464,7 @@ export const evaluateEvidenceCoverage = ({ project, docs = [], frontier = [], pe
   if (counts.failedOrBlocked > 0) {
     limitations.push(`${counts.failedOrBlocked} URL(s) failed or were blocked by site/robots policy.`);
   }
-  if (docs.some(d => d.extractionStatus === 'partial' || (d.wordCount || 0) < 40)) {
+  if (docs.some(d => ['limited', 'partial'].includes(d.extractionStatus) || (d.wordCount || 0) < 40)) {
     limitations.push('One or more collected pages yielded limited text (possible JS-rendered shell or partial extraction).');
   }
 
@@ -519,6 +576,7 @@ export const AGENT_TOOL_DECLARATIONS = Object.freeze([
         url: { type: 'string', description: 'Public http/https URL to collect' },
         title: { type: 'string', description: 'Short label for approval UI' },
         preferDocumentFetch: { type: 'boolean', description: 'Set true for PDF/CSV/JSON documents' },
+        forceRefresh: { type: 'boolean', description: 'Force fresh node collection even if URL is already stored in project evidence' },
       },
       required: ['url'],
     },
@@ -619,7 +677,8 @@ export const AGENT_TOOL_DECLARATIONS = Object.freeze([
       type: 'object',
       properties: {
         format: { type: 'string', enum: ['pdf', 'html', 'json', 'csv', 'markdown', 'txt'] },
-        variant: { type: 'string' },
+        variant: { type: 'string', enum: ['default', 'original', 'reader'], description: 'Export layout variant (use original or reader with documentId for single-document HTML snapshots)' },
+        documentId: { type: 'string', description: 'Optional collected document ID for single-document HTML export' },
       },
       required: ['format'],
     },
@@ -718,6 +777,52 @@ export const AGENT_TOOL_DECLARATIONS = Object.freeze([
       },
     },
   },
+  {
+    name: 'GenerateComparisonReport',
+    description: 'Build a structured executive comparison report (title, executive summary, comparison matrix, disagreements, recommendations, limitations) from already-collected documents.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Report title' },
+        executiveSummary: { type: 'string', description: 'Grounded executive summary' },
+        recommendations: { type: 'array', items: { type: 'string' }, description: 'Actionable grounded recommendations' },
+        limitations: { type: 'array', items: { type: 'string' }, description: 'Observed evidence gaps or collection limitations' },
+      },
+    },
+  },
+  {
+    name: 'AnalyzeChanges',
+    description: 'Analyze content SHA-256 hash changes across re-collected pages in this project or diff against another owned baseline research project. Zero node credits.',
+    parameters: {
+      type: 'object',
+      properties: {
+        compareProjectId: { type: 'string', description: 'Optional baseline ResearchProject ID owned by the client' },
+        limit: { type: 'integer', description: 'Maximum changed entries to return' },
+      },
+    },
+  },
+  {
+    name: 'CreateMonitoringRequest',
+    description: 'Request client manual authorization to create a recurring monitor (uptime, content_change, ecommerce, or ssl) requiring explicit confirmation for ongoing spend.',
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['uptime', 'content_change', 'ecommerce', 'ssl'], description: 'Monitor type' },
+        targetUrl: { type: 'string', description: 'Public https:// target URL (port 443)' },
+        targetRegion: { type: 'string', description: 'Target country name (defaults to project region)' },
+        productName: { type: 'string', description: 'Required when kind=ecommerce (1-120 chars)' },
+        priceFieldPath: { type: 'string', description: 'CSS selector or JSON path for e-commerce price extraction' },
+        stockFieldPath: { type: 'string', description: 'Optional CSS/JSON selector for stock status' },
+        currency: { type: 'string', description: 'Optional 3-letter ISO currency (e.g. PKR, USD)' },
+        expectedStatusCode: { type: 'integer', description: 'Expected HTTP status for uptime checks (100-599, default 200)' },
+        warningDays: { type: 'integer', description: 'Days before SSL expiry to warn (1-90, default 30)' },
+        intervalMinutes: { type: 'integer', description: 'Check interval in minutes (default 60)' },
+        maxRuns: { type: 'integer', description: 'Maximum scheduled runs (default 10)' },
+        maxBudgetCredits: { type: 'integer', description: 'Maximum credit ceiling (default 50)' },
+        monitorConfig: { type: 'object', description: 'Optional nested monitorConfig object for legacy compatibility' },
+      },
+    },
+  },
 ]);
 
 export const analyzeStoredProducts = (products = [], { keyword = '' } = {}) => {
@@ -736,14 +841,17 @@ export const analyzeStoredProducts = (products = [], { keyword = '' } = {}) => {
   const priced = filtered
     .filter(p => typeof p.numericPrice === 'number' && Number.isFinite(p.numericPrice))
     .sort((a, b) => a.numericPrice - b.numericPrice);
+  const distinctCurrencies = [...new Set(priced.map(p => String(p.currency || '').toUpperCase()).filter(Boolean))];
+  const mixedCurrencies = distinctCurrencies.length > 1;
   const discounted = filtered
     .filter(p => typeof p.discountPercent === 'number' && Number.isFinite(p.discountPercent) && p.discountPercent > 0)
     .sort((a, b) => b.discountPercent - a.discountPercent);
 
-  const priceStats = priced.length >= 2
+  const priceStats = (!mixedCurrencies && priced.length >= 2)
     ? calculateNumericMetrics({
         values: priced.map(p => p.numericPrice),
         labels: priced.map(p => `${p.productName} (${p.formattedPrice || p.numericPrice})`),
+        currencies: priced.map(p => p.currency || ''),
         operation: 'compare',
       })
     : null;
@@ -752,9 +860,11 @@ export const analyzeStoredProducts = (products = [], { keyword = '' } = {}) => {
     totalStoredProducts: list.length,
     matchedCount: filtered.length,
     filterKeyword: q || null,
+    mixedCurrencies,
+    currenciesDetected: distinctCurrencies,
     products: filtered,
-    lowestPriced: priced[0] || null,
-    highestPriced: priced[priced.length - 1] || null,
+    lowestPriced: mixedCurrencies ? null : (priced[0] || null),
+    highestPriced: mixedCurrencies ? null : (priced[priced.length - 1] || null),
     largestDiscount: discounted[0] || null,
     discountedProducts: discounted,
     priceStats,

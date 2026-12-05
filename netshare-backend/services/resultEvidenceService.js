@@ -13,9 +13,71 @@ export const percentile = (values, fraction) => {
   return sorted.length ? sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)] : null;
 };
 const physicalTasks = new Set(['6acbf45e2312fc6b5e37a1cf', '6acbf47a2312fc6b5e37a2a5']);
-export const evidenceOrigin = task => physicalTasks.has(String(task._id))
-  ? { kind: 'recorded_physical', label: 'Recorded physical execution · Phase 10B', live: false }
-  : { kind: 'persisted', label: 'Persisted execution record', live: false };
+export const evidenceOrigin = (task, result = null) =>
+  (physicalTasks.has(String(task?._id)) || result?.provenance === 'physical_device')
+    ? { kind: 'recorded_physical', label: 'Recorded physical execution · Phase 10B', live: false }
+    : { kind: 'persisted', label: 'Persisted execution record', live: false };
+
+const buildAccessibilitySummary = (executions = []) => {
+  const rows = executions.map(r => r.serviceEvidence).filter(Boolean);
+  if (!rows.length) return null;
+  const last = rows[rows.length - 1];
+  const issues = [];
+  if (last.hasHtmlLang === false) issues.push('Missing <html lang="..."> attribute.');
+  if (last.hasDocumentTitle === false) issues.push('Missing or blank <title> element.');
+  if (last.hasMainLandmark === false) issues.push('Missing <main> or role="main" landmark.');
+  if (last.hasViewportMeta === false) issues.push('Missing responsive viewport <meta> tag.');
+  if (Number(last.imagesMissingAlt) > 0) issues.push(`${last.imagesMissingAlt} image(s) missing alt attribute.`);
+  if (Number(last.unlabeledFormFields) > 0) issues.push(`${last.unlabeledFormFields} form control(s) without accessible label.`);
+  if (Number(last.positiveTabIndexCount) > 0) issues.push(`${last.positiveTabIndexCount} element(s) use positive tabindex.`);
+  return {
+    httpReachable: last.httpReachable === true,
+    httpSuccess: last.httpSuccess === true,
+    hasHtmlLang: typeof last.hasHtmlLang === 'boolean' ? last.hasHtmlLang : null,
+    hasDocumentTitle: typeof last.hasDocumentTitle === 'boolean' ? last.hasDocumentTitle : null,
+    hasMainLandmark: typeof last.hasMainLandmark === 'boolean' ? last.hasMainLandmark : null,
+    hasViewportMeta: typeof last.hasViewportMeta === 'boolean' ? last.hasViewportMeta : null,
+    hasH1Heading: typeof last.hasH1Heading === 'boolean' ? last.hasH1Heading : null,
+    hasSkipLink: last.hasSkipLink === true,
+    imageCount: Number.isInteger(last.imageCount) ? last.imageCount : null,
+    imagesMissingAlt: Number.isInteger(last.imagesMissingAlt) ? last.imagesMissingAlt : null,
+    imagesEmptyAltCount: Number.isInteger(last.imagesEmptyAltCount) ? last.imagesEmptyAltCount : 0,
+    navCount: Number.isInteger(last.navCount) ? last.navCount : 0,
+    headerCount: Number.isInteger(last.headerCount) ? last.headerCount : 0,
+    footerCount: Number.isInteger(last.footerCount) ? last.footerCount : 0,
+    unlabeledFormFields: Number.isInteger(last.unlabeledFormFields) ? last.unlabeledFormFields : 0,
+    positiveTabIndexCount: Number.isInteger(last.positiveTabIndexCount) ? last.positiveTabIndexCount : 0,
+    issues,
+    limitations: ['Static HTML response scan — does not execute client-side JavaScript or compute visual CSS color contrast.'],
+  };
+};
+
+const buildLocalizationSummary = (executions = []) => {
+  const rows = executions.map(r => r.serviceEvidence).filter(Boolean);
+  if (!rows.length) return null;
+  const last = rows[rows.length - 1];
+  const contentLanguages = [...new Set(rows.map(r => r.contentLanguage).filter(Boolean))];
+  const htmlLanguages = [...new Set(rows.map(r => r.htmlLanguage).filter(Boolean))];
+  const metaLanguages = [...new Set(rows.map(r => r.metaLanguage).filter(Boolean))];
+  const hreflangLocales = [...new Set(rows.flatMap(r => Array.isArray(r.hreflangLocales) ? r.hreflangLocales : []).filter(Boolean))];
+  const warnings = [];
+  if (contentLanguages.length && htmlLanguages.length && contentLanguages[0].toLowerCase() !== htmlLanguages[0].toLowerCase()) {
+    warnings.push(`Content-Language header (${contentLanguages[0]}) differs from <html lang="${htmlLanguages[0]}">.`);
+  }
+  if (!contentLanguages.length && !htmlLanguages.length && !metaLanguages.length) {
+    warnings.push('No HTTP Content-Language, <html lang>, or <meta> language declaration was detected.');
+  }
+  return {
+    contentLanguages,
+    htmlLanguages,
+    metaLanguages,
+    textDirection: last.textDirection || null,
+    hreflangCount: Number.isInteger(last.hreflangCount) ? last.hreflangCount : 0,
+    hreflangLocales,
+    warnings,
+    limitations: ['Static HTTP header and HTML inspection — does not execute client-side i18n bundles or evaluate translation accuracy.'],
+  };
+};
 
 export function summarizeResult(task, result, { includeObservedNodeIp = false } = {}) {
   const detail = result?.resultData || {};
@@ -55,29 +117,85 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
     counters[key] = values.length ? values.reduce((a, b) => a + b, 0) : null;
   }
   const languages = [...new Set(executions.flatMap(row => [row.serviceEvidence?.contentLanguage, row.serviceEvidence?.htmlLanguage]).filter(Boolean))];
+  const serviceName = taskResultService(task);
+  const avgLatencyMs = average(latencies);
+  const totalBytes = bytes.length ? bytes.reduce((a, b) => a + b, 0) : null;
+  const totalLatMs = latencies.reduce((a, b) => a + b, 0);
+  const throughputBytesPerSec = totalBytes !== null && totalLatMs > 0
+    ? Math.round((totalBytes * 1000) / totalLatMs)
+    : null;
+  const metrics = {
+    recordedExecutions: executions.length,
+    successfulExecutions: executions.filter(row => row.success === true).length,
+    failedExecutions: executions.filter(row => row.success === false).length,
+    averageLatencyMs: avgLatencyMs,
+    minLatencyMs: latencies.length ? Math.min(...latencies) : null,
+    maxLatencyMs: latencies.length ? Math.max(...latencies) : null,
+    p50LatencyMs: percentile(latencies, 0.5),
+    p95LatencyMs: percentile(latencies, 0.95),
+    p99LatencyMs: percentile(latencies, 0.99),
+    averageTtfbMs: average(ttfb),
+    latencySamples: latencies.length,
+    ttfbSamples: ttfb.length,
+    transferredBytes: totalBytes,
+    byteSamples: bytes.length,
+    throughputBytesPerSec,
+  };
+  const accessibilitySummary = serviceName === 'accessibility_testing' ? buildAccessibilitySummary(executions) : null;
+  const localizationSummary = serviceName === 'localization_testing' ? buildLocalizationSummary(executions) : null;
+  const errorText = detail.error || (['failed', 'cancelled'].includes(task.status) ? task.resultSummary?.message : null) || null;
+  const warnings = [
+    ...(accessibilitySummary?.issues || []),
+    ...(localizationSummary?.warnings || []),
+    ...(accessibilitySummary?.limitations || []),
+    ...(localizationSummary?.limitations || []),
+    ...(serviceName === 'performance_testing' && latencies.length > 0
+      ? ['Measures Android HttpClient request timings over active tunnel — does not isolate DNS/TCP/TLS sockets separately or browser Web Vitals.']
+      : []),
+  ];
+  const status = !result
+    ? (['failed', 'cancelled'].includes(task.status) ? task.status : 'pending')
+    : (result.success === true ? 'completed' : 'failed');
+  const httpStatus = executions.length ? executions.at(-1).statusCode : typed?.httpStatus ?? detail.httpStatus ?? (result?.sslCheck ? (result.sslCheck.trusted ? 200 : 0) : null);
+
   return {
-    origin: result ? evidenceOrigin(task) : { kind: 'none', label: 'No recorded execution evidence', live: false }, recordedAt: result?.completedAt || null,
+    origin: result ? evidenceOrigin(task, result) : { kind: 'none', label: 'No recorded execution evidence', live: false },
+    recordedAt: result?.completedAt || null,
     quality: executions.length || typed ? 'structured' : result ? 'legacy_limited' : 'no_result',
-    hasResult: Boolean(result), success: typeof result?.success === 'boolean' ? result.success : null,
-    error: detail.error || (['failed', 'cancelled'].includes(task.status) ? task.resultSummary?.message : null) || null,
-    executions, languages,
-    metrics: {
-      recordedExecutions: executions.length,
-      successfulExecutions: executions.filter(row => row.success === true).length,
-      failedExecutions: executions.filter(row => row.success === false).length,
-      averageLatencyMs: average(latencies), minLatencyMs: latencies.length ? Math.min(...latencies) : null,
-      maxLatencyMs: latencies.length ? Math.max(...latencies) : null,
-      averageTtfbMs: average(ttfb), latencySamples: latencies.length, ttfbSamples: ttfb.length,
-      transferredBytes: bytes.length ? bytes.reduce((a, b) => a + b, 0) : null,
-      byteSamples: bytes.length,
-    },
+    hasResult: Boolean(result),
+    success: typeof result?.success === 'boolean' ? result.success : null,
+    error: errorText,
+    executions,
+    languages,
+    metrics,
     tun: { ...counters, samples: tunRecords.length },
     targetRegion: task.targetRegion || null,
     observedExitCountry: result?.observedExitCountry || detail.nodeRegion || null,
     observedExitCountryCode: result?.observedExitCountryCode || null,
     observedNodeIp: includeObservedNodeIp ? (result?.observedNodeIp || null) : null,
-    httpStatus: executions.length ? executions.at(-1).statusCode : typed?.httpStatus ?? detail.httpStatus ?? (result?.sslCheck ? (result.sslCheck.trusted ? 200 : 0) : null),
+    httpStatus,
     sslCheck: result?.sslCheck || (result?.resultData?.schemaVersion === 1 && result?.resultData?.serviceType === 'SSL_CERTIFICATE_CHECK' ? result.resultData : null),
     responseHeaders: executions.flatMap(row => row.serviceEvidence?.responseHeaders ? [row.serviceEvidence.responseHeaders] : []),
+    accessibilitySummary,
+    localizationSummary,
+    standardContract: {
+      status,
+      taskId: task?._id ? String(task._id) : null,
+      projectId: task?.intelligenceProjectId ? String(task.intelligenceProjectId) : null,
+      sourceUrl: typed?.finalUrl || executions.at(-1)?.finalUrl || task?.targetUrl || null,
+      collectedAt: result?.completedAt || typed?.executedAt || null,
+      region: result?.observedExitCountry && result.observedExitCountry !== 'Unknown'
+        ? result.observedExitCountry
+        : (task?.targetRegion || null),
+      serviceName,
+      findings: accessibilitySummary?.issues?.length
+        ? accessibilitySummary.issues
+        : (localizationSummary?.warnings?.length ? localizationSummary.warnings : []),
+      evidence: result?._id ? [{ type: 'TaskResult', id: String(result._id), taskId: String(task._id) }] : [],
+      metrics,
+      warnings,
+      failureReason: errorText,
+      durationMs: measured(detail.totalDurationMs) ?? measured(typed?.totalTimeMs) ?? (avgLatencyMs !== null ? Math.round(avgLatencyMs) : null),
+    },
   };
 }

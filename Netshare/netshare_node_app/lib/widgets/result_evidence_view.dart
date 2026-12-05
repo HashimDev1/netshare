@@ -268,9 +268,23 @@ class ResultEvidenceView extends StatelessWidget {
               padding: const EdgeInsets.all(14),
               child: Text('${data['error']}'),
             ),
-          if (task['serviceType'] == 'performance_testing')
+          if (task['serviceType'] == 'performance_testing') ...[
+            if (metrics['p95LatencyMs'] != null ||
+                metrics['throughputBytesPerSec'] != null)
+              EvidenceMetrics(
+                values: {
+                  'p50 latency': evidenceValue(metrics['p50LatencyMs'], 'ms'),
+                  'p95 latency': evidenceValue(metrics['p95LatencyMs'], 'ms'),
+                  'p99 latency': evidenceValue(metrics['p99LatencyMs'], 'ms'),
+                  'Throughput': evidenceValue(
+                    metrics['throughputBytesPerSec'],
+                    'B/s',
+                  ),
+                },
+              ),
             StoredLineChart(rows: executions),
-          if (task['serviceType'] == 'accessibility_testing')
+          ],
+          if (task['serviceType'] == 'accessibility_testing') ...[
             Padding(
               padding: const EdgeInsets.all(16),
               child: Text(
@@ -279,6 +293,37 @@ class ResultEvidenceView extends StatelessWidget {
                     : 'No HTTP reachability evidence was recorded.',
               ),
             ),
+            if (data['accessibilitySummary'] is Map) ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Static HTML accessibility checks',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'lang=${data['accessibilitySummary']['hasHtmlLang']} · '
+                        'title=${data['accessibilitySummary']['hasDocumentTitle']} · '
+                        'main=${data['accessibilitySummary']['hasMainLandmark']} · '
+                        'viewport=${data['accessibilitySummary']['hasViewportMeta']} · '
+                        'missingAlt=${data['accessibilitySummary']['imagesMissingAlt'] ?? 'n/a'}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Static HTML scan only — does not run JavaScript or check color contrast.',
+                        style: TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
           if (task['serviceType'] == 'SSL_CERTIFICATE_CHECK' &&
               data['sslCheck'] is Map) ...[
             Card(
@@ -305,13 +350,19 @@ class ResultEvidenceView extends StatelessWidget {
               ),
             ),
           ],
-          if (task['serviceType'] == 'localization_testing')
+          if (task['serviceType'] == 'localization_testing') ...[
             Card(
               child: ExpansionTile(
                 title: Text(
                   'Observed language: ${language.isEmpty ? 'Not recorded' : language}',
                 ),
-                subtitle: const Text('HTTP headers and HTML lang observations'),
+                subtitle: Text(
+                  data['localizationSummary'] is Map
+                      ? 'Dir: ${data['localizationSummary']['textDirection'] ?? 'unspecified'} · '
+                        'Hreflang links: ${data['localizationSummary']['hreflangCount'] ?? 0} · '
+                        'Meta: ${(data['localizationSummary']['metaLanguages'] is List && (data['localizationSummary']['metaLanguages'] as List).isNotEmpty) ? (data['localizationSummary']['metaLanguages'] as List).join(', ') : 'none'}'
+                      : 'HTTP headers and HTML lang observations',
+                ),
                 children: [
                   Padding(
                     padding: const EdgeInsets.all(16),
@@ -326,6 +377,7 @@ class ResultEvidenceView extends StatelessWidget {
                 ],
               ),
             ),
+          ],
           const Padding(
             padding: EdgeInsets.only(top: 18, bottom: 8),
             child: Text(

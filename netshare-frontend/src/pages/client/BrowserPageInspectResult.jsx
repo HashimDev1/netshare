@@ -19,6 +19,7 @@ import {
   prepareBrowserPageInspectResult,
 } from "./browserPageInspectView.js";
 import { downloadCsv, downloadJson, triggerBlobDownload } from "./monitorExport.js";
+import { resolveSafeHttpUrl } from "./readerHtmlParser.js";
 import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
 
 const value = (item, suffix = "") => (item == null || item === "" ? "Not measured" : `${item}${suffix}`);
@@ -39,6 +40,10 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
   const [activeTab, setActiveTab] = useState("all");
   const [contentQuery, setContentQuery] = useState("");
   const [copiedNotice, setCopiedNotice] = useState("");
+  const [showAllHeadings, setShowAllHeadings] = useState(false);
+  const [showAllLinks, setShowAllLinks] = useState(false);
+  const [showAllImages, setShowAllImages] = useState(false);
+  const [showAllBlocked, setShowAllBlocked] = useState(false);
 
   const screenshot = view.state === "ready" ? view.screenshot : null;
   const browser = useMemo(() => view.browser || {}, [view.browser]);
@@ -141,7 +146,7 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
       ...(ct.headings || []).map((h) => `- **${String(h.level || h.tag || "H").toUpperCase()}:** ${h.text}`),
       "",
       "## Extracted Content",
-      ...(ct.paragraphs || []).slice(0, 60).map((p) => (typeof p === "string" ? p : p?.text || "")),
+      ...(ct.paragraphs || []).map((p) => (typeof p === "string" ? p : p?.text || "")),
     ];
     triggerBlobDownload(`page-inspection-${taskId}.md`, lines.join("\n"), "text/markdown;charset=utf-8");
   };
@@ -252,7 +257,7 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
 
           {/* SIDE-BY-SIDE: Visual Viewport Screenshot + Structured Overview & Content */}
           {(activeTab === "all" || activeTab === "overview" || activeTab === "preview") && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 18, alignItems: "start" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))", gap: 18, alignItems: "start" }}>
               {show("preview") && (
                 <div className="ps-bpi-section">
                   <div className="ps-bpi-sec-head">
@@ -337,9 +342,16 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
 
               {filteredHeadings.length > 0 && (
                 <div className="ps-bpi-headings-box">
-                  <span className="ps-meta-label">Document Outline ({filteredHeadings.length})</span>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <span className="ps-meta-label">Document Outline ({filteredHeadings.length})</span>
+                    {filteredHeadings.length > 30 && (
+                      <button type="button" className="ps-btn-dark" style={{ padding: "2px 8px", fontSize: 11.5 }} onClick={() => setShowAllHeadings(v => !v)}>
+                        {showAllHeadings ? "Show 30" : `Show all ${filteredHeadings.length}`}
+                      </button>
+                    )}
+                  </div>
                   <div className="ps-bpi-headings-list">
-                    {filteredHeadings.slice(0, 30).map((h, i) => {
+                    {(showAllHeadings ? filteredHeadings : filteredHeadings.slice(0, 30)).map((h, i) => {
                       const tag = String(h.level || h.tag || "h2").toLowerCase();
                       return (
                         <div key={i} className={`ps-bpi-h-item tag-${tag}`}>
@@ -406,15 +418,27 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                       <tr><th>Anchor Label</th><th>Destination URL</th><th>Scope</th></tr>
                     </thead>
                     <tbody>
-                      {allLinks.slice(0, 35).map((lnk, i) => (
-                        <tr key={i}>
-                          <td>{lnk.text || "(no label)"}</td>
-                          <td style={{ wordBreak: "break-all" }}><a href={lnk.href} target="_blank" rel="noreferrer">{lnk.href}</a></td>
-                          <td><span className={`ps-badge ${lnk.internal ? "completed" : ""}`}>{lnk.internal ? "Internal" : "External"}</span></td>
-                        </tr>
-                      ))}
+                      {(showAllLinks ? allLinks : allLinks.slice(0, 35)).map((lnk, i) => {
+                        const safeHref = resolveSafeHttpUrl(lnk.href, "");
+                        return (
+                          <tr key={i}>
+                            <td>{lnk.text || "(no label)"}</td>
+                            <td style={{ wordBreak: "break-all" }}>
+                              {safeHref ? <a href={safeHref} target="_blank" rel="noreferrer">{safeHref}</a> : <span>{lnk.href}</span>}
+                            </td>
+                            <td><span className={`ps-badge ${lnk.internal ? "completed" : ""}`}>{lnk.internal ? "Internal" : "External"}</span></td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
+                  {allLinks.length > 35 && (
+                    <div style={{ padding: "8px 10px" }}>
+                      <button type="button" className="ps-btn-dark" onClick={() => setShowAllLinks(v => !v)}>
+                        {showAllLinks ? "Show first 35 links" : `Show all ${allLinks.length} links`}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="ps-public-fetch-state" style={{ marginBottom: 12 }}>No anchor links extracted in page structure snapshot.</div>
@@ -427,7 +451,7 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                       <tr><th>Image Alt Text</th><th>Source URL</th><th>Dimensions</th></tr>
                     </thead>
                     <tbody>
-                      {allImages.slice(0, 20).map((img, i) => (
+                      {(showAllImages ? allImages : allImages.slice(0, 20)).map((img, i) => (
                         <tr key={i}>
                           <td>{img.alt || <em style={{ color: "#fbbf24" }}>Missing alt</em>}</td>
                           <td style={{ wordBreak: "break-all" }}>{img.src}</td>
@@ -436,6 +460,13 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                       ))}
                     </tbody>
                   </table>
+                  {allImages.length > 20 && (
+                    <div style={{ padding: "8px 10px" }}>
+                      <button type="button" className="ps-btn-dark" onClick={() => setShowAllImages(v => !v)}>
+                        {showAllImages ? "Show first 20 images" : `Show all ${allImages.length} images`}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -571,8 +602,13 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                 <div style={{ marginTop: 12 }}>
                   <span className="ps-meta-label">Sandboxed / Blocked Subresources ({tech.blockedResources.length})</span>
                   <ul className="ps-bpi-blocked-list">
-                    {tech.blockedResources.slice(0, 16).map((item, i) => <li key={i}><code>{item}</code></li>)}
+                    {(showAllBlocked ? tech.blockedResources : tech.blockedResources.slice(0, 16)).map((item, i) => <li key={i}><code>{item}</code></li>)}
                   </ul>
+                  {tech.blockedResources.length > 16 && (
+                    <button type="button" className="ps-btn-dark" style={{ marginTop: 6 }} onClick={() => setShowAllBlocked(v => !v)}>
+                      {showAllBlocked ? "Show first 16" : `Show all ${tech.blockedResources.length} blocked resources`}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -647,9 +683,12 @@ function PrivateScreenshot({ taskId, screenshot, title }) {
         else URL.revokeObjectURL(objectUrl);
       })
       .catch((failure) => {
-        if (active) setState({ loading: false, url: "", error: failure.response?.status === 403
+        const status = failure.response?.status;
+        if (active) setState({ loading: false, url: "", error: status === 403
           ? "This screenshot is not available to this account."
-          : "Screenshot preview is unavailable. Refresh the task and try again." });
+          : (status === 404 || status === 410)
+            ? "Screenshot artifact expired past its retention window or is no longer stored."
+            : "Screenshot preview is unavailable. Refresh the task and try again." });
       });
     return () => {
       active = false;

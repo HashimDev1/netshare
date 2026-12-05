@@ -127,9 +127,17 @@ const validatedResultData = (task, node, data) => {
         htmlLanguage: shortText(evidence.htmlLanguage, 100),
         metaLanguage: evidence.metaLanguage != null ? shortText(evidence.metaLanguage, 100) : undefined,
         textDirection: evidence.textDirection != null ? shortText(evidence.textDirection, 16) : undefined,
-        hreflangCount: Number.isInteger(evidence.hreflangCount) && finiteMetric(evidence.hreflangCount, 1000)
-          ? evidence.hreflangCount
-          : undefined,
+        ...(Number.isInteger(evidence.hreflangCount) && finiteMetric(evidence.hreflangCount, 1000)
+          ? { hreflangCount: evidence.hreflangCount }
+          : {}),
+        ...(Array.isArray(evidence.hreflangLocales) && evidence.hreflangLocales.length > 0
+          ? {
+              hreflangLocales: evidence.hreflangLocales
+                .map(locale => shortText(locale, 32))
+                .filter(Boolean)
+                .slice(0, 25),
+            }
+          : {}),
         responseHeaders: evidence.responseHeaders && typeof evidence.responseHeaders === 'object'
           ? Object.fromEntries(['content-language', 'content-type', 'vary'].filter(key => typeof evidence.responseHeaders[key] === 'string')
             .map(key => [key, shortText(evidence.responseHeaders[key], 500)])) : null,
@@ -140,11 +148,34 @@ const validatedResultData = (task, node, data) => {
         ...(typeof evidence.hasMainLandmark === 'boolean' ? { hasMainLandmark: evidence.hasMainLandmark } : {}),
         ...(typeof evidence.hasViewportMeta === 'boolean' ? { hasViewportMeta: evidence.hasViewportMeta } : {}),
         ...(typeof evidence.hasH1Heading === 'boolean' ? { hasH1Heading: evidence.hasH1Heading } : {}),
+        ...(typeof evidence.hasSkipLink === 'boolean' ? { hasSkipLink: evidence.hasSkipLink } : {}),
         ...(Number.isInteger(evidence.imageCount) && finiteMetric(evidence.imageCount, 100000)
           ? { imageCount: evidence.imageCount }
           : {}),
         ...(Number.isInteger(evidence.imagesMissingAlt) && finiteMetric(evidence.imagesMissingAlt, 100000)
           ? { imagesMissingAlt: evidence.imagesMissingAlt }
+          : {}),
+        ...(Number.isInteger(evidence.imagesEmptyAltCount) && finiteMetric(evidence.imagesEmptyAltCount, 100000)
+          ? { imagesEmptyAltCount: evidence.imagesEmptyAltCount }
+          : {}),
+        ...(Number.isInteger(evidence.navCount) && finiteMetric(evidence.navCount, 10000)
+          ? { navCount: evidence.navCount }
+          : {}),
+        ...(Number.isInteger(evidence.headerCount) && finiteMetric(evidence.headerCount, 10000)
+          ? { headerCount: evidence.headerCount }
+          : {}),
+        ...(Number.isInteger(evidence.footerCount) && finiteMetric(evidence.footerCount, 10000)
+          ? { footerCount: evidence.footerCount }
+          : {}),
+        ...(Number.isInteger(evidence.unlabeledFormFields) && finiteMetric(evidence.unlabeledFormFields, 100000)
+          ? { unlabeledFormFields: evidence.unlabeledFormFields }
+          : {}),
+        ...(Number.isInteger(evidence.positiveTabIndexCount) && finiteMetric(evidence.positiveTabIndexCount, 100000)
+          ? { positiveTabIndexCount: evidence.positiveTabIndexCount }
+          : {}),
+        ...(finiteMetric(evidence.ttfbMs, 300000) ? { ttfbMs: evidence.ttfbMs } : {}),
+        ...(finiteMetric(evidence.throughputBytesPerSec, 1024 * 1024 * 1024)
+          ? { throughputBytesPerSec: evidence.throughputBytesPerSec }
           : {}),
         responseSizeBytes: finiteMetric(evidence.responseSizeBytes, 1024 * 1024 * 1024) ? evidence.responseSizeBytes : null,
         durationMs: finiteMetric(evidence.durationMs, 300000) ? evidence.durationMs : null,
@@ -262,6 +293,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         ttfbMs: browserInspect.ttfbMs,
         pageLoadTimeMs: browserInspect.pageLoadTimeMs,
         totalTimeMs: browserInspect.totalTimeMs,
+        tunForwarding: storedTunEvidence(browserInspect.tunForwarding),
         error: browserInspect.error,
       } : intelligenceFetch ? {
         schemaVersion: INTELLIGENCE_DOCUMENT_FETCH_VERSION,
@@ -287,6 +319,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         httpStatus: publicFetch.httpStatus,
         ttfbMs: publicFetch.ttfbMs,
         totalTimeMs: publicFetch.totalTimeMs,
+        tunForwarding: storedTunEvidence(publicFetch.tunForwarding),
         error: publicFetch.error,
       } : validatedResultData(task, node, payload.resultData);
       if (resultData.schemaVersion === 2 &&
@@ -330,6 +363,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
             ttfbMs: publicFetch.ttfbMs,
             totalTimeMs: publicFetch.totalTimeMs,
             finalUrl: publicFetch.finalUrl,
+            error: publicFetch.error || null,
           }
         } : {}),
         ...(intelligenceFetch ? {
@@ -518,14 +552,24 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         contentChangeRun: contentChangeRun ? {
           _id: String(contentChangeRun._id),
           monitorId: String(contentChangeRun.monitorId),
+          sequence: contentChangeRun.sequence,
           status: contentChangeRun.status,
+          errorReason: contentChangeRun.errorReason || null,
         } : null,
         ecommerceObservation: ecommerceObservation ? {
           _id: String(ecommerceObservation._id),
           monitorId: String(ecommerceObservation.monitorId),
           status: ecommerceObservation.status,
+          currency: ecommerceObservation.currency,
           priceDirection: ecommerceObservation.priceDirection,
+          priceChangeBasisPoints: ecommerceObservation.priceChangeBasisPoints ?? null,
           stockAvailable: ecommerceObservation.stockAvailable,
+          stockChanged: Boolean(ecommerceObservation.stockChanged),
+          descriptionChanged: Boolean(ecommerceObservation.descriptionChanged),
+          promotionChanged: Boolean(ecommerceObservation.promotionChanged),
+          discountPercent: ecommerceObservation.discountPercent ?? null,
+          promotionText: ecommerceObservation.promotionText || null,
+          errorReason: ecommerceObservation.errorReason || null,
         } : null,
         sslCertificateRun: sslCertificateRun ? {
           _id: String(sslCertificateRun._id),
@@ -633,7 +677,17 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           title: 'Content Change Detected',
           relatedType: 'content_monitor',
           relatedId: c.monitorId,
-          message: `Monitored endpoint content changed on check #${c._id.slice(-6)}.`,
+          message: `Monitored endpoint content changed on check #${c.sequence || c._id.slice(-6)}.`,
+        }));
+      } else if (c.status === 'failed') {
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `content_monitor:${c.monitorId}:failed:${c._id}`,
+          type: 'monitor_error',
+          title: 'Content Change Check Failed',
+          relatedType: 'content_monitor',
+          relatedId: c.monitorId,
+          message: c.errorReason || `Scheduled content check #${c.sequence || c._id.slice(-6)} failed.`,
         }));
       }
       emitUserEvent(outcome.clientId, 'monitor:updated', { kind: 'content_change', monitorId: c.monitorId });
@@ -642,7 +696,8 @@ export const settleTaskResult = async (routingSessionId, payload) => {
     if (outcome.ecommerceObservation) {
       const e = outcome.ecommerceObservation;
       if (['increase', 'decrease'].includes(e.priceDirection)) {
-        const pct = e.priceChangeBasisPoints != null ? ` (${(e.priceChangeBasisPoints / 100).toFixed(2)}%)` : '';
+        const absPct = e.priceChangeBasisPoints != null ? Math.abs(e.priceChangeBasisPoints / 100).toFixed(2) : null;
+        const pct = absPct ? ` (${absPct}%)` : '';
         postHooks.push(notifyAndPush({
           userId: outcome.clientId,
           eventKey: `ecommerce_monitor:${e.monitorId}:price:${e._id}`,
@@ -650,7 +705,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           title: e.priceDirection === 'decrease' ? 'Price Drop Detected' : 'Price Increase Detected',
           relatedType: 'ecommerce_monitor',
           relatedId: e.monitorId,
-          message: `Observed ${e.currency} price ${e.priceDirection}${pct} on monitored product.`,
+          message: `Observed ${e.currency || ''} price ${e.priceDirection}${pct} on monitored product.`.replace(/\s+/g, ' ').trim(),
         }));
       }
       if (e.stockChanged) {
@@ -673,6 +728,20 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           relatedType: 'ecommerce_monitor',
           relatedId: e.monitorId,
           message: 'Monitored product description text changed from the previous observation.',
+        }));
+      }
+      if (e.promotionChanged) {
+        const promoDetail = e.discountPercent != null
+          ? `Discount updated to ${e.discountPercent}%${e.promotionText ? ` (${e.promotionText})` : ''}.`
+          : (e.promotionText ? `Promotion updated: ${e.promotionText}.` : 'Promotional discount or offer was removed.');
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `ecommerce_monitor:${e.monitorId}:promo:${e._id}`,
+          type: 'monitor_change',
+          title: 'Product Promotion Updated',
+          relatedType: 'ecommerce_monitor',
+          relatedId: e.monitorId,
+          message: promoDetail,
         }));
       }
       if (e.status === 'failed') {

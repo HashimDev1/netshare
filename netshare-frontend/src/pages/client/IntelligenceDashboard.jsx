@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bot,
   ChevronDown,
@@ -14,6 +14,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -67,6 +68,8 @@ const QUICK_TEMPLATES = [
 
 export default function IntelligenceDashboard({ initialCreateOpen = false }) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialStartUrl = searchParams.get("startUrl") || "";
   const { socket } = useSocket() || {};
   const { regions: liveRegions, loading: regionsLoading } = useRegionAvailability();
   const createCardRef = useRef(null);
@@ -83,7 +86,7 @@ export default function IntelligenceDashboard({ initialCreateOpen = false }) {
   const [form, setForm] = useState({
     title: "",
     objective: "",
-    startUrl: "",
+    startUrl: initialStartUrl,
     targetRegion: "",
     collectionMode: "controlled",
     crawlDepth: 1,
@@ -257,230 +260,172 @@ export default function IntelligenceDashboard({ initialCreateOpen = false }) {
   return (
     <ClientLayout pageTitle="NetShare Intelligence" pageSubtitle="AI-powered distributed web research workspace">
     <div className="ns-ai-page">
-      {/* Header & Honest AI Mode Disclosure */}
-      <div className="ns-ai-header-row">
-        <div>
-          <h1 className="ns-ai-title">
-            <Sparkles size={24} color="#10b981" />
-            NetShare AI Research Assistant
-          </h1>
-          <p className="ns-ai-sub">
-            Conversational web intelligence powered by your distributed residential Android node network.
-          </p>
-        </div>
-        <div className="ns-ai-pill-row">
-          <span className={`ns-ai-chip ${data?.aiHealth?.externalConfigured ? "emerald" : "warn"}`} title={aiDisclosure.description}>
-            <Cpu size={14} />
-            {data?.aiHealth?.externalConfigured
-              ? `${String(data.aiHealth.provider).toUpperCase()} Tool Agent (${data.aiHealth.model})`
-              : "Local Deterministic Mode (No External LLM Key)"}
-          </span>
-          {data?.aiHealth?.stats?.totalTokens > 0 && (
-            <span className="ns-ai-chip cyan">
-              Tokens: {data.aiHealth.stats.totalTokens.toLocaleString()} (~${data.aiHealth.stats.estimatedCostUsd})
+      <div className="ns-hub-shell">
+        {/* Clean Minimal Hub Header */}
+        <div className="ns-ai-header-row">
+          <div>
+            <h1 className="ns-ai-title" style={{ fontSize: "1.28rem" }}>
+              <Sparkles size={20} color="#10b981" />
+              NetShare Intelligence
+            </h1>
+            <p className="ns-ai-sub" style={{ fontSize: "0.84rem" }}>
+              AI-orchestrated web research &amp; regional collection across verified Android nodes.
+            </p>
+          </div>
+          <div className="ns-ai-pill-row">
+            <span className={`ns-ai-chip ${data?.aiHealth?.externalConfigured ? "emerald" : "warn"}`} title={aiDisclosure.detail || aiDisclosure.label}>
+              <Cpu size={13} />
+              {data?.aiHealth?.externalConfigured
+                ? `${data.aiHealth.provider} · ${data.aiHealth.model}`
+                : "Local Deterministic Engine"}
             </span>
-          )}
-        </div>
-      </div>
-
-      {!data?.aiHealth?.externalConfigured && data?.aiHealth && (
-        <div className="ns-ai-card" style={{ borderColor: "rgba(245, 158, 11, 0.35)", padding: "12px 16px" }}>
-          <div style={{ display: "flex", alignItems: "flex-start", gap: 10, fontSize: "0.86rem", color: "#fde68a" }}>
-            <Bot size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-            <div>
-              <strong>AI Mode Notice:</strong> Evidence search, numeric comparisons, product/price extraction, and report exports are active using local deterministic synthesis over your stored data. External cloud LLM reasoning is currently not enabled on the server.
-            </div>
+            {data?.aiHealth?.stats?.totalTokens > 0 && (
+              <span className="ns-ai-chip">
+                {data.aiHealth.stats.totalTokens.toLocaleString()} tok (~${data.aiHealth.stats.estimatedCostUsd})
+              </span>
+            )}
           </div>
         </div>
-      )}
 
-      {error && (
-        <div className="ns-ai-card" style={{ borderColor: "rgba(239, 68, 68, 0.5)", background: "rgba(127, 29, 29, 0.28)", padding: "12px 16px" }}>
-          <span style={{ color: "#fecaca", fontSize: "0.9rem" }}>{error}</span>
-        </div>
-      )}
+        {!data?.aiHealth?.externalConfigured && data?.aiHealth && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "0.8rem", color: "#fcd34d", padding: "8px 12px", borderRadius: 10, background: "rgba(245, 158, 11, 0.08)", border: "1px solid rgba(245, 158, 11, 0.22)" }}>
+            <Bot size={15} />
+            <span>External cloud LLM disabled — local deterministic synthesis is active over stored client evidence.</span>
+          </div>
+        )}
 
-      {/* KPI Ribbon */}
-      <div className="ns-ai-kpi-grid">
-        <div className="ns-ai-kpi">
-          <div className="ns-ai-kpi-label">Research Projects</div>
-          <div className="ns-ai-kpi-val">{summary.totalProjects ?? 0}</div>
-        </div>
-        <div className="ns-ai-kpi">
-          <div className="ns-ai-kpi-label">Collected Docs</div>
-          <div className="ns-ai-kpi-val" style={{ color: "#6ee7b7" }}>{summary.pagesCollected ?? 0}</div>
-        </div>
-        <div className="ns-ai-kpi">
-          <div className="ns-ai-kpi-label">Discovered Links</div>
-          <div className="ns-ai-kpi-val">{summary.discoveredLinks ?? 0}</div>
-        </div>
-        <div className="ns-ai-kpi">
-          <div className="ns-ai-kpi-label">Reports & Exports</div>
-          <div className="ns-ai-kpi-val" style={{ color: "#67e8f9" }}>{summary.reportsGenerated ?? 0}</div>
-        </div>
-        <div className="ns-ai-kpi">
-          <div className="ns-ai-kpi-label">Node Credits Spent</div>
-          <div className="ns-ai-kpi-val">{summary.creditsSpent ?? 0}</div>
-        </div>
-      </div>
+        {error && (
+          <div className="ns-ai-card" style={{ borderColor: "rgba(239, 68, 68, 0.45)", background: "rgba(127, 29, 29, 0.25)", padding: "10px 14px" }}>
+            <span style={{ color: "#fecaca", fontSize: "0.88rem" }}>{error}</span>
+          </div>
+        )}
 
-      {/* Urgent Pending Approvals */}
-      {pendingApprovals.length > 0 && (
-        <div className="ns-ai-approval-banner">
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <Clock size={20} color="#fcd34d" />
-            <div>
-              <strong style={{ color: "#fef3c7" }}>{pendingApprovals.length} Collection Approval(s) Waiting (3-Min Gate)</strong>
-              <div style={{ fontSize: "0.84rem", color: "#fde68a" }}>
-                {pendingApprovals[0].title} — Est. {pendingApprovals[0].estimatedCredits} credits ({formatApprovalCountdown(pendingApprovals[0].expiresAt, nowMs)})
+        {/* Unified Minimal KPI Strip */}
+        <div className="ns-hub-metrics">
+          <div className="ns-hub-metric">
+            <span className="ns-hub-metric-label">Projects</span>
+            <span className="ns-hub-metric-val">{summary.totalProjects ?? 0}</span>
+          </div>
+          <div className="ns-hub-metric">
+            <span className="ns-hub-metric-label">Collected Docs</span>
+            <span className="ns-hub-metric-val" style={{ color: "#6ee7b7" }}>{summary.pagesCollected ?? 0}</span>
+          </div>
+          <div className="ns-hub-metric">
+            <span className="ns-hub-metric-label">Discovered Links</span>
+            <span className="ns-hub-metric-val">{summary.discoveredLinks ?? 0}</span>
+          </div>
+          <div className="ns-hub-metric">
+            <span className="ns-hub-metric-label">Exports</span>
+            <span className="ns-hub-metric-val" style={{ color: "#67e8f9" }}>{summary.reportsGenerated ?? 0}</span>
+          </div>
+          <div className="ns-hub-metric">
+            <span className="ns-hub-metric-label">Node Credits</span>
+            <span className="ns-hub-metric-val">{summary.creditsSpent ?? 0}</span>
+          </div>
+          <div className="ns-hub-metric">
+            <span className="ns-hub-metric-label">Unread Alerts</span>
+            <span className="ns-hub-metric-val" style={{ color: (summary.unreadAlertsCount ?? 0) > 0 ? "#fcd34d" : "#94a3b8" }}>
+              <Link to="/client/notifications" style={{ color: "inherit", textDecoration: "none" }}>
+                {summary.unreadAlertsCount ?? 0}
+              </Link>
+            </span>
+          </div>
+        </div>
+
+        {/* Urgent Pending Approvals */}
+        {pendingApprovals.length > 0 && (
+          <div className="ns-ai-approval-banner">
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <Clock size={18} color="#fcd34d" />
+              <div>
+                <strong style={{ color: "#fef3c7", fontSize: "0.9rem" }}>{pendingApprovals.length} Approval Waiting (3-Min Gate)</strong>
+                <div style={{ fontSize: "0.82rem", color: "#fde68a" }}>
+                  {pendingApprovals[0].title} · {pendingApprovals[0].estimatedCredits} cr ({formatApprovalCountdown(pendingApprovals[0].expiresAt, nowMs)})
+                </div>
               </div>
             </div>
-          </div>
-          <div className="ns-ai-pill-row">
-            <button
-              type="button"
-              className="ns-ai-btn primary sm"
-              disabled={actionBusyId === pendingApprovals[0]._id}
-              onClick={() => handlePendingDecision(pendingApprovals[0]._id, "approve")}
-            >
-              Approve Now
-            </button>
-            <button
-              type="button"
-              className="ns-ai-btn danger sm"
-              disabled={actionBusyId === pendingApprovals[0]._id}
-              onClick={() => handlePendingDecision(pendingApprovals[0]._id, "reject")}
-            >
-              Reject
-            </button>
-            <button
-              type="button"
-              className="ns-ai-btn secondary sm"
-              onClick={() => navigate(`/client/intelligence/projects/${pendingApprovals[0].projectId}`)}
-            >
-              Open Workspace
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Primary AI Prompt-First Project Launcher */}
-      <form ref={createCardRef} className="ns-ai-hero" style={initialCreateOpen ? { borderColor: "rgba(16, 185, 129, 0.55)" } : undefined} onSubmit={handleCreate}>
-        <div className="ns-ai-header-row" style={{ marginBottom: 12 }}>
-          <div>
-            <strong style={{ fontSize: "1.05rem" }}>Start a New AI Web Research Project</strong>
-            <div style={{ fontSize: "0.84rem", color: "var(--ns-muted)" }}>
-              Describe your research goal and seed website. The AI workspace opens immediately with planning, discovery, chat, comparisons, and exports.
+            <div className="ns-ai-pill-row">
+              <button type="button" className="ns-ai-btn primary sm" disabled={actionBusyId === pendingApprovals[0]._id} onClick={() => handlePendingDecision(pendingApprovals[0]._id, "approve")}>Approve</button>
+              <button type="button" className="ns-ai-btn danger sm" disabled={actionBusyId === pendingApprovals[0]._id} onClick={() => handlePendingDecision(pendingApprovals[0]._id, "reject")}>Reject</button>
+              <button type="button" className="ns-ai-btn secondary sm" onClick={() => navigate(`/client/intelligence/projects/${pendingApprovals[0].projectId}`)}>Open Workspace</button>
             </div>
           </div>
-          <div className="ns-ai-pill-row">
-            {QUICK_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.label}
-                type="button"
-                className="ns-ai-starter-btn"
-                onClick={() => applyTemplate(tpl)}
-              >
-                + {tpl.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div>
-            <label style={{ fontSize: "0.8rem", color: "var(--ns-muted)", display: "block", marginBottom: 4 }}>
-              Research Objective Prompt *
-            </label>
+        {/* Perplexity / Claude Prompt-First Hero Launcher */}
+        <form ref={createCardRef} onSubmit={handleCreate} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="ns-hub-launcher" style={initialCreateOpen ? { borderColor: "rgba(16, 185, 129, 0.5)" } : undefined}>
             <textarea
-              className="ns-ai-textarea"
+              className="ns-hub-prompt-input"
               rows={2}
               required
-              placeholder="Example: Compare pricing, SLA terms, and hidden fees across target pages and generate a cited comparison report..."
+              placeholder="What would you like to investigate? Describe your research goal (e.g. Compare prices, extract policies, verify SSL & changes)..."
               value={form.objective}
               onChange={(e) => setForm((p) => ({ ...p, objective: e.target.value }))}
             />
-          </div>
 
-          <div className="ns-ai-form-row-3">
-            <div>
-              <label style={{ fontSize: "0.8rem", color: "var(--ns-muted)", display: "block", marginBottom: 6 }}>
-                Starting Website URL *
-              </label>
-              <input
-                type="url"
-                required
-                className="ns-ai-input"
-                placeholder="https://example.com/"
-                value={form.startUrl}
-                onChange={(e) => setForm((p) => ({ ...p, startUrl: e.target.value }))}
-              />
+            <div className="ns-hub-toolbar">
+              <div className="ns-hub-toolbar-inputs">
+                <input
+                  type="url"
+                  required
+                  className="ns-hub-pill-input"
+                  placeholder="https://example.com/"
+                  value={form.startUrl}
+                  onChange={(e) => setForm((p) => ({ ...p, startUrl: e.target.value }))}
+                />
+                <select
+                  className="ns-hub-pill-select"
+                  value={effectiveTargetRegion}
+                  onChange={(e) => setForm((p) => ({ ...p, targetRegion: e.target.value }))}
+                  disabled={regionsLoading}
+                  title={!regionsLoading && !selectedRegionOnline ? "No online nodes right now — Category B works offline" : "Target node egress region"}
+                >
+                  <option value="">{regionsLoading ? "Checking nodes..." : "Select region"}</option>
+                  {(liveRegions || []).length > 0 ? (
+                    (liveRegions || []).map((c) => (
+                      <option key={c.countryCode || c.countryName} value={c.countryName || c.region}>
+                        {formatRegionOptionLabel(c)}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="Pakistan">Pakistan (Offline analysis)</option>
+                  )}
+                </select>
+                <select
+                  className="ns-hub-pill-select"
+                  value={form.collectionMode}
+                  onChange={(e) => setForm((p) => ({ ...p, collectionMode: e.target.value }))}
+                >
+                  <option value="controlled">Controlled Approval</option>
+                  <option value="automatic">Auto Crawl</option>
+                </select>
+                <button
+                  type="button"
+                  className="ns-hub-template-btn"
+                  style={{ height: 36, display: "inline-flex", alignItems: "center", gap: 6 }}
+                  onClick={() => setShowAdvanced((v) => !v)}
+                >
+                  <SlidersHorizontal size={13} />
+                  <span>Options</span>
+                  {showAdvanced ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+              </div>
+
+              <button type="submit" className="ns-ai-btn primary" style={{ borderRadius: 999, padding: "8px 18px" }} disabled={creating}>
+                <Plus size={15} />
+                {creating ? "Starting..." : "Start Research"}
+              </button>
             </div>
 
-            <div>
-              <label style={{ fontSize: "0.8rem", color: "var(--ns-muted)", display: "block", marginBottom: 6 }}>
-                Node Network Region *
-              </label>
-              <select
-                className="ns-ai-select"
-                value={effectiveTargetRegion}
-                onChange={(e) => setForm((p) => ({ ...p, targetRegion: e.target.value }))}
-                disabled={regionsLoading}
-              >
-                <option value="">{regionsLoading ? "Checking online nodes..." : "Select available region"}</option>
-                {(liveRegions || []).length > 0 ? (
-                  (liveRegions || []).map((c) => (
-                    <option
-                      key={c.countryCode || c.countryName}
-                      value={c.countryName || c.region}
-                    >
-                      {formatRegionOptionLabel(c)}
-                    </option>
-                  ))
-                ) : (
-                  <option value="Pakistan">Pakistan (Offline analysis ready)</option>
-                )}
-              </select>
-              {!regionsLoading && !selectedRegionOnline && (
-                <div style={{ fontSize: "0.73rem", color: "#fcd34d", marginTop: 4 }}>
-                  No online Android nodes right now — Category B analysis works on stored data offline; node collection waits until a node connects.
-                </div>
-              )}
-            </div>
+            {!regionsLoading && !selectedRegionOnline && (
+              <div style={{ fontSize: "0.75rem", color: "#eab308", paddingLeft: 2 }}>
+                No Android nodes online in this region right now — analysis of stored data works immediately; new collection waits for a connected node.
+              </div>
+            )}
 
-            <div>
-              <label style={{ fontSize: "0.8rem", color: "var(--ns-muted)", display: "block", marginBottom: 6 }}>
-                Collection Control
-              </label>
-              <select
-                className="ns-ai-select"
-                value={form.collectionMode}
-                onChange={(e) => setForm((p) => ({ ...p, collectionMode: e.target.value }))}
-              >
-                <option value="controlled">Controlled (Select &amp; Approve)</option>
-                <option value="automatic">Bounded Auto Crawl</option>
-              </select>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-            <button
-              type="button"
-              className="ns-ai-btn secondary sm"
-              onClick={() => setShowAdvanced((v) => !v)}
-            >
-              {showAdvanced ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              {showAdvanced ? "Hide Budget & Scope Options" : "Scope, Budget & Auto-Approve Options"}
-            </button>
-
-            <button type="submit" className="ns-ai-btn primary" disabled={creating}>
-              <Plus size={16} />
-              {creating ? "Initializing AI Workspace..." : "Open AI Research Workspace"}
-            </button>
-          </div>
-
-          {showAdvanced && (
-            <div className="ns-ai-advanced-grid">
+            {showAdvanced && (
+              <div className="ns-ai-advanced-grid">
               <div>
                 <label style={{ fontSize: "0.78rem", color: "var(--ns-muted)" }}>Project Title (optional)</label>
                 <input
@@ -533,11 +478,21 @@ export default function IntelligenceDashboard({ initialCreateOpen = false }) {
                 />
               </div>
               <div>
+                <label style={{ fontSize: "0.78rem", color: "var(--ns-muted)" }}>Excluded URL Patterns (comma)</label>
+                <input
+                  className="ns-ai-input"
+                  placeholder="e.g. /login, /cart, .pdf"
+                  value={form.excludedPatternsText}
+                  onChange={(e) => setForm((p) => ({ ...p, excludedPatternsText: e.target.value }))}
+                />
+              </div>
+              <div>
                 <label style={{ fontSize: "0.78rem", color: "var(--ns-muted)" }}>Recurring Schedule (mins)</label>
                 <input
                   type="number"
-                  min={5}
-                  placeholder="Optional (min 5)"
+                  min={15}
+                  max={10080}
+                  placeholder="Optional (min 15)"
                   className="ns-ai-input"
                   value={form.collectionFrequencyMinutes}
                   onChange={(e) => setForm((p) => ({ ...p, collectionFrequencyMinutes: e.target.value }))}
@@ -556,8 +511,21 @@ export default function IntelligenceDashboard({ initialCreateOpen = false }) {
               </div>
             </div>
           )}
-        </div>
-      </form>
+          </div>
+          <div className="ns-hub-template-row">
+            <span style={{ fontSize: "0.75rem", color: "#6e7681" }}>Try:</span>
+            {QUICK_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.label}
+                type="button"
+                className="ns-hub-template-btn"
+                onClick={() => applyTemplate(tpl)}
+              >
+                + {tpl.label}
+              </button>
+            ))}
+          </div>
+        </form>
 
       {/* Projects History & Exports */}
       <div className="ns-ai-dashboard-split">
@@ -692,6 +660,7 @@ export default function IntelligenceDashboard({ initialCreateOpen = false }) {
           )}
         </div>
       </div>
+    </div>
     </div>
     </ClientLayout>
   );

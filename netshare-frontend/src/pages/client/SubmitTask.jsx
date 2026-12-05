@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Send, Globe2, MapPin, Zap, ArrowLeft, RefreshCw } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
@@ -11,13 +11,16 @@ import "./SubmitTask.css";
 
 function SubmitTask() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const prefillUrl = searchParams.get("targetUrl") || "";
+  const prefillService = searchParams.get("serviceType") || "accessibility_testing";
 
   const [form, setForm] = useState({
-    targetUrl: "",
+    targetUrl: prefillUrl,
     method: "GET",
-    serviceType: "accessibility_testing",
+    serviceType: prefillService,
     targetRegion: "",
-    executionLimit: 5,
+    executionLimit: prefillService === "PUBLIC_DATA_FETCH" ? 1 : 5,
   });
 
   const [loading, setLoading] = useState(false);
@@ -252,12 +255,17 @@ function SubmitTask() {
         navigate(createdTaskId ? `/client/tasks/${createdTaskId}` : "/client/tasks");
       }, 1000);
     } catch (err) {
-      setError(
-        err.response?.data?.message ||
-          (err.response
-            ? "Task submission failed. Please retry."
-            : "Cannot reach the backend. Check its connection and retry.")
-      );
+      const status = err?.response?.status;
+      if (status === 404 || err?.response?.data?.code === "SERVICE_UNAVAILABLE") {
+        setError(err.response?.data?.message || "This service is disabled by backend configuration.");
+      } else {
+        setError(
+          err.response?.data?.message ||
+            (err.response
+              ? "Task submission failed. Please retry."
+              : "Cannot reach the backend. Check its connection and retry.")
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -494,6 +502,7 @@ function SubmitTask() {
                   type="submit"
                   disabled={
                     loading || effectiveQuoteLoading || !activeRegion || !hasAvailableCountry || !effectivePricing || !hasValidExecutionLimit ||
+                    (form.serviceType === "PUBLIC_DATA_FETCH" && !publicFetchEnabled) ||
                     (form.serviceType === "BROWSER_PAGE_INSPECT" && !browserInspectEnabled) ||
                     (form.serviceType === "SSL_CERTIFICATE_CHECK" && !sslCheckEnabled) ||
                     (walletBalance !== null && effectivePricing && walletBalance < effectivePricing.totalCredits)

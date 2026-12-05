@@ -73,11 +73,26 @@ export default function EcommerceMonitors() {
     });
   }, [monitors, searchQuery, stockFilter]);
 
-  const comparisonRows = useMemo(() => (
-    [...monitors]
-      .filter(m => m.currentPriceMinorUnits != null)
-      .sort((a, b) => (a.currentPriceMinorUnits ?? 0) - (b.currentPriceMinorUnits ?? 0))
-  ), [monitors]);
+  const comparisonGroups = useMemo(() => {
+    const byCurrency = new Map();
+    for (const m of monitors) {
+      if (m.currentPriceMinorUnits == null) continue;
+      const cur = String(m.currency || 'USD').toUpperCase();
+      if (!byCurrency.has(cur)) byCurrency.set(cur, []);
+      byCurrency.get(cur).push(m);
+    }
+    return [...byCurrency.entries()]
+      .filter(([, rows]) => rows.length >= 2)
+      .map(([currency, rows]) => ({
+        currency,
+        rows: [...rows].sort((a, b) => (a.currentPriceMinorUnits ?? 0) - (b.currentPriceMinorUnits ?? 0)),
+      }));
+  }, [monitors]);
+
+  const mixedCurrencyCount = useMemo(() => {
+    const distinct = new Set(monitors.filter(m => m.currentPriceMinorUnits != null).map(m => String(m.currency || 'USD').toUpperCase()));
+    return distinct.size;
+  }, [monitors]);
 
   return <ClientLayout pageTitle="E-commerce Monitoring" pageSubtitle="">
     <main className="ec-page">
@@ -169,21 +184,28 @@ export default function EcommerceMonitors() {
           </div>
         ) : <div className="ec-table-wrap"><table className="ec-table"><thead><tr><th>Product</th><th>Latest price</th><th>Change</th><th>Stock</th><th>Region</th><th>Checks</th><th>Last observation</th><th>Status</th></tr></thead><tbody>{filteredMonitors.map(monitor => {
           const delta = formatPriceDelta(monitor.currentPriceMinorUnits, monitor.previousPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits);
-          return <tr key={monitor._id} onClick={() => navigate(`/client/ecommerce-monitors/${monitor._id}`)} tabIndex="0" onKeyDown={event => { if (event.key === 'Enter') navigate(`/client/ecommerce-monitors/${monitor._id}`); }}><td><div className="ec-product-row-flex">{monitor.productImageUrl && <img className="ec-product-thumb-sm" src={monitor.productImageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />}<div><strong>{monitor.productName}</strong><small>{monitor.websiteDomain ? `${monitor.websiteDomain} · ` : ''}{monitor.productUrl}</small></div></div></td><td>{monitor.currentPrice == null ? 'Not recorded' : formatMinorUnits(monitor.currentPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}{monitor.discountPercent != null && <small><span className="ec-discount-badge">-{monitor.discountPercent}% OFF</span></small>}</td><td><span className={`ec-direction ${monitor.priceDirection || 'unknown'}`}>{monitor.priceDirection === 'increase' ? '↑ Increase' : monitor.priceDirection === 'decrease' ? '↓ Decrease' : monitor.priceDirection === 'unchanged' ? 'Unchanged' : monitor.priceDirection === 'initial' ? 'Initial' : '—'}{monitor.priceChangePercent != null && monitor.priceDirection !== 'initial' ? ` · ${monitor.priceChangePercent}%` : ''}</span>{delta && monitor.priceDirection !== 'initial' && delta !== 'No change' && <small>{delta}</small>}</td><td><span className={`ec-stock ${monitor.stockAvailable === true ? 'in' : monitor.stockAvailable === false ? 'out' : 'unknown'}`}>{monitor.stockAvailable === true ? 'In stock' : monitor.stockAvailable === false ? 'Out of stock' : 'Unknown'}</span></td><td>{monitor.targetRegion}</td><td>{Number(monitor.completedRuns || 0)} complete <span className="ec-muted">/ {Number(monitor.failedRuns || 0)} failed</span>{monitor.lastFailureCategory && <small style={{ color: '#fbbf24' }}>{monitor.lastFailureCategory.replaceAll('_', ' ')}</small>}</td><td>{displayTimestamp(monitor.lastObservedAt)}</td><td><span className={`ec-status ${monitor.status}`}>{monitor.status?.replaceAll('_', ' ') || 'Unknown'}</span></td></tr>;
+          return <tr key={monitor._id} onClick={() => navigate(`/client/ecommerce-monitors/${monitor._id}`)} tabIndex="0" onKeyDown={event => { if (event.key === 'Enter') navigate(`/client/ecommerce-monitors/${monitor._id}`); }}><td><div className="ec-product-row-flex">{monitor.productImageUrl && <img className="ec-product-thumb-sm" src={monitor.productImageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />}<div><strong>{monitor.productName}</strong><small>{monitor.websiteDomain ? `${monitor.websiteDomain} · ` : ''}{monitor.productUrl}</small></div></div></td><td>{monitor.currentPrice == null ? 'Not recorded' : formatMinorUnits(monitor.currentPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}{monitor.discountPercent != null && <small><span className="ec-discount-badge">-{monitor.discountPercent}% OFF</span></small>}</td><td><span className={`ec-direction ${monitor.priceDirection || 'unknown'}`}>{monitor.priceDirection === 'increase' ? '↑ Increase' : monitor.priceDirection === 'decrease' ? '↓ Decrease' : monitor.priceDirection === 'unchanged' ? 'Unchanged' : monitor.priceDirection === 'initial' ? 'Initial' : '—'}{monitor.priceChangePercent != null && monitor.priceDirection !== 'initial' ? ` · ${monitor.priceDirection === 'decrease' ? String(monitor.priceChangePercent).replace(/^-/, '') : monitor.priceChangePercent}%` : ''}</span>{delta && monitor.priceDirection !== 'initial' && delta !== 'No change' && <small>{delta}</small>}</td><td><span className={`ec-stock ${monitor.stockAvailable === true ? 'in' : monitor.stockAvailable === false ? 'out' : 'unknown'}`}>{monitor.stockAvailable === true ? 'In stock' : monitor.stockAvailable === false ? 'Out of stock' : 'Unknown'}</span></td><td>{monitor.targetRegion}</td><td>{Number(monitor.completedRuns || 0)} complete <span className="ec-muted">/ {Number(monitor.failedRuns || 0)} failed</span>{monitor.lastFailureCategory && <small style={{ color: '#fbbf24' }}>{monitor.lastFailureCategory.replaceAll('_', ' ')}</small>}</td><td>{displayTimestamp(monitor.lastObservedAt)}</td><td><span className={`ec-status ${monitor.status}`}>{monitor.status?.replaceAll('_', ' ') || 'Unknown'}</span></td></tr>;
         })}</tbody></table></div>}
       </section>
 
-      {comparisonRows.length >= 2 && (
-        <section className="ec-panel">
+      {mixedCurrencyCount > 1 && (
+        <div className="ec-notice" role="status">
+          <strong>Multiple currencies tracked</strong>
+          <span>Products with different currencies ({mixedCurrencyCount} currencies) are grouped separately below and never ranked together without exchange conversion.</span>
+        </div>
+      )}
+
+      {comparisonGroups.map((group) => (
+        <section key={group.currency} className="ec-panel">
           <div className="ec-panel-heading">
-            <div><p className="ec-kicker">CROSS-STORE BENCHMARK</p><h2>Competitor &amp; Tracked Product Comparison</h2></div>
-            <span>Sorted lowest to highest across your active catalog</span>
+            <div><p className="ec-kicker">CROSS-STORE BENCHMARK ({group.currency})</p><h2>Competitor &amp; Tracked Product Comparison ({group.currency})</h2></div>
+            <span>Sorted lowest to highest in {group.currency}</span>
           </div>
           <div className="ec-table-wrap">
             <table className="ec-table">
               <thead><tr><th>Rank</th><th>Product</th><th>Store / Domain</th><th>Current Price</th><th>Discount</th><th>Availability</th><th>Last Checked</th></tr></thead>
               <tbody>
-                {comparisonRows.map((m, idx) => (
+                {group.rows.map((m, idx) => (
                   <tr key={m._id} onClick={() => navigate(`/client/ecommerce-monitors/${m._id}`)} style={{ cursor: 'pointer' }}>
                     <td><strong>#{idx + 1}</strong></td>
                     <td><strong>{m.extractedTitle || m.productName}</strong></td>
@@ -198,7 +220,7 @@ export default function EcommerceMonitors() {
             </table>
           </div>
         </section>
-      )}
+      ))}
       <p className="ec-footnote">Prices and stock are shown only when validated observations have been persisted. Failed and incomplete checks do not update product state.</p>
     </main>
   </ClientLayout>;

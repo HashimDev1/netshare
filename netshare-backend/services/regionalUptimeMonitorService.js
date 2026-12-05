@@ -6,7 +6,7 @@ import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
 import TestingTask from '../models/TestingTask.js';
 import Wallet from '../models/Wallet.js';
 import User from '../models/User.js';
-import { addCredits, deductCredits } from './walletService.js';
+import { refundCredits, deductCredits } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { validateTarget } from './targetValidationService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
@@ -144,7 +144,7 @@ const refundAvailableCredits = async (monitor, session, { amount = monitor.avail
   monitor.availableCredits -= amount;
   monitor.refundedCredits += amount;
   await monitor.save({ session });
-  await addCredits({
+  await refundCredits({
     userId: monitor.clientId, taskId: monitor._id, amount,
     description: 'Unused regional uptime monitor credits returned',
     idempotencyKey: `regional-uptime-refund:${monitor._id}:${keySuffix}:${monitor.refundedCredits}`, session
@@ -305,7 +305,7 @@ export const settleRegionalUptimeRun = async ({ task, node, payload, session }) 
     if (monitor.status === 'active') monitor.availableCredits += run.costCredits;
     else {
       monitor.refundedCredits += run.costCredits;
-      await addCredits({
+      await refundCredits({
         userId: monitor.clientId, taskId: monitor._id, amount: run.costCredits,
         description: 'Unexecuted regional uptime run credits returned',
         idempotencyKey: `regional-uptime-run-refund:${run._id}`, session
@@ -337,7 +337,7 @@ export const failRegionalUptimeRun = async ({ task, reason, session }) => {
   if (monitor.status === 'active') monitor.availableCredits += run.costCredits;
   else {
     monitor.refundedCredits += run.costCredits;
-    await addCredits({
+    await refundCredits({
       userId: monitor.clientId, taskId: monitor._id, amount: run.costCredits,
       description: 'Unexecuted regional uptime run credits returned',
       idempotencyKey: `regional-uptime-run-refund:${run._id}`, session
@@ -415,16 +415,39 @@ const uptimeSummary = runs => {
   };
 };
 
-export const getRegionalUptimeMonitor = async ({ monitorId, clientId, historyLimit = 100 }) => {
+export const getRegionalUptimeMonitor = async ({ monitorId, clientId, historyLimit = 100, status = null, page = 1 }) => {
   const monitor = await RegionalUptimeMonitor.findOne({ _id: monitorId, clientId });
   if (!monitor) return null;
-  const runs = await RegionalUptimeRun.find({ monitorId }).sort({ sequence: -1 }).limit(UPTIME_MONITOR_LIMITS.maxHistory).lean();
+  const runFilter = { monitorId };
+  if (status && status !== 'all') runFilter.status = String(status);
+  const allRuns = await RegionalUptimeRun.find({ monitorId }).sort({ sequence: -1 }).limit(UPTIME_MONITOR_LIMITS.maxHistory).lean();
+  const filteredRuns = (status && status !== 'all') ? allRuns.filter(r => r.status === String(status)) : allRuns;
   const limit = Math.min(UPTIME_MONITOR_LIMITS.maxHistory, Math.max(1, Number(historyLimit) || 100));
-  return { monitor: publicMonitor(monitor), summary: uptimeSummary(runs), runs: runs.slice(0, limit).map(({ __v, taskId, ...run }) => run) };
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const start = (safePage - 1) * limit;
+  return {
+    monitor: publicMonitor(monitor),
+    summary: uptimeSummary(allRuns),
+    runs: filteredRuns.slice(start, start + limit).map(({ __v, taskId, ...run }) => run),
+    pagination: { total: filteredRuns.length, page: safePage, limit, pages: Math.max(1, Math.ceil(filteredRuns.length / limit)) },
+  };
 };
 
-export const listRegionalUptimeMonitors = async ({ clientId, limit = 100 }) => {
-  const monitors = await RegionalUptimeMonitor.find({ clientId }).sort({ createdAt: -1 }).limit(Math.min(100, Math.max(1, Number(limit) || 100))).lean();
+export const listRegionalUptimeMonitors = async ({ clientId, limit = 100, page = 1, status = null, region = null, q = '' } = {}) => {
+  const query = { clientId };
+  if (status && status !== 'all') query.status = String(status);
+  if (region && region !== 'all') query.targetRegion = String(region);
+  if (typeof q === 'string' && q.trim()) {
+    const escaped = q.trim().slice(0, 200).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    query.targetUrl = { $regex: escaped, $options: 'i' };
+  }
+  const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const monitors = await RegionalUptimeMonitor.find(query)
+    .sort({ createdAt: -1, _id: -1 })
+    .skip((safePage - 1) * safeLimit)
+    .limit(safeLimit)
+    .lean();
   return monitors.map(monitor => {
     const { __v, clientId: ownerId, ...safe } = monitor;
     return safe;
@@ -461,7 +484,6 @@ export const resumeRegionalUptimeMonitor = async ({ monitorId, clientId, adminOv
 };
 
 export const cancelRegionalUptimeMonitor = async ({ monitorId, clientId, adminOverride = false }) => {
-  if (!adminOverride) ensureRegionalUptimeMonitorEnabled();
   return runTransaction(async session => {
     const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
     const monitor = await RegionalUptimeMonitor.findOne(filter).session(session);
@@ -473,7 +495,7 @@ export const cancelRegionalUptimeMonitor = async ({ monitorId, clientId, adminOv
 
     const queuedRuns = await RegionalUptimeRun.find({ monitorId, status: 'queued' }).session(session);
     for (const run of queuedRuns) {
-      const task = await TestingTask.findOne({ _id: run.taskId, status: 'pending' }).session(session);
+      const task = await TestingTask.findOne({ _id: run.taskId, status: { $in: ['pending', 'assigned'] } }).session(session);
       if (!task) continue;
       task.status = 'cancelled';
       await task.save({ session });

@@ -13,6 +13,10 @@ import Notification from "../models/Notification.js";
 import RegionalUptimeMonitor from "../models/RegionalUptimeMonitor.js";
 import ContentChangeMonitor from "../models/ContentChangeMonitor.js";
 import EcommerceMonitor from "../models/EcommerceMonitor.js";
+import { failRegionalUptimeRun } from "../services/regionalUptimeMonitorService.js";
+import { failContentChangeRun } from "../services/contentChangeMonitorService.js";
+import { failEcommerceObservation } from "../services/ecommerceMonitorService.js";
+import { failSslCertificateRun } from "../services/sslCertificateMonitorService.js";
 import generateSessionToken from "../utils/generateSessionToken.js";
 import { findAvailableNode } from "../services/taskAllocationService.js";
 import { deductCredits, addCredits, refundFailedTaskCredits } from "../services/walletService.js";
@@ -79,7 +83,7 @@ const buildBasicCapabilitiesPayload = () => ({
   publicDataFetchEnabled: config.publicDataFetchEnabled === true,
   browserPageInspectEnabled: isBrowserPageInspectAvailable(config.browserPageInspectEnabled),
   regionalUptimeMonitorEnabled: config.regionalUptimeMonitorEnabled === true,
-  contentChangeMonitorEnabled: config.contentChangeMonitorEnabled === true,
+  contentChangeMonitorEnabled: config.contentChangeMonitorEnabled === true && config.publicDataFetchEnabled === true,
   ecommerceMonitorEnabled: config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true,
   sslCertificateMonitorEnabled: config.sslCertificateMonitorEnabled === true,
   sslCertificateCheckEnabled: config.sslCertificateMonitorEnabled === true,
@@ -93,6 +97,9 @@ const buildCapabilitiesPayload = () => ({
   ecommerceMonitorEnabled: config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true,
   sslCertificateMonitorEnabled: config.sslCertificateMonitorEnabled === true,
   sslCertificateCheckEnabled: config.sslCertificateMonitorEnabled === true,
+  performanceTestingEnabled: true,
+  accessibilityTestingEnabled: true,
+  localizationTestingEnabled: true,
   intelligenceEnabled: config.intelligenceEnabled === true,
   allocationMode: config.enableMlAllocation === true ? "ml_primary" : "analytical_fallback",
   mlAllocationEnabled: config.enableMlAllocation === true,
@@ -593,11 +600,36 @@ export const estimateTaskCost = async (req, res) => {
 
 export const getMyTasks = async (req, res) => {
   try {
-    const tasks = await TestingTask.find({ clientId: req.user._id })
-      .populate("assignedNodeId", "userId deviceName region egressCountryName egressCountryCode status ratingAverage ratingCount")
-      .sort({ createdAt: -1 });
+    const query = { clientId: req.user._id };
+    if (req.query.status && req.query.status !== 'all') query.status = String(req.query.status);
+    if (req.query.serviceType && req.query.serviceType !== 'all') query.serviceType = String(req.query.serviceType);
+    if (req.query.region && req.query.region !== 'all') query.targetRegion = String(req.query.region);
+    if (typeof req.query.q === 'string' && req.query.q.trim()) {
+      const cleanQ = req.query.q.trim().slice(0, 200);
+      const escaped = cleanQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.$or = /^[a-f\d]{24}$/i.test(cleanQ)
+        ? [{ _id: cleanQ }, { targetUrl: { $regex: escaped, $options: 'i' } }]
+        : [{ targetUrl: { $regex: escaped, $options: 'i' } }];
+    }
 
-    return res.json({ tasks });
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.max(1, Math.min(200, Number.parseInt(req.query.limit, 10) || 100));
+    const total = await TestingTask.countDocuments(query);
+
+    let findQuery = TestingTask.find(query)
+      .populate("assignedNodeId", "userId deviceName region egressCountryName egressCountryCode status ratingAverage ratingCount")
+      .sort({ createdAt: -1, _id: -1 });
+    if (hasPagination) {
+      findQuery = findQuery.skip((page - 1) * limit).limit(limit);
+    }
+    const tasks = await findQuery;
+
+    return res.json({
+      tasks,
+      total,
+      ...(hasPagination ? { page, limit, pages: Math.ceil(total / limit) } : {}),
+    });
   } catch (error) {
     return res.status(500).json({
       message: "Failed to fetch tasks",
@@ -748,6 +780,17 @@ export const downloadTaskReport = async (req, res) => {
       "httpSuccess",
       "contentLanguage",
       "htmlLanguage",
+      "metaLanguage",
+      "textDirection",
+      "hreflangCount",
+      "hasHtmlLang",
+      "hasDocumentTitle",
+      "hasMainLandmark",
+      "hasViewportMeta",
+      "hasH1Heading",
+      "imageCount",
+      "imagesMissingAlt",
+      "executionTtfbMs",
       "typedFinalUrl",
       "typedHttpStatus",
       "typedContentType",
@@ -757,6 +800,8 @@ export const downloadTaskReport = async (req, res) => {
       "typedPageTitle",
       "typedResourceCount",
       "typedBlockedResourceCount",
+      "typedScreenshotArtifactId",
+      "typedTextSizeBytes",
       "sslHostname",
       "sslTrusted",
       "sslIssuer",
@@ -809,6 +854,17 @@ export const downloadTaskReport = async (req, res) => {
       execution?.serviceEvidence?.httpSuccess ?? '',
       execution?.serviceEvidence?.contentLanguage ?? '',
       execution?.serviceEvidence?.htmlLanguage ?? '',
+      execution?.serviceEvidence?.metaLanguage ?? '',
+      execution?.serviceEvidence?.textDirection ?? '',
+      execution?.serviceEvidence?.hreflangCount ?? '',
+      execution?.serviceEvidence?.hasHtmlLang ?? '',
+      execution?.serviceEvidence?.hasDocumentTitle ?? '',
+      execution?.serviceEvidence?.hasMainLandmark ?? '',
+      execution?.serviceEvidence?.hasViewportMeta ?? '',
+      execution?.serviceEvidence?.hasH1Heading ?? '',
+      execution?.serviceEvidence?.imageCount ?? '',
+      execution?.serviceEvidence?.imagesMissingAlt ?? '',
+      execution?.ttfbMs ?? '',
       typed?.finalUrl ?? '',
       typed?.httpStatus ?? '',
       typed?.contentType ?? (bp ? 'text/html' : ''),
@@ -818,6 +874,8 @@ export const downloadTaskReport = async (req, res) => {
       bp?.pageTitle ?? '',
       bp?.resourceCount ?? '',
       bp?.blockedResourceCount ?? '',
+      bp?.screenshotArtifact?.artifactId ?? '',
+      bp?.textSizeBytes ?? '',
       ssl?.hostname ?? '',
       ssl?.trusted ?? '',
       ssl?.issuer ?? '',
@@ -1224,7 +1282,16 @@ export const failTask = async (req, res) => {
     await task.save();
 
     if (!wasAlreadyFailed) {
-      await refundFailedTaskCredits(task, { reason });
+      if (task.regionalUptimeRunId || task.contentChangeRunId || task.ecommerceObservationId || task.sslCertificateRunId) {
+        await runTransaction(async tx => {
+          if (task.regionalUptimeRunId) await failRegionalUptimeRun({ task, reason, session: tx });
+          if (task.contentChangeRunId) await failContentChangeRun({ task, reason, session: tx });
+          if (task.ecommerceObservationId) await failEcommerceObservation({ task, reason, session: tx });
+          if (task.sslCertificateRunId) await failSslCertificateRun({ task, reason, session: tx });
+        }).catch(() => {});
+      } else {
+        await refundFailedTaskCredits(task, { reason });
+      }
     }
 
     // Create a failed TaskResult record

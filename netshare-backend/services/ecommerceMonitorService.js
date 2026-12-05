@@ -6,7 +6,7 @@ import EcommerceObservation from '../models/EcommerceObservation.js';
 import TestingTask from '../models/TestingTask.js';
 import User from '../models/User.js';
 import Wallet from '../models/Wallet.js';
-import { addCredits, deductCredits } from './walletService.js';
+import { addCredits, deductCredits, refundCredits } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { validateTarget } from './targetValidationService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
@@ -272,8 +272,9 @@ const safeDomain = url => {
 
 const shortOptionalText = (value, max = 240) => {
   if (typeof value !== 'string') return null;
-  const cleaned = decodeBasicEntities(value.replace(/<[^>]+>/g, ' '));
-  return cleaned ? cleaned.slice(0, max) : null;
+  const decoded = decodeBasicEntities(value.replace(/<[^>]+>/g, ' '));
+  const stripped = decoded.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return stripped ? stripped.slice(0, max) : null;
 };
 
 const hashText = value => value ? crypto.createHash('sha256').update(value, 'utf8').digest('hex') : null;
@@ -370,7 +371,7 @@ const refundAvailableCredits = async (monitor, session, { amount = monitor.avail
   monitor.availableCredits -= amount;
   monitor.refundedCredits += amount;
   await monitor.save({ session });
-  await addCredits({
+  await refundCredits({
     userId: monitor.clientId, taskId: monitor._id, amount,
     description: 'Unused e-commerce monitor credits returned',
     idempotencyKey: `ecommerce-refund:${monitor._id}:${keySuffix}:${monitor.refundedCredits}`, session
@@ -507,8 +508,12 @@ const decodeBasicEntities = value => String(value || '')
 const normalizeHtmlPriceToken = raw => {
   if (raw && typeof raw === 'object' && typeof raw[jsonNumberText] === 'string') return raw;
   if (typeof raw === 'number') return raw;
-  const cleaned = decodeBasicEntities(raw).replace(/,/g, '');
-  const match = /(?:^|[^\d.])((?:0|[1-9]\d*)(?:\.\d+)?)(?:$|[^\d.])/.exec(cleaned);
+  let cleaned = decodeBasicEntities(raw);
+  // Support European decimal comma (e.g., "19,99 €" or "1.299,99") before stripping thousands commas
+  cleaned = cleaned.replace(/(\d)\.(\d{3})(?=[,\s]|$)/g, '$1$2');
+  cleaned = cleaned.replace(/(\d),(\d{1,2})(?!\d)/g, '$1.$2');
+  cleaned = cleaned.replace(/,/g, '');
+  const match = /(?:^|[^\d.-])((?:0|[1-9]\d*)(?:\.\d+)?)(?:$|[^\d.])/.exec(cleaned);
   if (!match) throw fail('HTML price field does not contain a valid decimal price');
   return match[1];
 };
@@ -928,10 +933,20 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
     : parsed.priceMinorUnits > previousPriceMinorUnits ? 'increase'
       : parsed.priceMinorUnits < previousPriceMinorUnits ? 'decrease' : 'unchanged';
   const priceChangeBasisPoints = previousPriceMinorUnits == null ? null : percentageBasisPoints(previousPriceMinorUnits, parsed.priceMinorUnits);
-  const prevStock = monitor.stockAvailable;
+  const prevStock = typeof monitor.stockAvailable === 'boolean'
+    ? monitor.stockAvailable
+    : (typeof monitor.previousStockAvailable === 'boolean' ? monitor.previousStockAvailable : null);
   const stockChanged = typeof prevStock === 'boolean' && typeof parsed.stockAvailable === 'boolean' && prevStock !== parsed.stockAvailable;
   const newDescHash = hashText(parsed.productDescription);
-  const descriptionChanged = Boolean(monitor.lastDescriptionHash && newDescHash && monitor.lastDescriptionHash !== newDescHash);
+  const descriptionChanged = Boolean(
+    (monitor.lastDescriptionHash && newDescHash && monitor.lastDescriptionHash !== newDescHash) ||
+    (monitor.lastDescriptionHash && !newDescHash)
+  );
+  const promotionChanged = Boolean(
+    monitor.completedRuns > 0 &&
+    ((monitor.promotionText || null) !== (parsed.promotionText || null) ||
+      (monitor.discountPercent ?? null) !== (parsed.discountPercent ?? null))
+  );
 
   observation.status = 'observed';
   observation.priceMinorUnits = parsed.priceMinorUnits;
@@ -939,6 +954,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   observation.originalPriceMinorUnits = parsed.originalPriceMinorUnits;
   observation.discountPercent = parsed.discountPercent;
   observation.promotionText = parsed.promotionText;
+  observation.promotionChanged = promotionChanged;
   observation.priceDirection = priceDirection;
   observation.priceChangeBasisPoints = priceChangeBasisPoints;
   observation.stockAvailable = parsed.stockAvailable;
@@ -962,13 +978,16 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   monitor.promotionText = parsed.promotionText;
   monitor.priceDirection = priceDirection;
   monitor.priceChangeBasisPoints = priceChangeBasisPoints;
-  monitor.previousStockAvailable = prevStock;
+  if (typeof monitor.stockAvailable === 'boolean') monitor.previousStockAvailable = monitor.stockAvailable;
   monitor.stockAvailable = parsed.stockAvailable;
   if (parsed.extractedTitle) monitor.extractedTitle = parsed.extractedTitle;
   if (parsed.productImageUrl) monitor.productImageUrl = parsed.productImageUrl;
   if (parsed.productDescription) {
     monitor.productDescription = parsed.productDescription;
     monitor.lastDescriptionHash = newDescHash;
+  } else if (descriptionChanged) {
+    monitor.productDescription = null;
+    monitor.lastDescriptionHash = null;
   }
   monitor.descriptionChanged = descriptionChanged;
   monitor.lastFailureCategory = null;

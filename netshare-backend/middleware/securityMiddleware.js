@@ -182,13 +182,9 @@ export const validateTaskSubmission = (req, res, next) => {
     "accessibility_testing",
     "localization_testing",
     "performance_testing",
-    ...(process.env.PUBLIC_DATA_FETCH_ENABLED === 'true' ? ['PUBLIC_DATA_FETCH'] : []),
-    ...(isBrowserPageInspectAvailable(process.env.BROWSER_PAGE_INSPECT_ENABLED === 'true')
-      ? [BROWSER_PAGE_INSPECT]
-      : []),
-    ...(process.env.SSL_CERTIFICATE_MONITOR_ENABLED === 'true'
-      ? [SSL_CERTIFICATE_CHECK]
-      : []),
+    "PUBLIC_DATA_FETCH",
+    BROWSER_PAGE_INSPECT,
+    SSL_CERTIFICATE_CHECK,
   ];
   if (!supportedServices.includes(serviceType)) {
     return res.status(400).json({ message: "Unsupported service type" });

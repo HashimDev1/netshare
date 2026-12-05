@@ -59,6 +59,10 @@ const crawlFrontierItemSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    preferDocumentFetch: {
+      type: Boolean,
+      default: false,
+    },
     status: {
       type: String,
       enum: ['discovered', 'selected', 'queued', 'collecting', 'collected', 'failed', 'skipped', 'blocked'],

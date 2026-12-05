@@ -372,10 +372,59 @@ export const TOOL_METADATA = Object.freeze({
 
 const DECLARATION_BY_NAME = new Map(AGENT_TOOL_DECLARATIONS.map(d => [d.name, d]));
 
-const DEFAULT_ALIAS_SCHEMA = Object.freeze({
+const EXPORT_ALIAS_SCHEMA = Object.freeze({
   type: 'object',
-  properties: {},
-  additionalProperties: true,
+  properties: {
+    variant: { type: 'string', enum: ['default', 'original', 'reader'] },
+    documentId: { type: 'string' },
+  },
+  additionalProperties: false,
+});
+
+const ALIAS_TOOL_SCHEMAS = Object.freeze({
+  CollectPage: DECLARATION_BY_NAME.get('CollectWebPage')?.parameters,
+  CollectSelectedLinks: DECLARATION_BY_NAME.get('DiscoverAndCollectLinks')?.parameters,
+  ReadCollectedPage: Object.freeze({
+    type: 'object',
+    properties: {
+      documentId: { type: 'string', description: 'Collected document ID' },
+    },
+    required: ['documentId'],
+    additionalProperties: false,
+  }),
+  ExtractStructuredData: Object.freeze({
+    type: 'object',
+    properties: {
+      focusKeys: { type: 'array', items: { type: 'string' } },
+      limit: { type: 'integer' },
+    },
+    additionalProperties: false,
+  }),
+  GeneratePDF: EXPORT_ALIAS_SCHEMA,
+  GenerateHTML: EXPORT_ALIAS_SCHEMA,
+  GenerateJSON: EXPORT_ALIAS_SCHEMA,
+  GenerateCSV: EXPORT_ALIAS_SCHEMA,
+});
+
+const TOOL_RANGE_RULES = Object.freeze({
+  DiscoverLinks: { limit: { min: 1, max: 100 } },
+  CollectSelectedLinks: { maxCount: { min: 1, max: 25 } },
+  DiscoverAndCollectLinks: { maxCount: { min: 1, max: 25 } },
+  SearchCollection: { limit: { min: 1, max: 50 } },
+  ReadDocumentChunks: { offset: { min: 0, max: 5_000_000 }, limit: { min: 100, max: 6000 } },
+  AnalyzeChanges: { limit: { min: 1, max: 100 } },
+  GetPageInspectionResult: { limit: { min: 1, max: 20 } },
+  GetSslIntelligence: { limit: { min: 1, max: 20 } },
+  GetEcommerceIntelligence: { limit: { min: 1, max: 20 } },
+  GetContentChangeHistory: { limit: { min: 1, max: 20 } },
+  GetUptimeIntelligence: { limit: { min: 1, max: 20 } },
+  CreateMonitoringRequest: {
+    expectedStatusCode: { min: 100, max: 599 },
+    warningDays: { min: 1, max: 90 },
+    intervalMinutes: { min: 5, max: 1440 },
+    maxRuns: { min: 1, max: 500 },
+    maxBudgetCredits: { min: 1, max: 50000 },
+  },
 });
 
 export const getToolDefinition = (name) => {
@@ -416,7 +465,7 @@ export const getToolDefinition = (name) => {
     timeoutMs: meta.timeoutMs,
     cancellable: Boolean(meta.cancellable),
     llmExposed: Boolean(decl),
-    inputSchema: decl?.parameters || DEFAULT_ALIAS_SCHEMA,
+    inputSchema: decl?.parameters || ALIAS_TOOL_SCHEMAS[name] || Object.freeze({ type: 'object', properties: {}, additionalProperties: false }),
     outputSummary: meta.outputSummary,
   };
 };
@@ -513,14 +562,14 @@ export const validateToolArguments = (name, args) => {
     };
   }
 
-  const schema = def.inputSchema || DEFAULT_ALIAS_SCHEMA;
+  const schema = def.inputSchema || Object.freeze({ type: 'object', properties: {}, additionalProperties: false });
   const props = schema.properties || {};
   const propNames = Object.keys(props);
   const errors = [];
   const strippedKeys = [];
   const clean = {};
 
-  if (propNames.length > 0 && schema.additionalProperties !== true) {
+  if (schema.additionalProperties !== true) {
     for (const [k, v] of Object.entries(input)) {
       if (Object.prototype.hasOwnProperty.call(props, k)) {
         clean[k] = v;
@@ -532,11 +581,26 @@ export const validateToolArguments = (name, args) => {
     Object.assign(clean, input);
   }
 
+  const rangeRules = TOOL_RANGE_RULES[name] || {};
   for (const key of propNames) {
     if (!Object.prototype.hasOwnProperty.call(clean, key) || clean[key] === undefined) continue;
     const res = validateAndCoerceProperty(key, clean[key], props[key]);
-    if (!res.ok) errors.push(res.error);
-    else clean[key] = res.value;
+    if (!res.ok) {
+      errors.push(res.error);
+      continue;
+    }
+    const rule = rangeRules[key];
+    if (rule && typeof res.value === 'number') {
+      if (rule.min != null && res.value < rule.min) {
+        errors.push(`Parameter '${key}' must be at least ${rule.min}.`);
+        continue;
+      }
+      if (rule.max != null && res.value > rule.max) {
+        errors.push(`Parameter '${key}' must not exceed ${rule.max}.`);
+        continue;
+      }
+    }
+    clean[key] = res.value;
   }
 
   const required = Array.isArray(schema.required) ? schema.required : [];
@@ -557,24 +621,51 @@ export const validateToolArguments = (name, args) => {
   };
 };
 
-export const withToolTimeout = async (promise, ms, toolName) => {
+export const withToolTimeout = async (promiseOrFactory, ms, toolName, externalSignal = null) => {
   const timeoutMs = Math.max(1, Number(ms || 15000));
+  const controller = new AbortController();
   let timer = null;
+  const onExternalAbort = () => {
+    const cancelErr = new Error(`Tool '${toolName}' cancelled by client.`);
+    cancelErr.name = 'AbortError';
+    cancelErr.code = 'AGENT_CANCELLED';
+    cancelErr.status = 499;
+    controller.abort(cancelErr);
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) onExternalAbort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
   try {
+    if (controller.signal.aborted) {
+      throw controller.signal.reason || Object.assign(new Error(`Tool '${toolName}' cancelled by client.`), { name: 'AbortError', code: 'AGENT_CANCELLED', status: 499 });
+    }
+    const targetPromise = typeof promiseOrFactory === 'function'
+      ? promiseOrFactory(controller.signal)
+      : promiseOrFactory;
+
     return await Promise.race([
-      promise,
+      targetPromise,
       new Promise((_, reject) => {
+        if (externalSignal) {
+          controller.signal.addEventListener('abort', () => {
+            reject(controller.signal.reason || Object.assign(new Error(`Tool '${toolName}' aborted.`), { name: 'AbortError', code: 'AGENT_CANCELLED', status: 499 }));
+          }, { once: true });
+        }
         timer = setTimeout(() => {
           const err = new Error(`Tool '${toolName}' timed out after ${timeoutMs}ms.`);
           err.status = 504;
           err.statusCode = 504;
           err.code = 'TOOL_TIMEOUT';
           err.isOperational = true;
+          controller.abort(err);
           reject(err);
         }, timeoutMs);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 };

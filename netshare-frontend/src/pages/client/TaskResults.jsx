@@ -36,14 +36,24 @@ export default function TaskResults() {
   const [filters, setFilters] = useState({ service: 'all', region: 'all', status: 'all', q: '', from: '', to: '', page: 1, limit: 25 });
   const [revision, setRevision] = useState(0);
   const [library, setLibrary] = useState(null);
+  const [libLoading, setLibLoading] = useState(true);
   const [libQuery, setLibQuery] = useState('');
   const [libDomain, setLibDomain] = useState('all');
+  const [libPage, setLibPage] = useState(1);
+
+  const [libError, setLibError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
-    getPublicFetchLibrary({ q: libQuery, domain: libDomain, limit: 24 })
-      .then(res => { if (!controller.signal.aborted) setLibrary(res); })
-      .catch(() => {});
+    void Promise.resolve().then(() => { if (!controller.signal.aborted) setLibLoading(true); });
+    getPublicFetchLibrary({ q: libQuery, domain: libDomain, limit: 100 }, { signal: controller.signal })
+      .then(res => { if (!controller.signal.aborted) { setLibrary(res); setLibError(''); setLibPage(1); } })
+      .catch(err => {
+        if (!controller.signal.aborted && err?.code !== 'ERR_CANCELED') {
+          setLibError(err?.response?.data?.message || 'Could not load Public Data Fetch library.');
+        }
+      })
+      .finally(() => { if (!controller.signal.aborted) setLibLoading(false); });
     return () => controller.abort();
   }, [libQuery, libDomain, revision]);
   useEffect(() => {
@@ -100,8 +110,9 @@ export default function TaskResults() {
     <div className="ps-page-header"><div><h1 className="ps-page-title">Results &amp; evidence</h1><p className="ps-page-subtitle">Stored measurements from your tasks. Historical records are separate from current execution status.</p></div><button className="ps-btn-dark" disabled={loading} onClick={() => setRevision(value => value + 1)}>{loading ? 'Loading...' : 'Refresh'}</button></div>
     {error && <div className="ps-alert error" role="alert">{error}{data && ' The last loaded records are shown; they may be out of date.'}</div>}
     {downloadError && <div className="ps-alert error" role="alert">{downloadError}</div>}
-    {capError && <div className="ev-notice">{capError}</div>}
-    {capabilities && <div className="ev-disabled-services">{[['publicDataFetchEnabled', 'Public data fetch'], ['regionalUptimeMonitorEnabled', 'Uptime monitoring'], ['contentChangeMonitorEnabled', 'Content monitoring'], ['ecommerceMonitorEnabled', 'E-commerce monitoring'], ['browserPageInspectEnabled', 'Browser inspection']].filter(([key]) => capabilities[key] !== true).map(([key, label]) => <span key={key}>{label}: disabled for new execution</span>)}</div>}
+    {capError && <div className="ps-alert error" role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>{capError}<button type="button" className="ps-btn-dark" onClick={() => setRevision(v => v + 1)}>Retry</button></div>}
+    {libError && <div className="ps-alert error" role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>{libError}<button type="button" className="ps-btn-dark" onClick={() => setRevision(v => v + 1)}>Retry</button></div>}
+    {capabilities && <div className="ev-disabled-services">{[['publicDataFetchEnabled', 'Public data fetch'], ['regionalUptimeMonitorEnabled', 'Uptime monitoring'], ['contentChangeMonitorEnabled', 'Content monitoring'], ['ecommerceMonitorEnabled', 'E-commerce monitoring'], ['browserPageInspectEnabled', 'Browser inspection'], ['sslCertificateMonitorEnabled', 'SSL monitoring']].filter(([key]) => capabilities[key] !== true).map(([key, label]) => <span key={key}>{label}: disabled for new execution</span>)}</div>}
     <section className="ev-metrics" aria-label="Task counts">{[['total', 'Total tasks'], ['completed', 'Completed / settled'], ['failed', 'Failed tasks'], ['pending', 'Pending / running']].map(([key, label]) => <Metric key={key} label={label} value={data ? displayMetric(data.summary[key]) : loading ? 'Loading...' : 'Unavailable'} note="Across your account" />)}</section>
     <div className="ev-panel"><div className="ev-toolbar">
       <label>Search URL / ID<input type="search" placeholder="https:// or task ID" value={filters.q} onChange={event => change('q', event.target.value)} /></label>
@@ -135,25 +146,36 @@ export default function TaskResults() {
           </select>
         </div>
       </div>
-      {!library?.items?.length ? (
+      {libLoading && !library ? (
+        <div className="ps-loading-state">Loading stored public document library...</div>
+      ) : !library?.items?.length ? (
         <div className="ev-empty">No stored public documents match the current library filter yet.</div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12, marginTop: 12 }}>
-          {library.items.map(item => (
-            <article key={`${item.sourceKind}-${item.id}`} style={{ background: 'rgba(15, 23, 42, 0.55)', border: '1px solid rgba(148,163,184,0.18)', borderRadius: 12, padding: 12, display: 'grid', gap: 6 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <span className="ps-badge completed">{item.domain || 'page'}</span>
-                <small style={{ color: '#94a3b8' }}>{item.contentType}</small>
-              </div>
-              <Link to={item.openPath} style={{ color: '#f8fafc', fontWeight: 600, fontSize: 13.5, wordBreak: 'break-word' }}>{item.title}</Link>
-              <small style={{ color: '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.url}</small>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#64748b' }}>
-                <span>HTTP {item.httpStatus ?? '—'} · {item.region}</span>
-                <span>{displayDate(item.capturedAt)}</span>
-              </div>
-            </article>
-          ))}
-        </div>
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12, marginTop: 12 }}>
+            {library.items.slice((libPage - 1) * 12, libPage * 12).map(item => (
+              <article key={`${item.sourceKind}-${item.id}`} style={{ background: 'rgba(15, 23, 42, 0.55)', border: '1px solid rgba(148,163,184,0.18)', borderRadius: 12, padding: 12, display: 'grid', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span className="ps-badge completed">{item.domain || 'page'}</span>
+                  <small style={{ color: '#94a3b8' }}>{item.contentType}</small>
+                </div>
+                <Link to={item.openPath} style={{ color: '#f8fafc', fontWeight: 600, fontSize: 13.5, wordBreak: 'break-word' }}>{item.title}</Link>
+                <small style={{ color: '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.url}</small>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#64748b' }}>
+                  <span>HTTP {item.httpStatus ?? '—'} · {item.region}</span>
+                  <span>{displayDate(item.capturedAt)}</span>
+                </div>
+              </article>
+            ))}
+          </div>
+          {library.items.length > 12 && (
+            <div className="ev-pagination" style={{ marginTop: 12 }}>
+              <button type="button" className="ps-btn-dark" disabled={libPage <= 1} onClick={() => setLibPage(p => p - 1)}>Previous</button>
+              <span>Page {libPage} of {Math.ceil(library.items.length / 12)} ({library.items.length} loaded)</span>
+              <button type="button" className="ps-btn-dark" disabled={libPage >= Math.ceil(library.items.length / 12)} onClick={() => setLibPage(p => p + 1)}>Next</button>
+            </div>
+          )}
+        </>
       )}
     </section>
     <div className="ev-toolbar"><Link to="/client/uptime-monitors" className="ps-btn-dark">Uptime results</Link><Link to="/client/content-monitors" className="ps-btn-dark">Content change results</Link><Link to="/client/ecommerce-monitors" className="ps-btn-dark">E-commerce monitoring</Link></div>

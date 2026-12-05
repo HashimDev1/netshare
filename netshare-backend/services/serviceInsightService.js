@@ -1,6 +1,7 @@
 import TestingTask from '../models/TestingTask.js';
 import TaskResult from '../models/TaskResult.js';
 import CollectedDocument from '../models/CollectedDocument.js';
+import ResearchProject from '../models/ResearchProject.js';
 import RegionalUptimeMonitor from '../models/RegionalUptimeMonitor.js';
 import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
 import ContentChangeMonitor from '../models/ContentChangeMonitor.js';
@@ -16,6 +17,7 @@ import {
   sanitizeUntrustedWebContent,
 } from './aiProviderService.js';
 import { maskNodeRef } from './clientResearchDataService.js';
+import { summarizeResult } from './resultEvidenceService.js';
 
 const fail = (message, status = 400, code = 'INVALID_SERVICE_INSIGHT_REQUEST') =>
   Object.assign(new Error(message), { status, statusCode: status, code, isOperational: true });
@@ -28,6 +30,9 @@ export const SUPPORTED_INSIGHT_SERVICES = Object.freeze([
   'SSL_CERTIFICATE_MONITOR',
   'SSL_CERTIFICATE_CHECK',
   'PUBLIC_DATA_FETCH',
+  'PERFORMANCE_TESTING',
+  'ACCESSIBILITY_TESTING',
+  'LOCALIZATION_TESTING',
 ]);
 
 const extractDomainSafe = (rawUrl) => {
@@ -40,10 +45,11 @@ const extractDomainSafe = (rawUrl) => {
 
 const formatMinorPrice = (minorUnits, fractionDigits = 2, currency = 'USD') => {
   if (!Number.isFinite(Number(minorUnits))) return null;
-  const val = Number(minorUnits) / (10 ** Math.max(0, Math.min(4, Number(fractionDigits ?? 2))));
+  const frac = Math.max(0, Math.min(4, Number.isInteger(fractionDigits) ? fractionDigits : 2));
+  const val = Number(minorUnits) / (10 ** frac);
   return `${currency || 'USD'} ${val.toLocaleString('en-US', {
-    minimumFractionDigits: fractionDigits === 0 ? 0 : 2,
-    maximumFractionDigits: fractionDigits === 0 ? 0 : 2,
+    minimumFractionDigits: frac,
+    maximumFractionDigits: frac,
   })}`;
 };
 
@@ -102,22 +108,27 @@ const findRelatedClientPages = async ({ clientId, sourceUrl, excludeTaskId = nul
   const domain = extractDomainSafe(sourceUrl);
   if (!clientId) return [];
 
+  const activeProjects = await ResearchProject.find({ clientId, deletedAt: null }).select('_id').lean();
+  const activeProjectIds = activeProjects.map(p => p._id);
+
   const taskQuery = {
     clientId,
     status: { $in: ['completed', 'settled'] },
     serviceType: { $in: ['PUBLIC_DATA_FETCH', 'BROWSER_PAGE_INSPECT'] },
     ...(excludeTaskId ? { _id: { $ne: excludeTaskId } } : {}),
   };
-  const docQuery = { clientId };
+  const docQuery = { clientId, projectId: { $in: activeProjectIds } };
 
   const [tasks, docs] = await Promise.all([
     TestingTask.find(taskQuery).sort({ createdAt: -1 }).limit(30).lean(),
-    CollectedDocument.find(docQuery).sort({ executedAt: -1, createdAt: -1 }).limit(30).lean(),
+    activeProjectIds.length > 0
+      ? CollectedDocument.find(docQuery).sort({ executedAt: -1, createdAt: -1 }).limit(30).lean()
+      : Promise.resolve([]),
   ]);
 
   const related = [];
   for (const t of tasks) {
-    const tUrl = t.publicFetch?.targetUrl || t.browserPageInspect?.targetUrl || t.targetUrl || '';
+    const tUrl = t.targetUrl || t.publicFetch?.targetUrl || t.browserPageInspect?.targetUrl || '';
     const tDomain = extractDomainSafe(tUrl);
     if (!domain || tDomain === domain || related.length < 3) {
       related.push({
@@ -126,9 +137,10 @@ const findRelatedClientPages = async ({ clientId, sourceUrl, excludeTaskId = nul
         serviceType: t.serviceType,
         url: tUrl,
         domain: tDomain,
-        title: t.title || tUrl || `Task ${String(t._id).slice(-6)}`,
+        title: tUrl || `Task ${String(t._id).slice(-6)}`,
         sameDomain: Boolean(domain && tDomain === domain),
         capturedAt: t.updatedAt || t.createdAt || null,
+        openPath: `/client/tasks/${t._id}`,
       });
     }
   }
@@ -146,6 +158,7 @@ const findRelatedClientPages = async ({ clientId, sourceUrl, excludeTaskId = nul
         title: d.title || d.finalUrl,
         sameDomain: Boolean(domain && dDomain === domain),
         capturedAt: d.executedAt || d.createdAt || null,
+        openPath: `/client/intelligence/projects/${d.projectId}?docId=${d._id}`,
       });
     }
   }
@@ -440,23 +453,29 @@ export const generateClientServiceInsight = async ({
     const prevFormatted = formatMinorPrice(monitor.previousPriceMinorUnits, frac, monitor.currency);
     const origFormatted = formatMinorPrice(monitor.originalPriceMinorUnits, frac, monitor.currency);
 
-    const competitorComparison = peerMonitors.map(pm => ({
-      monitorId: String(pm._id),
-      isCurrentTarget: String(pm._id) === String(monitor._id),
-      productName: pm.extractedTitle || pm.productName,
-      domain: extractDomainSafe(pm.productUrl),
-      productUrl: pm.productUrl,
-      currency: pm.currency || 'USD',
-      currentPriceMinorUnits: pm.currentPriceMinorUnits ?? null,
-      currentPriceFormatted: formatMinorPrice(pm.currentPriceMinorUnits, pm.currencyFractionDigits ?? 2, pm.currency),
-      originalPriceFormatted: formatMinorPrice(pm.originalPriceMinorUnits, pm.currencyFractionDigits ?? 2, pm.currency),
-      discountPercent: pm.discountPercent ?? null,
-      stockAvailable: pm.stockAvailable ?? null,
-      priceDirection: pm.priceDirection || 'unknown',
-      lastObservedAt: pm.lastObservedAt || pm.updatedAt || null,
-    }));
+    const targetCurrency = String(monitor.currency || 'USD').toUpperCase();
+    const competitorComparison = peerMonitors.map(pm => {
+      const peerCur = String(pm.currency || 'USD').toUpperCase();
+      return {
+        monitorId: String(pm._id),
+        isCurrentTarget: String(pm._id) === String(monitor._id),
+        productName: pm.extractedTitle || pm.productName,
+        domain: extractDomainSafe(pm.productUrl),
+        productUrl: pm.productUrl,
+        currency: peerCur,
+        currencyCompatible: peerCur === targetCurrency,
+        currentPriceMinorUnits: pm.currentPriceMinorUnits ?? null,
+        currentPriceFormatted: formatMinorPrice(pm.currentPriceMinorUnits, pm.currencyFractionDigits ?? 2, peerCur),
+        originalPriceFormatted: formatMinorPrice(pm.originalPriceMinorUnits, pm.currencyFractionDigits ?? 2, peerCur),
+        discountPercent: pm.discountPercent ?? null,
+        stockAvailable: pm.stockAvailable ?? null,
+        priceDirection: pm.priceDirection || 'unknown',
+        lastObservedAt: pm.lastObservedAt || pm.updatedAt || null,
+      };
+    });
 
-    const sameCurrencyPeers = competitorComparison.filter(p => p.currency === (monitor.currency || 'USD') && Number.isFinite(Number(p.currentPriceMinorUnits)));
+    const sameCurrencyPeers = competitorComparison.filter(p => p.currencyCompatible && Number.isFinite(Number(p.currentPriceMinorUnits)));
+    const incompatiblePeers = competitorComparison.filter(p => !p.currencyCompatible);
     const cheapestPeer = sameCurrencyPeers.length > 1
       ? [...sameCurrencyPeers].sort((a, b) => a.currentPriceMinorUnits - b.currentPriceMinorUnits)[0]
       : null;
@@ -469,9 +488,9 @@ export const generateClientServiceInsight = async ({
     ].filter(Boolean);
 
     const interpretations = [
-      monitor.priceDirection === 'down'
+      monitor.priceDirection === 'decrease'
         ? `Price dropped compared to the prior verified observation${monitor.discountPercent ? `, alongside an active ${monitor.discountPercent}% discount` : ''}.`
-        : monitor.priceDirection === 'up'
+        : monitor.priceDirection === 'increase'
           ? 'Price increased since the prior verified observation.'
           : 'Observed product price has remained stable.',
       cheapestPeer && !cheapestPeer.isCurrentTarget
@@ -482,17 +501,23 @@ export const generateClientServiceInsight = async ({
     const recommendations = [
       cheapestPeer && !cheapestPeer.isCurrentTarget
         ? `Benchmark against ${cheapestPeer.domain} (${cheapestPeer.currentPriceFormatted}) and monitor promotion changes.`
-        : 'Add competitor store URLs as additional E-commerce monitors to unlock automated multi-store price comparison.',
+        : 'Add competitor store URLs in the same currency as additional E-commerce monitors to unlock automated multi-store price comparison.',
+      incompatiblePeers.length > 0
+        ? `${incompatiblePeers.length} peer monitor(s) use different currencies and are excluded from lowest-price numeric comparison without FX conversion.`
+        : null,
       monitor.lastErrorReason ? `Address extraction/collection notice: ${monitor.lastErrorReason}.` : 'Review price chart checkpoints and stock status alerts regularly.',
-    ];
+    ].filter(Boolean);
 
     baseline = {
       ...baseline,
-      summary: `${monitor.extractedTitle || monitor.productName}: ${currentFormatted || 'price pending'} (${monitor.stockAvailable === true ? 'In Stock' : monitor.stockAvailable === false ? 'Out of Stock' : 'stock pending'})${monitor.discountPercent ? `, ${monitor.discountPercent}% discount` : ''}. Compared alongside ${Math.max(0, competitorComparison.length - 1)} other tracked product(s).`,
+      summary: `${monitor.extractedTitle || monitor.productName}: ${currentFormatted || 'price pending'} (${monitor.stockAvailable === true ? 'In Stock' : monitor.stockAvailable === false ? 'Out of Stock' : 'stock pending'})${monitor.discountPercent ? `, ${monitor.discountPercent}% discount` : ''}. Compared alongside ${Math.max(0, sameCurrencyPeers.length - 1)} comparable ${targetCurrency} monitor(s)${incompatiblePeers.length > 0 ? ` (${incompatiblePeers.length} other-currency monitor(s) excluded from price ranking)` : ''}.`,
       observedFacts,
       interpretations,
       recommendations,
-      warnings: monitor.lastErrorReason ? [`Latest observation warning (${monitor.lastFailureCategory || 'warning'}): ${monitor.lastErrorReason}`] : [],
+      warnings: [
+        ...(monitor.lastErrorReason ? [`Latest observation warning (${monitor.lastFailureCategory || 'warning'}): ${monitor.lastErrorReason}`] : []),
+        ...(incompatiblePeers.length > 0 ? [`Cross-currency guard active: ${incompatiblePeers.length} peer monitor(s) use currencies other than ${targetCurrency} and were excluded from price ranking.`] : []),
+      ],
       missingElements: currentFormatted ? [] : ['Current price not yet extracted; verify selector/JSON-LD configuration or run first check.'],
       competitorComparison,
       evidenceRefs: observations.slice(0, 5).map(o => ({ type: 'EcommerceObservation', id: String(o._id), completedAt: o.completedAt, priceMinorUnits: o.priceMinorUnits })),
@@ -616,6 +641,94 @@ export const generateClientServiceInsight = async ({
       evidenceRefs: [{ type: 'TaskResult', id: String(result._id), taskId: String(task._id), capturedAt: pf.executedAt || result.createdAt }],
     };
     evidenceBlobForLlm = JSON.stringify({ url: pf.finalUrl, httpStatus: pf.httpStatus, contentType: pf.contentType, textPreview: rawSnippet.slice(0, 2000), relatedCount: relatedPages.length });
+  } else if (['PERFORMANCE_TESTING', 'ACCESSIBILITY_TESTING', 'LOCALIZATION_TESTING'].includes(normalizedType)) {
+    const rawServiceType = normalizedType.toLowerCase();
+    const task = await TestingTask.findOne({ _id: targetId, clientId, serviceType: rawServiceType }).lean();
+    if (!task) throw fail(`${normalizedType} task not found for this client.`, 404, 'TASK_NOT_FOUND');
+    const result = await TaskResult.findOne({ taskId: task._id, clientId }).lean();
+    if (!result) throw fail(`${normalizedType} result payload is not available yet.`, 404, 'RESULT_NOT_AVAILABLE');
+
+    const summaryEvidence = summarizeResult(task, result);
+    const contract = summaryEvidence.standardContract || {};
+    if (normalizedType === 'PERFORMANCE_TESTING') {
+      const m = summaryEvidence.metrics || {};
+      baseline = {
+        ...baseline,
+        summary: `Performance test for ${contract.sourceUrl || task.targetUrl}: avg ${m.averageLatencyMs != null ? `${Math.round(m.averageLatencyMs)}ms` : 'N/A'}, p95 ${m.p95LatencyMs != null ? `${Math.round(m.p95LatencyMs)}ms` : 'N/A'}, TTFB ${m.averageTtfbMs != null ? `${Math.round(m.averageTtfbMs)}ms` : 'N/A'} across ${m.recordedExecutions || 0} run(s).`,
+        observedFacts: [
+          `Target ${contract.sourceUrl || task.targetUrl} returned HTTP ${summaryEvidence.httpStatus ?? 'N/A'} from region ${contract.region || 'Unknown'}.`,
+          `Average latency: ${m.averageLatencyMs != null ? `${Math.round(m.averageLatencyMs)} ms` : 'N/A'} (min ${m.minLatencyMs ?? 'N/A'} ms, p95 ${m.p95LatencyMs ?? 'N/A'} ms, max ${m.maxLatencyMs ?? 'N/A'} ms).`,
+          `Transferred ${m.transferredBytes ?? 0} bytes across ${m.byteSamples || 0} payload sample(s)${m.throughputBytesPerSec ? ` (~${m.throughputBytesPerSec} B/s)` : ''}.`,
+        ],
+        interpretations: [
+          m.averageLatencyMs != null && m.averageLatencyMs > 1500
+            ? 'Measured response latency exceeded 1.5 seconds from the selected residential region.'
+            : 'Response latency stayed within normal responsive bounds during the sampled requests.',
+          m.failedExecutions > 0
+            ? `${m.failedExecutions} execution sample(s) failed during this run.`
+            : 'All recorded executions completed cleanly.',
+        ],
+        recommendations: [
+          'Enable CDN edge caching or regional origin replicas if TTFB dominates total response time.',
+          'Schedule recurring Regional Uptime Monitoring if you want longitudinal p95 latency tracking.',
+        ],
+        warnings: contract.warnings || [],
+        missingElements: ['Single-socket HttpClient timing only — browser Web Vitals (LCP/CLS/INP) require full browser telemetry.'],
+        evidenceRefs: [{ type: 'TaskResult', id: String(result._id), taskId: String(task._id), capturedAt: summaryEvidence.recordedAt }],
+      };
+    } else if (normalizedType === 'ACCESSIBILITY_TESTING') {
+      const a11y = summaryEvidence.accessibilitySummary || {};
+      const issues = a11y.issues || [];
+      baseline = {
+        ...baseline,
+        summary: `Static HTML accessibility check for ${contract.sourceUrl || task.targetUrl} found ${issues.length} structural issue(s) (missing alt images: ${a11y.imagesMissingAlt ?? 0}, unlabeled inputs: ${a11y.unlabeledFormFields ?? 0}).`,
+        observedFacts: [
+          `Document flags: htmlLang=${a11y.hasHtmlLang ?? 'N/A'}, title=${a11y.hasDocumentTitle ?? 'N/A'}, mainLandmark=${a11y.hasMainLandmark ?? 'N/A'}, viewportMeta=${a11y.hasViewportMeta ?? 'N/A'}, h1=${a11y.hasH1Heading ?? 'N/A'}.`,
+          `Inspected ${a11y.imageCount ?? 0} <img> tag(s): ${a11y.imagesMissingAlt ?? 0} missing alt attribute, ${a11y.imagesEmptyAltCount ?? 0} decorative empty alt.`,
+          `Landmarks/forms: ${a11y.navCount ?? 0} <nav>, ${a11y.unlabeledFormFields ?? 0} unlabeled form control(s), ${a11y.positiveTabIndexCount ?? 0} positive tabindex attribute(s).`,
+        ],
+        interpretations: [
+          issues.length > 0
+            ? `${issues.length} deterministic HTML accessibility check(s) flagged items needing markup remediation.`
+            : 'All static HTML accessibility structure checks passed in the fetched markup.',
+        ],
+        recommendations: [
+          'Fix any missing <html lang>, <main> landmark, form <label for=...>, and informative image alt attributes.',
+          'Pair static HTML scans with Browser Page Inspection or manual assistive-technology testing for JS-rendered widgets and visual contrast.',
+        ],
+        warnings: contract.warnings || [],
+        missingElements: a11y.limitations || [],
+        evidenceRefs: [{ type: 'TaskResult', id: String(result._id), taskId: String(task._id), capturedAt: summaryEvidence.recordedAt }],
+      };
+    } else {
+      const l10n = summaryEvidence.localizationSummary || {};
+      baseline = {
+        ...baseline,
+        summary: `Localization audit for ${contract.sourceUrl || task.targetUrl}: htmlLang=${l10n.htmlLanguages?.[0] || 'N/A'}, contentLanguage=${l10n.contentLanguages?.[0] || 'N/A'}, dir=${l10n.textDirection || 'unspecified'}, hreflang links=${l10n.hreflangCount ?? 0}.`,
+        observedFacts: [
+          `HTTP Content-Language: ${l10n.contentLanguages?.join(', ') || 'none'}; <html lang>: ${l10n.htmlLanguages?.join(', ') || 'none'}; <meta> language: ${l10n.metaLanguages?.join(', ') || 'none'}.`,
+          `Text direction: ${l10n.textDirection || 'not explicitly declared'}; alternate hreflang annotations: ${l10n.hreflangCount ?? 0}${l10n.hreflangLocales?.length ? ` (${l10n.hreflangLocales.join(', ')})` : ''}.`,
+        ],
+        interpretations: [
+          (l10n.warnings || []).length > 0
+            ? l10n.warnings.join(' ')
+            : 'Declared HTTP and HTML locale signals are consistent for the inspected response.',
+        ],
+        recommendations: [
+          'Align HTTP Content-Language with <html lang> and declare dir="rtl" for RTL locales.',
+          'Add <link rel="alternate" hreflang="..."> tags if targeting multiple regions or language variants.',
+        ],
+        warnings: contract.warnings || [],
+        missingElements: l10n.limitations || [],
+        evidenceRefs: [{ type: 'TaskResult', id: String(result._id), taskId: String(task._id), capturedAt: summaryEvidence.recordedAt }],
+      };
+    }
+    evidenceBlobForLlm = JSON.stringify({
+      serviceType: normalizedType,
+      standardContract: contract,
+      accessibilitySummary: summaryEvidence.accessibilitySummary,
+      localizationSummary: summaryEvidence.localizationSummary,
+    });
   }
 
   return maybeEnhanceWithExternalAi({
@@ -637,13 +750,21 @@ export const getClientPublicFetchLibrary = async ({
   if (!clientId) throw fail('Authentication required.', 401, 'UNAUTHORIZED');
   const maxLimit = Math.max(1, Math.min(100, Number(limit) || 60));
 
+  const activeProjects = await ResearchProject.find({ clientId, deletedAt: null }).select('_id').lean();
+  const activeProjectIds = activeProjects.map(p => p._id);
+
   const [pfTasks, docs] = await Promise.all([
     TestingTask.find({
       clientId,
       serviceType: 'PUBLIC_DATA_FETCH',
       status: { $in: ['completed', 'settled'] },
+      intelligenceProjectId: null,
+      ecommerceMonitorId: null,
+      contentChangeMonitorId: null,
     }).sort({ updatedAt: -1 }).limit(maxLimit).lean(),
-    CollectedDocument.find({ clientId }).sort({ executedAt: -1, createdAt: -1 }).limit(maxLimit).lean(),
+    activeProjectIds.length > 0
+      ? CollectedDocument.find({ clientId, projectId: { $in: activeProjectIds } }).sort({ executedAt: -1, createdAt: -1 }).limit(maxLimit).lean()
+      : Promise.resolve([]),
   ]);
 
   const taskIds = pfTasks.map(t => t._id);
@@ -688,7 +809,7 @@ export const getClientPublicFetchLibrary = async ({
       tablesCount: Array.isArray(d.tables) ? d.tables.length : 0,
       region: d.observedExitCountry || 'Unknown',
       capturedAt: d.executedAt || d.createdAt,
-      openPath: `/client/intelligence/${d.projectId}`,
+      openPath: `/client/intelligence/projects/${d.projectId}?docId=${d._id}`,
     });
   }
 

@@ -131,9 +131,13 @@ export class MongoGridFsScreenshotStore extends ScreenshotObjectStore {
   }
 }
 
-let objectStore = !config.isProduction && config.screenshotStorage.provider === 'local'
+const actualStorageProvider = !config.isProduction && config.screenshotStorage.provider === 'local'
+  ? 'local'
+  : ((config.screenshotStorage.provider === 'gridfs' || config.isProduction) ? 'gridfs' : null);
+
+let objectStore = actualStorageProvider === 'local'
   ? new LocalPrivateScreenshotStore(config.screenshotStorage.localDirectory)
-  : (config.screenshotStorage.provider === 'gridfs' || config.isProduction
+  : (actualStorageProvider === 'gridfs'
       ? new MongoGridFsScreenshotStore()
       : null);
 
@@ -218,10 +222,13 @@ export const createScreenshotUploadGrant = async ({
     route.expiresAt.getTime(), now.getTime() + config.screenshotStorage.uploadGrantTtlMs,
   ));
   const expiresAt = new Date(now.getTime() + config.screenshotStorage.retentionMs);
+  const resolvedProvider = objectStore instanceof MongoGridFsScreenshotStore
+    ? 'gridfs'
+    : (objectStore instanceof LocalPrivateScreenshotStore ? 'local' : (actualStorageProvider || config.screenshotStorage.provider));
   const artifact = await ScreenshotArtifact.create({
     artifactId, taskId: task._id, clientId: task.clientId, nodeId: node._id,
     routingSessionId: route._id, contentType, sizeBytes, sha256,
-    storageProvider: config.screenshotStorage.provider, storageKey: artifactId,
+    storageProvider: resolvedProvider, storageKey: artifactId,
     uploadGrantHash: digest(grantToken), uploadGrantExpiresAt: grantExpiresAt, expiresAt,
   });
   return {

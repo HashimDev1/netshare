@@ -18,15 +18,17 @@ function MyTasks() {
   const [loading, setLoading] = useState(true);
   const [ratings, setRatings] = useState({});
   const [actionMessage, setActionMessage] = useState("");
+  const [actionError, setActionError] = useState("");
   const [copiedId, setCopiedId] = useState(null);
 
   const fetchTasks = useCallback(async () => {
     try {
       setLoading(true);
+      setActionError("");
       const res = await axiosInstance.get("/tasks/my-tasks");
       setTasks(res.data.tasks || []);
     } catch (error) {
-      setActionMessage(error.response?.data?.message || "Failed to load tasks.");
+      setActionError(error.response?.data?.message || "Failed to load tasks.");
     } finally {
       setLoading(false);
     }
@@ -192,6 +194,11 @@ function MyTasks() {
           </div>
         </div>
 
+        {actionError && (
+          <div className="ps-alert error" role="alert">
+            <span>{actionError}</span>
+          </div>
+        )}
         {actionMessage && (
           <div className="ps-alert success">
             <span>{actionMessage}</span>

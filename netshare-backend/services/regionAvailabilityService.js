@@ -128,6 +128,7 @@ export const getRegionAvailability = async (requestedRegions = []) => {
       return (
         ownerCanParticipate &&
         matchesCountry(node, region) &&
+        isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs) &&
         isAllocationEligible(node, region, now)
       );
     });

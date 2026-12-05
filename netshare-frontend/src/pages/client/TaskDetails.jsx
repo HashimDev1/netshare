@@ -14,6 +14,7 @@ import ClientLayout from "../../layouts/ClientLayout";
 import { preparePublicFetchResult } from "./publicDataFetchView.js";
 import PublicFetchViewer from "./PublicFetchViewer.jsx";
 import BrowserPageInspectResult from "./BrowserPageInspectResult.jsx";
+import { downloadJson } from "./monitorExport.js";
 import { ResultEvidence } from "./ResultEvidence";
 import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
 import "./TaskDetails.css";
@@ -90,10 +91,11 @@ export default function TaskDetails() {
   const task = data?.task;
   const result = data?.result;
   const detail = result?.resultData || {};
-  const isPublicFetch = task?.serviceType === "PUBLIC_DATA_FETCH";
+  const isPublicFetch = ["PUBLIC_DATA_FETCH", "INTELLIGENCE_DOCUMENT_FETCH"].includes(task?.serviceType);
   const isBrowserInspect = task?.serviceType === "BROWSER_PAGE_INSPECT";
+  const rawFetch = result?.publicFetch || result?.intelligenceFetch;
   const publicFetch = isPublicFetch
-    ? preparePublicFetchResult(result?.publicFetch, detail, result?.success === true)
+    ? preparePublicFetchResult(rawFetch, detail, result?.success === true)
     : null;
 
   return (
@@ -108,7 +110,7 @@ export default function TaskDetails() {
             </p>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
             <Link to="/client/tasks" className="ps-btn-dark">
               <ArrowLeft size={15} />
               <span>Back to Tasks</span>
@@ -124,15 +126,23 @@ export default function TaskDetails() {
                   onClick={() => window.print()}
                   className="ps-btn-dark ps-no-print"
                 >
-                  <span>Print / PDF Report</span>
+                  <span>Print / PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
+                  className="ps-btn-dark ps-no-print"
+                >
+                  <Download size={15} />
+                  <span>JSON</span>
                 </button>
                 <button
                   type="button"
                   onClick={downloadReport}
-                  className="ps-btn-white ps-no-print"
+                  className="ps-btn-accent ps-no-print"
                 >
                   <Download size={15} />
-                  <span>Download CSV</span>
+                  <span>Export CSV</span>
                 </button>
               </>
             )}
@@ -141,6 +151,12 @@ export default function TaskDetails() {
 
         {error && <div className="ps-alert error">{error}</div>}
         {loading && <div className="ps-loading-state">Loading task data...</div>}
+        {!loading && !error && !task && (
+          <div className="ps-card" style={{ padding: 22 }}>
+            <p style={{ margin: "0 0 12px", color: "#94a3b8" }}>Task not found or not available to this account.</p>
+            <Link to="/client/tasks" className="ps-btn-dark">Back to Tasks</Link>
+          </div>
+        )}
 
         {task && (
           <div className="ps-details-content">
@@ -264,11 +280,18 @@ export default function TaskDetails() {
               </div>
             </div>
 
-            {task.regionalUptimeMonitorId && <Link className="ps-btn-dark" to={`/client/uptime-monitors/${task.regionalUptimeMonitorId}`}>View parent uptime monitor history</Link>}
-            {task.contentChangeMonitorId && <Link className="ps-btn-dark" to={`/client/content-monitors/${task.contentChangeMonitorId}`}>View parent content monitor history</Link>}
-            {task.ecommerceMonitorId && <Link className="ps-btn-dark" to={`/client/ecommerce-monitors/${task.ecommerceMonitorId}`}>View parent e-commerce monitor history</Link>}
-            {task.sslCertificateMonitorId && <Link className="ps-btn-dark" to={`/client/ssl-monitors/${task.sslCertificateMonitorId}`}>View parent SSL monitor history</Link>}
-            {task.intelligenceProjectId && <Link className="ps-btn-dark" to={`/client/intelligence/projects/${task.intelligenceProjectId}`}>Open research workspace</Link>}
+            <div className="ps-details-context-links">
+              {task.regionalUptimeMonitorId && <Link className="ps-btn-dark" to={`/client/uptime-monitors/${task.regionalUptimeMonitorId}`}>View parent uptime monitor</Link>}
+              {task.contentChangeMonitorId && <Link className="ps-btn-dark" to={`/client/content-monitors/${task.contentChangeMonitorId}`}>View parent content monitor</Link>}
+              {task.ecommerceMonitorId && <Link className="ps-btn-dark" to={`/client/ecommerce-monitors/${task.ecommerceMonitorId}`}>View parent e-commerce monitor</Link>}
+              {task.sslCertificateMonitorId && <Link className="ps-btn-dark" to={`/client/ssl-monitors/${task.sslCertificateMonitorId}`}>View parent SSL monitor</Link>}
+              {task.intelligenceProjectId && <Link className="ps-btn-accent" to={`/client/intelligence/projects/${task.intelligenceProjectId}`}>Open research workspace</Link>}
+              {!task.intelligenceProjectId && task.targetUrl && (
+                <Link className="ps-btn-accent" to={`/client/intelligence/new?startUrl=${encodeURIComponent(task.targetUrl)}`}>
+                  Open in AI Research
+                </Link>
+              )}
+            </div>
 
             {isPublicFetch && result && (
               <PublicFetchViewer
@@ -290,13 +313,17 @@ export default function TaskDetails() {
               />
             )}
 
-            {task.serviceType === "SSL_CERTIFICATE_CHECK" && (
+            {["SSL_CERTIFICATE_CHECK", "performance_testing", "accessibility_testing", "localization_testing"].includes(task.serviceType) && (
               <>
                 <ServiceAiInsightCard
-                  serviceType="SSL_CERTIFICATE_CHECK"
+                  serviceType={task.serviceType.toUpperCase()}
                   targetId={id}
-                  title="AI SSL Check Analysis &amp; Warnings"
-                  placeholder="Ask about certificate validity, domain matching, or trust errors..."
+                  title={task.serviceType === "SSL_CERTIFICATE_CHECK"
+                    ? "AI SSL Check Analysis & Warnings"
+                    : `AI ${formatService(task.serviceType)} Analysis & Recommendations`}
+                  placeholder={task.serviceType === "SSL_CERTIFICATE_CHECK"
+                    ? "Ask about certificate validity, domain matching, or trust errors..."
+                    : "Ask about findings, bottlenecks, remediation steps, or limitations..."}
                 />
                 <ResultEvidence task={task} evidence={data.evidence} />
               </>
@@ -312,7 +339,7 @@ export default function TaskDetails() {
                 </div>
               </details>
             ) : (
-              task.serviceType !== "SSL_CERTIFICATE_CHECK" && <ResultEvidence task={task} evidence={data.evidence} />
+              !["SSL_CERTIFICATE_CHECK", "performance_testing", "accessibility_testing", "localization_testing"].includes(task.serviceType) && <ResultEvidence task={task} evidence={data.evidence} />
             )}
 
             {/* Execution Timeline & Billing Metadata */}

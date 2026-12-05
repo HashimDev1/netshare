@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertTriangle,
   BookOpen,
@@ -354,7 +355,7 @@ export default function PublicFetchViewer({
   const handleDownloadMarkdown = () => {
     const title = doc?.title || publicFetch.finalUrl || "NetShare Collected Document";
     const body = doc?.plainText || publicFetch.content || "";
-    const links = Array.isArray(doc?.links) ? doc.links.slice(0, 30) : [];
+    const links = Array.isArray(doc?.links) ? doc.links : [];
     const md = [
       `# ${title}`,
       ``,
@@ -364,7 +365,7 @@ export default function PublicFetchViewer({
       ``,
       `## Extracted Content`,
       body,
-      ...(links.length ? ["", "## Extracted Links", ...links.map(l => `- [${l.label || l.text || l.url}](${l.url})`)] : []),
+      ...(links.length ? ["", `## Extracted Links (${links.length})`, ...links.map(l => `- [${l.label || l.text || l.url}](${l.url})`)] : []),
     ].join("\n");
     const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
     const link = document.createElement("a");
@@ -414,7 +415,7 @@ export default function PublicFetchViewer({
               {copiedMode === "raw" ? <Check size={14} style={{ color: "#10b981" }} /> : <Copy size={14} />}
               <span>{copiedMode === "raw" ? "Copied raw" : isHtml ? "Copy HTML" : "Copy content"}</span>
             </button>
-            <button type="button" className="ps-btn-white" onClick={handleDownload}>
+            <button type="button" className="ps-btn-accent" onClick={handleDownload}>
               <Download size={14} /> <span>{isHtml ? "Download HTML" : "Download"}</span>
             </button>
             {isHtml && doc?.plainText && (
@@ -673,12 +674,28 @@ export default function PublicFetchViewer({
                   <summary>Extracted Page Links ({doc.links.length})</summary>
                   <ul>
                     {doc.links.map((item, idx) => (
-                      <li key={`${item.url}-${idx}`}>
+                      <li key={`${item.url}-${idx}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                         <a href={item.url} target="_blank" rel="noopener noreferrer">
                           <ExternalLink size={12} />
                           <span>{item.label}</span>
                           <small>{item.url}</small>
                         </a>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <Link
+                            to={`/client/submit-task?targetUrl=${encodeURIComponent(item.url)}&serviceType=PUBLIC_DATA_FETCH`}
+                            className="ps-pf-btn"
+                            style={{ fontSize: 11, textDecoration: "none" }}
+                          >
+                            Fetch via NetShare
+                          </Link>
+                          <Link
+                            to={`/client/intelligence/new?startUrl=${encodeURIComponent(item.url)}`}
+                            className="ps-pf-btn"
+                            style={{ fontSize: 11, textDecoration: "none" }}
+                          >
+                            Open in AI
+                          </Link>
+                        </div>
                       </li>
                     ))}
                   </ul>
@@ -789,15 +806,36 @@ export default function PublicFetchViewer({
                 Related Collected Pages in Your Workspace ({relatedPages.length})
               </strong>
               <div style={{ display: "grid", gap: 8 }}>
-                {relatedPages.map((rp) => (
-                  <div key={`${rp.sourceKind}-${rp.id}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontSize: 12.5, borderBottom: "1px solid rgba(148,163,184,0.12)", paddingBottom: 6 }}>
-                    <div style={{ minWidth: 0 }}>
-                      <strong style={{ color: "#e2e8f0" }}>{rp.title}</strong>
-                      <div style={{ color: "#94a3b8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rp.url}</div>
-                    </div>
-                    <span className="ps-badge completed">{rp.sameDomain ? "Same Domain" : rp.serviceType}</span>
-                  </div>
-                ))}
+                {relatedPages.map((rp) => {
+                  const inner = (
+                    <>
+                      <div style={{ minWidth: 0 }}>
+                        <strong style={{ color: "#e2e8f0" }}>{rp.title}</strong>
+                        <div style={{ color: "#94a3b8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rp.url}</div>
+                      </div>
+                      <span className="ps-badge completed">{rp.sameDomain ? "Same Domain" : rp.serviceType}</span>
+                    </>
+                  );
+                  const rowStyle = {
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
+                    fontSize: 12.5,
+                    borderBottom: "1px solid rgba(148,163,184,0.12)",
+                    paddingBottom: 6,
+                    textDecoration: "none",
+                  };
+                  return rp.openPath ? (
+                    <Link key={`${rp.sourceKind}-${rp.id}`} to={rp.openPath} style={rowStyle}>
+                      {inner}
+                    </Link>
+                  ) : (
+                    <a key={`${rp.sourceKind}-${rp.id}`} href={rp.url} target="_blank" rel="noopener noreferrer" style={rowStyle}>
+                      {inner}
+                    </a>
+                  );
+                })}
               </div>
             </div>
           )}

@@ -19,7 +19,14 @@ export const createMonitor = async (req, res) => {
 
 export const listMonitors = async (req, res) => {
   try {
-    const monitors = await listRegionalUptimeMonitors({ clientId: req.user._id, limit: req.query.limit });
+    const monitors = await listRegionalUptimeMonitors({
+      clientId: req.user._id,
+      limit: req.query.limit,
+      page: req.query.page,
+      status: req.query.status,
+      region: req.query.region,
+      q: req.query.q,
+    });
     return res.json({ serviceType: 'REGIONAL_UPTIME_MONITOR', monitors });
   } catch (error) { return sendError(res, error); }
 };
@@ -27,8 +34,13 @@ export const listMonitors = async (req, res) => {
 export const getMonitor = async (req, res) => {
   if (!validId(req.params.id)) return res.status(404).json({ message: 'Monitor not found' });
   try {
-    const result = await getRegionalUptimeMonitor({ monitorId: req.params.id,
-      clientId: req.user._id, historyLimit: req.query.limit });
+    const result = await getRegionalUptimeMonitor({
+      monitorId: req.params.id,
+      clientId: req.user._id,
+      historyLimit: req.query.limit,
+      status: req.query.status,
+      page: req.query.page,
+    });
     return result ? res.json(result) : res.status(404).json({ message: 'Monitor not found' });
   } catch (error) { return sendError(res, error); }
 };

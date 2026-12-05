@@ -124,6 +124,8 @@ function UptimeMonitors() {
             <Link
               to="/client/uptime-monitors/new"
               className={`ps-btn-white ${!featureEnabled ? "disabled" : ""}`}
+              aria-disabled={!featureEnabled}
+              style={!featureEnabled ? { opacity: 0.45, pointerEvents: "none" } : undefined}
               onClick={(e) => {
                 if (!featureEnabled) e.preventDefault();
               }}
@@ -259,7 +261,7 @@ function UptimeMonitors() {
             </div>
 
             <div className="ps-filter-pills">
-              {["all", "active", "completed", "budget_exhausted", "cancelled"].map((st) => (
+              {["all", "active", "paused", "completed", "budget_exhausted", "cancelled"].map((st) => (
                 <button
                   key={st}
                   type="button"

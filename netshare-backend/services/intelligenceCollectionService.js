@@ -271,6 +271,7 @@ export const queueAndDispatchFrontierItems = async ({
   approvalId = null,
   respectPerOriginDelay = false,
   preferDocumentFetch = false,
+  forceRefresh = false,
 }) => {
   const project = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
   if (!project) throw fail('Research project not found.', 404, 'PROJECT_NOT_FOUND');
@@ -366,7 +367,7 @@ export const queueAndDispatchFrontierItems = async ({
       }
 
       // Reusable collection deduplication across prior completed snapshots
-      if (!item.isRobotsFile && lockedProject.reuseCachedDocuments) {
+      if (!forceRefresh && !item.isRobotsFile && lockedProject.reuseCachedDocuments) {
         const cached = await CollectedDocument.findOne({
           clientId,
           canonicalUrl: item.canonicalUrl,
@@ -467,7 +468,7 @@ export const queueAndDispatchFrontierItems = async ({
             url: item.url,
             category: item.category,
             maxPageBytes: lockedProject.maxPageBytes,
-            preferDocumentFetch,
+            preferDocumentFetch: Boolean(item.preferDocumentFetch || preferDocumentFetch),
           });
 
       if (!regionChecked) {

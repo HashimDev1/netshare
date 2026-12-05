@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import ResearchProject from '../models/ResearchProject.js';
 import CrawlFrontierItem from '../models/CrawlFrontierItem.js';
 import CollectedDocument from '../models/CollectedDocument.js';
@@ -5,6 +6,11 @@ import CollectionApproval from '../models/CollectionApproval.js';
 import ExportArtifact from '../models/ExportArtifact.js';
 import AgentSession from '../models/AgentSession.js';
 import TestingTask from '../models/TestingTask.js';
+import Notification from '../models/Notification.js';
+import EcommerceMonitor from '../models/EcommerceMonitor.js';
+import RegionalUptimeMonitor from '../models/RegionalUptimeMonitor.js';
+import SslCertificateMonitor from '../models/SslCertificateMonitor.js';
+import ContentChangeMonitor from '../models/ContentChangeMonitor.js';
 import { estimateTaskPrice } from '../services/pricingService.js';
 import config from '../config/env.js';
 import { createResearchProject, recomputeProjectStats } from '../services/intelligenceCollectionService.js';
@@ -24,8 +30,21 @@ import {
   invokeAgentTool,
   resumeAgentSessionAfterCollection,
   searchCollectionDocuments,
+  stripInternalToolMeta,
 } from '../services/intelligenceAgentService.js';
-import { getAiProviderHealth } from '../services/aiProviderService.js';
+import { checkAiProviderConnection, getAiProviderHealth } from '../services/aiProviderService.js';
+
+const assertValidObjectId = (value, label = 'id') => {
+  if (!value || !mongoose.isValidObjectId(String(value))) {
+    const err = new Error(`Invalid ${label}.`);
+    err.status = 400;
+    err.statusCode = 400;
+    err.code = 'INVALID_ID';
+    err.isOperational = true;
+    throw err;
+  }
+  return String(value);
+};
 import { getToolCatalog } from '../services/intelligenceToolRegistry.js';
 import { buildProjectEvidence, deriveResearchRunState } from '../services/intelligenceEvidenceService.js';
 import { getStorageCapabilityStatus } from '../services/storageAdapterService.js';
@@ -34,13 +53,14 @@ import { generateClientServiceInsight, getClientPublicFetchLibrary } from '../se
 export const getIntelligenceDashboard = async (req, res, next) => {
   try {
     const clientId = req.user._id;
-    const [projects, exportsCount, pendingApprovals, recentProjects, recentExports, sessions] = await Promise.all([
+    const [projects, exportsCount, pendingApprovals, recentProjects, recentExports, sessions, unreadAlertsCount] = await Promise.all([
       ResearchProject.find({ clientId, deletedAt: null }).sort({ updatedAt: -1 }).lean(),
       ExportArtifact.countDocuments({ clientId }),
       CollectionApproval.find({ clientId, status: 'pending' }).sort({ expiresAt: 1 }).lean(),
       ResearchProject.find({ clientId, deletedAt: null }).sort({ updatedAt: -1 }).limit(8).lean(),
       ExportArtifact.find({ clientId }).sort({ createdAt: -1 }).limit(8).lean(),
       AgentSession.find({ clientId }).select('usageSummary').lean(),
+      Notification.countDocuments({ userId: clientId, status: 'unread' }),
     ]);
 
     const summary = {
@@ -57,7 +77,7 @@ export const getIntelligenceDashboard = async (req, res, next) => {
     };
 
     return res.json({
-      summary,
+      summary: { ...summary, unreadAlertsCount },
       aiHealth: getAiProviderHealth(),
       storageStatus: getStorageCapabilityStatus(),
       pendingApprovals,
@@ -202,6 +222,7 @@ export const updateAutoApprovePolicy = async (req, res, next) => {
 
 export const updateLinkSelection = async (req, res, next) => {
   try {
+    assertValidObjectId(req.params.id, 'projectId');
     const project = await ResearchProject.findOne({ _id: req.params.id, clientId: req.user._id, deletedAt: null });
     if (!project) return res.status(404).json({ message: 'Research project not found.' });
 
@@ -216,8 +237,15 @@ export const updateLinkSelection = async (req, res, next) => {
         { $set: { selected: false, status: 'discovered' } }
       );
     } else {
-      const selectIds = Array.isArray(req.body?.selectIds) ? req.body.selectIds : [];
-      const deselectIds = Array.isArray(req.body?.deselectIds) ? req.body.deselectIds : [];
+      const itemIds = Array.isArray(req.body?.itemIds) ? req.body.itemIds : [];
+      const selectIds = [
+        ...(Array.isArray(req.body?.selectIds) ? req.body.selectIds : []),
+        ...(req.body?.selected === true ? itemIds : []),
+      ].filter(id => mongoose.isValidObjectId(String(id)));
+      const deselectIds = [
+        ...(Array.isArray(req.body?.deselectIds) ? req.body.deselectIds : []),
+        ...(req.body?.selected === false ? itemIds : []),
+      ].filter(id => mongoose.isValidObjectId(String(id)));
       if (selectIds.length) {
         await CrawlFrontierItem.updateMany(
           { _id: { $in: selectIds }, projectId: project._id, robotsAllowed: true, status: { $in: ['discovered', 'selected'] } },
@@ -346,6 +374,7 @@ export const compareProjectHandler = async (req, res, next) => {
 
 export const planAgentHandler = async (req, res, next) => {
   try {
+    assertValidObjectId(req.params.id, 'projectId');
     const session = await createResearchPlanForObjective({
       projectId: req.params.id,
       clientId: req.user._id,
@@ -359,6 +388,8 @@ export const planAgentHandler = async (req, res, next) => {
 
 export const askAgentHandler = async (req, res, next) => {
   try {
+    assertValidObjectId(req.params.id, 'projectId');
+    if (req.body?.sessionId) assertValidObjectId(req.body.sessionId, 'sessionId');
     const out = await askResearchAgent({
       projectId: req.params.id,
       clientId: req.user._id,
@@ -371,16 +402,118 @@ export const askAgentHandler = async (req, res, next) => {
   }
 };
 
+export const askAgentStreamHandler = async (req, res, next) => {
+  try {
+    assertValidObjectId(req.params.id, 'projectId');
+    if (req.body?.sessionId) assertValidObjectId(req.body.sessionId, 'sessionId');
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+    let closed = false;
+    const streamAbortController = new AbortController();
+    const writeEvent = (event, data) => {
+      if (closed || res.writableEnded) return;
+      res.write(`event: ${event}\n`);
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+
+    res.on('close', () => {
+      if (!closed && !res.writableEnded) {
+        closed = true;
+        streamAbortController.abort(new Error('Client disconnected from SSE stream.'));
+        cancelAgentRun({
+          projectId: req.params.id,
+          clientId: req.user._id,
+          sessionId: req.body?.sessionId || null,
+        }).catch(() => {});
+      }
+    });
+
+    const out = await askResearchAgent({
+      projectId: req.params.id,
+      clientId: req.user._id,
+      question: req.body?.question,
+      sessionId: req.body?.sessionId || null,
+      abortSignal: streamAbortController.signal,
+      onStreamEvent: (event, data) => writeEvent(event, data),
+    });
+
+    if (!closed && !res.writableEnded) {
+      closed = true;
+      res.end();
+    }
+    return out;
+  } catch (err) {
+    if (res.headersSent) {
+      if (!res.writableEnded) {
+        res.write(`event: error\n`);
+        res.write(`data: ${JSON.stringify({ message: err.message || 'Agent stream failed', code: err.code || 'AGENT_STREAM_ERROR' })}\n\n`);
+        res.end();
+      }
+      return undefined;
+    }
+    return next(err);
+  }
+};
+
+export const getAiProviderHealthHandler = async (req, res, next) => {
+  try {
+    return res.json({ aiHealth: getAiProviderHealth() });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const verifyAiProviderHandler = async (req, res, next) => {
+  try {
+    const verification = await checkAiProviderConnection();
+    return res.json({ verification, aiHealth: getAiProviderHealth() });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const CONTROL_BODY_KEYS = new Set(['sessionId', 'projectId', 'clientId', 'userId', 'toolName', 'params']);
+
+export const extractIsolatedToolParams = (body) => {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return {};
+  if (body.params !== undefined) {
+    if (!body.params || typeof body.params !== 'object' || Array.isArray(body.params)) {
+      const err = new Error('Tool params must be a plain JSON object.');
+      err.status = 400;
+      err.statusCode = 400;
+      err.code = 'INVALID_TOOL_ARGUMENTS';
+      err.isOperational = true;
+      throw err;
+    }
+    return { ...body.params };
+  }
+  const isolated = {};
+  for (const [k, v] of Object.entries(body)) {
+    if (!CONTROL_BODY_KEYS.has(k)) {
+      isolated[k] = v;
+    }
+  }
+  return isolated;
+};
+
 export const invokeAgentToolHandler = async (req, res, next) => {
   try {
+    assertValidObjectId(req.params.id, 'projectId');
+    if (req.body?.sessionId) assertValidObjectId(req.body.sessionId, 'sessionId');
+    const params = extractIsolatedToolParams(req.body);
     const result = await invokeAgentTool({
       projectId: req.params.id,
       clientId: req.user._id,
       sessionId: req.body?.sessionId || null,
       toolName: req.params.toolName,
-      params: req.body?.params || req.body || {},
+      params,
     });
-    return res.json({ result });
+    return res.json({ result: stripInternalToolMeta(result) });
   } catch (err) {
     return next(err);
   }
@@ -388,6 +521,7 @@ export const invokeAgentToolHandler = async (req, res, next) => {
 
 export const createAgentSessionHandler = async (req, res, next) => {
   try {
+    assertValidObjectId(req.params.id, 'projectId');
     const session = await createResearchPlanForObjective({
       projectId: req.params.id,
       clientId: req.user._id,
@@ -402,6 +536,8 @@ export const createAgentSessionHandler = async (req, res, next) => {
 
 export const cancelAgentHandler = async (req, res, next) => {
   try {
+    assertValidObjectId(req.params.id, 'projectId');
+    if (req.body?.sessionId) assertValidObjectId(req.body.sessionId, 'sessionId');
     const out = await cancelAgentRun({
       projectId: req.params.id,
       clientId: req.user._id,
@@ -415,6 +551,8 @@ export const cancelAgentHandler = async (req, res, next) => {
 
 export const resumeAgentHandler = async (req, res, next) => {
   try {
+    assertValidObjectId(req.params.id, 'projectId');
+    if (req.body?.sessionId) assertValidObjectId(req.body.sessionId, 'sessionId');
     const out = await resumeAgentSessionAfterCollection({
       projectId: req.params.id,
       clientId: req.user._id,
@@ -545,6 +683,126 @@ export const getPublicFetchLibraryHandler = async (req, res, next) => {
       limit: req.query.limit,
     });
     return res.json(library);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const updateProjectScheduleHandler = async (req, res, next) => {
+  try {
+    assertValidObjectId(req.params.id, 'projectId');
+    const project = await ResearchProject.findOne({ _id: req.params.id, clientId: req.user._id, deletedAt: null });
+    if (!project) return res.status(404).json({ message: 'Research project not found.' });
+    if (['cancelled', 'failed'].includes(project.status)) {
+      return res.status(409).json({ message: `Cannot schedule a ${project.status} project.` });
+    }
+
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'collectionFrequencyMinutes')) {
+      const rawFreq = req.body.collectionFrequencyMinutes;
+      if (rawFreq === null || rawFreq === '' || rawFreq === 0) {
+        project.collectionFrequencyMinutes = null;
+        project.nextScheduledRunAt = null;
+      } else {
+        const freq = Number(rawFreq);
+        if (!Number.isInteger(freq) || freq < 15 || freq > 10080) {
+          return res.status(400).json({ message: 'collectionFrequencyMinutes must be an integer between 15 and 10080 (or null to pause).' });
+        }
+        project.collectionFrequencyMinutes = freq;
+        project.nextScheduledRunAt = new Date(Date.now() + freq * 60 * 1000);
+      }
+    }
+
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'maxCreditBudget')) {
+      const budget = Number(req.body.maxCreditBudget);
+      if (!Number.isInteger(budget) || budget < Math.max(1, project.spentCredits || 0) || budget > 50000) {
+        return res.status(400).json({ message: `maxCreditBudget must be an integer between ${Math.max(1, project.spentCredits || 0)} and 50000.` });
+      }
+      project.maxCreditBudget = budget;
+    }
+
+    await project.save();
+    return res.json({ project });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const getClientAlertsHandler = async (req, res, next) => {
+  try {
+    const clientId = req.user._id;
+    const limit = Math.max(1, Math.min(100, Number(req.query.limit || 40)));
+    const [notifications, pendingApprovals, sslWarn, uptimeDown, contentChanged, ecomDrops] = await Promise.all([
+      Notification.find({ userId: clientId }).sort({ createdAt: -1 }).limit(limit).lean(),
+      CollectionApproval.find({ clientId, status: 'pending' }).sort({ expiresAt: 1 }).limit(20).lean(),
+      SslCertificateMonitor.find({ clientId, status: 'active', lastCertificateStatus: { $in: ['expiring_soon', 'expired', 'untrusted', 'changed', 'failed'] } })
+        .select('targetUrl hostname lastCertificateStatus lastDaysRemaining lastRunAt').limit(15).lean(),
+      RegionalUptimeMonitor.find({ clientId, status: 'active', failedRuns: { $gt: 0 } })
+        .select('targetUrl targetRegion failedRuns completedRuns expectedStatusCode lastRunAt').limit(15).lean(),
+      ContentChangeMonitor.find({ clientId, status: 'active', changeStatus: 'changed' })
+        .select('targetUrl targetRegion totalChanges lastRunAt').limit(15).lean(),
+      EcommerceMonitor.find({ clientId, status: 'active', $or: [{ stockAvailable: false }, { descriptionChanged: true }, { priceDirection: { $in: ['increase', 'decrease'] } }, { lastErrorReason: { $ne: null } }] })
+        .select('productName productUrl currency currentPriceMinorUnits priceDirection stockAvailable descriptionChanged promotionText lastErrorReason lastRunAt').limit(15).lean(),
+    ]);
+
+    const signals = [
+      ...pendingApprovals.map(a => ({
+        id: `approval-${a._id}`,
+        kind: 'approval',
+        severity: 'warning',
+        title: a.title,
+        message: `${a.estimatedCredits || 0} credits awaiting authorization before ${new Date(a.expiresAt).toLocaleTimeString()}`,
+        link: `/client/intelligence/projects/${a.projectId}`,
+        timestamp: a.createdAt,
+      })),
+      ...sslWarn.map(m => ({
+        id: `ssl-${m._id}`,
+        kind: 'ssl',
+        severity: m.lastCertificateStatus === 'expiring_soon' ? 'warning' : 'danger',
+        title: `SSL Alert: ${m.hostname}`,
+        message: `Certificate status is ${m.lastCertificateStatus}${m.lastDaysRemaining != null ? ` (${m.lastDaysRemaining} days left)` : ''}.`,
+        link: `/client/ssl-monitors/${m._id}`,
+        timestamp: m.lastRunAt,
+      })),
+      ...uptimeDown.map(m => ({
+        id: `uptime-${m._id}`,
+        kind: 'uptime',
+        severity: 'danger',
+        title: `Uptime Incident (${m.targetRegion})`,
+        message: `${m.targetUrl} recorded ${m.failedRuns} failed health probe(s) (expected HTTP ${m.expectedStatusCode || 200}).`,
+        link: `/client/uptime-monitors/${m._id}`,
+        timestamp: m.lastRunAt,
+      })),
+      ...contentChanged.map(m => ({
+        id: `content-${m._id}`,
+        kind: 'content_change',
+        severity: 'info',
+        title: `Content Changed: ${m.targetUrl}`,
+        message: `${m.totalChanges || 1} detected change(s) from baseline snapshot.`,
+        link: `/client/content-monitors/${m._id}`,
+        timestamp: m.lastRunAt,
+      })),
+      ...ecomDrops.map(m => ({
+        id: `ecom-${m._id}`,
+        kind: 'ecommerce',
+        severity: m.stockAvailable === false || m.lastErrorReason ? 'warning' : 'info',
+        title: `Product Signal: ${m.productName}`,
+        message: m.stockAvailable === false
+          ? 'Product reported Out of Stock.'
+          : m.lastErrorReason
+            ? `Monitor error: ${m.lastErrorReason}`
+            : m.descriptionChanged
+              ? `Product details updated${m.promotionText ? ` (${m.promotionText})` : ''}.`
+              : `Price ${m.priceDirection || 'updated'}.`,
+        link: `/client/ecommerce-monitors/${m._id}`,
+        timestamp: m.lastRunAt,
+      })),
+    ].sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+
+    return res.json({
+      notifications,
+      signals,
+      unreadCount: notifications.filter(n => (n.status ? n.status === 'unread' : !n.read)).length,
+    });
   } catch (err) {
     return next(err);
   }

@@ -5,7 +5,7 @@ import SslCertificateRun from '../models/SslCertificateRun.js';
 import TestingTask from '../models/TestingTask.js';
 import Wallet from '../models/Wallet.js';
 import User from '../models/User.js';
-import { addCredits, deductCredits } from './walletService.js';
+import { refundCredits, deductCredits } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
@@ -176,7 +176,7 @@ const refundAvailableCredits = async (monitor, session, { amount = monitor.avail
   monitor.availableCredits -= amount;
   monitor.refundedCredits += amount;
   await monitor.save({ session });
-  await addCredits({
+  await refundCredits({
     userId: monitor.clientId,
     taskId: monitor._id,
     amount,
@@ -337,7 +337,7 @@ export const settleSslCertificateRun = async ({ task, node, sslCheck, session })
     if (monitor.status === 'active') monitor.availableCredits += run.creditsCharged;
     else {
       monitor.refundedCredits += run.creditsCharged;
-      await addCredits({
+      await refundCredits({
         userId: monitor.clientId,
         taskId: monitor._id,
         amount: run.creditsCharged,
@@ -437,7 +437,7 @@ export const failSslCertificateRun = async ({ task, reason, session }) => {
   if (monitor.status === 'active') monitor.availableCredits += run.creditsCharged;
   else {
     monitor.refundedCredits += run.creditsCharged;
-    await addCredits({
+    await refundCredits({
       userId: monitor.clientId,
       taskId: monitor._id,
       amount: run.creditsCharged,
@@ -537,6 +537,10 @@ export const resumeSslCertificateMonitor = async ({ monitorId, clientId, adminOv
   if (monitor.scheduledRuns >= monitor.maxRuns || monitor.availableCredits < monitor.perRunCredits) {
     throw fail('Monitor has no remaining runs or budget to resume', 409, 'MONITOR_EXHAUSTED');
   }
+  await validateSslCheckTarget(monitor.targetUrl).catch(err => {
+    throw fail(err.message, 400, err.code || 'TARGET_REJECTED');
+  });
+  await ensureRegionAvailable(monitor.targetRegion);
   monitor.status = 'active';
   monitor.pausedAt = null;
   monitor.nextRunAt = now;
@@ -545,7 +549,6 @@ export const resumeSslCertificateMonitor = async ({ monitorId, clientId, adminOv
 };
 
 export const cancelSslCertificateMonitor = async ({ monitorId, clientId, adminOverride = false }) => {
-  if (!adminOverride) ensureSslCertificateMonitorEnabled();
   return runTransaction(async session => {
     const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
     const monitor = await SslCertificateMonitor.findOne(filter).session(session);
@@ -557,7 +560,7 @@ export const cancelSslCertificateMonitor = async ({ monitorId, clientId, adminOv
 
     const queuedRuns = await SslCertificateRun.find({ monitorId, status: 'queued' }).session(session);
     for (const run of queuedRuns) {
-      const task = await TestingTask.findOne({ _id: run.taskId, status: 'pending' }).session(session);
+      const task = await TestingTask.findOne({ _id: run.taskId, status: { $in: ['pending', 'assigned'] } }).session(session);
       if (!task) continue;
       task.status = 'cancelled';
       await task.save({ session });

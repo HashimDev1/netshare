@@ -616,6 +616,15 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
           }).catch(() => {});
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'uptime', monitorId: failedTaskMeta.regionalUptimeMonitorId });
         } else if (failedTaskMeta.contentChangeMonitorId) {
+          notifyAndPush({
+            userId: failedTaskMeta.clientId,
+            eventKey: `content_monitor:${failedTaskMeta.contentChangeMonitorId}:error:${failedTaskMeta.taskId}`,
+            type: 'monitor_error',
+            title: 'Content Change Check Failed',
+            relatedType: 'content_monitor',
+            relatedId: failedTaskMeta.contentChangeMonitorId,
+            message: `Scheduled content change check failed (${reason}).`,
+          }).catch(() => {});
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'content_change', monitorId: failedTaskMeta.contentChangeMonitorId });
         } else if (failedTaskMeta.ecommerceMonitorId) {
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'ecommerce', monitorId: failedTaskMeta.ecommerceMonitorId });

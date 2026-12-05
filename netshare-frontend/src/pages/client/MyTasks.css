@@ -43,6 +43,17 @@
   background: #343a40;
 }
 
+@media (max-width: 1120px) {
+  .ps-mytasks-page .ps-table-wrapper {
+    overflow-x: auto;
+  }
+
+  .ps-mytasks-page .ps-data-table {
+    min-width: 1150px;
+    table-layout: auto;
+  }
+}
+
 @media (max-width: 768px) {
   .ps-mytasks-page > .ps-table-panel-card {
     padding: 22px 18px;

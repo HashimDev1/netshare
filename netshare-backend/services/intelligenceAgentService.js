@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import ResearchProject from '../models/ResearchProject.js';
 import CrawlFrontierItem from '../models/CrawlFrontierItem.js';
 import CollectedDocument from '../models/CollectedDocument.js';
@@ -17,7 +18,11 @@ import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
 import config from '../config/env.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { generateProjectExport } from './intelligenceExportService.js';
-import { requestCollectionApproval } from './intelligenceApprovalService.js';
+import {
+  normalizeMonitorPayloadFromConfig,
+  requestCollectionApproval,
+  validateNormalizedMonitorConfig,
+} from './intelligenceApprovalService.js';
 import { getGlobalAvailabilitySummary, getRegionAvailability } from './regionAvailabilityService.js';
 import { BROWSER_PAGE_INSPECT } from './browserPageInspectService.js';
 import { SSL_CERTIFICATE_CHECK } from './sslCheckService.js';
@@ -26,6 +31,7 @@ import {
   getAiProviderHealth,
   runExternalLlmToolTurn,
   sanitizeUntrustedWebContent,
+  streamTextDeltas,
 } from './aiProviderService.js';
 import { emitUserEvent } from './notificationService.js';
 import {
@@ -101,6 +107,26 @@ export const ALLOWED_AGENT_TOOLS = Object.freeze([
 const fail = (message, status = 400, code = 'INVALID_AGENT_REQUEST') =>
   Object.assign(new Error(message), { status, statusCode: status, code, isOperational: true });
 
+const requireValidObjectId = (value, fieldName = 'id') => {
+  const str = String(value || '').trim();
+  if (!str || !mongoose.isValidObjectId(str)) {
+    throw fail(`Invalid ${fieldName}. Must be a valid 24-character identifier.`, 400, 'INVALID_ID');
+  }
+  return str;
+};
+
+const checkToolAborted = (abortSignal) => {
+  if (abortSignal?.aborted) {
+    throw abortSignal.reason || Object.assign(new Error('Agent run cancelled by client.'), { name: 'AbortError', code: 'AGENT_CANCELLED', status: 499 });
+  }
+};
+
+export const stripInternalToolMeta = (toolOut) => {
+  if (!toolOut || typeof toolOut !== 'object' || Array.isArray(toolOut)) return toolOut;
+  const { __toolStatus, __toolGroup, ...clean } = toolOut;
+  return clean;
+};
+
 // Active run controllers for cooperative cancellation ("Stop generating")
 const activeRunControllers = new Map();
 
@@ -137,10 +163,12 @@ const summarizeFrontierStates = (frontier = [], docs = [], pendingApprovals = []
   pendingApprovalsCount: pendingApprovals.length,
 });
 
-export const analyzeProjectChanges = async ({ project, compareProjectId = null, clientId }) => {
-  const docs = await CollectedDocument.find({ projectId: project._id }).lean();
+export const analyzeProjectChanges = async ({ project, compareProjectId = null, clientId, limit = 50 }) => {
+  const docs = await CollectedDocument.find({ projectId: project._id, clientId }).lean();
+  const cap = Math.max(1, Math.min(100, Number(limit || 50)));
   const internalChanges = docs
     .filter(d => d.changedFromPrevious)
+    .slice(0, cap)
     .map(d => ({
       url: d.finalUrl,
       title: d.title,
@@ -151,9 +179,10 @@ export const analyzeProjectChanges = async ({ project, compareProjectId = null, 
 
   let crossProjectDiffs = null;
   if (compareProjectId) {
-    const otherProj = await ResearchProject.findOne({ _id: compareProjectId, clientId, deletedAt: null });
+    const validCompareId = requireValidObjectId(compareProjectId, 'compareProjectId');
+    const otherProj = await ResearchProject.findOne({ _id: validCompareId, clientId, deletedAt: null });
     if (!otherProj) throw fail('Comparison project not found or unauthorized.', 404, 'PROJECT_NOT_FOUND');
-    const otherDocs = await CollectedDocument.find({ projectId: otherProj._id }).lean();
+    const otherDocs = await CollectedDocument.find({ projectId: otherProj._id, clientId }).lean();
     const otherMap = new Map(otherDocs.map(d => [d.canonicalUrl, d]));
     const currentMap = new Map(docs.map(d => [d.canonicalUrl, d]));
 
@@ -201,6 +230,7 @@ const buildTwelveSectionAnalysis = ({
   crossServiceSignals = {},
   generatedExports = [],
   clarifyingQuestions = [],
+  pendingApprovalsCreated = [],
   pendingApprovalCreated = null,
   executiveSummaryOverride = null,
 }) => {
@@ -214,7 +244,8 @@ const buildTwelveSectionAnalysis = ({
     title: d.title || d.finalUrl,
     url: d.finalUrl || d.sourceUrl,
     documentType: d.documentType || 'html',
-    httpStatusCode: d.httpStatusCode || null,
+    httpStatus: d.httpStatus ?? null,
+    httpStatusCode: d.httpStatus ?? null,
     wordCount: d.wordCount || 0,
     collectedAt: d.executedAt || d.createdAt || null,
   }));
@@ -257,25 +288,30 @@ const buildTwelveSectionAnalysis = ({
     clarifyingQuestions,
     coverageScore: coverage?.coverageScore ?? 0,
     limitations: coverage?.limitations || [],
-    suggestedActions: pendingApprovalCreated?.status === 'pending'
-      ? [{
-          type: 'approval_pending',
-          approvalId: String(pendingApprovalCreated._id),
-          title: pendingApprovalCreated.title,
-          estimatedCredits: pendingApprovalCreated.estimatedCredits,
-        }]
-      : [],
+    suggestedActions: (() => {
+      const list = Array.isArray(pendingApprovalsCreated) && pendingApprovalsCreated.length > 0
+        ? pendingApprovalsCreated.filter(a => a?.status === 'pending')
+        : (pendingApprovalCreated?.status === 'pending' ? [pendingApprovalCreated] : []);
+      return list.map(a => ({
+        type: 'approval_pending',
+        approvalId: String(a._id),
+        title: a.title,
+        actionType: a.actionType,
+        estimatedCredits: a.estimatedCredits,
+      }));
+    })(),
   };
 };
 
 export const createResearchPlanForObjective = async ({ projectId, clientId, objectiveOverride = null, createNew = false }) => {
+  requireValidObjectId(projectId, 'projectId');
   const project = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
   if (!project) throw fail('Research project not found.', 404, 'PROJECT_NOT_FOUND');
 
   const objective = String(objectiveOverride || project.objective || '').trim();
   const [frontier, docs, priceRes] = await Promise.all([
     CrawlFrontierItem.find({ projectId: project._id, isRobotsFile: { $ne: true } }).lean(),
-    CollectedDocument.find({ projectId: project._id }).lean(),
+    CollectedDocument.find({ projectId: project._id, clientId }).lean(),
     estimateTaskPrice({ targetRegion: project.targetRegion, executionLimit: 1 }),
   ]);
 
@@ -460,11 +496,15 @@ const invokeAgentToolUnbounded = async ({
   deferSessionSave = false,
   existingProject = null,
   existingSession = null,
+  abortSignal = null,
 }) => {
   const startedAt = Date.now();
+  checkToolAborted(abortSignal);
   if (!ALLOWED_AGENT_TOOLS.includes(toolName)) {
     throw fail(`Unauthorized or unknown agent tool '${toolName}'.`, 403, 'TOOL_FORBIDDEN');
   }
+  requireValidObjectId(projectId, 'projectId');
+  if (sessionId) requireValidObjectId(sessionId, 'sessionId');
 
   const project = existingProject || await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
   if (!project) throw fail('Research project not found.', 404, 'PROJECT_NOT_FOUND');
@@ -488,6 +528,7 @@ const invokeAgentToolUnbounded = async ({
   if (toolName === 'DiscoverLinks') {
     const seedUncollected = await CrawlFrontierItem.find({
       projectId: project._id,
+      isRobotsFile: { $ne: true },
       depth: 0,
       status: { $in: ['discovered', 'selected'] },
     }).select('_id');
@@ -577,6 +618,8 @@ const invokeAgentToolUnbounded = async ({
     }
 
     if (!result) {
+      const preferDocFetch = Boolean(params?.preferDocumentFetch);
+      const forceRefresh = Boolean(params?.forceRefresh);
       const item = await CrawlFrontierItem.findOneAndUpdate(
         { projectId: project._id, canonicalUrl: check.canonicalUrl },
         {
@@ -595,6 +638,7 @@ const invokeAgentToolUnbounded = async ({
             selected: true,
             status: 'selected',
           },
+          ...(preferDocFetch ? { $set: { preferDocumentFetch: true } } : {}),
         },
         { upsert: true, new: true }
       );
@@ -607,15 +651,18 @@ const invokeAgentToolUnbounded = async ({
         title: `Collect ${check.url}`,
         summary: `Agent requested collection of ${check.url} via verified ${project.targetRegion} Android node.`,
         frontierItemIds: [item._id],
+        monitorConfig: { preferDocumentFetch: preferDocFetch, forceRefresh },
       });
       result = { approvalRequired: true, approval, message: '3-minute client approval required before node dispatch.' };
       toolStatus = approval?.status === 'pending' ? 'awaiting_approval' : 'completed';
     }
   } else if (toolName === 'CollectSelectedLinks' || toolName === 'DiscoverAndCollectLinks') {
     const maxBatch = config.intelligenceLimits?.maxPagesPerAgentBatch || 25;
-    let frontierIds = Array.isArray(params?.frontierItemIds) ? params.frontierItemIds.slice(0, maxBatch) : [];
+    let frontierIds = Array.isArray(params?.frontierItemIds)
+      ? params.frontierItemIds.slice(0, maxBatch).map((fid, idx) => requireValidObjectId(fid, `frontierItemIds[${idx}]`))
+      : [];
     if (frontierIds.length === 0) {
-      const cap = Math.max(1, Math.min(maxBatch, project.maxPages || 5, Number(params?.maxCount || 5)));
+      const cap = Math.max(1, Math.min(maxBatch, project.maxPages || 5, Number(params?.maxCount ?? 5)));
       const candidates = await CrawlFrontierItem.find({
         projectId: project._id,
         isRobotsFile: { $ne: true },
@@ -650,8 +697,9 @@ const invokeAgentToolUnbounded = async ({
       toolStatus = approval?.status === 'pending' ? 'awaiting_approval' : 'completed';
     }
   } else if (toolName === 'SearchCollection') {
-    const docs = await CollectedDocument.find({ projectId: project._id }).lean();
-    const matches = searchCollectionDocuments(docs, params?.query || '', Number(params?.limit || 10));
+    const docs = await CollectedDocument.find({ projectId: project._id, clientId }).lean();
+    const limitVal = Math.max(1, Math.min(50, Number(params?.limit || 10)));
+    const matches = searchCollectionDocuments(docs, params?.query || '', limitVal);
     result = {
       collectedDocumentCount: docs.length,
       matchCount: matches.length,
@@ -660,14 +708,21 @@ const invokeAgentToolUnbounded = async ({
         : matches,
     };
   } else if (toolName === 'ReadCollectedPage') {
-    const doc = await CollectedDocument.findOne({ _id: params?.documentId, projectId: project._id, clientId }).lean();
+    const validDocId = requireValidObjectId(params?.documentId, 'documentId');
+    const doc = await CollectedDocument.findOne({ _id: validDocId, projectId: project._id, clientId }).lean();
     if (!doc) throw fail('Collected document not found.', 404, 'DOCUMENT_NOT_FOUND');
     result = userPromptContext !== null ? sanitizeDocForLlm(doc, 6000) : doc;
   } else if (toolName === 'InspectPageMetadata') {
-    const query = params?.documentId
-      ? { _id: params.documentId, projectId: project._id, clientId }
-      : { projectId: project._id, clientId, $or: [{ finalUrl: params?.url }, { sourceUrl: params?.url }] };
-    const doc = await CollectedDocument.findOne(query).lean();
+    let query;
+    if (params?.documentId) {
+      const validDocId = requireValidObjectId(params.documentId, 'documentId');
+      query = { _id: validDocId, projectId: project._id, clientId };
+    } else if (params?.url) {
+      query = { projectId: project._id, clientId, $or: [{ finalUrl: params.url }, { sourceUrl: params.url }] };
+    } else {
+      query = null;
+    }
+    const doc = query ? await CollectedDocument.findOne(query).lean() : null;
     if (!doc) {
       result = { found: false, message: 'No collected document matches that documentId or URL.' };
     } else {
@@ -679,7 +734,8 @@ const invokeAgentToolUnbounded = async ({
         sourceUrl: doc.sourceUrl,
         domain: doc.domain,
         documentType: doc.documentType,
-        httpStatusCode: doc.httpStatusCode,
+        httpStatus: doc.httpStatus ?? null,
+        httpStatusCode: doc.httpStatus ?? null,
         extractionStatus: doc.extractionStatus,
         wordCount: doc.wordCount || 0,
         headingsCount: (doc.headings || []).length,
@@ -687,12 +743,13 @@ const invokeAgentToolUnbounded = async ({
         tablesCount: (doc.tables || []).length,
         extractedRecordsCount: (doc.extractedRecords || []).length,
         executedAt: doc.executedAt,
-        nodeRegion: doc.nodeRegion || project.targetRegion,
-        robotsPolicyStatus: doc.robotsPolicyStatus || '',
+        nodeRegion: doc.observedExitCountry || project.targetRegion,
+        robotsPolicyStatus: doc.robotsAllowed === false ? 'blocked' : 'allowed',
       };
     }
   } else if (toolName === 'ReadDocumentChunks') {
-    const doc = await CollectedDocument.findOne({ _id: params?.documentId, projectId: project._id, clientId }).lean();
+    const validDocId = requireValidObjectId(params?.documentId, 'documentId');
+    const doc = await CollectedDocument.findOne({ _id: validDocId, projectId: project._id, clientId }).lean();
     if (!doc) {
       result = { found: false, error: 'Collected document not found.' };
     } else {
@@ -714,14 +771,27 @@ const invokeAgentToolUnbounded = async ({
       };
     }
   } else if (toolName === 'ExtractStructuredData' || toolName === 'ExtractEntitiesAndSpecs') {
-    const docs = await CollectedDocument.find({ projectId: project._id }).lean();
+    const docs = await CollectedDocument.find({ projectId: project._id, clientId }).lean();
     if (toolName === 'ExtractStructuredData') {
-      result = { records: extractStructuredRecordsFromDocs(docs) };
+      const recCap = Math.max(1, Math.min(200, Number(params?.limit || 100)));
+      const records = extractStructuredRecordsFromDocs(docs).slice(0, recCap).map(r => (
+        userPromptContext !== null && r.excerpt
+          ? { ...r, excerpt: sanitizeUntrustedWebContent(r.sourceUrl, r.excerpt, 350) }
+          : r
+      ));
+      result = { documentCount: docs.length, records };
     } else {
-      result = extractEntitiesAndSpecsFromDocs(docs, params?.focusKeys || []);
+      const extracted = extractEntitiesAndSpecsFromDocs(docs, params?.focusKeys || []);
+      if (userPromptContext !== null && Array.isArray(extracted.perSource)) {
+        extracted.perSource = extracted.perSource.map(s => ({
+          ...s,
+          keyLines: (s.keyLines || []).map(kl => sanitizeUntrustedWebContent(s.url, kl, 240)),
+        }));
+      }
+      result = extracted;
     }
   } else if (toolName === 'CompareSources' || toolName === 'DetectContradictions') {
-    const docs = await CollectedDocument.find({ projectId: project._id }).lean();
+    const docs = await CollectedDocument.find({ projectId: project._id, clientId }).lean();
     const cmp = compareCollectedSources(docs);
     result = toolName === 'DetectContradictions'
       ? {
@@ -732,7 +802,7 @@ const invokeAgentToolUnbounded = async ({
         }
       : cmp;
   } else if (toolName === 'BuildComparisonTable') {
-    const docs = await CollectedDocument.find({ projectId: project._id }).lean();
+    const docs = await CollectedDocument.find({ projectId: project._id, clientId }).lean();
     result = buildComparisonTableFromDocs(docs, {
       title: params?.title || `${project.title} — Source Comparison`,
       focusKeys: params?.focusKeys || [],
@@ -745,7 +815,7 @@ const invokeAgentToolUnbounded = async ({
     });
   } else if (toolName === 'EvaluateEvidenceCoverage') {
     const [docs, frontier, pendingApprovals] = await Promise.all([
-      CollectedDocument.find({ projectId: project._id }).lean(),
+      CollectedDocument.find({ projectId: project._id, clientId }).lean(),
       CrawlFrontierItem.find({ projectId: project._id, isRobotsFile: { $ne: true } }).lean(),
       CollectionApproval.find({ projectId: project._id, status: 'pending' }).lean(),
     ]);
@@ -775,7 +845,7 @@ const invokeAgentToolUnbounded = async ({
       },
     };
   } else if (toolName === 'GenerateComparisonReport') {
-    const docs = await CollectedDocument.find({ projectId: project._id }).lean();
+    const docs = await CollectedDocument.find({ projectId: project._id, clientId }).lean();
     const cmp = compareCollectedSources(docs);
     const table = buildComparisonTableFromDocs(docs, { title: params?.title || project.title });
     result = {
@@ -789,16 +859,22 @@ const invokeAgentToolUnbounded = async ({
       },
     };
   } else if (toolName === 'AnalyzeChanges') {
-    result = await analyzeProjectChanges({ project, compareProjectId: params?.compareProjectId, clientId });
+    result = await analyzeProjectChanges({
+      project,
+      compareProjectId: params?.compareProjectId,
+      clientId,
+      limit: params?.limit,
+    });
   } else if (['GeneratePDF', 'GenerateHTML', 'GenerateJSON', 'GenerateCSV', 'PrepareExport'].includes(toolName)) {
     const fmtMap = { GeneratePDF: 'pdf', GenerateHTML: 'html', GenerateJSON: 'json', GenerateCSV: 'csv' };
     const format = fmtMap[toolName] || String(params?.format || 'pdf').toLowerCase();
+    const validDocId = params?.documentId ? requireValidObjectId(params.documentId, 'documentId') : null;
     const artifact = await generateProjectExport({
       projectId: project._id,
       clientId,
       format,
       variant: params?.variant || 'default',
-      documentId: params?.documentId || null,
+      documentId: validDocId,
       includeAiAnalysis: true,
     });
     result = {
@@ -810,8 +886,24 @@ const invokeAgentToolUnbounded = async ({
       sourceCount: artifact.sourceCount,
     };
   } else if (toolName === 'CreateMonitoringRequest') {
-    const cfg = params?.monitorConfig || {};
-    const targetCheck = await validatePublicCollectionUrl(cfg.targetUrl || project.startUrl, { allowHttp: false });
+    const mergedCfg = {
+      ...(params?.monitorConfig && typeof params.monitorConfig === 'object' ? params.monitorConfig : {}),
+      ...(params?.kind !== undefined ? { kind: params.kind } : {}),
+      ...(params?.targetUrl !== undefined ? { targetUrl: params.targetUrl } : {}),
+      ...(params?.targetRegion !== undefined ? { targetRegion: params.targetRegion } : {}),
+      ...(params?.productName !== undefined ? { productName: params.productName } : {}),
+      ...(params?.priceFieldPath !== undefined ? { priceFieldPath: params.priceFieldPath } : {}),
+      ...(params?.stockFieldPath !== undefined ? { stockFieldPath: params.stockFieldPath } : {}),
+      ...(params?.currency !== undefined ? { currency: params.currency } : {}),
+      ...(params?.expectedStatusCode !== undefined ? { expectedStatusCode: params.expectedStatusCode } : {}),
+      ...(params?.warningDays !== undefined ? { warningDays: params.warningDays } : {}),
+      ...(params?.intervalMinutes !== undefined ? { intervalMinutes: params.intervalMinutes } : {}),
+      ...(params?.maxRuns !== undefined ? { maxRuns: params.maxRuns } : {}),
+      ...(params?.maxBudgetCredits !== undefined ? { maxBudgetCredits: params.maxBudgetCredits } : {}),
+    };
+    const normalized = normalizeMonitorPayloadFromConfig(mergedCfg, project);
+    validateNormalizedMonitorConfig(normalized);
+    const targetCheck = await validatePublicCollectionUrl(normalized.payload.targetUrl || normalized.payload.productUrl || project.startUrl, { allowHttp: false });
     if (!targetCheck.valid) throw fail(targetCheck.reason, 400, 'SECURITY_REJECTED');
 
     if (userPromptContext !== null) {
@@ -835,10 +927,10 @@ const invokeAgentToolUnbounded = async ({
       agentSessionId: session?._id || null,
       requestedBy: 'ai_agent',
       actionType: 'create_monitor',
-      title: `Authorize recurring ${cfg.kind || 'ecommerce'} monitor`,
-      summary: `Create scheduled monitor for ${targetCheck.url} (${cfg.maxBudgetCredits || 50} credit ceiling).`,
-      monitorConfig: { ...cfg, targetUrl: targetCheck.url, targetRegion: cfg.targetRegion || project.targetRegion },
-      customEstimatedCredits: Number(cfg.maxBudgetCredits || 50),
+      title: `Authorize recurring ${normalized.kind} monitor`,
+      summary: `Create scheduled ${normalized.kind} monitor for ${targetCheck.url} (${normalized.payload.creditBudget} credit ceiling).`,
+      monitorConfig: { kind: normalized.kind, ...normalized.payload, maxBudgetCredits: normalized.payload.creditBudget },
+      customEstimatedCredits: Number(normalized.payload.creditBudget || 50),
     });
     result = { approvalRequired: true, approval };
     toolStatus = approval?.status === 'pending' ? 'awaiting_approval' : 'completed';
@@ -874,11 +966,12 @@ const invokeAgentToolUnbounded = async ({
     result = { approvalRequired: true, approval, serviceType: BROWSER_PAGE_INSPECT };
     toolStatus = approval?.status === 'pending' ? 'awaiting_approval' : 'completed';
   } else if (toolName === 'GetPageInspectionResult') {
-    const cap = Math.max(1, Math.min(10, Number(params?.limit || 5)));
+    const cap = Math.max(1, Math.min(20, Number(params?.limit || 5)));
     const taskQuery = { clientId, serviceType: BROWSER_PAGE_INSPECT, status: { $in: ['completed', 'settled'] } };
-    if (params?.taskId) taskQuery._id = params.taskId;
-    const tasks = await TestingTask.find(taskQuery).sort({ createdAt: -1 }).limit(25).lean();
+    if (params?.taskId) taskQuery._id = requireValidObjectId(params.taskId, 'taskId');
     const urlFilter = String(params?.url || '').trim().toLowerCase();
+    const fetchCap = urlFilter ? 150 : cap;
+    const tasks = await TestingTask.find(taskQuery).sort({ createdAt: -1 }).limit(fetchCap).lean();
     const matchedTasks = urlFilter
       ? tasks.filter(t => String(t.targetUrl || '').toLowerCase().includes(urlFilter)).slice(0, cap)
       : tasks.slice(0, cap);
@@ -953,9 +1046,10 @@ const invokeAgentToolUnbounded = async ({
   } else if (toolName === 'GetSslIntelligence') {
     const cap = Math.max(1, Math.min(20, Number(params?.limit || 10)));
     const filterHost = String(params?.hostname || '').trim().toLowerCase();
+    const fetchCap = filterHost ? 150 : cap;
     const [sslTasks, monitors] = await Promise.all([
-      TestingTask.find({ clientId, serviceType: SSL_CERTIFICATE_CHECK, status: { $in: ['completed', 'settled'] } }).sort({ createdAt: -1 }).limit(20).lean(),
-      SslCertificateMonitor.find({ clientId }).sort({ updatedAt: -1 }).limit(20).lean(),
+      TestingTask.find({ clientId, serviceType: SSL_CERTIFICATE_CHECK, status: { $in: ['completed', 'settled'] } }).sort({ createdAt: -1 }).limit(fetchCap).lean(),
+      SslCertificateMonitor.find({ clientId }).sort({ updatedAt: -1 }).limit(fetchCap).lean(),
     ]);
     const matchedTasks = filterHost
       ? sslTasks.filter(t => String(t.targetUrl || '').toLowerCase().includes(filterHost)).slice(0, cap)
@@ -1011,9 +1105,9 @@ const invokeAgentToolUnbounded = async ({
   } else if (toolName === 'GetEcommerceIntelligence') {
     const cap = Math.max(1, Math.min(20, Number(params?.limit || 10)));
     const q = { clientId };
-    if (params?.monitorId) q._id = params.monitorId;
-    const monitors = await EcommerceMonitor.find(q).sort({ updatedAt: -1 }).limit(30).lean();
+    if (params?.monitorId) q._id = requireValidObjectId(params.monitorId, 'monitorId');
     const urlFilter = String(params?.productUrl || '').trim().toLowerCase();
+    const monitors = await EcommerceMonitor.find(q).sort({ updatedAt: -1 }).limit(urlFilter ? 150 : cap).lean();
     const matched = (urlFilter
       ? monitors.filter(m => String(m.productUrl || m.productName || '').toLowerCase().includes(urlFilter))
       : monitors).slice(0, cap);
@@ -1031,6 +1125,7 @@ const invokeAgentToolUnbounded = async ({
         productUrl: m.productUrl,
         targetRegion: m.targetRegion,
         status: m.status,
+        currency: m.currency || null,
         currentPrice: formatPrice(m.currentPriceMinorUnits, m.currencyFractionDigits, m.currency),
         previousPrice: formatPrice(m.previousPriceMinorUnits, m.currencyFractionDigits, m.currency),
         priceDirection: m.priceDirection,
@@ -1042,20 +1137,25 @@ const invokeAgentToolUnbounded = async ({
       recentObservations: observations.map(o => ({
         monitorId: String(o.monitorId),
         status: o.status,
+        currency: o.currency || null,
         price: formatPrice(o.priceMinorUnits, o.currencyFractionDigits, o.currency),
         priceDirection: o.priceDirection,
         stockAvailable: o.stockAvailable,
         discountPercent: o.discountPercent,
-        promotionText: o.promotionText,
+        promotionText: o.promotionText
+          ? (userPromptContext !== null
+              ? sanitizeUntrustedWebContent(o.finalUrl || 'ecommerce_monitor', o.promotionText, 240)
+              : String(o.promotionText).slice(0, 240))
+          : null,
         completedAt: o.completedAt,
       })),
     };
   } else if (toolName === 'GetContentChangeHistory') {
     const cap = Math.max(1, Math.min(20, Number(params?.limit || 10)));
     const q = { clientId };
-    if (params?.monitorId) q._id = params.monitorId;
-    const monitors = await ContentChangeMonitor.find(q).sort({ updatedAt: -1 }).limit(30).lean();
+    if (params?.monitorId) q._id = requireValidObjectId(params.monitorId, 'monitorId');
     const urlFilter = String(params?.targetUrl || '').trim().toLowerCase();
+    const monitors = await ContentChangeMonitor.find(q).sort({ updatedAt: -1 }).limit(urlFilter ? 150 : cap).lean();
     const matched = (urlFilter
       ? monitors.filter(m => String(m.targetUrl || '').toLowerCase().includes(urlFilter))
       : monitors).slice(0, cap);
@@ -1091,7 +1191,7 @@ const invokeAgentToolUnbounded = async ({
     const cap = Math.max(1, Math.min(20, Number(params?.limit || 10)));
     const urlFilter = String(params?.targetUrl || '').trim().toLowerCase();
     const regionFilter = String(params?.region || '').trim().toLowerCase();
-    const monitors = await RegionalUptimeMonitor.find({ clientId }).sort({ updatedAt: -1 }).limit(30).lean();
+    const monitors = await RegionalUptimeMonitor.find({ clientId }).sort({ updatedAt: -1 }).limit((urlFilter || regionFilter) ? 150 : cap).lean();
     const matched = monitors
       .filter(m => !urlFilter || String(m.targetUrl || '').toLowerCase().includes(urlFilter))
       .filter(m => !regionFilter || String(m.targetRegion || '').toLowerCase().includes(regionFilter))
@@ -1205,7 +1305,9 @@ const invokeAgentToolUnbounded = async ({
     if (!deferSessionSave) await session.save();
   }
 
-  return { ...result, __toolStatus: toolStatus };
+  const packaged = { ...result };
+  Object.defineProperty(packaged, '__toolStatus', { value: toolStatus, enumerable: false });
+  return packaged;
 };
 
 export const invokeAgentTool = async (args = {}) => {
@@ -1229,9 +1331,10 @@ export const invokeAgentTool = async (args = {}) => {
   }
   const def = getToolDefinition(args.toolName);
   const out = await withToolTimeout(
-    invokeAgentToolUnbounded({ ...args, params: validation.value }),
+    (toolSignal) => invokeAgentToolUnbounded({ ...args, params: validation.value, abortSignal: toolSignal }),
     def?.timeoutMs || 15000,
-    args.toolName
+    args.toolName,
+    args.abortSignal || null
   );
   if (def?.toolGroup === TOOL_GROUPS.CLIENT_INTELLIGENCE && out?.approvalRequired === true) {
     throw fail(
@@ -1240,7 +1343,10 @@ export const invokeAgentTool = async (args = {}) => {
       'TOOL_BOUNDARY_VIOLATION'
     );
   }
-  return { ...out, __toolGroup: def?.toolGroup || TOOL_GROUPS.CLIENT_INTELLIGENCE };
+  const cleanOut = stripInternalToolMeta(out);
+  Object.defineProperty(cleanOut, '__toolStatus', { value: out?.__toolStatus || 'completed', enumerable: false });
+  Object.defineProperty(cleanOut, '__toolGroup', { value: def?.toolGroup || TOOL_GROUPS.CLIENT_INTELLIGENCE, enumerable: false });
+  return cleanOut;
 };
 
 const phaseForTool = (toolName) => {
@@ -1299,9 +1405,11 @@ const runLocalDeterministicResearchTurn = async ({
   activityTrace,
   runId,
   abortSignal,
+  isResumeContinuation = false,
 }) => {
   const toolLogs = [];
   const approvalIds = [];
+  const pendingApprovalsCreated = [];
   const generatedExports = [];
   const charts = [];
   let comparisonTable = null;
@@ -1318,21 +1426,25 @@ const runLocalDeterministicResearchTurn = async ({
     }
   };
 
-  // Detect explicit action commands in user question
+  // Detect explicit action commands in user question (disabled during post-settlement resume to prevent loops)
   const urlInQuestion = cleanQuestion.match(/https?:\/\/[^\s"'<>]+/i)?.[0] || '';
-  const asksToInspectUrl = /\b(?:inspect|screenshot|seo|open\s*graph|dom\s*structure|page\s*inspect)\b/i.test(cleanQuestion) && Boolean(urlInQuestion);
-  const asksToCheckSslUrl = /\b(?:check\s*ssl|verify\s*ssl|ssl\s*certificate|tls\s*check|https\s*cert)\b/i.test(cleanQuestion) && Boolean(urlInQuestion);
-  const asksToCollectUrl = !asksToInspectUrl && !asksToCheckSslUrl && /\b(?:collect|fetch|scrape|crawl|get|read)\b/i.test(cleanQuestion) && Boolean(urlInQuestion);
-  const asksToDiscover = /\b(?:discover\s+links|find\s+links|scan\s+links)\b/i.test(cleanQuestion);
-  const asksToCollectLinks = /\b(?:collect\s+(?:selected|discovered|more|those|remaining|all)?\s*links|start\s+(?:auto|automatic)\s*crawl|run\s+crawl)\b/i.test(cleanQuestion);
+  const asksToCreateMonitor = !isResumeContinuation && /\b(?:create|set\s*up|start|add)\b.*\b(?:monitor|alert|price\s*tracker|uptime\s*monitor|ssl\s*monitor|content\s*monitor)\b/i.test(cleanQuestion);
+  const asksToInspectUrl = !isResumeContinuation && !asksToCreateMonitor && /\b(?:inspect|screenshot|seo|open\s*graph|dom\s*structure|page\s*inspect)\b/i.test(cleanQuestion) && Boolean(urlInQuestion);
+  const asksToCheckSslUrl = !isResumeContinuation && !asksToCreateMonitor && /\b(?:check\s*ssl|verify\s*ssl|ssl\s*certificate|tls\s*check|https\s*cert)\b/i.test(cleanQuestion) && Boolean(urlInQuestion);
+  const asksToCollectUrl = !isResumeContinuation && !asksToCreateMonitor && !asksToInspectUrl && !asksToCheckSslUrl && /\b(?:collect|fetch|scrape|crawl|get|read)\b/i.test(cleanQuestion) && Boolean(urlInQuestion);
+  const asksToDiscover = !isResumeContinuation && /\b(?:discover\s+links|find\s+links|scan\s+links)\b/i.test(cleanQuestion);
+  const asksToCollectLinks = !isResumeContinuation && /\b(?:collect\s+(?:selected|discovered|more|those|remaining|all)?\s*links|start\s+(?:auto|automatic)\s*crawl|run\s+crawl)\b/i.test(cleanQuestion);
   const exportFormatMatch = cleanQuestion.match(/\b(?:export|download|generate|create)\b.*?\b(pdf|csv|html|json|markdown|txt)\b/i);
 
   const asksSslHistory = /\b(?:ssl|tls|certificate|expiry|fingerprint)\b/i.test(cleanQuestion);
   const asksEcommerce = /\b(?:price|prices|pricing|stock|product|products|ecommerce|discount|cheapest|lowest|compare)\b/i.test(cleanQuestion);
-  const asksContentChange = /\b(?:change\s*history|content\s*change|diff|defacement|changed)\b/i.test(cleanQuestion);
-  const asksUptime = /\b(?:uptime|downtime|outage|availability\s*%|incident|incidents|latency|response\s*time)\b/i.test(cleanQuestion);
+  const asksContentChange = /\b(?:change\s*history|content\s*change|diff|defacement|changed|modified)\b/i.test(cleanQuestion);
+  const asksUptime = /\b(?:uptime|downtime|outage|down|slow|sla|reachable|availability\s*%|incident|incidents|latency|response\s*time)\b/i.test(cleanQuestion);
   const asksRegions = /\b(?:region|regions|country|countries|online\s*nodes|availability|capacity)\b/i.test(cleanQuestion);
   const asksPageInspectHistory = /\b(?:inspect|inspection|seo|metadata|headers|redirects|page\s*structure|screenshot)\b/i.test(cleanQuestion);
+  const asksPerformance = /\b(?:performance|speed|ttfb|throughput|p95|p99|load\s*time)\b/i.test(cleanQuestion);
+  const asksAccessibility = /\b(?:accessibility|a11y|wcag|alt\s*text|landmark|viewport|screen\s*reader)\b/i.test(cleanQuestion);
+  const asksLocalization = /\b(?:localization|l10n|i18n|locale|language|hreflang|rtl|direction)\b/i.test(cleanQuestion);
   const asksLargestDiscount = /\b(?:largest|biggest|highest|best|max)\s+(?:discount|off|deal|savings)\b/i.test(cleanQuestion);
   const asksLowestPrice = /\b(?:lowest|cheapest|minimum|min)\s+(?:price|cost)\b/i.test(cleanQuestion);
   const filterStopWords = new Set(['the', 'all', 'stored', 'collected', 'my', 'this', 'that', 'price', 'prices', 'products', 'product', 'items', 'records', 'links', 'evidence', 'results']);
@@ -1344,7 +1456,42 @@ const runLocalDeterministicResearchTurn = async ({
 
   checkAbort();
 
-  if (asksToInspectUrl) {
+  const recordApprovalOutcome = (out) => {
+    if (out?.approval) {
+      approvalIds.push(out.approval._id);
+      if (out.approval.status === 'pending') {
+        pendingApprovalsCreated.push(out.approval);
+        if (!pendingApprovalCreated) pendingApprovalCreated = out.approval;
+      }
+    }
+  };
+
+  if (asksToCreateMonitor) {
+    const monKind = /\b(?:ssl|tls|cert)\b/i.test(cleanQuestion)
+      ? 'ssl'
+      : (/\b(?:uptime|downtime|latency|outage|down)\b/i.test(cleanQuestion)
+          ? 'uptime'
+          : (/\b(?:content|diff|defacement|change)\b/i.test(cleanQuestion) ? 'content_change' : 'ecommerce'));
+    const targetMonUrl = urlInQuestion || project.startUrl;
+    emitAgentActivity(clientId, activityTrace, { projectId: project._id, sessionId: session._id, runId, phase: 'collecting', label: `Requesting authorization for recurring ${monKind} monitor`, toolName: 'CreateMonitoringRequest', status: 'running' });
+    try {
+      const out = await invokeAgentTool({
+        projectId: project._id,
+        clientId,
+        toolName: 'CreateMonitoringRequest',
+        params: { kind: monKind, targetUrl: targetMonUrl, targetRegion: project.targetRegion },
+        userPromptContext: cleanQuestion,
+        deferSessionSave: true,
+        existingProject: project,
+        existingSession: session,
+        abortSignal,
+      });
+      recordApprovalOutcome(out);
+      toolLogs.push({ toolName: 'CreateMonitoringRequest', argsSummary: `${monKind} ${targetMonUrl}`, status: out.approval?.status === 'pending' ? 'awaiting_approval' : 'completed', durationMs: 0, resultSummary: out.blocked ? out.error : `Approval ${out.approval?.status}` });
+    } catch (err) {
+      toolLogs.push({ toolName: 'CreateMonitoringRequest', argsSummary: targetMonUrl, status: 'failed', durationMs: 0, resultSummary: err.message });
+    }
+  } else if (asksToInspectUrl) {
     emitAgentActivity(clientId, activityTrace, { projectId: project._id, sessionId: session._id, runId, phase: 'collecting', label: `Requesting Browser Page Inspection for ${urlInQuestion}`, toolName: 'RunPageInspection', status: 'running' });
     try {
       const out = await invokeAgentTool({
@@ -1356,11 +1503,9 @@ const runLocalDeterministicResearchTurn = async ({
         deferSessionSave: true,
         existingProject: project,
         existingSession: session,
+        abortSignal,
       });
-      if (out.approval) {
-        approvalIds.push(out.approval._id);
-        pendingApprovalCreated = out.approval;
-      }
+      recordApprovalOutcome(out);
       toolLogs.push({ toolName: 'RunPageInspection', argsSummary: urlInQuestion, status: out.approval?.status === 'pending' ? 'awaiting_approval' : 'completed', durationMs: 0, resultSummary: out.blocked ? out.error : `Approval ${out.approval?.status}` });
     } catch (err) {
       toolLogs.push({ toolName: 'RunPageInspection', argsSummary: urlInQuestion, status: 'failed', durationMs: 0, resultSummary: err.message });
@@ -1377,11 +1522,9 @@ const runLocalDeterministicResearchTurn = async ({
         deferSessionSave: true,
         existingProject: project,
         existingSession: session,
+        abortSignal,
       });
-      if (out.approval) {
-        approvalIds.push(out.approval._id);
-        pendingApprovalCreated = out.approval;
-      }
+      recordApprovalOutcome(out);
       toolLogs.push({ toolName: 'CheckSslCertificate', argsSummary: urlInQuestion, status: out.approval?.status === 'pending' ? 'awaiting_approval' : 'completed', durationMs: 0, resultSummary: out.blocked ? out.error : `Approval ${out.approval?.status}` });
     } catch (err) {
       toolLogs.push({ toolName: 'CheckSslCertificate', argsSummary: urlInQuestion, status: 'failed', durationMs: 0, resultSummary: err.message });
@@ -1398,11 +1541,9 @@ const runLocalDeterministicResearchTurn = async ({
         deferSessionSave: true,
         existingProject: project,
         existingSession: session,
+        abortSignal,
       });
-      if (out.approval) {
-        approvalIds.push(out.approval._id);
-        pendingApprovalCreated = out.approval;
-      }
+      recordApprovalOutcome(out);
       toolLogs.push({ toolName: 'CollectWebPage', argsSummary: urlInQuestion, status: out.approval?.status === 'pending' ? 'awaiting_approval' : 'completed', durationMs: 0, resultSummary: out.blocked ? out.error : `Approval ${out.approval?.status}` });
     } catch (err) {
       toolLogs.push({ toolName: 'CollectWebPage', argsSummary: urlInQuestion, status: 'failed', durationMs: 0, resultSummary: err.message });
@@ -1419,11 +1560,9 @@ const runLocalDeterministicResearchTurn = async ({
         deferSessionSave: true,
         existingProject: project,
         existingSession: session,
+        abortSignal,
       });
-      if (out.approval) {
-        approvalIds.push(out.approval._id);
-        pendingApprovalCreated = out.approval;
-      }
+      recordApprovalOutcome(out);
       toolLogs.push({ toolName: 'DiscoverLinks', argsSummary: '{}', status: out.approval?.status === 'pending' ? 'awaiting_approval' : 'completed', durationMs: 0, resultSummary: out.approval ? `Approval ${out.approval.status}` : `${out.links?.length || 0} frontier links` });
     } catch (toolErr) {
       toolLogs.push({ toolName: 'DiscoverLinks', argsSummary: '{}', status: 'failed', durationMs: 0, resultSummary: toolErr.message });
@@ -1441,11 +1580,9 @@ const runLocalDeterministicResearchTurn = async ({
         deferSessionSave: true,
         existingProject: project,
         existingSession: session,
+        abortSignal,
       });
-      if (out.approval) {
-        approvalIds.push(out.approval._id);
-        pendingApprovalCreated = out.approval;
-      }
+      recordApprovalOutcome(out);
       toolLogs.push({ toolName: 'DiscoverAndCollectLinks', argsSummary: `maxCount=${batchCap}`, status: out.approval?.status === 'pending' ? 'awaiting_approval' : 'completed', durationMs: 0, resultSummary: out.approval ? `Approval ${out.approval.status}` : (out.message || 'Done') });
     } catch (toolErr) {
       toolLogs.push({ toolName: 'DiscoverAndCollectLinks', argsSummary: `maxCount=${Math.min(5, project.maxPages || 5)}`, status: 'failed', durationMs: 0, resultSummary: toolErr.message });
@@ -1557,6 +1694,15 @@ const runLocalDeterministicResearchTurn = async ({
     crossServiceSignals.regionalAvailability = res;
     toolLogs.push({ toolName: 'CheckRegionalAvailability', argsSummary: '{}', status: 'completed', durationMs: 0, resultSummary: `${res.totalOnlineNodes || 0} online node(s)` });
   }
+  if (asksPerformance && (clientDataset.performanceSummaries?.length || 0) > 0) {
+    crossServiceSignals.performance = clientDataset.performanceSummaries;
+  }
+  if (asksAccessibility && (clientDataset.accessibilityAudits?.length || 0) > 0) {
+    crossServiceSignals.accessibility = clientDataset.accessibilityAudits;
+  }
+  if (asksLocalization && (clientDataset.localizationAudits?.length || 0) > 0) {
+    crossServiceSignals.localization = clientDataset.localizationAudits;
+  }
 
   if (exportFormatMatch && (docs.length > 0 || (clientDataset.evidence?.length || 0) > 0)) {
     const requestedFormat = exportFormatMatch[1].toLowerCase();
@@ -1613,6 +1759,98 @@ const runLocalDeterministicResearchTurn = async ({
         section: 'Stored Client Product Evidence',
         excerpt: `${prod.productName}: ${prod.formattedPrice || 'Price n/a'}${prod.discountPercent != null ? `, Discount: ${prod.discountPercent}%` : ''}${prod.stockStatus ? `, Stock: ${prod.stockStatus}` : ''}`,
         ref: `P${citations.length + 1}`,
+      });
+    }
+  }
+
+  for (const insp of (crossServiceSignals.pageInspections || []).slice(0, 4)) {
+    if (insp?.finalUrl && !citations.some(c => c.url === insp.finalUrl && c.section === 'Browser Page Inspection')) {
+      citations.push({
+        documentId: null,
+        url: insp.finalUrl,
+        title: insp.pageTitle || insp.finalUrl,
+        collectedAt: insp.executedAt ? new Date(insp.executedAt).toISOString() : '',
+        section: 'Browser Page Inspection',
+        excerpt: insp.textPreview || `HTTP ${insp.httpStatus ?? 'n/a'}, TTFB ${insp.ttfbMs ?? 'n/a'}ms`,
+        ref: `C${citations.length + 1}`,
+      });
+    }
+  }
+  for (const chk of (crossServiceSignals.ssl?.adHocChecks || []).slice(0, 4)) {
+    if (chk?.targetUrl && !citations.some(c => c.url === chk.targetUrl && c.section === 'SSL Certificate Check')) {
+      citations.push({
+        documentId: null,
+        url: chk.targetUrl,
+        title: chk.hostname || chk.targetUrl,
+        collectedAt: chk.checkedAt ? new Date(chk.checkedAt).toISOString() : '',
+        section: 'SSL Certificate Check',
+        excerpt: `Trusted: ${chk.trusted}, Issuer: ${chk.issuer || 'n/a'}, Days remaining: ${chk.daysRemaining ?? 'n/a'}`,
+        ref: `C${citations.length + 1}`,
+      });
+    }
+  }
+  for (const um of (crossServiceSignals.uptime?.monitors || []).slice(0, 4)) {
+    if (um?.targetUrl && !citations.some(c => c.url === um.targetUrl && c.section === 'Regional Uptime Monitor')) {
+      citations.push({
+        documentId: null,
+        url: um.targetUrl,
+        title: `${um.targetUrl} (${um.targetRegion})`,
+        collectedAt: '',
+        section: 'Regional Uptime Monitor',
+        excerpt: `Uptime: ${um.uptimePercentage ?? 'n/a'}% across ${um.measuredRuns} run(s), Avg latency: ${um.averageLatencyMs ?? 'n/a'}ms`,
+        ref: `C${citations.length + 1}`,
+      });
+    }
+  }
+  for (const cm of (crossServiceSignals.contentChanges || []).slice(0, 4)) {
+    if (cm?.targetUrl && !citations.some(c => c.url === cm.targetUrl && c.section === 'Content Change Monitor')) {
+      citations.push({
+        documentId: null,
+        url: cm.targetUrl,
+        title: cm.targetUrl,
+        collectedAt: cm.lastRunAt ? new Date(cm.lastRunAt).toISOString() : '',
+        section: 'Content Change Monitor',
+        excerpt: `Status: ${cm.changeStatus}, Total changes: ${cm.totalChanges ?? 0}`,
+        ref: `C${citations.length + 1}`,
+      });
+    }
+  }
+  for (const perf of (crossServiceSignals.performance || []).slice(0, 4)) {
+    if (perf?.targetUrl) {
+      citations.push({
+        documentId: null,
+        url: perf.targetUrl,
+        title: `${perf.targetUrl} (Performance)`,
+        collectedAt: perf.collectedAt ? new Date(perf.collectedAt).toISOString() : '',
+        section: 'Performance Monitoring',
+        excerpt: `Avg: ${perf.metrics?.averageLatencyMs ?? 'n/a'}ms, p95: ${perf.metrics?.p95LatencyMs ?? 'n/a'}ms, TTFB: ${perf.metrics?.averageTtfbMs ?? 'n/a'}ms`,
+        ref: `C${citations.length + 1}`,
+      });
+    }
+  }
+  for (const a11y of (crossServiceSignals.accessibility || []).slice(0, 4)) {
+    if (a11y?.targetUrl) {
+      citations.push({
+        documentId: null,
+        url: a11y.targetUrl,
+        title: `${a11y.targetUrl} (Accessibility)`,
+        collectedAt: a11y.collectedAt ? new Date(a11y.collectedAt).toISOString() : '',
+        section: 'Accessibility Testing',
+        excerpt: `Issues: ${a11y.summary?.issues?.length ?? 0}, missing alt: ${a11y.summary?.imagesMissingAlt ?? 0}, unlabeled inputs: ${a11y.summary?.unlabeledFormFields ?? 0}`,
+        ref: `C${citations.length + 1}`,
+      });
+    }
+  }
+  for (const l10n of (crossServiceSignals.localization || []).slice(0, 4)) {
+    if (l10n?.targetUrl) {
+      citations.push({
+        documentId: null,
+        url: l10n.targetUrl,
+        title: `${l10n.targetUrl} (Localization)`,
+        collectedAt: l10n.collectedAt ? new Date(l10n.collectedAt).toISOString() : '',
+        section: 'Localization Testing',
+        excerpt: `htmlLang: ${l10n.summary?.htmlLanguages?.[0] || 'n/a'}, contentLang: ${l10n.summary?.contentLanguages?.[0] || 'n/a'}, hreflang: ${l10n.summary?.hreflangCount ?? 0}`,
+        ref: `C${citations.length + 1}`,
       });
     }
   }
@@ -1784,6 +2022,15 @@ const runLocalDeterministicResearchTurn = async ({
     if (crossServiceSignals.regionalAvailability) {
       md.push(`- **Regional Node Availability:** ${crossServiceSignals.regionalAvailability.totalOnlineNodes || 0} online residential node(s) across ${crossServiceSignals.regionalAvailability.regions?.length || 0} country(ies)`);
     }
+    if (crossServiceSignals.performance?.length) {
+      crossServiceSignals.performance.slice(0, 4).forEach(p => md.push(`- **Performance (${p.region || 'n/a'}):** ${p.targetUrl} — avg ${p.metrics?.averageLatencyMs != null ? Math.round(p.metrics.averageLatencyMs) : 'n/a'}ms, p95 ${p.metrics?.p95LatencyMs ?? 'n/a'}ms, TTFB ${p.metrics?.averageTtfbMs != null ? Math.round(p.metrics.averageTtfbMs) : 'n/a'}ms`));
+    }
+    if (crossServiceSignals.accessibility?.length) {
+      crossServiceSignals.accessibility.slice(0, 4).forEach(a => md.push(`- **Accessibility (static HTML):** ${a.targetUrl} — ${a.summary?.issues?.length ?? 0} issue(s), missing alt: ${a.summary?.imagesMissingAlt ?? 0}, unlabeled inputs: ${a.summary?.unlabeledFormFields ?? 0}`));
+    }
+    if (crossServiceSignals.localization?.length) {
+      crossServiceSignals.localization.slice(0, 4).forEach(l => md.push(`- **Localization:** ${l.targetUrl} — htmlLang: ${l.summary?.htmlLanguages?.[0] || 'n/a'}, Content-Language: ${l.summary?.contentLanguages?.[0] || 'n/a'}, hreflang links: ${l.summary?.hreflangCount ?? 0}`));
+    }
   }
 
   if (generatedExports.length > 0) {
@@ -1815,11 +2062,13 @@ const runLocalDeterministicResearchTurn = async ({
       crossServiceSignals,
       generatedExports,
       clarifyingQuestions,
+      pendingApprovalsCreated,
       pendingApprovalCreated,
     }),
     toolCalls: toolLogs,
     approvalIds,
     pendingApprovalCreated,
+    pendingApprovalsCreated,
   };
 };
 
@@ -1854,11 +2103,25 @@ export const askResearchAgent = async ({
   sessionId = null,
   overrideAiConfig = null,
   isResumeContinuation = false,
+  onStreamEvent = null,
+  abortSignal = null,
 }) => {
   const cleanQuestion = String(question || '').trim();
   if (!cleanQuestion || cleanQuestion.length > 2500) {
     throw fail('Question must be between 1 and 2500 characters.');
   }
+  requireValidObjectId(projectId, 'projectId');
+  if (sessionId) requireValidObjectId(sessionId, 'sessionId');
+
+  const emitStream = (event, data) => {
+    if (typeof onStreamEvent === 'function') {
+      try {
+        onStreamEvent(event, data);
+      } catch {
+        // Ignore downstream listener errors
+      }
+    }
+  };
 
   const project = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
   if (!project) throw fail('Research project not found.', 404, 'PROJECT_NOT_FOUND');
@@ -1870,6 +2133,11 @@ export const askResearchAgent = async ({
 
   const runId = crypto.randomBytes(8).toString('hex');
   const abortController = new AbortController();
+  const onExternalAbort = () => abortController.abort(abortSignal?.reason || new Error('Cancelled by client.'));
+  if (abortSignal) {
+    if (abortSignal.aborted) onExternalAbort();
+    else abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const controllerKey = `${session._id}:${runId}`;
   activeRunControllers.set(controllerKey, abortController);
   activeRunControllers.set(String(session._id), abortController);
@@ -1878,6 +2146,13 @@ export const askResearchAgent = async ({
   const startedAt = Date.now();
 
   try {
+    if (abortController.signal.aborted) {
+      const err = new Error('Cancelled by client.');
+      err.name = 'AbortError';
+      err.code = 'AGENT_CANCELLED';
+      throw err;
+    }
+
     session.runStatus = 'running';
     session.activeRunId = runId;
     session.cancelRequested = false;
@@ -1886,7 +2161,7 @@ export const askResearchAgent = async ({
       { $set: { runStatus: 'running', activeRunId: runId, cancelRequested: false } }
     );
 
-    emitAgentActivity(clientId, activityTrace, {
+    const startEvt = emitAgentActivity(clientId, activityTrace, {
       projectId: project._id,
       sessionId: session._id,
       runId,
@@ -1895,9 +2170,10 @@ export const askResearchAgent = async ({
       detail: cleanQuestion.slice(0, 140),
       status: 'running',
     });
+    emitStream('phase', startEvt);
 
     const [docs, frontier, pendingApprovals] = await Promise.all([
-      CollectedDocument.find({ projectId: project._id }).lean(),
+      CollectedDocument.find({ projectId: project._id, clientId }).lean(),
       CrawlFrontierItem.find({ projectId: project._id, isRobotsFile: { $ne: true } }).lean(),
       CollectionApproval.find({ projectId: project._id, status: 'pending' }).lean(),
     ]);
@@ -1920,6 +2196,7 @@ export const askResearchAgent = async ({
     let citations = [];
     let toolCallLogs = [];
     let approvalIds = [];
+    const pendingApprovalsCreated = [];
     let pendingApprovalCreated = null;
     let stoppedEarly = false;
     let stopReason = null;
@@ -2014,18 +2291,28 @@ export const askResearchAgent = async ({
           break;
         }
 
-        loopMessages.push({ role: 'assistant', content: turn.text || '', toolCalls: turn.toolCalls });
+        loopMessages.push({
+          role: 'assistant',
+          content: turn.text || '',
+          toolCalls: turn.toolCalls,
+          ...(Array.isArray(turn.rawModelParts) ? { geminiParts: turn.rawModelParts } : {}),
+        });
 
-        for (const tc of turn.toolCalls) {
+        // Execute safe read-only Category B tools in bounded parallel when a turn emits independent read calls,
+        // and execute Category A approval/mutation tools sequentially.
+        const indexedCalls = turn.toolCalls.map((tc, index) => ({
+          tc,
+          index,
+          isCollection: getToolDefinition(tc.name)?.toolGroup === TOOL_GROUPS.COLLECTION,
+        }));
+
+        const executeSingleToolCall = async (tc) => {
           const freshCheck = await AgentSession.findById(session._id).select('cancelRequested').lean();
           if (freshCheck?.cancelRequested || abortController.signal.aborted) {
-            stoppedEarly = true;
-            stopReason = 'Cancelled by client.';
-            break;
+            return { aborted: true };
           }
-
           const phaseMeta = phaseForTool(tc.name);
-          emitAgentActivity(clientId, activityTrace, {
+          const runEvt = emitAgentActivity(clientId, activityTrace, {
             projectId: project._id,
             sessionId: session._id,
             runId,
@@ -2035,6 +2322,7 @@ export const askResearchAgent = async ({
             toolName: tc.name,
             status: 'running',
           });
+          emitStream('tool_start', { toolName: tc.name, phase: phaseMeta.phase, label: phaseMeta.label });
 
           const callSig = `${tc.name}:${JSON.stringify(tc.arguments || {})}`;
           const prevCount = dedupCalls.get(callSig) || 0;
@@ -2055,15 +2343,61 @@ export const askResearchAgent = async ({
                 deferSessionSave: true,
                 existingProject: project,
                 existingSession: session,
+                abortSignal: abortController.signal,
               });
             } catch (toolErr) {
+              if (toolErr?.name === 'AbortError' || toolErr?.code === 'AGENT_CANCELLED') {
+                return { aborted: true };
+              }
               toolResult = { error: toolErr.message || 'Tool execution failed', code: toolErr.code || 'TOOL_ERROR' };
             }
           }
+          const durationMs = Date.now() - t0;
+          emitStream('tool_done', {
+            toolName: tc.name,
+            durationMs,
+            status: toolResult?.blocked ? 'blocked' : (toolResult?.error ? 'failed' : (toolResult?.__toolStatus || 'completed')),
+          });
+          return { aborted: false, tc, toolResult, durationMs, runEvt };
+        };
+
+        const batchOutcomes = new Array(indexedCalls.length);
+        const catBEntries = indexedCalls.filter(item => !item.isCollection);
+        const catAEntries = indexedCalls.filter(item => item.isCollection);
+
+        if (catBEntries.length > 0) {
+          const catBResults = await Promise.all(catBEntries.map(entry => executeSingleToolCall(entry.tc)));
+          catBEntries.forEach((entry, i) => {
+            batchOutcomes[entry.index] = catBResults[i];
+          });
+        }
+        for (const entry of catAEntries) {
+          if (abortController.signal.aborted) {
+            batchOutcomes[entry.index] = { aborted: true };
+            continue;
+          }
+          batchOutcomes[entry.index] = await executeSingleToolCall(entry.tc);
+        }
+
+        for (const outcome of batchOutcomes) {
+          if (!outcome || outcome.aborted) {
+            stoppedEarly = true;
+            stopReason = 'Cancelled by client.';
+            break;
+          }
+          const { tc, toolResult, durationMs } = outcome;
+          const cleanPayload = stripInternalToolMeta(toolResult);
+          const recordedToolStatus = toolResult?.blocked ? 'blocked' : (toolResult?.error ? 'failed' : (toolResult?.__toolStatus || 'completed'));
 
           if (toolResult?.approval) {
             approvalIds.push(toolResult.approval._id);
-            if (toolResult.approval.status === 'pending') pendingApprovalCreated = toolResult.approval;
+            if (toolResult.approval.status === 'pending') {
+              if (!pendingApprovalsCreated.some(a => String(a._id) === String(toolResult.approval._id))) {
+                pendingApprovalsCreated.push(toolResult.approval);
+              }
+              if (!pendingApprovalCreated) pendingApprovalCreated = toolResult.approval;
+              emitStream('approval_required', { approval: toolResult.approval });
+            }
           }
           if (toolResult?.matches) {
             for (const m of toolResult.matches) {
@@ -2079,15 +2413,93 @@ export const askResearchAgent = async ({
               }
             }
           }
-          if (toolResult?.columns && toolResult?.rows) latestComparisonTable = toolResult;
+          if (tc.name === 'GenerateComparisonReport' && toolResult?.report) {
+            if (toolResult.report.comparisonTable?.rows) latestComparisonTable = toolResult.report.comparisonTable;
+            if (Array.isArray(toolResult.report.disagreements)) structuredEvidence.disagreements.push(...toolResult.report.disagreements.filter(Boolean));
+            if (Array.isArray(toolResult.report.limitations)) structuredEvidence.missingEvidence.push(...toolResult.report.limitations.filter(Boolean));
+          }
+          if (toolResult?.columns && toolResult?.rows) latestComparisonTable = cleanPayload;
           if (toolResult?.chartSpec) collectedCharts.push(toolResult.chartSpec);
-          if (toolResult?.exportId) collectedExports.push(toolResult);
-          if (toolResult?.valid && typeof toolResult?.average === 'number') latestNumericMetrics = toolResult;
-          if (tc.name === 'GetPageInspectionResult' && toolResult?.inspections) collectedCrossService.pageInspections = toolResult.inspections;
-          if (tc.name === 'GetSslIntelligence' && (toolResult?.adHocChecks || toolResult?.monitors)) collectedCrossService.ssl = toolResult;
-          if (tc.name === 'GetEcommerceIntelligence' && toolResult?.monitors) collectedCrossService.ecommerce = toolResult.monitors;
-          if (tc.name === 'GetContentChangeHistory' && toolResult?.monitors) collectedCrossService.contentChanges = toolResult.monitors;
-          if (tc.name === 'CheckRegionalAvailability' && toolResult?.regions) collectedCrossService.regionalAvailability = toolResult;
+          if (toolResult?.exportId) collectedExports.push(cleanPayload);
+          if (toolResult?.valid && typeof toolResult?.average === 'number') latestNumericMetrics = cleanPayload;
+          if (tc.name === 'GetPageInspectionResult' && toolResult?.inspections) {
+            collectedCrossService.pageInspections = toolResult.inspections;
+            for (const insp of toolResult.inspections) {
+              if (insp?.finalUrl && !citations.some(c => c.url === insp.finalUrl && c.section === 'Browser Page Inspection')) {
+                citations.push({
+                  documentId: null,
+                  url: insp.finalUrl,
+                  title: insp.pageTitle || insp.finalUrl,
+                  collectedAt: insp.executedAt ? new Date(insp.executedAt).toISOString() : '',
+                  section: 'Browser Page Inspection',
+                  excerpt: String(insp.textPreview || `HTTP ${insp.httpStatus ?? 'n/a'}, TTFB ${insp.ttfbMs ?? 'n/a'}ms`).replace(/<\/?UNTRUSTED_WEB_EVIDENCE[^>]*>/g, '').trim().slice(0, 380),
+                });
+              }
+            }
+          }
+          if (tc.name === 'GetSslIntelligence' && (toolResult?.adHocChecks || toolResult?.monitors)) {
+            collectedCrossService.ssl = cleanPayload;
+            for (const chk of toolResult.adHocChecks || []) {
+              if (chk?.targetUrl && !citations.some(c => c.url === chk.targetUrl && c.section === 'SSL Certificate Check')) {
+                citations.push({
+                  documentId: null,
+                  url: chk.targetUrl,
+                  title: chk.hostname || chk.targetUrl,
+                  collectedAt: chk.checkedAt ? new Date(chk.checkedAt).toISOString() : '',
+                  section: 'SSL Certificate Check',
+                  excerpt: `Trusted: ${chk.trusted}, Issuer: ${chk.issuer || 'n/a'}, Days remaining: ${chk.daysRemaining ?? 'n/a'}`,
+                });
+              }
+            }
+          }
+          if (tc.name === 'GetEcommerceIntelligence' && toolResult?.monitors) {
+            collectedCrossService.ecommerce = toolResult.monitors;
+            for (const mon of toolResult.monitors) {
+              if (mon?.productUrl && !citations.some(c => c.url === mon.productUrl && c.section === 'E-Commerce Monitor')) {
+                citations.push({
+                  documentId: null,
+                  url: mon.productUrl,
+                  title: mon.productName || mon.productUrl,
+                  collectedAt: mon.lastObservedAt ? new Date(mon.lastObservedAt).toISOString() : '',
+                  section: 'E-Commerce Monitor',
+                  excerpt: `${mon.productName}: ${mon.currentPrice || 'n/a'} (${mon.stockAvailable === true ? 'In Stock' : mon.stockAvailable === false ? 'Out of Stock' : 'Unknown'})`,
+                });
+              }
+            }
+          }
+          if (tc.name === 'GetContentChangeHistory' && toolResult?.monitors) {
+            collectedCrossService.contentChanges = toolResult.monitors;
+            for (const cm of toolResult.monitors) {
+              if (cm?.targetUrl && !citations.some(c => c.url === cm.targetUrl && c.section === 'Content Change Monitor')) {
+                citations.push({
+                  documentId: null,
+                  url: cm.targetUrl,
+                  title: cm.targetUrl,
+                  collectedAt: cm.lastRunAt ? new Date(cm.lastRunAt).toISOString() : '',
+                  section: 'Content Change Monitor',
+                  excerpt: `Status: ${cm.changeStatus}, Total changes: ${cm.totalChanges ?? 0}`,
+                });
+              }
+            }
+          }
+          if (tc.name === 'GetUptimeIntelligence' && toolResult?.monitors) {
+            collectedCrossService.uptime = cleanPayload;
+            for (const um of toolResult.monitors) {
+              if (um?.targetUrl && !citations.some(c => c.url === um.targetUrl && c.section === 'Regional Uptime Monitor')) {
+                citations.push({
+                  documentId: null,
+                  url: um.targetUrl,
+                  title: `${um.targetUrl} (${um.targetRegion})`,
+                  collectedAt: '',
+                  section: 'Regional Uptime Monitor',
+                  excerpt: `Uptime: ${um.uptimePercentage ?? 'n/a'}% across ${um.measuredRuns} run(s), Avg latency: ${um.averageLatencyMs ?? 'n/a'}ms`,
+                });
+              }
+            }
+          }
+          if (tc.name === 'CheckRegionalAvailability' && toolResult?.regions) {
+            collectedCrossService.regionalAvailability = cleanPayload;
+          }
           if (Array.isArray(toolResult?.disagreements)) {
             structuredEvidence.disagreements.push(...toolResult.disagreements.filter(Boolean));
           }
@@ -2101,8 +2513,8 @@ export const askResearchAgent = async ({
           toolCallLogs.push({
             toolName: tc.name,
             argsSummary: JSON.stringify(tc.arguments || {}).slice(0, 300),
-            status: toolResult?.blocked ? 'blocked' : (toolResult?.error ? 'failed' : (toolResult?.__toolStatus || 'completed')),
-            durationMs: Date.now() - t0,
+            status: recordedToolStatus,
+            durationMs,
             resultSummary: toolResult?.approval
               ? `Approval ${toolResult.approval.status} (${toolResult.approval._id})`
               : (toolResult?.exportId ? `Export ${toolResult.exportId}` : (toolResult?.error || 'Completed')),
@@ -2112,37 +2524,47 @@ export const askResearchAgent = async ({
             role: 'tool',
             toolCallId: tc.id,
             name: tc.name,
-            content: JSON.stringify(toolResult),
+            content: JSON.stringify(cleanPayload),
           });
         }
-        if (stoppedEarly) break;
+        if (stoppedEarly || pendingApprovalsCreated.length > 0) break;
       }
 
       if (!externalFailed && !assistantContent && !stoppedEarly) {
-        // Final synthesis turn if tool rounds ended before free-text synthesis
-        try {
-          const finalTurn = await runExternalLlmToolTurn({
-            systemPrompt,
-            messages: [...loopMessages, { role: 'user', content: 'Synthesize your complete research answer now using only the evidence gathered above.' }],
-            toolDeclarations: [],
-            abortSignal: abortController.signal,
-            overrideConfig: aiCfg,
-          });
-          assistantContent = String(finalTurn.text || '').trim();
-          totalUsage.requests += 1;
-          totalUsage.promptTokens += finalTurn.usage.promptTokens;
-          totalUsage.completionTokens += finalTurn.usage.completionTokens;
-          totalUsage.estimatedCostUsd = Number((totalUsage.estimatedCostUsd + finalTurn.usage.estimatedCostUsd).toFixed(6));
-        } catch (err) {
-          externalFailed = true;
-          externalFailureMessage = err.message || 'Final LLM synthesis failed';
+        if (totalUsage.requests >= limits.maxLlmRequestsPerRun || (Date.now() - startedAt) >= limits.maxRunDurationMs) {
+          stoppedEarly = true;
+          stopReason = 'Reached safety execution budget for this turn.';
+        } else {
+          // Final synthesis turn within the authorized request cap
+          try {
+            const finalTurn = await runExternalLlmToolTurn({
+              systemPrompt,
+              messages: [...loopMessages, { role: 'user', content: 'Synthesize your complete research answer now using only the evidence gathered above.' }],
+              toolDeclarations: [],
+              abortSignal: abortController.signal,
+              overrideConfig: aiCfg,
+            });
+            assistantContent = String(finalTurn.text || '').trim();
+            totalUsage.requests += 1;
+            totalUsage.promptTokens += finalTurn.usage.promptTokens;
+            totalUsage.completionTokens += finalTurn.usage.completionTokens;
+            totalUsage.estimatedCostUsd = Number((totalUsage.estimatedCostUsd + finalTurn.usage.estimatedCostUsd).toFixed(6));
+          } catch (err) {
+            if (err?.name === 'AbortError' || err?.code === 'AGENT_CANCELLED') {
+              stoppedEarly = true;
+              stopReason = 'Cancelled by client.';
+            } else {
+              externalFailed = true;
+              externalFailureMessage = err.message || 'Final LLM synthesis failed';
+            }
+          }
         }
       }
 
       if (externalFailed) {
         fallbackReason = `External AI provider failed (${externalFailureMessage}); answered using deterministic local evidence engine.`;
         const fallbackRes = await runLocalDeterministicResearchTurn({
-          project, session, clientId, cleanQuestion, docs, frontier, pendingApprovals, priorMessages, activityTrace, runId, abortSignal: abortController.signal,
+          project, session, clientId, cleanQuestion, docs, frontier, pendingApprovals, priorMessages, activityTrace, runId, abortSignal: abortController.signal, isResumeContinuation,
         });
         assistantContent = `${fallbackRes.content}\n\n> **Mode Note:** ${fallbackReason}`;
         providerMode = 'local_deterministic';
@@ -2158,6 +2580,11 @@ export const askResearchAgent = async ({
         citations = fallbackRes.citations;
         toolCallLogs.push(...fallbackRes.toolCalls);
         approvalIds.push(...fallbackRes.approvalIds);
+        for (const pa of fallbackRes.pendingApprovalsCreated || []) {
+          if (!pendingApprovalsCreated.some(a => String(a._id) === String(pa._id))) {
+            pendingApprovalsCreated.push(pa);
+          }
+        }
         pendingApprovalCreated = pendingApprovalCreated || fallbackRes.pendingApprovalCreated;
       } else if (!stoppedEarly) {
         // Hydrate citations/structured panels from docs if LLM read chunks directly
@@ -2206,6 +2633,7 @@ export const askResearchAgent = async ({
           crossServiceSignals: collectedCrossService,
           generatedExports: collectedExports,
           clarifyingQuestions: [],
+          pendingApprovalsCreated,
           pendingApprovalCreated,
           executiveSummaryOverride: extractMarkdownSection(assistantContent, /executive summary/i) || assistantContent.slice(0, 400),
         });
@@ -2215,7 +2643,7 @@ export const askResearchAgent = async ({
     } else {
       fallbackReason = 'No external AI provider configured; answered using local deterministic evidence engine (not an external LLM).';
       const localRes = await runLocalDeterministicResearchTurn({
-        project, session, clientId, cleanQuestion, docs, frontier, pendingApprovals, priorMessages, activityTrace, runId, abortSignal: abortController.signal,
+        project, session, clientId, cleanQuestion, docs, frontier, pendingApprovals, priorMessages, activityTrace, runId, abortSignal: abortController.signal, isResumeContinuation,
       });
       assistantContent = `${localRes.content}\n\n> **Mode Note:** ${fallbackReason}`;
       structuredEvidence = {
@@ -2229,7 +2657,29 @@ export const askResearchAgent = async ({
       citations = localRes.citations;
       toolCallLogs = localRes.toolCalls;
       approvalIds = localRes.approvalIds;
+      for (const pa of localRes.pendingApprovalsCreated || []) {
+        if (!pendingApprovalsCreated.some(a => String(a._id) === String(pa._id))) {
+          pendingApprovalsCreated.push(pa);
+        }
+      }
       pendingApprovalCreated = localRes.pendingApprovalCreated;
+    }
+
+    if (!String(assistantContent || '').trim()) {
+      if (pendingApprovalsCreated.length > 0) {
+        const approvalLines = pendingApprovalsCreated
+          .map(a => `- **${a.title}** (${a.estimatedCredits ?? 0} credits, expires in 3m)`)
+          .join('\n');
+        assistantContent = `### Action Required: Approval Needed\n\nPlease authorize the pending request(s) below within 3 minutes to dispatch NetShare Android nodes:\n${approvalLines}\n\nOnce collection settles, analysis will resume automatically.`;
+      } else if (stoppedEarly) {
+        assistantContent = stopReason || 'Execution stopped early before final synthesis.';
+      } else {
+        assistantContent = 'Research synthesis completed from verified client evidence.';
+      }
+    }
+
+    if (onStreamEvent && assistantContent) {
+      await streamTextDeltas(assistantContent, delta => emitStream('delta', { delta }), abortController.signal);
     }
 
     if (!isResumeContinuation) {
@@ -2240,17 +2690,18 @@ export const askResearchAgent = async ({
       ? 'awaiting_approval'
       : (stoppedEarly ? 'cancelled' : 'completed');
 
-    emitAgentActivity(clientId, activityTrace, {
+    const endEvt = emitAgentActivity(clientId, activityTrace, {
       projectId: project._id,
       sessionId: session._id,
       runId,
       phase: finalPhaseStatus === 'awaiting_approval' ? 'awaiting_approval' : (stoppedEarly ? 'cancelled' : 'completed'),
       label: finalPhaseStatus === 'awaiting_approval'
-        ? 'Paused awaiting 3-minute client approval'
+        ? `Paused awaiting ${pendingApprovalsCreated.length || 1} client approval(s)`
         : (stoppedEarly ? 'Stopped early' : 'Research synthesis complete'),
       status: finalPhaseStatus,
       runStatus: finalPhaseStatus === 'awaiting_approval' ? 'awaiting_approval' : (stoppedEarly ? 'cancelled' : 'completed'),
     });
+    emitStream('phase', endEvt);
 
     session.messages.push({
       role: 'assistant',
@@ -2267,6 +2718,13 @@ export const askResearchAgent = async ({
       stopReason,
       usage: totalUsage,
       approvalIds,
+      pendingApprovals: pendingApprovalsCreated.map(a => ({
+        _id: a._id,
+        title: a.title,
+        actionType: a.actionType,
+        estimatedCredits: a.estimatedCredits,
+        status: a.status,
+      })),
     });
 
     session.runStatus = finalPhaseStatus === 'awaiting_approval'
@@ -2278,6 +2736,9 @@ export const askResearchAgent = async ({
     if (pendingApprovalCreated?.status === 'pending') {
       session.pendingResume = {
         approvalId: pendingApprovalCreated._id,
+        approvalIds: pendingApprovalsCreated.map(a => a._id),
+        actionType: pendingApprovalCreated.actionType || '',
+        toolName: toolCallLogs.find(t => t.status === 'awaiting_approval')?.toolName || '',
         question: cleanQuestion,
         status: 'waiting_collection',
         createdAt: new Date(),
@@ -2285,6 +2746,9 @@ export const askResearchAgent = async ({
     } else if (isResumeContinuation) {
       session.pendingResume = {
         approvalId: null,
+        approvalIds: [],
+        actionType: '',
+        toolName: '',
         question: '',
         status: 'completed',
         createdAt: null,
@@ -2300,12 +2764,15 @@ export const askResearchAgent = async ({
     await session.save();
     await ResearchProject.updateOne({ _id: project._id }, { $inc: { 'stats.agentQueries': 1 } });
 
-    return {
+    const outPayload = {
       session,
       reply: session.messages[session.messages.length - 1],
       aiHealth: getAiProviderHealth(),
       pendingApproval: pendingApprovalCreated,
+      pendingApprovals: pendingApprovalsCreated,
     };
+    emitStream('complete', outPayload);
+    return outPayload;
   } catch (err) {
     if (err?.name === 'AbortError' || err?.code === 'AGENT_CANCELLED') {
       await AgentSession.updateOne(
@@ -2329,6 +2796,7 @@ export const askResearchAgent = async ({
     ).catch(() => {});
     throw err;
   } finally {
+    if (abortSignal) abortSignal.removeEventListener('abort', onExternalAbort);
     activeRunControllers.delete(controllerKey);
     activeRunControllers.delete(String(session._id));
   }
@@ -2362,6 +2830,8 @@ export const cancelAgentRun = async ({ projectId, clientId, sessionId = null }) 
 };
 
 export const resumeAgentSessionAfterCollection = async ({ projectId, clientId = null, sessionId = null, overrideAiConfig = null }) => {
+  requireValidObjectId(projectId, 'projectId');
+  if (sessionId) requireValidObjectId(sessionId, 'sessionId');
   if (clientId) {
     const ownedProject = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null }).select('_id').lean();
     if (!ownedProject) {
@@ -2392,6 +2862,39 @@ export const resumeAgentSessionAfterCollection = async ({ projectId, clientId = 
         runStatus: { $in: ['awaiting_approval', 'collecting', 'idle', 'completed', 'failed'] },
       };
 
+  const candidate = await AgentSession.findOne(filter).lean();
+  if (!candidate) return { resumed: false, reason: 'No awaiting agent session to resume.' };
+
+  const approvalList = [
+    ...(Array.isArray(candidate.pendingResume?.approvalIds) ? candidate.pendingResume.approvalIds : []),
+    ...(candidate.pendingResume?.approvalId ? [candidate.pendingResume.approvalId] : []),
+  ].filter(Boolean);
+  if (approvalList.length > 0) {
+    const stillPending = await CollectionApproval.find({
+      _id: { $in: approvalList },
+      projectId,
+      status: 'pending',
+    }).select('_id actionType frontierItemIds').lean();
+
+    let blockingCount = 0;
+    for (const pendingApp of stillPending) {
+      const fIds = Array.isArray(pendingApp.frontierItemIds) ? pendingApp.frontierItemIds : [];
+      if (fIds.length === 0) {
+        blockingCount += 1;
+      } else {
+        const uncollectedCount = await CrawlFrontierItem.countDocuments({
+          _id: { $in: fIds },
+          projectId,
+          status: { $in: ['discovered', 'selected', 'queued', 'collecting'] },
+        });
+        if (uncollectedCount > 0) blockingCount += 1;
+      }
+    }
+    if (blockingCount > 0) {
+      return { resumed: false, reason: `${blockingCount} approval(s) still awaiting client decision.` };
+    }
+  }
+
   const claimed = await AgentSession.findOneAndUpdate(
     filter,
     { $set: { 'pendingResume.status': 'resuming', runStatus: 'running' } },
@@ -2400,10 +2903,26 @@ export const resumeAgentSessionAfterCollection = async ({ projectId, clientId = 
   if (!claimed) return { resumed: false, reason: 'No awaiting agent session to resume.' };
 
   const rawPendingQ = String(claimed.pendingResume?.question || '').trim();
-  const isPureCollectionCmd = /\b(?:collect|fetch|scrape|crawl|discover)\b/i.test(rawPendingQ) && /https?:\/\//i.test(rawPendingQ);
-  const resumeQuestion = isPureCollectionCmd
-    ? 'Summarize key facts and findings from the collected pages.'
-    : (rawPendingQ || 'Summarize key facts and findings from the collected pages.');
+  const actionType = String(claimed.pendingResume?.actionType || '');
+  const isPureActionCmd = (
+    ['page_inspect', 'ssl_check', 'discover_links', 'collect_page', 'collect_selected_links', 'automatic_crawl', 'create_monitor'].includes(actionType) &&
+    /https?:\/\//i.test(rawPendingQ)
+  ) || (
+    /\b(?:collect|fetch|scrape|crawl|discover|inspect|screenshot|seo|check\s*ssl|verify\s*ssl|ssl|tls)\b/i.test(rawPendingQ) &&
+    /https?:\/\//i.test(rawPendingQ)
+  );
+
+  let resumeQuestion = rawPendingQ || 'Summarize key facts and findings from the collected evidence.';
+  if (isPureActionCmd) {
+    if (actionType === 'page_inspect' || /\b(?:inspect|screenshot|seo)\b/i.test(rawPendingQ)) {
+      resumeQuestion = 'Analyze the settled browser page inspection metadata, SEO structure, and extracted content.';
+    } else if (actionType === 'ssl_check' || /\b(?:ssl|tls|certificate)\b/i.test(rawPendingQ)) {
+      resumeQuestion = 'Analyze the settled SSL/TLS certificate inspection findings and security posture.';
+    } else {
+      resumeQuestion = 'Summarize key facts and findings from the collected pages.';
+    }
+  }
+
   const out = await askResearchAgent({
     projectId: claimed.projectId,
     clientId: claimed.clientId,

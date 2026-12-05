@@ -311,7 +311,7 @@ function ClientDashboard() {
               <span className="ps-meta-label">{successRate == null ? "NO RECORDED TASK OUTCOMES" : `${successRate}% SUCCESS RATE`}</span>
             </div>
 
-            <div className="ps-task-overview-metrics" style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8 }}>
+            <div className="ps-task-overview-metrics" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 8 }}>
               <Link to="/client/tasks" className="ps-task-overview-stat">
                 <span>Total</span>
                 <strong>{loading ? "--" : hasTaskError ? "Unavailable" : (dashboard?.totalTasks ?? tasks.length)}</strong>

@@ -249,22 +249,24 @@ NAME_TO_CODE.set('korea', 'KR');
  */
 export const isPrivateOrLocalIp = (ip) => {
   if (!ip || typeof ip !== 'string') return true;
-  const clean = ip.replace(/^::ffff:/, '').trim();
+  const clean = ip.replace(/^::ffff:/i, '').trim();
 
-  // Loopback / Unspecified
-  if (clean === '127.0.0.1' || clean === 'localhost' || clean === '::1' || clean === '0.0.0.0' || clean === '::') {
+  // Loopback / Unspecified (including expanded IPv6 loopback / unspecified forms)
+  if (
+    clean === '127.0.0.1' ||
+    clean === 'localhost' ||
+    clean === '::1' ||
+    clean === '0.0.0.0' ||
+    clean === '::' ||
+    /^0{1,4}(?::0{1,4}){6}:0{0,3}[01]$/.test(clean)
+  ) {
     return true;
   }
 
-  // IPv4 Private & Link-local ranges:
-  // 10.0.0.0/8
-  // 172.16.0.0/12
-  // 192.168.0.0/16
-  // 169.254.0.0/16
-  // 100.64.0.0/10 (CGNAT)
   const ipv4Parts = clean.split('.').map(Number);
-  if (ipv4Parts.length === 4 && ipv4Parts.every((p) => !Number.isNaN(p) && p >= 0 && p <= 255)) {
+  if (ipv4Parts.length === 4 && ipv4Parts.every((p) => Number.isInteger(p) && p >= 0 && p <= 255)) {
     const [p0, p1] = ipv4Parts;
+    if (p0 === 0) return true;
     if (p0 === 10) return true;
     if (p0 === 172 && p1 >= 16 && p1 <= 31) return true;
     if (p0 === 192 && p1 === 168) return true;
@@ -274,9 +276,9 @@ export const isPrivateOrLocalIp = (ip) => {
     return false;
   }
 
-  // IPv6 ULA (fc00::/7) or Link-local (fe80::/10)
+  // IPv6 ULA (fc00::/7) or Link-local (fe80::/10: fe80..febf)
   const lower = clean.toLowerCase();
-  if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:')) {
+  if (/^(?:fc|fd)[0-9a-f]{0,2}:/.test(lower) || /^fe[89ab][0-9a-f]:/.test(lower)) {
     return true;
   }
 
@@ -289,7 +291,7 @@ export const isPrivateOrLocalIp = (ip) => {
  */
 export const anonymizeIp = (ip) => {
   if (!ip || typeof ip !== 'string') return '***.***.***.***';
-  const clean = ip.replace(/^::ffff:/, '').trim();
+  const clean = ip.replace(/^::ffff:/i, '').trim();
   const parts = clean.split('.');
   if (parts.length === 4) {
     return `${parts[0]}.${parts[1]}.***.***`;
@@ -344,7 +346,7 @@ export const resolveSupportedCountry = (input) => {
 
 const normalizeExtractedIp = (rawIp) => {
   if (!rawIp || typeof rawIp !== 'string') return null;
-  const trimmed = rawIp.trim().replace(/^::ffff:/, '');
+  const trimmed = rawIp.trim().replace(/^::ffff:/i, '');
   if (!trimmed) return null;
   if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(trimmed)) {
     return trimmed.split(':')[0];
@@ -387,7 +389,7 @@ export const extractClientIp = (reqOrSocket, isTrustedProxy = false, trustedProx
   const canHonorForwarded = (directIp) => {
     if (!isTrustedProxy || trustedSet.size === 0) return false;
     const normalizedDirect = normalizeExtractedIp(directIp);
-    return Boolean(normalizedDirect && trustedSet.has(normalizedDirect));
+    return normalizedDirect ? trustedSet.has(normalizedDirect) : false;
   };
 
   // 1. From Express Request — prefer raw socket remoteAddress over req.ip
@@ -526,7 +528,7 @@ export const resolveIpLocation = (ip) => {
     };
   }
 
-  const clean = ip.replace(/^::ffff:/, '').trim();
+  const clean = ip.replace(/^::ffff:/i, '').trim();
   if (!clean || !net.isIP(clean) || isPrivateOrLocalIp(clean)) {
     return {
       countryCode: 'UNKNOWN',

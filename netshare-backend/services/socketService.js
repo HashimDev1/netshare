@@ -234,9 +234,11 @@ export const connectNode = async (socket, node) => {
     updateFields.observedIp = maskedConnectionIp;
   }
 
-  // Only preserve an unexpired backend-verified HTTP egress lease; expire stale or unverified leases.
+  // Only preserve an unexpired backend-verified HTTP egress lease when connected from a public peer.
+  // Reconnecting over localhost / ADB reverse (private or loopback IP) always clears verified egress.
   const egressFresh = isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs);
-  if (clientIp && !egressFresh) {
+  const connectedFromLocalOrPrivate = Boolean(clientIp && isPrivateOrLocalIp(clientIp));
+  if (clientIp && (!egressFresh || connectedFromLocalOrPrivate)) {
     updateFields.egressVerified = false;
     updateFields.egressCountryCode = 'UNKNOWN';
     updateFields.egressCountryName = 'Unknown';

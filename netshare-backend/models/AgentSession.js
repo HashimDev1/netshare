@@ -94,6 +94,7 @@ const messageSchema = new mongoose.Schema(
       estimatedCostUsd: { type: Number, default: 0 },
     },
     approvalIds: { type: [mongoose.Schema.Types.ObjectId], ref: 'CollectionApproval', default: [] },
+    pendingApprovals: { type: [mongoose.Schema.Types.Mixed], default: [] },
     createdAt: { type: Date, default: Date.now },
   },
   { _id: true }
@@ -145,6 +146,9 @@ const agentSessionSchema = new mongoose.Schema(
     pendingResume: {
       _id: false,
       approvalId: { type: mongoose.Schema.Types.ObjectId, ref: 'CollectionApproval', default: null },
+      approvalIds: { type: [mongoose.Schema.Types.ObjectId], ref: 'CollectionApproval', default: [] },
+      actionType: { type: String, default: '' },
+      toolName: { type: String, default: '' },
       question: { type: String, default: '', maxlength: 2500 },
       status: { type: String, enum: ['none', 'waiting_collection', 'resuming', 'completed', 'cancelled_by_client'], default: 'none' },
       createdAt: { type: Date, default: null },

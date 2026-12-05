@@ -627,16 +627,27 @@ object BrowserInspectRenderer {
         val redirectHistory = mutableListOf<Map<String, Any>>()
 
         for (hop in 0..3) {
-            val pinnedBytes = pinnedIpBytesList[0]
-            val targetIp = InetAddress.getByAddress(authorizedHost, pinnedBytes)
+            val socketTimeout = remainingMs.coerceIn(1000, 20000)
+            var connectedSocket: Socket? = null
+            var lastConnectErr: Exception? = null
+            for (pinnedBytes in pinnedIpBytesList) {
+                val candidateIp = InetAddress.getByAddress(authorizedHost, pinnedBytes)
+                val attemptSocket = Socket()
+                attemptSocket.soTimeout = socketTimeout
+                try {
+                    attemptSocket.connect(InetSocketAddress(candidateIp, authorizedPort), socketTimeout)
+                    connectedSocket = attemptSocket
+                    break
+                } catch (e: Exception) {
+                    lastConnectErr = e
+                    runCatching { attemptSocket.close() }
+                }
+            }
+            val rawSocket = connectedSocket ?: throw (lastConnectErr ?: SecurityException("Unable to connect to pinned IP"))
             val pathWithQuery = buildString {
                 append(if (currentUri.rawPath.isNullOrEmpty()) "/" else currentUri.rawPath)
                 if (!currentUri.rawQuery.isNullOrEmpty()) append("?").append(currentUri.rawQuery)
             }
-            val socketTimeout = remainingMs.coerceIn(1000, 20000)
-            val rawSocket = Socket()
-            rawSocket.soTimeout = socketTimeout
-            rawSocket.connect(InetSocketAddress(targetIp, authorizedPort), socketTimeout)
 
             val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
             val sslSocket = sslFactory.createSocket(rawSocket, authorizedHost, authorizedPort, true) as SSLSocket

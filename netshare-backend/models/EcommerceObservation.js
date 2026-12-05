@@ -28,6 +28,7 @@ const ecommerceObservationSchema = new mongoose.Schema({
   productImageUrl: { type: String, default: null, maxlength: 1024 },
   productDescription: { type: String, default: null, maxlength: 600 },
   descriptionChanged: { type: Boolean, default: false },
+  promotionChanged: { type: Boolean, default: false },
   httpStatus: { type: Number, default: null, min: 0, max: 599 },
   responseLatencyMs: { type: Number, default: null, min: 0, max: 300000 },
   responseSizeBytes: { type: Number, default: null, min: 0, max: PUBLIC_DATA_FETCH_MAX_BYTES },

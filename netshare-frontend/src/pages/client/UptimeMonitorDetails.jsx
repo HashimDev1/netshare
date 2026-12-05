@@ -43,10 +43,11 @@ function UptimeMonitorDetails() {
   const [stateBusy, setStateBusy] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelError, setCancelError] = useState("");
+  const [runPage, setRunPage] = useState(1);
 
-  const fetchDetails = useCallback(async () => {
+  const fetchDetails = useCallback(async ({ silent = false } = {}) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError("");
 
       const capRes = await axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} }));
@@ -99,6 +100,7 @@ function UptimeMonitorDetails() {
       if (res.data?.monitor) {
         setData((prev) => ({ ...prev, monitor: res.data.monitor }));
       }
+      await fetchDetails({ silent: true });
     } catch (err) {
       setCancelError(err.response?.data?.message || `Failed to ${action} monitor.`);
     } finally {
@@ -118,6 +120,7 @@ function UptimeMonitorDetails() {
         }));
       }
       setShowCancelModal(false);
+      await fetchDetails({ silent: true });
     } catch (err) {
       setCancelError(
         err.response?.data?.message ||
@@ -224,7 +227,7 @@ function UptimeMonitorDetails() {
               </button>
             )}
 
-            {actions?.canCancel && featureEnabled && (
+            {actions?.canCancel && (
               <button
                 type="button"
                 className="ps-btn-danger"
@@ -262,10 +265,13 @@ function UptimeMonitorDetails() {
         )}
 
         {/* Error State */}
-        {error && !monitor && (
-          <div className="ps-alert error" role="alert">
-            <AlertTriangle size={18} />
-            <span>{error}</span>
+        {error && (
+          <div className="ps-alert error" role="alert" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+            <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <AlertTriangle size={18} />
+              <span>{error}{monitor ? " Showing previously loaded records." : ""}</span>
+            </span>
+            <button type="button" className="ps-btn-dark" onClick={() => void fetchDetails()}>Retry</button>
           </div>
         )}
 
@@ -691,7 +697,7 @@ function UptimeMonitorDetails() {
                       </tr>
                     </thead>
                     <tbody>
-                      {runs.map((run) => {
+                      {runs.slice((runPage - 1) * 25, runPage * 25).map((run) => {
                         const isSuccess = run.availabilitySuccess === true;
                         const hasResponse = run.httpStatus != null;
 
@@ -771,6 +777,14 @@ function UptimeMonitorDetails() {
                   </table>
                 </div>
               )}
+              {runs.length > 25 && (
+                <div className="ev-pagination" style={{ marginTop: 12 }}>
+                  <button type="button" className="ps-btn-dark" disabled={runPage <= 1} onClick={() => setRunPage(p => p - 1)}>Previous</button>
+                  <span>Page {runPage} of {Math.ceil(runs.length / 25)} ({runs.length} runs)</span>
+                  <button type="button" className="ps-btn-dark" disabled={runPage >= Math.ceil(runs.length / 25)} onClick={() => setRunPage(p => p + 1)}>Next</button>
+                </div>
+              )}
+              <p className="ec-footnote" style={{ marginTop: 10 }}>Uptime checks execute HTTP/HTTPS GET probes from verified Android residential nodes; status code mismatches count as regional unavailability and do not evaluate headless browser rendering.</p>
             </div>
 
             {/* Cancel Confirmation Modal */}

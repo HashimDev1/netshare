@@ -325,7 +325,10 @@ class SslCheckExecutor {
         authorizedPort: task.authorizedPort,
         timeout: Duration(milliseconds: dnsRemaining),
       );
-      if (ips.any((ip) => !installedIps.contains(ip.address))) {
+      final eligibleIps = ips
+          .where((ip) => installedIps.contains(ip.address))
+          .toList(growable: false);
+      if (eligibleIps.isEmpty) {
         throw const PublicFetchFailure('DNS changed outside installed TUN routes');
       }
       if (!await beforeDeadline(vpn.ready(task.routingSessionId))) {
@@ -336,18 +339,34 @@ class SslCheckExecutor {
       if (remaining <= 0) {
         throw const PublicFetchFailure('Task deadline exceeded');
       }
-      final outcome = await beforeDeadline(
-        transport.inspect(
-          uri,
-          ips.first,
-          Duration(milliseconds: remaining),
-          cancellation,
-        ),
-      );
+      dynamic outcome;
+      Object? lastProbeError;
+      for (final targetIp in eligibleIps) {
+        final hopRemaining = task.timeoutMs - timer.elapsedMilliseconds;
+        if (hopRemaining <= 0) break;
+        try {
+          outcome = await beforeDeadline(
+            transport.inspect(
+              uri,
+              targetIp,
+              Duration(milliseconds: hopRemaining),
+              cancellation,
+            ),
+          );
+          break;
+        } catch (err) {
+          lastProbeError = err;
+          if (cancellation.isCancelled) rethrow;
+        }
+      }
+      if (outcome == null) {
+        if (lastProbeError != null) Error.throwWithStackTrace(lastProbeError, StackTrace.current);
+        throw const PublicFetchFailure('Task deadline exceeded');
+      }
       final after = await vpn.metrics().catchError((_) => <String, dynamic>{});
       final nowUtc = DateTime.now().toUtc();
-      final totalMs = timer.elapsedMilliseconds.clamp(outcome.tlsHandshakeMs, 300000);
-      final handshakeMs = outcome.tlsHandshakeMs.clamp(0, totalMs);
+      final int totalMs = timer.elapsedMilliseconds.clamp(outcome.tlsHandshakeMs, 300000).toInt();
+      final int handshakeMs = outcome.tlsHandshakeMs.clamp(0, totalMs).toInt();
       final fingerprint = sha256Hex(outcome.certificate.derBytes);
       final daysRemaining = outcome.certificate.endValidity.difference(nowUtc).inDays;
 
@@ -362,8 +381,8 @@ class SslCheckExecutor {
       final bytesOutDelta = delta('bytesOut');
       final packetsInDelta = delta('packetsIn');
       final packetsOutDelta = delta('packetsOut');
-      final downloadMB = (bytesInDelta ?? 0) / (1024 * 1024);
-      final uploadMB = (bytesOutDelta ?? 0) / (1024 * 1024);
+      final uploadMB = (bytesInDelta ?? 0) / (1024 * 1024);
+      final downloadMB = (bytesOutDelta ?? 0) / (1024 * 1024);
       final afterActive = _activeMetrics(after, task.routingSessionId);
       final tunConfirmed = afterActive &&
           ((bytesInDelta ?? 0) > 0 ||

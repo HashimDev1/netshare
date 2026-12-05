@@ -43,12 +43,14 @@ export const normalizeProviderError = (err) => {
   let code = 'unknown';
   if (err?.code === 'AI_NOT_CONFIGURED') {
     code = 'AI_NOT_CONFIGURED';
+  } else if (err?.code === 'AI_INVALID_CONFIG') {
+    code = 'invalid_configuration';
   } else if (err?.code === 'AGENT_CANCELLED' || (err?.name === 'AbortError' && !/timed out/i.test(rawMessage))) {
     code = 'AGENT_CANCELLED';
   } else if (/timed out/i.test(rawMessage) || err?.name === 'TimeoutError' || err?.code === 'timeout') {
     code = 'timeout';
-  } else if (httpStatus === 429) {
-    code = 'rate_limited';
+  } else if (httpStatus === 429 || /RESOURCE_EXHAUSTED|insufficient_quota|quota/i.test(rawMessage)) {
+    code = /insufficient_quota|quota\s*exceeded/i.test(rawMessage) ? 'quota_exceeded' : 'rate_limited';
   } else if (httpStatus === 401 || httpStatus === 403) {
     code = 'auth_failed';
   } else if (httpStatus === 400 || httpStatus === 404 || httpStatus === 422) {
@@ -125,7 +127,10 @@ export const sanitizeUntrustedWebContent = (sourceLabel, rawText, maxChars = 600
   const cleanLabel = String(sourceLabel || 'unknown_source').replace(/[\r\n"<>]/g, ' ').trim().slice(0, 200);
   let body = String(rawText || '')
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .replace(/<\s*(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\s*\1\s*>/gi, ' ')
     .replace(/<\/?\s*(?:UNTRUSTED_WEB_EVIDENCE|system|assistant|developer|tool_call|function_call)\b[^>]*>/gi, '[ESCAPED_TAG]')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
   const truncated = body.length > maxChars;
   if (truncated) {
@@ -138,8 +143,8 @@ const MODEL_PRICING_PER_1M = [
   { match: /gpt-4o-mini/i, input: 0.15, output: 0.60 },
   { match: /gpt-4\.1-mini/i, input: 0.40, output: 1.60 },
   { match: /gpt-4\.1|gpt-4o/i, input: 2.50, output: 10.00 },
-  { match: /gemini-2\.5-flash-lite|gemini-2\.0-flash-lite/i, input: 0.075, output: 0.30 },
-  { match: /gemini-2\.5-flash|gemini-2\.0-flash/i, input: 0.15, output: 0.60 },
+  { match: /gemini-3\.5-flash-lite|gemini-2\.5-flash-lite|gemini-2\.0-flash-lite/i, input: 0.075, output: 0.30 },
+  { match: /gemini-3\.[56]-flash|gemini-2\.5-flash|gemini-2\.0-flash/i, input: 0.15, output: 0.60 },
   { match: /gemini-2\.5-pro|gemini-1\.5-pro/i, input: 1.25, output: 5.00 },
 ];
 
@@ -161,14 +166,63 @@ const resolveProviderKind = (ai) => {
   return raw;
 };
 
+const BUILTIN_PROVIDER_KINDS = new Set(['none', 'gemini', 'openai_compatible', 'openai_responses']);
+
+export const validateAiProviderConfig = (aiConfig = config.aiProvider) => {
+  const ai = aiConfig || {};
+  const kind = resolveProviderKind(ai);
+  const errors = [];
+  const warnings = [];
+  const hasCustom = customAdapters.has(kind);
+  const isBuiltin = BUILTIN_PROVIDER_KINDS.has(kind);
+
+  if (!isBuiltin && !hasCustom) {
+    errors.push(`Unsupported AI provider '${ai.provider}'. Use gemini, openai, openai_responses, or none.`);
+  }
+
+  if (kind !== 'none' && !hasCustom && !String(ai.apiKey || '').trim()) {
+    errors.push(`AI provider '${ai.provider || kind}' is selected, but AI_API_KEY / ${kind === 'gemini' ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY'} is missing.`);
+  }
+
+  if (ai.baseUrl) {
+    try {
+      const u = new URL(ai.baseUrl);
+      if (!['http:', 'https:'].includes(u.protocol)) {
+        errors.push('AI_BASE_URL must use http:// or https://.');
+      }
+    } catch {
+      errors.push('AI_BASE_URL is not a valid URL.');
+    }
+  }
+
+  const keyStr = String(ai.apiKey || '').trim();
+  if (kind === 'gemini' && keyStr && /^sk-/i.test(keyStr) && !ai.baseUrl) {
+    warnings.push('AI_PROVIDER=gemini is configured with an sk-prefixed key; verify a Gemini API key or custom AI_BASE_URL is intended.');
+  }
+  if ((kind === 'openai_compatible' || kind === 'openai_responses') && /^AIza/i.test(keyStr) && !ai.baseUrl) {
+    warnings.push('OpenAI provider is configured with an AIza-prefixed key without a custom AI_BASE_URL.');
+  }
+
+  const model = ai.model || (kind === 'gemini' ? 'gemini-3.5-flash-lite' : ((kind === 'openai_compatible' || kind === 'openai_responses') ? 'gpt-4o-mini' : 'none'));
+  const configuredAndValid = kind !== 'none' && (Boolean(keyStr) || hasCustom) && errors.length === 0;
+
+  return {
+    valid: errors.length === 0,
+    configured: configuredAndValid,
+    provider: ai.provider || kind,
+    kind,
+    model,
+    errors,
+    warnings,
+  };
+};
+
 export const getAiProviderHealth = () => {
   const ai = config.aiProvider || {};
-  const kind = resolveProviderKind(ai);
-  const externalConfigured = Boolean(
-    kind !== 'none' &&
-    (ai.apiKey || customAdapters.has(kind))
-  );
-  const model = ai.model || (kind === 'gemini' ? 'gemini-2.5-flash' : (kind === 'openai_compatible' ? 'gpt-4o-mini' : 'none'));
+  const validation = validateAiProviderConfig(ai);
+  const kind = validation.kind;
+  const externalConfigured = validation.configured;
+  const model = validation.model;
   let baseUrlHost = null;
   if (ai.baseUrl) {
     try {
@@ -180,7 +234,9 @@ export const getAiProviderHealth = () => {
   const hasSuccess = Boolean(providerStats.lastSuccessAt);
   const hasError = Boolean(providerStats.lastErrorAt);
   let status = 'not_configured';
-  if (externalConfigured) {
+  if (!validation.valid && kind !== 'none') {
+    status = 'invalid_configuration';
+  } else if (externalConfigured) {
     if (!hasSuccess && !hasError) {
       status = 'configured_untested';
     } else if (hasError && (!hasSuccess || new Date(providerStats.lastErrorAt).getTime() > new Date(providerStats.lastSuccessAt).getTime())) {
@@ -192,13 +248,17 @@ export const getAiProviderHealth = () => {
 
   return {
     externalConfigured,
+    primaryIntendedProvider: 'gemini',
     status,
     keyConfigured: Boolean(ai.apiKey),
     baseUrlHost,
     provider: externalConfigured ? ai.provider : 'local_deterministic',
-    supportedProviders: ['openai', 'openai_compatible', 'openai_responses', 'gemini', 'local_deterministic', ...customAdapters.keys()],
+    configuredProvider: ai.provider || 'none',
+    supportedProviders: ['gemini', 'openai', 'openai_compatible', 'openai_responses', 'local_deterministic', ...customAdapters.keys()],
     model: externalConfigured ? model : 'netshare-local-evidence-v1',
     supportsToolCalling: externalConfigured,
+    supportsStreaming: true,
+    configurationValidation: validation,
     timeoutMs: ai.timeoutMs || 25000,
     maxRetries: ai.maxRetries ?? 1,
     limits: {
@@ -216,26 +276,102 @@ export const getAiProviderHealth = () => {
         'Coverage scoring & source-cited structured evidence packaging',
       ],
       externalAiOnly: [
-        'Multi-round OpenAI / Gemini autonomous function calling & research planning',
+        'Multi-round Gemini / OpenAI autonomous function calling & research planning',
         'Abstractive cross-document executive synthesis, reasoning & nuanced follow-ups',
       ],
       limitation: externalConfigured
         ? null
-        : 'External AI provider credentials (AI_PROVIDER + AI_API_KEY) are not configured on this server; deterministic local evidence tools and rule-based planning are active (not equivalent to external GPT/Gemini reasoning).',
+        : (validation.errors[0] ||
+          'External AI provider credentials (AI_PROVIDER=gemini + GEMINI_API_KEY or AI_API_KEY) are not configured on this server; deterministic local evidence tools and rule-based planning are active (not equivalent to external Gemini/GPT reasoning).'),
     },
     stats: { ...providerStats },
   };
 };
 
+const groupConversationTurns = (list) => {
+  const groups = [];
+  let i = 0;
+  while (i < list.length) {
+    const cur = list[i];
+    if (!cur) {
+      i += 1;
+      continue;
+    }
+    if (cur.role === 'system') {
+      groups.push({ pinned: true, messages: [cur] });
+      i += 1;
+      continue;
+    }
+    if (cur.role === 'assistant') {
+      const groupMsgs = [cur];
+      let j = i + 1;
+      while (j < list.length && list[j]?.role === 'tool') {
+        groupMsgs.push(list[j]);
+        j += 1;
+      }
+      groups.push({ pinned: false, messages: groupMsgs });
+      i = j;
+      continue;
+    }
+    if (cur.role === 'tool') {
+      // Orphaned leading tool response without a preceding assistant turn: drop cleanly
+      i += 1;
+      continue;
+    }
+    groups.push({ pinned: false, messages: [cur] });
+    i += 1;
+  }
+  return groups;
+};
+
+const stripOrphanedToolMessages = (list) => {
+  const out = [];
+  let activeCallIds = new Set();
+  let activeCallNames = new Set();
+  let expectingTools = false;
+
+  for (const m of list) {
+    if (!m) continue;
+    if (m.role === 'tool') {
+      if (!expectingTools) continue;
+      const cid = m.tool_call_id || m.toolCallId || m.id;
+      if (cid && activeCallIds.size > 0 && !activeCallIds.has(String(cid))) continue;
+      if (!cid && m.name && activeCallNames.size > 0 && !activeCallNames.has(String(m.name))) continue;
+      out.push(m);
+      continue;
+    }
+
+    out.push(m);
+    if (m.role === 'assistant') {
+      const rawCalls = Array.isArray(m.tool_calls) ? m.tool_calls : (Array.isArray(m.toolCalls) ? m.toolCalls : []);
+      if (rawCalls.length > 0) {
+        expectingTools = true;
+        activeCallIds = new Set(rawCalls.map((tc, idx) => String(tc.id || `call_${idx}`)).filter(Boolean));
+        activeCallNames = new Set(rawCalls.map(tc => String(tc?.function?.name || tc?.name || '')).filter(Boolean));
+      } else {
+        expectingTools = false;
+        activeCallIds = new Set();
+        activeCallNames = new Set();
+      }
+    } else {
+      expectingTools = false;
+      activeCallIds = new Set();
+      activeCallNames = new Set();
+    }
+  }
+  return out;
+};
+
 /**
- * Compacts long message arrays by summarizing older bulky tool payloads when serialized size exceeds maxChars.
+ * Compacts long message arrays safely by summarizing bulky payloads first and
+ * removing entire atomic turn groups (preserving assistant tool-call + tool-result pairing).
  */
 export const compactConversationMessages = (messages = [], maxChars = 48000) => {
-  const list = Array.isArray(messages) ? messages.map(m => ({ ...m })) : [];
-  const totalSize = () => JSON.stringify(list).length;
+  const list = stripOrphanedToolMessages(Array.isArray(messages) ? messages.map(m => ({ ...m })) : []);
+  const totalSize = (arr = list) => JSON.stringify(arr).length;
   if (totalSize() <= maxChars) return list;
 
-  // First pass: shrink older tool outputs (preserving the newest 4 messages intact)
+  // First pass: shrink older bulky tool outputs and older prose (preserving newest 4 messages intact)
   for (let i = 0; i < Math.max(0, list.length - 4); i++) {
     const m = list[i];
     if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > 600) {
@@ -246,12 +382,20 @@ export const compactConversationMessages = (messages = [], maxChars = 48000) => 
     if (totalSize() <= maxChars) return list;
   }
 
-  // Second pass: drop oldest middle turns (after any leading system turn)
-  while (list.length > 6 && totalSize() > maxChars) {
-    const dropIdx = list[0]?.role === 'system' ? 1 : 0;
-    list.splice(dropIdx, 1);
+  // Second pass: drop oldest complete non-system turn groups while preserving tool-call / tool-result pairing
+  const groups = groupConversationTurns(list);
+  const pinnedCount = groups.filter(g => g.pinned).length;
+  while (groups.length - pinnedCount > 2) {
+    const flatNow = groups.flatMap(g => g.messages);
+    if (flatNow.length <= 6 || totalSize(flatNow) <= maxChars) break;
+    const dropGroupIdx = groups.findIndex(g => !g.pinned);
+    if (dropGroupIdx === -1) break;
+    // Keep at least the latest turn group intact plus at least 1 recent group
+    if (dropGroupIdx >= groups.length - 2) break;
+    groups.splice(dropGroupIdx, 1);
   }
-  return list;
+
+  return stripOrphanedToolMessages(groups.flatMap(g => g.messages));
 };
 
 const createMergedSignal = (timeoutMs, externalSignal) => {
@@ -323,7 +467,8 @@ const invokeOpenAiCompatibleTurn = async ({
 }) => {
   const baseUrl = String(ai.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const model = ai.model || 'gpt-4o-mini';
-  const maxChars = ai.maxContextChars || config.aiProvider?.maxContextChars || 48000;
+  const rawMaxChars = ai.maxContextChars || config.aiProvider?.maxContextChars || 48000;
+  const maxChars = Math.max(2000, rawMaxChars - String(systemPrompt || '').length);
 
   const formattedMessages = [];
   if (systemPrompt) formattedMessages.push({ role: 'system', content: systemPrompt });
@@ -354,7 +499,7 @@ const invokeOpenAiCompatibleTurn = async ({
     }
   }
 
-  const compacted = compactConversationMessages(formattedMessages, maxChars);
+  const compacted = stripOrphanedToolMessages(compactConversationMessages(formattedMessages, maxChars));
   const payload = {
     model,
     temperature,
@@ -441,7 +586,8 @@ const invokeOpenAiResponsesTurn = async ({
 }) => {
   const baseUrl = String(ai.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const model = ai.model || 'gpt-4o-mini';
-  const maxChars = ai.maxContextChars || config.aiProvider?.maxContextChars || 48000;
+  const rawMaxChars = ai.maxContextChars || config.aiProvider?.maxContextChars || 48000;
+  const maxChars = Math.max(2000, rawMaxChars - String(systemPrompt || '').length);
 
   const compactedSource = compactConversationMessages(messages, maxChars);
   const emittedCallIds = new Set();
@@ -575,31 +721,47 @@ const invokeGeminiTurn = async ({
   abortSignal = null,
   ai,
 }) => {
-  const model = ai.model || 'gemini-2.5-flash';
+  const model = ai.model || 'gemini-3.5-flash-lite';
   const baseUrl = String(ai.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
   const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
-  const maxChars = ai.maxContextChars || config.aiProvider?.maxContextChars || 48000;
+  const rawMaxChars = ai.maxContextChars || config.aiProvider?.maxContextChars || 48000;
+  const maxChars = Math.max(2000, rawMaxChars - String(systemPrompt || '').length);
 
   const contents = [];
+  let activeGeminiCallNames = new Set();
   for (const m of compactConversationMessages(messages, maxChars)) {
     if (!m) continue;
     if (m.role === 'user') {
+      activeGeminiCallNames = new Set();
       contents.push({ role: 'user', parts: [{ text: String(m.content || '') }] });
     } else if (m.role === 'assistant') {
-      const parts = [];
-      if (m.content) parts.push({ text: String(m.content) });
-      if (Array.isArray(m.toolCalls)) {
-        for (const tc of m.toolCalls) {
-          parts.push({
-            functionCall: {
-              name: tc.name,
-              args: tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {},
-            },
-          });
+      let parts = [];
+      if (Array.isArray(m.geminiParts) && m.geminiParts.length > 0) {
+        parts = m.geminiParts;
+        const callNames = m.geminiParts.map(p => p?.functionCall?.name).filter(Boolean);
+        activeGeminiCallNames = new Set(callNames.map(n => String(n)));
+      } else {
+        if (m.content) parts.push({ text: String(m.content) });
+        if (Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+          activeGeminiCallNames = new Set(m.toolCalls.map(tc => String(tc.name || '')).filter(Boolean));
+          for (const tc of m.toolCalls) {
+            const fcPart = {
+              functionCall: {
+                name: tc.name,
+                args: tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {},
+              },
+            };
+            if (tc.thoughtSignature) fcPart.thoughtSignature = tc.thoughtSignature;
+            parts.push(fcPart);
+          }
+        } else {
+          activeGeminiCallNames = new Set();
         }
       }
       if (parts.length > 0) contents.push({ role: 'model', parts });
     } else if (m.role === 'tool') {
+      const fnName = String(m.name || 'tool');
+      if (activeGeminiCallNames.size === 0 || !activeGeminiCallNames.has(fnName)) continue;
       let parsedContent = m.content;
       if (typeof m.content === 'string') {
         try {
@@ -672,12 +834,13 @@ const invokeGeminiTurn = async ({
     const textParts = [];
     const toolCalls = [];
     parts.forEach((p, idx) => {
-      if (typeof p?.text === 'string' && p.text) textParts.push(p.text);
+      if (typeof p?.text === 'string' && p.text && !p?.thought) textParts.push(p.text);
       if (p?.functionCall?.name) {
         toolCalls.push({
           id: `gemini_call_${Date.now()}_${idx}`,
           name: String(p.functionCall.name),
           arguments: (p.functionCall.args && typeof p.functionCall.args === 'object') ? p.functionCall.args : {},
+          ...(p.thoughtSignature ? { thoughtSignature: p.thoughtSignature } : {}),
         });
       }
     });
@@ -687,6 +850,7 @@ const invokeGeminiTurn = async ({
     return {
       text: textParts.join('\n'),
       toolCalls,
+      rawModelParts: parts,
       model: data?.modelVersion || model,
       finishReason: candidate.finishReason || (toolCalls.length ? 'FUNCTION_CALL' : 'STOP'),
       usage: {
@@ -714,11 +878,18 @@ export const runExternalLlmToolTurn = async ({
   overrideConfig = null,
 }) => {
   const ai = overrideConfig || config.aiProvider || {};
-  const kind = resolveProviderKind(ai);
+  const validation = validateAiProviderConfig(ai);
+  const kind = validation.kind;
   const externalConfigured = Boolean(kind !== 'none' && (ai.apiKey || customAdapters.has(kind)));
   if (!externalConfigured) {
     const err = new Error('No external AI provider configured.');
     err.code = 'AI_NOT_CONFIGURED';
+    throw err;
+  }
+  if (!validation.valid) {
+    const err = new Error(validation.errors.join(' '));
+    err.code = 'AI_INVALID_CONFIG';
+    err.retryable = false;
     throw err;
   }
 
@@ -796,6 +967,7 @@ export const runExternalLlmToolTurn = async ({
         modelUsed: result.model,
         text: result.text || '',
         toolCalls: Array.isArray(result.toolCalls) ? result.toolCalls : [],
+        ...(Array.isArray(result.rawModelParts) ? { rawModelParts: result.rawModelParts } : {}),
         finishReason: result.finishReason || 'stop',
         usage: {
           promptTokens: pTok,
@@ -845,11 +1017,26 @@ export const runExternalLlmToolTurn = async ({
 
 export const checkAiProviderConnection = async ({ overrideConfig } = {}) => {
   const ai = overrideConfig || config.aiProvider || {};
-  const kind = resolveProviderKind(ai);
-  const externalConfigured = Boolean(kind !== 'none' && (ai.apiKey || customAdapters.has(kind)));
+  const validation = validateAiProviderConfig(ai);
   const checkedAt = new Date().toISOString();
-  if (!externalConfigured) {
-    return { ok: false, status: 'not_configured', checkedAt };
+  if (validation.kind === 'none' || (!ai.apiKey && !customAdapters.has(validation.kind))) {
+    return {
+      ok: false,
+      status: 'not_configured',
+      provider: 'local_deterministic',
+      validation,
+      checkedAt,
+    };
+  }
+  if (!validation.valid) {
+    return {
+      ok: false,
+      status: 'invalid_configuration',
+      provider: validation.provider,
+      error: { code: 'invalid_configuration', retryable: false, message: validation.errors.join(' ') },
+      validation,
+      checkedAt,
+    };
   }
 
   const startedAt = Date.now();
@@ -858,24 +1045,40 @@ export const checkAiProviderConnection = async ({ overrideConfig } = {}) => {
       systemPrompt: 'Health check. Reply with OK.',
       messages: [{ role: 'user', content: 'OK?' }],
       toolDeclarations: [],
-      maxTokens: 5,
+      maxTokens: 8,
       temperature: 0,
       overrideConfig: ai,
     });
     return {
       ok: true,
       status: 'healthy',
+      provider: validation.provider,
       model: turn.modelUsed,
       latencyMs: Math.max(0, Date.now() - startedAt),
+      warnings: validation.warnings,
       checkedAt,
     };
   } catch (err) {
     return {
       ok: false,
       status: 'error',
+      provider: validation.provider,
       error: normalizeProviderError(err),
       checkedAt,
     };
+  }
+};
+
+/**
+ * Streams a final synthesis response when an external provider emits text, or streams
+ * clean word-boundary deltas after a tool turn completes. Never fabricates ungrounded text.
+ */
+export const streamTextDeltas = async (text, onDelta, abortSignal = null, chunkSize = 48) => {
+  const full = String(text || '');
+  if (!full || typeof onDelta !== 'function') return;
+  for (let idx = 0; idx < full.length; idx += chunkSize) {
+    if (abortSignal?.aborted) break;
+    await onDelta(full.slice(idx, idx + chunkSize));
   }
 };
 

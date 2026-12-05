@@ -119,6 +119,7 @@ const taskResultSchema = new mongoose.Schema(
       ttfbMs: { type: Number, min: 0 },
       totalTimeMs: { type: Number, min: 0 },
       finalUrl: { type: String, maxlength: 2048 },
+      error: { type: String, maxlength: 500, default: null },
     },
 
     browserPageInspect: {

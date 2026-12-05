@@ -26,7 +26,7 @@ import ContentChangeRun from '../models/ContentChangeRun.js';
 import TestingTask from '../models/TestingTask.js';
 import Wallet from '../models/Wallet.js';
 import User from '../models/User.js';
-import { addCredits, deductCredits } from './walletService.js';
+import { deductCredits, refundCredits } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { validateTarget } from './targetValidationService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
@@ -160,7 +160,7 @@ const refundAvailableCredits = async (monitor, session, { amount = monitor.avail
   monitor.availableCredits -= amount;
   monitor.refundedCredits += amount;
   await monitor.save({ session });
-  await addCredits({
+  await refundCredits({
     userId: monitor.clientId, taskId: monitor._id, amount,
     description: 'Unused content change monitor credits returned',
     idempotencyKey: `ccm-refund:${monitor._id}:${keySuffix}:${monitor.refundedCredits}`,
@@ -197,6 +197,9 @@ const maybeFinishMonitor = async (monitor, session) => {
  */
 export const createContentChangeMonitor = async ({ clientId, input, idempotencyKey, now = new Date() }) => {
   ensureContentChangeMonitorEnabled();
+  if (!isContentChangeMonitorExecutable()) {
+    throw fail('Content change monitoring requires public data fetch to be enabled', 404, 'SERVICE_UNAVAILABLE');
+  }
   const submission = validateContentChangeMonitorSubmission(input);
 
   if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(idempotencyKey)) {
@@ -453,7 +456,7 @@ export const settleContentChangeRun = async ({ task, node, payload, session }) =
       monitor.availableCredits += run.costCredits;
     } else {
       monitor.refundedCredits += run.costCredits;
-      await addCredits({
+      await refundCredits({
         userId: monitor.clientId, taskId: monitor._id, amount: run.costCredits,
         description: 'Unexecuted content change run credits returned',
         idempotencyKey: `ccm-run-refund:${run._id}`,
@@ -493,18 +496,19 @@ export const settleContentChangeRun = async ({ task, node, payload, session }) =
     monitor.lastContentType = contentType;
     monitor.changeStatus = 'no_change';
   } else {
-    // Compare against the established baseline.
-    run.comparedAgainstHash = monitor.baselineContentHash;
-    if (contentHash === monitor.baselineContentHash) {
+    // Compare against the previous valid observation to prevent duplicate consecutive alerts,
+    // while keeping baselineContentHash anchored to the initial observation.
+    const previousHash = monitor.lastContentHash || monitor.baselineContentHash;
+    run.comparedAgainstHash = previousHash;
+    run.contentPreview = contentPreview;
+    if (contentHash === previousHash) {
       run.status = 'no_change';
-      monitor.changeStatus = 'no_change';
     } else {
       run.status = 'changed';
-      run.contentPreview = contentPreview;
-      monitor.changeStatus = 'changed';
-      monitor.lastContentPreview = contentPreview;
       monitor.totalChanges += 1;
     }
+    monitor.changeStatus = contentHash === monitor.baselineContentHash ? 'no_change' : 'changed';
+    monitor.lastContentPreview = contentPreview;
     monitor.lastContentHash = contentHash;
     monitor.lastContentType = contentType;
   }
@@ -548,7 +552,7 @@ export const failContentChangeRun = async ({ task, reason, session }) => {
     monitor.availableCredits += run.costCredits;
   } else {
     monitor.refundedCredits += run.costCredits;
-    await addCredits({
+    await refundCredits({
       userId: monitor.clientId, taskId: monitor._id, amount: run.costCredits,
       description: 'Unexecuted content change run credits returned',
       idempotencyKey: `ccm-run-refund:${run._id}`,
@@ -575,7 +579,12 @@ export const pauseContentChangeMonitor = async ({ monitorId, clientId, adminOver
 };
 
 export const resumeContentChangeMonitor = async ({ monitorId, clientId, adminOverride = false, now = new Date() }) => {
-  if (!adminOverride) ensureContentChangeMonitorEnabled();
+  if (!adminOverride) {
+    ensureContentChangeMonitorEnabled();
+    if (!isContentChangeMonitorExecutable()) {
+      throw fail('Content change monitoring requires public data fetch to be enabled', 404, 'SERVICE_UNAVAILABLE');
+    }
+  }
   const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
   const monitor = await ContentChangeMonitor.findOne(filter);
   if (!monitor) return null;
@@ -591,7 +600,6 @@ export const resumeContentChangeMonitor = async ({ monitorId, clientId, adminOve
 };
 
 export const cancelContentChangeMonitor = async ({ monitorId, clientId, adminOverride = false }) => {
-  if (!adminOverride) ensureContentChangeMonitorEnabled();
   return runTransaction(async session => {
     const filter = adminOverride ? { _id: monitorId } : { _id: monitorId, clientId };
     const monitor = await ContentChangeMonitor.findOne(filter).session(session);
@@ -604,7 +612,7 @@ export const cancelContentChangeMonitor = async ({ monitorId, clientId, adminOve
 
     const queuedRuns = await ContentChangeRun.find({ monitorId, status: 'queued' }).session(session);
     for (const run of queuedRuns) {
-      const task = await TestingTask.findOne({ _id: run.taskId, status: 'pending' }).session(session);
+      const task = await TestingTask.findOne({ _id: run.taskId, status: { $in: ['pending', 'assigned'] } }).session(session);
       if (!task) continue;
       task.status = 'cancelled';
       await task.save({ session });
@@ -677,22 +685,36 @@ const changeSummary = runs => {
   };
 };
 
-export const getContentChangeMonitor = async ({ monitorId, clientId, historyLimit = 100 }) => {
+export const getContentChangeMonitor = async ({ monitorId, clientId, historyLimit = 100, status = null, page = 1 }) => {
   const monitor = await ContentChangeMonitor.findOne({ _id: monitorId, clientId });
   if (!monitor) return null;
-  const runs = await ContentChangeRun.find({ monitorId }).sort({ sequence: -1 }).limit(CONTENT_CHANGE_MONITOR_LIMITS.maxHistory).lean();
+  const allRuns = await ContentChangeRun.find({ monitorId }).sort({ sequence: -1 }).limit(CONTENT_CHANGE_MONITOR_LIMITS.maxHistory).lean();
+  const filteredRuns = (status && status !== 'all') ? allRuns.filter(r => r.status === String(status)) : allRuns;
   const limit = Math.min(CONTENT_CHANGE_MONITOR_LIMITS.maxHistory, Math.max(1, Number(historyLimit) || 100));
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const start = (safePage - 1) * limit;
   return {
     monitor: publicMonitor(monitor),
-    summary: changeSummary(runs),
-    runs: runs.slice(0, limit).map(({ __v, taskId, ...run }) => run),
+    summary: changeSummary(allRuns),
+    runs: filteredRuns.slice(start, start + limit).map(({ __v, taskId, ...run }) => run),
+    pagination: { total: filteredRuns.length, page: safePage, limit, pages: Math.max(1, Math.ceil(filteredRuns.length / limit)) },
   };
 };
 
-export const listContentChangeMonitors = async ({ clientId, limit = 100 }) => {
-  const monitors = await ContentChangeMonitor.find({ clientId })
-    .sort({ createdAt: -1 })
-    .limit(Math.min(100, Math.max(1, Number(limit) || 100)))
+export const listContentChangeMonitors = async ({ clientId, limit = 100, page = 1, status = null, region = null, q = '' } = {}) => {
+  const query = { clientId };
+  if (status && status !== 'all') query.status = String(status);
+  if (region && region !== 'all') query.targetRegion = String(region);
+  if (typeof q === 'string' && q.trim()) {
+    const escaped = q.trim().slice(0, 200).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    query.targetUrl = { $regex: escaped, $options: 'i' };
+  }
+  const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const monitors = await ContentChangeMonitor.find(query)
+    .sort({ createdAt: -1, _id: -1 })
+    .skip((safePage - 1) * safeLimit)
+    .limit(safeLimit)
     .lean();
   return monitors.map(monitor => {
     const { __v, clientId: ownerId, ...safe } = monitor;

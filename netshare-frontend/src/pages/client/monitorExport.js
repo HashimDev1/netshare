@@ -1,6 +1,7 @@
 const neutralizeFormula = (text) => {
   const str = String(text ?? '');
   if (!str) return '';
+  if (/^-\d+(\.\d+)?$/.test(str)) return str;
   return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
 };
 
@@ -38,15 +39,19 @@ export const downloadJson = (filename, data) => {
  * Computes a bounded line-by-line diff between two bounded text snapshots for visual display.
  */
 export const buildLineDiff = (beforeText = '', afterText = '') => {
-  const beforeLines = String(beforeText || '').split(/\r?\n/).slice(0, 120);
-  const afterLines = String(afterText || '').split(/\r?\n/).slice(0, 120);
+  const allBefore = String(beforeText || '').split(/\r?\n/);
+  const allAfter = String(afterText || '').split(/\r?\n/);
+  const maxLines = 400;
+  const beforeLines = allBefore.slice(0, maxLines);
+  const afterLines = allAfter.slice(0, maxLines);
+  const truncated = allBefore.length > maxLines || allAfter.length > maxLines;
   const maxLen = Math.max(beforeLines.length, afterLines.length);
   const diffRows = [];
   let changedLines = 0;
 
-  // Compact greedy LCS alignment on bounded line arrays
   let i = 0;
   let j = 0;
+  const lookahead = 24;
   while (i < beforeLines.length || j < afterLines.length) {
     const a = beforeLines[i];
     const b = afterLines[j];
@@ -54,11 +59,11 @@ export const buildLineDiff = (beforeText = '', afterText = '') => {
       diffRows.push({ type: 'same', beforeLine: i + 1, afterLine: j + 1, text: a });
       i += 1;
       j += 1;
-    } else if (j < afterLines.length && !beforeLines.slice(i, i + 4).includes(b)) {
+    } else if (j < afterLines.length && !beforeLines.slice(i, i + lookahead).includes(b)) {
       changedLines += 1;
       diffRows.push({ type: 'added', beforeLine: null, afterLine: j + 1, text: b });
       j += 1;
-    } else if (i < beforeLines.length && !afterLines.slice(j, j + 4).includes(a)) {
+    } else if (i < beforeLines.length && !afterLines.slice(j, j + lookahead).includes(a)) {
       changedLines += 1;
       diffRows.push({ type: 'removed', beforeLine: i + 1, afterLine: null, text: a });
       i += 1;
@@ -74,12 +79,13 @@ export const buildLineDiff = (beforeText = '', afterText = '') => {
         j += 1;
       }
     }
-    if (diffRows.length > maxLen * 2 + 20) break;
+    if (diffRows.length > maxLen * 2 + 40) break;
   }
 
   return {
     rows: diffRows,
     changedLines,
+    truncated,
     identical: changedLines === 0 && beforeText === afterText,
   };
 };

@@ -363,10 +363,10 @@ const config = Object.freeze({
   intelligenceEnabled: process.env.INTELLIGENCE_ENABLED !== 'false',
   intelligenceSchedulerIntervalMs: boundedInt(process.env.INTELLIGENCE_SCHEDULER_INTERVAL_MS, 5000, 2000, 30000),
   aiProvider: Object.freeze({
-    provider: (process.env.AI_PROVIDER || 'none').trim().toLowerCase(),
+    provider: ((process.env.AI_PROVIDER || '').trim().toLowerCase()) || (process.env.GEMINI_API_KEY ? 'gemini' : 'none'),
     model: (process.env.AI_MODEL || '').trim(),
     baseUrl: (process.env.AI_BASE_URL || '').trim(),
-    apiKey: (process.env.AI_API_KEY || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || '').trim(),
+    apiKey: (process.env.AI_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || '').trim(),
     timeoutMs: boundedInt(process.env.AI_TIMEOUT_MS, 25000, 3000, 60000),
     maxRetries: boundedInt(process.env.AI_MAX_RETRIES, 1, 0, 3),
     maxToolRounds: boundedInt(process.env.AI_MAX_TOOL_ROUNDS, 8, 1, 16),

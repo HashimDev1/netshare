@@ -230,7 +230,7 @@ class NativeAndroidBrowserRenderer implements BrowserRenderer {
       'height': authorization.viewport.height,
       'deviceScaleFactor': authorization.viewport.deviceScaleFactor,
       'pageLoadTimeoutMs': authorization.pageLoadTimeoutMs,
-      'maxTextBytes': BrowserPageInspectAuthorization.maxTextBytes,
+      'maxTextBytes': authorization.allowedTextBytes,
       'captureScreenshot': authorization.captureScreenshot,
       'maxScreenshotBytes': BrowserPageInspectAuthorization.maxScreenshotBytes,
       'maxResources': BrowserPageInspectAuthorization.maxResources,
@@ -618,6 +618,21 @@ class BrowserPageInspectExecutor {
         );
       }
 
+      var downloadMB = rendered.transferredBytes / (1024 * 1024);
+      var uploadMB = 0.0;
+      if (vpn != null && tunBefore != null) {
+        final tunAfter = await vpn!.metrics();
+        final inBytes =
+            ((tunAfter['bytesIn'] as num?)?.toInt() ?? 0) -
+            ((tunBefore['bytesIn'] as num?)?.toInt() ?? 0);
+        final outBytes =
+            ((tunAfter['bytesOut'] as num?)?.toInt() ?? 0) -
+            ((tunBefore['bytesOut'] as num?)?.toInt() ?? 0);
+        if (inBytes > 0) uploadMB = inBytes / (1024 * 1024);
+        if (outBytes > 0) downloadMB = outBytes / (1024 * 1024);
+      }
+      final inspectedElapsedMs = timer.elapsedMilliseconds;
+
       Map<String, dynamic>? screenshotArtifact;
       if (authorization.captureScreenshot) {
         final pngBytes = rendered.pngBytes;
@@ -641,29 +656,15 @@ class BrowserPageInspectExecutor {
         );
       }
 
-      var downloadMB = rendered.transferredBytes / (1024 * 1024);
-      var uploadMB = 0.0;
-      if (vpn != null && tunBefore != null) {
-        final tunAfter = await vpn!.metrics();
-        final inBytes =
-            ((tunAfter['bytesIn'] as num?)?.toInt() ?? 0) -
-            ((tunBefore['bytesIn'] as num?)?.toInt() ?? 0);
-        final outBytes =
-            ((tunAfter['bytesOut'] as num?)?.toInt() ?? 0) -
-            ((tunBefore['bytesOut'] as num?)?.toInt() ?? 0);
-        if (inBytes > 0) uploadMB = inBytes / (1024 * 1024);
-        if (outBytes > 0) downloadMB = outBytes / (1024 * 1024);
-      }
-
       final safeTitle = _cleanControl(
         rendered.pageTitle ?? '',
       ).trim().takeMaxChars(512);
       final safeText = _truncateUtf8(
         _cleanControl(rendered.textContent ?? ''),
-        BrowserPageInspectAuthorization.maxTextBytes,
+        authorization.allowedTextBytes,
       );
       final textSizeBytes = utf8.encode(safeText).length;
-      final totalMs = timer.elapsedMilliseconds
+      final totalMs = inspectedElapsedMs
           .clamp(rendered.pageLoadTimeMs, 30000);
       final safeTtfb = rendered.ttfbMs.clamp(0, totalMs);
       final safePageLoad = rendered.pageLoadTimeMs.clamp(

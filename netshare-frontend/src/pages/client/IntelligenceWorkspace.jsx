@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  ArrowUp,
   BookOpen,
-  Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -17,11 +19,12 @@ import {
   Globe,
   Layers,
   Link2,
+  PanelRightClose,
+  PanelRightOpen,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
-  Send,
   Shield,
   Sparkles,
   Square,
@@ -30,16 +33,20 @@ import {
 import {
   approveIntelligenceRequest,
   askIntelligenceAgent,
+  askIntelligenceAgentStream,
   cancelAgentGeneration,
   cancelIntelligenceRequest,
   compareProjectSources,
   createAgentSession,
   downloadIntelligenceExport,
   generateProjectExport,
+  getIntelligenceAlerts,
   getIntelligenceDocument,
   getIntelligenceEvidence,
   getIntelligenceProject,
   getIntelligenceToolCatalog,
+  listIntelligenceProjects,
+  markClientNotificationRead,
   refreshAgentPlan,
   rejectIntelligenceRequest,
   requestIntelligenceApproval,
@@ -47,10 +54,22 @@ import {
   searchProjectCollection,
   updateAutoApprovePolicy,
   updateFrontierSelection,
+  updateProjectSchedule,
+  verifyAiProviderConnection,
 } from "../../api/intelligenceApi";
 import { useSocket } from "../../context/socketState";
 import PublicFetchViewer from "./PublicFetchViewer";
 import IntelligenceMarkdownRenderer, { ChartSpecCard } from "../../components/client/IntelligenceMarkdownRenderer";
+import {
+  AlertsTab,
+  FindingsTab,
+  HistoricalTab,
+  HistoryTab,
+  OverviewTab,
+  ProgressTab,
+  ServicesTab,
+  WorkspacePagination,
+} from "../../components/client/IntelligenceWorkspaceTabs";
 import {
   extractIntelligenceApiError,
   formatApprovalCountdown,
@@ -70,35 +89,56 @@ import "./IntelligenceWorkspace.css";
 
 const EXPORT_FORMATS = ["pdf", "html", "json", "csv", "markdown", "txt"];
 
+const escapeDocHtml = (s) =>
+  String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
 const buildPublicFetchFromDocument = (doc) => {
   if (!doc) return null;
   const isHtml = doc.documentType === "html" || String(doc.contentType || "").toLowerCase().includes("html");
   const isJson = doc.documentType === "json" || String(doc.contentType || "").toLowerCase().includes("json");
-  const raw = doc.rawInlineExcerpt || doc.plainText || (doc.paragraphs || []).map((p) => p.text).join("\n\n") || "";
+  const raw = doc.plainText || (doc.paragraphs || []).map((p) => p.text).join("\n\n") || "";
   const mediaType = isHtml ? "text/html" : isJson ? "application/json" : "text/plain";
-  const content =
-    isHtml && !/<(?:html|body|article|main|p|h1|table)\b/i.test(raw)
-      ? `<!doctype html><html><body><h1>${(doc.title || doc.finalUrl || "Document").replace(/</g, "&lt;")}</h1>${
-          (doc.paragraphs || []).length > 0
-            ? doc.paragraphs.map((p) => `<p>${String(p.text || "").replace(/</g, "&lt;")}</p>`).join("")
-            : `<pre>${raw.replace(/</g, "&lt;")}</pre>`
-        }</body></html>`
-      : raw;
+  const hasHtmlMarkup = /<(?:html|body|article|main|p|h1|table)\b/i.test(raw);
+  let content = raw;
+  if (isHtml && !hasHtmlMarkup) {
+    const headingsHtml = (doc.headings || [])
+      .slice(0, 20)
+      .map((h) => `<h${Math.min(6, Math.max(1, Number(h.level || 2)))}>${escapeDocHtml(h.text)}</h${Math.min(6, Math.max(1, Number(h.level || 2)))}>`)
+      .join("");
+    const paraHtml = (doc.paragraphs || []).length > 0
+      ? doc.paragraphs.map((p) => `<p>${escapeDocHtml(p.text)}</p>`).join("")
+      : `<pre>${escapeDocHtml(raw)}</pre>`;
+    const tablesHtml = (doc.tables || [])
+      .slice(0, 10)
+      .map((t) => {
+        const heads = (t.headers || []).map((h) => `<th>${escapeDocHtml(h)}</th>`).join("");
+        const rows = (t.rows || []).map((r) => `<tr>${r.map((c) => `<td>${escapeDocHtml(c)}</td>`).join("")}</tr>`).join("");
+        return `<table>${heads ? `<thead><tr>${heads}</tr></thead>` : ""}<tbody>${rows}</tbody></table>`;
+      })
+      .join("");
+    content = `<!doctype html><html><head><title>${escapeDocHtml(doc.title || doc.finalUrl || "Document")}</title></head><body><h1>${escapeDocHtml(doc.title || doc.finalUrl || "Document")}</h1>${headingsHtml}${paraHtml}${tablesHtml}</body></html>`;
+  }
   return {
     state: raw ? "ready" : "empty",
     mediaType,
     contentType: doc.contentType || `${mediaType}; charset=utf-8`,
     finalUrl: doc.finalUrl || doc.sourceUrl,
-    httpStatus: doc.httpStatusCode || 200,
-    responseSizeBytes: new TextEncoder().encode(content).length,
+    httpStatus: doc.httpStatus ?? 200,
+    responseSizeBytes: doc.responseSizeBytes ?? new TextEncoder().encode(content).length,
     executedAt: doc.executedAt,
-    nodeRegion: doc.nodeRegion,
+    nodeRegion: doc.observedExitCountry || "Verified Node",
     content,
   };
 };
 
 export default function IntelligenceWorkspace() {
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  const requestedDocId = searchParams.get("docId") || "";
   const { socket, isConnected } = useSocket() || {};
 
   const [data, setData] = useState(null);
@@ -106,28 +146,45 @@ export default function IntelligenceWorkspace() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  // Primary workspace layout tabs
-  const [mainView, setMainView] = useState("assistant"); // assistant | reader | controls
+  // Primary workspace layout tabs: overview | assistant | progress | services | reader | findings | alerts | history | historical | report | controls
+  const [mainView, setMainView] = useState(() => (requestedDocId ? "reader" : "assistant"));
   const [sideTab, setSideTab] = useState("results"); // results | sources | exports
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [copiedMsgKey, setCopiedMsgKey] = useState("");
 
   // Conversational AI state
   const [activeSessionId, setActiveSessionId] = useState("");
   const [question, setQuestion] = useState("");
   const [sendingAsk, setSendingAsk] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
   const [liveActivities, setLiveActivities] = useState([]);
   const [expandedToolsMap, setExpandedToolsMap] = useState({});
+  const [verifyingAi, setVerifyingAi] = useState(false);
+  const [verifiedAiStatus, setVerifiedAiStatus] = useState(null);
 
-  // Reader View inspection state
-  const [selectedDocId, setSelectedDocId] = useState("");
+  // Reader View & Cross-Service Evidence state
+  const [selectedDocId, setSelectedDocId] = useState(() => requestedDocId);
   const [loadedDocDetail, setLoadedDocDetail] = useState(null);
   const [docLoading, setDocLoading] = useState(false);
+  const [docError, setDocError] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
   const [evidence, setEvidence] = useState([]);
+  const [evidenceLayer, setEvidenceLayer] = useState(null);
   const [datasetProducts, setDatasetProducts] = useState([]);
   const [datasetUptime, setDatasetUptime] = useState([]);
   const [docSearchQuery, setDocSearchQuery] = useState("");
   const [docSearchHits, setDocSearchHits] = useState(null);
+  const [docSearchError, setDocSearchError] = useState("");
   const [docComparison, setDocComparison] = useState(null);
+  const [historicalChanges, setHistoricalChanges] = useState(null);
+  const [compareProjectId, setCompareProjectId] = useState("");
+  const [otherProjects, setOtherProjects] = useState([]);
+  const [compareBusy, setCompareBusy] = useState(false);
+  const [compareError, setCompareError] = useState("");
+  const [alertsData, setAlertsData] = useState({ signals: [], notifications: [], unreadCount: 0 });
+  const [alertsLoading, setAlertsLoading] = useState(false);
+  const [alertsError, setAlertsError] = useState("");
+  const [frontierPage, setFrontierPage] = useState(1);
   const [toolCatalogMap, setToolCatalogMap] = useState({});
 
   // Links & Controls secondary tab state
@@ -138,6 +195,7 @@ export default function IntelligenceWorkspace() {
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chatBottomRef = useRef(null);
+  const streamAbortRef = useRef(null);
 
   const loadWorkspace = useCallback(async (sessionIdOverride = null) => {
     if (!id || id === "new") {
@@ -154,6 +212,7 @@ export default function IntelligenceWorkspace() {
       const res = projRes.value;
       setData(res);
       if (evRes.status === "fulfilled" && Array.isArray(evRes.value?.evidence)) {
+        setEvidenceLayer(evRes.value);
         setEvidence(evRes.value.evidence);
         setDatasetProducts(Array.isArray(evRes.value?.products) ? evRes.value.products : []);
         setDatasetUptime(Array.isArray(evRes.value?.uptimeSummaries) ? evRes.value.uptimeSummaries : []);
@@ -199,7 +258,10 @@ export default function IntelligenceWorkspace() {
         const res = projRes.value;
         setData(res);
         if (evRes.status === "fulfilled" && Array.isArray(evRes.value?.evidence)) {
+          setEvidenceLayer(evRes.value);
           setEvidence(evRes.value.evidence);
+          setDatasetProducts(Array.isArray(evRes.value?.products) ? evRes.value.products : []);
+          setDatasetUptime(Array.isArray(evRes.value?.uptimeSummaries) ? evRes.value.uptimeSummaries : []);
         }
         if (res.agentSession?._id && !targetSid) setActiveSessionId(res.agentSession._id);
         if (res.project?.autoApprovePolicy) {
@@ -280,15 +342,23 @@ export default function IntelligenceWorkspace() {
     if (mainView !== "reader" || !selectedDocId) return;
     let active = true;
     queueMicrotask(() => {
-      if (active) setDocLoading(true);
+      if (active) {
+        setDocLoading(true);
+        setDocError("");
+      }
     });
     getIntelligenceDocument(id, selectedDocId)
       .then((res) => {
         if (active) setLoadedDocDetail(res.document || null);
       })
-      .catch(() => {
+      .catch((err) => {
         const fallbackDoc = (data?.documents || []).find((d) => d._id === selectedDocId) || null;
-        if (active) setLoadedDocDetail(fallbackDoc);
+        if (active) {
+          setLoadedDocDetail(fallbackDoc);
+          if (!fallbackDoc) {
+            setDocError(extractIntelligenceApiError(err, "Failed to load document content."));
+          }
+        }
       })
       .finally(() => {
         if (active) setDocLoading(false);
@@ -380,33 +450,107 @@ export default function IntelligenceWorkspace() {
     const q = String(overrideText ?? question).trim();
     if (!q || sendingAsk) return;
     setSendingAsk(true);
+    setStreamingText("");
     setError("");
     setNotice("");
     if (!overrideText) setQuestion("");
     setLiveActivities([{ phase: "planning", label: "Analyzing objective & orchestrating tools...", status: "running", timestamp: new Date().toISOString() }]);
+    const abortCtrl = new AbortController();
+    streamAbortRef.current = abortCtrl;
+    let receivedStreamEvent = false;
     try {
-      const res = await askIntelligenceAgent(id, {
-        question: q,
-        sessionId: session?._id || activeSessionId || null,
-      });
-      if (res.session?._id) setActiveSessionId(res.session._id);
-      await loadWorkspace(res.session?._id || activeSessionId);
+      let res = null;
+      try {
+        res = await askIntelligenceAgentStream(
+          id,
+          { question: q, sessionId: session?._id || activeSessionId || null },
+          {
+            signal: abortCtrl.signal,
+            onEvent: (eventName, payload) => {
+              receivedStreamEvent = true;
+              if (eventName === "phase" || eventName === "tool_start" || eventName === "tool_done") {
+                setLiveActivities((prev) => [
+                  ...prev.slice(-29),
+                  {
+                    phase: payload?.phase || "analyzing",
+                    label: payload?.label || payload?.toolName || "Executing step...",
+                    toolName: payload?.toolName,
+                    status: eventName === "tool_done" ? (payload?.status || "completed") : "running",
+                    timestamp: payload?.timestamp || new Date().toISOString(),
+                  },
+                ]);
+              } else if (eventName === "delta" && payload?.delta) {
+                setStreamingText((prev) => `${prev}${payload.delta}`);
+              } else if (eventName === "approval_required" && payload?.approval) {
+                setNotice(`Approval requested: ${payload.approval.title} (${payload.approval.estimatedCredits} credits).`);
+              }
+            },
+          }
+        );
+      } catch (streamErr) {
+        if (abortCtrl.signal.aborted || streamErr?.name === "AbortError") {
+          throw streamErr;
+        }
+        if (!receivedStreamEvent) {
+          res = await askIntelligenceAgent(id, {
+            question: q,
+            sessionId: session?._id || activeSessionId || null,
+          });
+        } else {
+          throw streamErr;
+        }
+      }
+      if (res?.session?._id) setActiveSessionId(res.session._id);
+      setStreamingText("");
+      await loadWorkspace(res?.session?._id || activeSessionId);
     } catch (err) {
-      setError(extractIntelligenceApiError(err, "AI agent request failed."));
+      if (err?.name !== "AbortError") {
+        setError(extractIntelligenceApiError(err, "AI agent request failed."));
+      }
+      setStreamingText("");
       await loadWorkspace();
     } finally {
+      if (streamAbortRef.current === abortCtrl) streamAbortRef.current = null;
       setSendingAsk(false);
     }
   };
 
   const handleStopGeneration = async () => {
     try {
+      if (streamAbortRef.current) {
+        streamAbortRef.current.abort();
+        streamAbortRef.current = null;
+      }
       await cancelAgentGeneration(id, session?._id || activeSessionId || null);
       setNotice("Stop signal sent to agent.");
+      setStreamingText("");
       setSendingAsk(false);
       await loadWorkspace();
     } catch (err) {
       setError(extractIntelligenceApiError(err, "Could not cancel generation."));
+    }
+  };
+
+  const handleVerifyAi = async () => {
+    setVerifyingAi(true);
+    setError("");
+    try {
+      const res = await verifyAiProviderConnection();
+      setVerifiedAiStatus(res.verification || null);
+      if (res.verification?.ok) {
+        setNotice(`AI Provider verified: ${res.verification.provider} (${res.verification.model}) in ${res.verification.latencyMs ?? 0}ms.`);
+      } else {
+        setNotice(
+          res.verification?.error?.message ||
+          res.verification?.validation?.errors?.[0] ||
+          "External AI provider is not connected; local deterministic engine active."
+        );
+      }
+      await loadWorkspace();
+    } catch (err) {
+      setError(extractIntelligenceApiError(err, "AI connection verification failed."));
+    } finally {
+      setVerifyingAi(false);
     }
   };
 
@@ -522,6 +666,66 @@ export default function IntelligenceWorkspace() {
     }
   };
 
+  const loadAlerts = useCallback(async () => {
+    setAlertsLoading(true);
+    setAlertsError("");
+    try {
+      const res = await getIntelligenceAlerts({ limit: 40 });
+      setAlertsData(res || { signals: [], notifications: [], unreadCount: 0 });
+    } catch (err) {
+      setAlertsError(extractIntelligenceApiError(err, "Failed to load alerts."));
+    } finally {
+      setAlertsLoading(false);
+    }
+  }, []);
+
+  const loadComparison = useCallback(async (baselineId = compareProjectId) => {
+    if (!id) return;
+    setCompareBusy(true);
+    setCompareError("");
+    try {
+      const res = await compareProjectSources(id, baselineId);
+      setDocComparison(res?.comparison || res || null);
+      if (res?.changes) setHistoricalChanges(res.changes);
+    } catch (err) {
+      setCompareError(extractIntelligenceApiError(err, "Comparison request failed."));
+    } finally {
+      setCompareBusy(false);
+    }
+  }, [id, compareProjectId]);
+
+  useEffect(() => {
+    if (!id || id === "new") return undefined;
+    let active = true;
+    listIntelligenceProjects({ status: "all" })
+      .then((res) => {
+        if (active) setOtherProjects(Array.isArray(res?.projects) ? res.projects : []);
+      })
+      .catch(() => {});
+    Promise.resolve().then(() => {
+      if (active) void loadAlerts();
+    });
+    return () => {
+      active = false;
+    };
+  }, [id, loadAlerts]);
+
+  const handleSaveSchedule = async (payload) => {
+    setBusyAction("save_schedule");
+    setError("");
+    try {
+      await updateProjectSchedule(id, payload);
+      setNotice(payload.collectionFrequencyMinutes
+        ? `Schedule updated (every ${payload.collectionFrequencyMinutes} mins).`
+        : "Recurring schedule paused.");
+      await loadWorkspace();
+    } catch (err) {
+      setError(extractIntelligenceApiError(err, "Failed to update investigation schedule."));
+    } finally {
+      setBusyAction("");
+    }
+  };
+
   const handleSaveAutoApprove = async (e) => {
     e.preventDefault();
     setBusyAction("save_auto");
@@ -576,97 +780,111 @@ export default function IntelligenceWorkspace() {
 
   return (
     <ClientLayout pageTitle={project.title || "Research Workspace"} pageSubtitle={project.objective || "Distributed AI Web Intelligence"}>
-    <div className="ns-ai-page">
-      {/* Top Workspace Bar */}
-      <div className="ns-ai-card" style={{ padding: "14px 18px" }}>
-        <div className="ns-ai-header-row">
-          <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 260, flex: 1 }}>
-            <Link to="/client/intelligence" className="ns-ai-btn secondary sm" title="Back to projects">
-              <ArrowLeft size={15} />
+    <div className="ns-ai-page" style={{ gap: 12 }}>
+      {/* Slim Claude / ChatGPT / Gemini Workspace Chrome */}
+      <div className="ns-llm-chrome">
+        <div className="ns-llm-topbar">
+          <div className="ns-llm-title-group">
+            <Link to="/client/intelligence" className="ns-llm-icon-btn" title="Back to Intelligence Hub">
+              <ArrowLeft size={16} />
             </Link>
-            <div>
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-                <h1 style={{ margin: 0, fontSize: "1.12rem", fontWeight: 700 }}>{project.title}</h1>
-                <span className={`ns-ai-chip ${project.status === "completed" ? "emerald" : project.status === "failed" ? "danger" : "cyan"}`}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <h1 style={{ margin: 0, fontSize: "1.05rem", fontWeight: 650, letterSpacing: "-0.015em" }}>
+                  {project.title}
+                </h1>
+                <span className={`ns-ai-chip ${project.status === "completed" ? "emerald" : project.status === "failed" ? "danger" : "cyan"}`} style={{ padding: "2px 8px", fontSize: "0.7rem" }}>
                   {project.status}
                 </span>
-                <span className="ns-ai-chip">
-                  <Globe size={11} /> {project.targetRegion}
-                </span>
-                <span className={`ns-ai-chip ${isConnected ? "emerald" : "warn"}`}>
-                  {isConnected ? "Live Sync" : "Polling"}
-                </span>
               </div>
-              <div style={{ fontSize: "0.8rem", color: "var(--ns-muted)", marginTop: 2 }}>
-                {project.objective} · <a href={project.startUrl} target="_blank" rel="noreferrer" style={{ color: "#38bdf8" }}>{project.startUrl}</a>
+              <div className="ns-llm-subline">
+                <span><Globe size={11} style={{ verticalAlign: "-1px", marginRight: 3 }} />{project.targetRegion}</span>
+                <span className="ns-llm-dot-sep">·</span>
+                <span>{project.spentCredits ?? 0}/{project.maxCreditBudget} cr (Analysis: 0 cr)</span>
+                <span className="ns-llm-dot-sep">·</span>
+                <span>{documents.length} docs</span>
+                {data?.researchState && (
+                  <>
+                    <span className="ns-llm-dot-sep">·</span>
+                    <span title={formatResearchState(data.researchState).detail}>
+                      {formatResearchState(data.researchState).label}
+                    </span>
+                  </>
+                )}
+                <span className="ns-llm-dot-sep">·</span>
+                <span title={aiDisclosure.detail || aiDisclosure.label} style={{ color: aiHealth?.externalConfigured ? "#6ee7b7" : "#fcd34d" }}>
+                  {aiHealth?.externalConfigured ? `${aiHealth.provider} · ${aiHealth.model}` : "Local Engine"}
+                </span>
+                <span className="ns-llm-dot-sep">·</span>
+                <span>{isConnected ? "Live Sync" : "Polling"}</span>
               </div>
             </div>
           </div>
 
-          {/* Primary Navigation Pills */}
-          <div className="ns-ai-tabbar">
+          <div className="ns-ai-pill-row">
+            {verifiedAiStatus && (
+              <span
+                className={`ns-ai-chip ${verifiedAiStatus.ok ? "emerald" : "warn"}`}
+                title={verifiedAiStatus.error?.message || verifiedAiStatus.validation?.errors?.[0] || verifiedAiStatus.status}
+              >
+                {verifiedAiStatus.ok ? `Verified (${verifiedAiStatus.latencyMs ?? 0}ms)` : "AI Offline"}
+              </span>
+            )}
             <button
               type="button"
-              className={`ns-ai-tab ${mainView === "assistant" ? "active" : ""}`}
-              onClick={() => setMainView("assistant")}
+              className="ns-ai-btn secondary sm"
+              disabled={verifyingAi}
+              onClick={handleVerifyAi}
+              title="Verify external AI provider connectivity"
             >
-              <Sparkles size={14} /> AI Assistant
+              <Cpu size={13} />
+              {verifyingAi ? "Checking..." : "Verify AI"}
             </button>
-            <button
-              type="button"
-              className={`ns-ai-tab ${mainView === "reader" ? "active" : ""}`}
-              onClick={() => setMainView("reader")}
-            >
-              <BookOpen size={14} /> Sources & Reader View ({documents.length})
-            </button>
-            <button
-              type="button"
-              className={`ns-ai-tab ${mainView === "report" ? "active" : ""}`}
-              onClick={() => setMainView("report")}
-            >
-              <FileText size={14} /> Research Report (12 Sections)
-            </button>
-            <button
-              type="button"
-              className={`ns-ai-tab ${mainView === "controls" ? "active" : ""}`}
-              onClick={() => setMainView("controls")}
-            >
-              <Layers size={14} /> Links & Controls ({frontier.length})
+            {mainView === "assistant" && (
+              <button
+                type="button"
+                className={`ns-ai-btn ${drawerOpen ? "primary" : "secondary"} sm`}
+                onClick={() => setDrawerOpen((v) => !v)}
+                title="Toggle live activity, sources, plan & exports panel"
+              >
+                {drawerOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                <span>Context ({evidence.length || documents.length} docs{frontierStats.discovered + frontierStats.selected > 0 ? ` · ${frontierStats.discovered + frontierStats.selected} queued` : ""})</span>
+              </button>
+            )}
+            <button type="button" className="ns-llm-icon-btn" onClick={() => loadWorkspace()} title="Refresh workspace">
+              <RefreshCw size={14} />
             </button>
           </div>
         </div>
 
-        {/* Status & Honest Engine Ribbon */}
-        <div className="ns-ai-pill-row" style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--ns-border)" }}>
-          <span className={`ns-ai-chip ${aiHealth?.externalConfigured ? "emerald" : "warn"}`} title={aiDisclosure.description}>
-            <Cpu size={12} />
-            {aiHealth?.externalConfigured ? `AI: ${aiHealth.provider} (${aiHealth.model})` : "Local Deterministic Engine (No External LLM)"}
-          </span>
-          {data?.researchState && (() => {
-            const stateBadge = formatResearchState(data.researchState);
-            const toneCls = stateBadge.tone === "neutral" ? "" : ` ${stateBadge.tone}`;
+        {/* Minimal Single-Row Navigation Strip */}
+        <nav className="ns-llm-nav" aria-label="Workspace views">
+          {[
+            { id: "assistant", label: "AI Chat", icon: Sparkles },
+            { id: "overview", label: "Overview", icon: Cpu },
+            { id: "reader", label: `Evidence (${documents.length})`, icon: BookOpen },
+            { id: "findings", label: "Findings", icon: CheckCircle2 },
+            { id: "services", label: `Services (${tasks.length})`, icon: Wrench },
+            { id: "progress", label: "Progress", icon: Activity },
+            { id: "alerts", label: `Alerts (${(alertsData?.signals || []).length})`, icon: AlertTriangle },
+            { id: "history", label: `History (${sessionsList.length})`, icon: RotateCcw },
+            { id: "historical", label: "Historical", icon: RefreshCw },
+            { id: "report", label: "Report (12)", icon: FileText },
+            { id: "controls", label: `Controls (${frontier.length})`, icon: Layers },
+          ].map((tab) => {
+            const Icon = tab.icon;
             return (
-              <span className={`ns-ai-chip${toneCls}`} title={stateBadge.detail}>
-                State: {stateBadge.label}
-              </span>
+              <button
+                key={tab.id}
+                type="button"
+                className={`ns-llm-nav-tab ${mainView === tab.id ? "active" : ""}`}
+                onClick={() => setMainView(tab.id)}
+              >
+                <Icon size={13} /> {tab.label}
+              </button>
             );
-          })()}
-          <span className="ns-ai-chip" title={data?.billingSummary?.aiUsagePolicy || "Analysis of stored data charges 0 node credits."}>
-            Collection: {project.spentCredits ?? 0}/{project.maxCreditBudget} cr
-            {project.reservedCredits > 0 ? ` (${project.reservedCredits} reserved)` : ""} · Analysis: 0 cr
-          </span>
-          <span className="ns-ai-chip emerald">Collected Docs: {frontierStats.collected}</span>
-          <span className="ns-ai-chip">Discovered (Uncollected): {frontierStats.discovered + frontierStats.selected}</span>
-          {frontierStats.queuedOrRunning > 0 && (
-            <span className="ns-ai-chip cyan">Nodes Running: {frontierStats.queuedOrRunning}</span>
-          )}
-          {frontierStats.failedOrBlocked > 0 && (
-            <span className="ns-ai-chip danger">Failed/Blocked: {frontierStats.failedOrBlocked}</span>
-          )}
-          <button type="button" className="ns-ai-btn secondary sm" style={{ marginLeft: "auto" }} onClick={() => loadWorkspace()}>
-            <RefreshCw size={13} /> Refresh
-          </button>
-        </div>
+          })}
+        </nav>
       </div>
 
       {/* Notices & Errors */}
@@ -710,21 +928,108 @@ export default function IntelligenceWorkspace() {
             >
               Reject
             </button>
+            <button
+              type="button"
+              className="ns-ai-btn secondary sm"
+              disabled={busyAction === app._id}
+              onClick={() => handleApprovalAction(app._id, "cancel")}
+            >
+              Cancel
+            </button>
           </div>
         </div>
       ))}
 
-      {/* VIEW 1: PRIMARY AI RESEARCH ASSISTANT */}
+      {mainView === "overview" && (
+        <OverviewTab
+          project={project}
+          frontierStats={frontierStats}
+          documents={documents}
+          exportsList={exportsList}
+          researchState={data?.researchState}
+          onSaveSchedule={handleSaveSchedule}
+          busyAction={busyAction}
+          onNavigate={setMainView}
+          onGenerateExport={handleGenerateExport}
+        />
+      )}
+
+      {mainView === "progress" && (
+        <ProgressTab
+          project={project}
+          frontierStats={frontierStats}
+          pendingApprovals={pendingApprovals}
+          liveActivities={liveActivities}
+          tasks={tasks}
+        />
+      )}
+
+      {mainView === "services" && (
+        <ServicesTab tasks={tasks} evidenceLayer={evidenceLayer} />
+      )}
+
+      {mainView === "findings" && (
+        <FindingsTab
+          mergedReportAnalysis={mergedReportAnalysis}
+          latestAssistantMsg={latestAssistantMsg}
+          evidenceLayer={evidenceLayer}
+          onNavigate={setMainView}
+        />
+      )}
+
+      {mainView === "alerts" && (
+        <AlertsTab
+          alertsData={alertsData}
+          alertsLoading={alertsLoading}
+          alertsError={alertsError}
+          onRefresh={loadAlerts}
+          onMarkRead={async (nid) => {
+            try {
+              await markClientNotificationRead(nid);
+              await loadAlerts();
+            } catch (err) {
+              setAlertsError(extractIntelligenceApiError(err, "Could not mark notification as read."));
+            }
+          }}
+        />
+      )}
+
+      {mainView === "history" && (
+        <HistoryTab
+          sessionsList={sessionsList}
+          approvals={approvals}
+          onSelectSession={(sid) => {
+            setActiveSessionId(sid);
+            setMainView("assistant");
+            void loadWorkspace(sid);
+          }}
+        />
+      )}
+
+      {mainView === "historical" && (
+        <HistoricalTab
+          projectId={id}
+          otherProjects={otherProjects}
+          compareProjectId={compareProjectId}
+          onChangeCompareProjectId={setCompareProjectId}
+          onRunCompare={() => loadComparison(compareProjectId)}
+          compareBusy={compareBusy}
+          compareError={compareError}
+          docComparison={docComparison}
+          historicalChanges={historicalChanges}
+        />
+      )}
+
+      {/* VIEW 1: PRIMARY CLAUDE / CHATGPT / GEMINI CONVERSATIONAL WORKSPACE */}
       {mainView === "assistant" && (
-        <div className="ns-ai-workspace-grid">
-          {/* A. Conversational Assistant Column */}
-          <section className="ns-ai-chat-shell">
-            <div className="ns-ai-chat-topbar">
+        <div className={`ns-llm-stage ${drawerOpen ? "with-drawer" : ""}`}>
+          <section className="ns-llm-chat-canvas">
+            {/* Compact Top Chat Session Bar */}
+            <div className="ns-llm-chat-bar">
               <div className="ns-ai-pill-row">
-                <Bot size={18} color="#10b981" />
                 <select
-                  className="ns-ai-select"
-                  style={{ width: "auto", minHeight: 34, padding: "5px 32px 5px 10px", fontSize: "0.82rem" }}
+                  className="ns-hub-pill-select"
+                  style={{ height: 32, fontSize: "0.8rem" }}
                   value={session?._id || ""}
                   onChange={(e) => {
                     setActiveSessionId(e.target.value);
@@ -732,7 +1037,7 @@ export default function IntelligenceWorkspace() {
                   }}
                 >
                   {sessionsList.length === 0 ? (
-                    <option value="">Default Research Thread</option>
+                    <option value="">New Research Thread</option>
                   ) : (
                     sessionsList.map((s) => (
                       <option key={s._id} value={s._id}>
@@ -744,10 +1049,11 @@ export default function IntelligenceWorkspace() {
                 <button
                   type="button"
                   className="ns-ai-btn secondary sm"
+                  style={{ padding: "5px 10px", fontSize: "0.78rem" }}
                   disabled={busyAction === "new_thread"}
                   onClick={handleNewThread}
                 >
-                  <Plus size={13} /> New Thread
+                  <Plus size={13} /> New Chat
                 </button>
                 {(session?.pendingResume?.status === "waiting_collection" || session?.runStatus === "awaiting_approval") &&
                   frontierStats.queuedOrRunning === 0 && (
@@ -762,102 +1068,114 @@ export default function IntelligenceWorkspace() {
                 )}
               </div>
 
-              <div className="ns-ai-pill-row" style={{ fontSize: "0.76rem", color: "var(--ns-muted)" }}>
+              <div className="ns-ai-pill-row" style={{ fontSize: "0.75rem", color: "#8b949e" }}>
+                {frontierStats.queuedOrRunning > 0 && (
+                  <span className="ns-ai-chip cyan" style={{ padding: "2px 8px", fontSize: "0.72rem" }}>
+                    {frontierStats.queuedOrRunning} running
+                  </span>
+                )}
                 {session?.usageSummary?.totalTokens > 0 && (
                   <span>
-                    LLM Tokens: {session.usageSummary.totalTokens.toLocaleString()} (~${session.usageSummary.estimatedCostUsd})
+                    {session.usageSummary.totalTokens.toLocaleString()} tok (~${session.usageSummary.estimatedCostUsd})
                   </span>
                 )}
               </div>
             </div>
 
-            {/* Messages Feed */}
-            <div className="ns-ai-chat-feed">
-              {messages.length === 0 && (
-                <div className="ns-ai-card" style={{ background: "#0d0d0d" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                    <Sparkles size={18} color="#10b981" />
-                    <strong>How can I research "{project.title}" with you?</strong>
+            {/* Clean Editorial Scroll Stream */}
+            <div className="ns-llm-feed">
+              <div className="ns-llm-stream-col">
+                {messages.length === 0 && (
+                  <div className="ns-llm-welcome">
+                    <div className="ns-llm-welcome-badge">
+                      <Sparkles size={20} color="#10b981" />
+                    </div>
+                    <h2>How can I research &ldquo;{project.title}&rdquo;?</h2>
+                    <p>
+                      {aiHealth?.externalConfigured
+                        ? `Connected to ${aiHealth.provider} (${aiHealth.model}) · ${documents.length} collected source(s) · ${frontierStats.discovered + frontierStats.selected} link(s) available`
+                        : (aiHealth?.capabilities?.limitation || "Local deterministic research synthesis is active over your stored evidence.")}
+                    </p>
+                    <div className="ns-llm-starters-grid">
+                      {promptStarters.map((starter) => (
+                        <button
+                          key={starter}
+                          type="button"
+                          className="ns-llm-starter-card"
+                          onClick={() => handleSendQuestion(starter)}
+                        >
+                          {starter}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <p style={{ fontSize: "0.86rem", color: "var(--ns-muted)", margin: "0 0 12px" }}>
-                    {aiHealth?.externalConfigured
-                      ? `External ${aiHealth.provider} reasoning + NetShare distributed tool execution are active.`
-                      : aiHealth?.capabilities?.limitation}
-                  </p>
-                  <div className="ns-ai-starter-list">
-                    {promptStarters.map((starter) => (
-                      <button
-                        key={starter}
-                        type="button"
-                        className="ns-ai-starter-btn"
-                        onClick={() => handleSendQuestion(starter)}
-                      >
-                        {starter}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+                )}
 
-              {messages.map((m, idx) => {
-                const isUser = m.role === "user";
-                const msgKey = m._id || String(idx);
-                const toolsOpen = Boolean(expandedToolsMap[msgKey]);
-                const toolList = m.toolCalls || [];
-                const analysis = m.structuredAnalysis || {};
-                return (
-                  <div key={msgKey} className={`ns-ai-msg ${isUser ? "user" : "assistant"}`}>
-                    {isUser ? (
-                      <div style={{ whiteSpace: "pre-wrap", fontSize: "0.93rem" }}>{m.content}</div>
-                    ) : (
-                      <>
-                        <div className="ns-ai-msg-meta">
-                          <span className={`ns-ai-chip ${m.providerMode === "local_deterministic" ? "warn" : "emerald"}`}>
-                            {m.providerMode === "local_deterministic"
-                              ? "Deterministic Local Engine"
-                              : `${m.providerMode} · ${m.modelUsed}`}
+                {messages.map((m, idx) => {
+                  const isUser = m.role === "user";
+                  const msgKey = m._id || String(idx);
+                  const toolsOpen = Boolean(expandedToolsMap[msgKey]);
+                  const toolList = m.toolCalls || [];
+                  const analysis = m.structuredAnalysis || {};
+                  if (isUser) {
+                    return (
+                      <div key={msgKey} className="ns-llm-turn-user">
+                        {m.content}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={msgKey} className="ns-llm-turn-assistant">
+                      <div className="ns-llm-assistant-head">
+                        <span className="ns-llm-assistant-avatar">
+                          <Sparkles size={13} color="#10b981" />
+                        </span>
+                        <strong style={{ color: "#e2e8f0", fontSize: "0.84rem" }}>NetShare AI</strong>
+                        <span className="ns-llm-dot-sep">·</span>
+                        <span>
+                          {m.providerMode === "local_deterministic"
+                            ? "Deterministic Engine"
+                            : (m.modelUsed || m.providerMode)}
+                        </span>
+                        {analysis.coverageScore != null && (
+                          <>
+                            <span className="ns-llm-dot-sep">·</span>
+                            <span style={{ color: "#67e8f9" }}>{analysis.coverageScore}% coverage</span>
+                          </>
+                        )}
+                        {m.stoppedEarly && (
+                          <span className="ns-ai-chip danger" style={{ padding: "1px 7px", fontSize: "0.7rem" }}>
+                            Stopped Early
                           </span>
-                          {analysis.coverageScore != null && (
-                            <span className="ns-ai-chip cyan">Coverage: {analysis.coverageScore}%</span>
-                          )}
-                          {m.stoppedEarly && <span className="ns-ai-chip danger">Stopped Early</span>}
-                          {m.usage?.promptTokens > 0 && (
-                            <span>{(m.usage.promptTokens + m.usage.completionTokens).toLocaleString()} tok</span>
-                          )}
-                        </div>
+                        )}
+                      </div>
 
+                      <div className="ns-llm-assistant-body">
                         {toolList.length > 0 && (
-                          <div className="ns-ai-tools-accordion">
+                          <div style={{ marginBottom: 10 }}>
                             <button
                               type="button"
+                              className="ns-llm-thought-pill"
                               onClick={() => setExpandedToolsMap((prev) => ({ ...prev, [msgKey]: !prev[msgKey] }))}
-                              style={{
-                                background: "transparent",
-                                border: "none",
-                                color: "#93c5fd",
-                                cursor: "pointer",
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 6,
-                                padding: 0,
-                                fontSize: "0.8rem",
-                                fontWeight: 600,
-                              }}
                             >
-                              {toolsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                              <Wrench size={13} />
-                              Research Steps & Tools Executed ({toolList.length})
+                              {toolsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                              <Wrench size={12} />
+                              <span>Analyzed {toolList.length} research step{toolList.length === 1 ? "" : "s"}</span>
                             </button>
                             {toolsOpen && (
-                              <div style={{ marginTop: 8 }}>
+                              <div className="ns-llm-steps-body">
                                 {toolList.map((tc, tIdx) => (
-                                  <div key={tIdx} className="ns-ai-tool-row">
-                                    <div>
-                                      <strong>{toolCatalogMap[tc.toolName]?.title || tc.toolName}</strong>{" "}
-                                      <span style={{ color: "var(--ns-muted)" }}>{tc.argsSummary}</span>
+                                  <div key={tIdx} className="ns-ai-tool-row" style={{ padding: "6px 8px", borderRadius: 8, background: "rgba(255,255,255,0.02)" }}>
+                                    <div style={{ minWidth: 0, flex: 1 }}>
+                                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: "0.8rem" }}>
+                                        <strong style={{ color: "#e2e8f0" }}>{toolCatalogMap[tc.toolName]?.title || tc.toolName}</strong>
+                                        {tc.durationMs != null && <span style={{ fontSize: "0.72rem", color: "#6e7681" }}>{tc.durationMs} ms</span>}
+                                      </div>
+                                      {tc.argsSummary && <div style={{ fontSize: "0.74rem", color: "#8b949e", wordBreak: "break-word" }}>Input: {tc.argsSummary}</div>}
+                                      {tc.resultSummary && <div style={{ fontSize: "0.75rem", color: "#cbd5e1", wordBreak: "break-word" }}>Output: {tc.resultSummary}</div>}
                                     </div>
-                                    <span className={`ns-ai-chip ${tc.status === "blocked" || tc.status === "failed" ? "danger" : tc.status === "awaiting_approval" ? "warn" : "emerald"}`}>
-                                      {tc.status} · {tc.resultSummary}
+                                    <span className={`ns-ai-chip ${tc.status === "blocked" || tc.status === "failed" ? "danger" : tc.status === "awaiting_approval" ? "warn" : "emerald"}`} style={{ padding: "2px 7px", fontSize: "0.7rem" }}>
+                                      {tc.status}
                                     </span>
                                   </div>
                                 ))}
@@ -866,13 +1184,38 @@ export default function IntelligenceWorkspace() {
                           </div>
                         )}
 
-                        <IntelligenceMarkdownRenderer content={m.content} />
+                        <IntelligenceMarkdownRenderer
+                          content={m.content}
+                          onCitationClick={(ref) => {
+                            const matchedDoc = m.citations?.find((c, ci) => (c.ref || `S${ci + 1}`) === ref);
+                            if (matchedDoc?.documentId) {
+                              setSelectedDocId(matchedDoc.documentId);
+                              setMainView("reader");
+                            } else {
+                              setSideTab("sources");
+                              setDrawerOpen(true);
+                            }
+                          }}
+                        />
+
+                        {m.stoppedEarly && idx > 0 && messages[idx - 1]?.role === "user" && (
+                          <div style={{ marginTop: 10 }}>
+                            <button
+                              type="button"
+                              className="ns-ai-btn secondary sm"
+                              disabled={sendingAsk}
+                              onClick={() => handleSendQuestion(messages[idx - 1].content)}
+                            >
+                              <RotateCcw size={12} /> Retry Turn
+                            </button>
+                          </div>
+                        )}
 
                         {Array.isArray(analysis.charts) &&
                           analysis.charts.map((ch, cIdx) => <ChartSpecCard key={cIdx} chart={ch} />)}
 
                         {Array.isArray(analysis.generatedExports) && analysis.generatedExports.length > 0 && (
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
                             {analysis.generatedExports.map((ex, eIdx) => (
                               <button
                                 key={eIdx}
@@ -887,83 +1230,121 @@ export default function IntelligenceWorkspace() {
                         )}
 
                         {Array.isArray(analysis.clarifyingQuestions) && analysis.clarifyingQuestions.length > 0 && (
-                          <div style={{ marginTop: 6 }}>
-                            <div style={{ fontSize: "0.78rem", color: "var(--ns-muted)", marginBottom: 6 }}>
-                              Quick Replies:
-                            </div>
-                            <div className="ns-ai-starter-list">
-                              {analysis.clarifyingQuestions.map((cq, cqIdx) => (
-                                <button
-                                  key={cqIdx}
-                                  type="button"
-                                  className="ns-ai-starter-btn"
-                                  onClick={() => handleSendQuestion(cq)}
-                                >
-                                  {cq}
-                                </button>
-                              ))}
-                            </div>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+                            {analysis.clarifyingQuestions.map((cq, cqIdx) => (
+                              <button
+                                key={cqIdx}
+                                type="button"
+                                className="ns-hub-template-btn"
+                                onClick={() => handleSendQuestion(cq)}
+                              >
+                                {cq}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {Array.isArray(m.pendingApprovals) && m.pendingApprovals.length > 0 && (
+                          <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+                            {m.pendingApprovals.map((pa, paIdx) => {
+                              const livePending = pendingApprovals.find((p) => String(p._id) === String(pa._id));
+                              return (
+                                <div key={pa._id || paIdx} className="ns-ai-approval-banner" style={{ padding: "10px 14px" }}>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.82rem" }}>
+                                    <Clock size={14} color="#fcd34d" />
+                                    <span><strong>{pa.title || pa.actionType}</strong> · {pa.estimatedCredits ?? 0} credits</span>
+                                  </div>
+                                  {livePending && (
+                                    <div className="ns-ai-pill-row">
+                                      <button type="button" className="ns-ai-btn primary sm" disabled={busyAction === livePending._id} onClick={() => handleApprovalAction(livePending._id, "approve")}>Approve</button>
+                                      <button type="button" className="ns-ai-btn danger sm" disabled={busyAction === livePending._id} onClick={() => handleApprovalAction(livePending._id, "reject")}>Reject</button>
+                                      <button type="button" className="ns-ai-btn secondary sm" disabled={busyAction === livePending._id} onClick={() => handleApprovalAction(livePending._id, "cancel")}>Cancel</button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
 
                         {Array.isArray(m.citations) && m.citations.length > 0 && (
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--ns-border)" }}>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 12 }}>
                             {m.citations.slice(0, 6).map((c, cIdx) => (
                               <a
                                 key={cIdx}
                                 href={c.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="ns-ai-chip"
-                                style={{ textDecoration: "none", maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                className="ns-hub-template-btn"
+                                style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5, maxWidth: 250, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                                 title={`${c.title} (${c.url})`}
                               >
                                 <Link2 size={11} color="#38bdf8" />
-                                [{cIdx + 1}] {c.title || c.url}
+                                <span>[{cIdx + 1}] {c.title || c.url}</span>
                               </a>
                             ))}
                           </div>
                         )}
-                      </>
-                    )}
-                  </div>
-                );
-              })}
 
-              {(sendingAsk || session?.runStatus === "running" || session?.runStatus === "collecting") && (
-                <div className="ns-ai-msg assistant" style={{ borderColor: "var(--ns-border-strong)" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span className="ns-ai-thinking-dot" />
-                    <strong>
-                      {session?.runStatus === "collecting"
-                        ? "Android nodes collecting approved pages..."
-                        : "Researching & reasoning..."}
-                    </strong>
+                        <div className="ns-llm-msg-footer">
+                          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                            {m.usage?.promptTokens > 0 && (
+                              <span>{(m.usage.promptTokens + m.usage.completionTokens).toLocaleString()} tokens</span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="ns-llm-copy-btn"
+                            onClick={() => {
+                              if (navigator.clipboard) {
+                                navigator.clipboard.writeText(m.content || "");
+                                setCopiedMsgKey(msgKey);
+                                window.setTimeout(() => setCopiedMsgKey(""), 1800);
+                              }
+                            }}
+                          >
+                            {copiedMsgKey === msgKey ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+                            <span>{copiedMsgKey === msgKey ? "Copied" : "Copy"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {(sendingAsk || session?.runStatus === "running" || session?.runStatus === "collecting") && (
+                  <div className="ns-llm-turn-assistant">
+                    <div className="ns-llm-assistant-head">
+                      <span className="ns-llm-assistant-avatar">
+                        <span className="ns-ai-thinking-dot" />
+                      </span>
+                      <strong style={{ color: "#e2e8f0", fontSize: "0.84rem" }}>
+                        {session?.runStatus === "collecting"
+                          ? "Android nodes collecting approved pages..."
+                          : (streamingText ? "Writing response..." : "Researching & analyzing evidence...")}
+                      </strong>
+                    </div>
+                    <div className="ns-llm-assistant-body">
+                      {!streamingText && (
+                        <div style={{ fontSize: "0.82rem", color: "#8b949e", marginBottom: 6 }}>
+                          {liveActivities[liveActivities.length - 1]?.label || "Executing tools and verifying sources..."}
+                        </div>
+                      )}
+                      {streamingText && <IntelligenceMarkdownRenderer content={streamingText} />}
+                    </div>
                   </div>
-                  <div style={{ fontSize: "0.82rem", color: "var(--ns-muted)" }}>
-                    {liveActivities[liveActivities.length - 1]?.label || "Executing tools and gathering evidence..."}
-                  </div>
-                </div>
-              )}
-              <div ref={chatBottomRef} />
+                )}
+                <div ref={chatBottomRef} />
+              </div>
             </div>
 
-            {/* Composer */}
-            <div className="ns-ai-composer">
-              {messages.length > 0 && (
-                <div className="ns-ai-starter-list">
-                  {promptStarters.slice(0, 2).map((s) => (
-                    <button key={s} type="button" className="ns-ai-starter-btn" onClick={() => handleSendQuestion(s)}>
-                      + {s.length > 68 ? `${s.slice(0, 65)}...` : s}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div className="ns-ai-composer-row">
+            {/* Anchored Pill Composer */}
+            <div className="ns-llm-composer-area">
+              <div className="ns-llm-composer-pill">
                 <textarea
-                  className="ns-ai-textarea"
+                  className="ns-llm-composer-input"
                   rows={2}
-                  placeholder="Ask anything about collected pages, compare sources, request links/URLs, compute deltas, or generate reports..."
+                  placeholder="Ask NetShare AI anything, compare sources, or inspect a URL..."
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
                   onKeyDown={(e) => {
@@ -973,48 +1354,88 @@ export default function IntelligenceWorkspace() {
                     }
                   }}
                 />
-                {sendingAsk || session?.runStatus === "running" ? (
-                  <button type="button" className="ns-ai-btn danger" onClick={handleStopGeneration}>
-                    <Square size={15} /> Stop
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="ns-ai-btn primary"
-                    disabled={!question.trim()}
-                    onClick={() => handleSendQuestion()}
-                  >
-                    <Send size={15} /> Send
-                  </button>
-                )}
+                <div className="ns-llm-composer-actions">
+                  <div className="ns-ai-pill-row" style={{ gap: 6 }}>
+                    {frontierStats.discovered + frontierStats.selected > 0 && (
+                      <button
+                        type="button"
+                        className="ns-hub-template-btn"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => handleRequestCollection(project.collectionMode === "automatic" ? "automatic" : "controlled")}
+                        title="Approve & dispatch node collection for queued URLs"
+                      >
+                        <Play size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
+                        Collect Batch ({frontierStats.discovered + frontierStats.selected})
+                      </button>
+                    )}
+                    {messages.length > 0 && promptStarters[0] && (
+                      <button
+                        type="button"
+                        className="ns-hub-template-btn"
+                        onClick={() => handleSendQuestion(promptStarters[0])}
+                      >
+                        {promptStarters[0].length > 48 ? `${promptStarters[0].slice(0, 45)}...` : promptStarters[0]}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="ns-ai-pill-row" style={{ gap: 10 }}>
+                    <span style={{ fontSize: "0.74rem", color: "#6e7681" }}>
+                      {aiHealth?.externalConfigured ? aiHealth.model : "Local Engine"} · 0 node cr for analysis
+                    </span>
+                    {sendingAsk || session?.runStatus === "running" ? (
+                      <button
+                        type="button"
+                        className="ns-llm-send-circle stop"
+                        onClick={handleStopGeneration}
+                        title="Stop generation"
+                        aria-label="Stop generation"
+                      >
+                        <Square size={14} />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ns-llm-send-circle"
+                        disabled={!question.trim()}
+                        onClick={() => handleSendQuestion()}
+                        title="Send message"
+                        aria-label="Send message"
+                      >
+                        <ArrowUp size={16} />
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
           </section>
 
-          {/* B, C, D, E: Live Activity, Structured Results, Sources & Exports Sidecar */}
-          <aside className="ns-ai-sidecar">
-            <div className="ns-ai-card" style={{ padding: 14 }}>
+          {/* Collapsible Context & Sources Drawer */}
+          {drawerOpen && (
+          <aside className="ns-llm-drawer">
+            <div style={{ padding: 2 }}>
               <div className="ns-ai-tabbar" style={{ marginBottom: 12 }}>
                 <button
                   type="button"
                   className={`ns-ai-tab ${sideTab === "results" ? "active" : ""}`}
                   onClick={() => setSideTab("results")}
                 >
-                  <Activity size={13} /> Results & Activity
+                  <Activity size={13} /> Activity
                 </button>
                 <button
                   type="button"
                   className={`ns-ai-tab ${sideTab === "sources" ? "active" : ""}`}
                   onClick={() => setSideTab("sources")}
                 >
-                  <FileText size={13} /> Evidence ({evidence.length || documents.length})
+                  <FileText size={13} /> Sources ({evidence.length || documents.length})
                 </button>
                 <button
                   type="button"
                   className={`ns-ai-tab ${sideTab === "exports" ? "active" : ""}`}
                   onClick={() => setSideTab("exports")}
                 >
-                  <Download size={13} /> Exports (6)
+                  <Download size={13} /> Exports
                 </button>
               </div>
 
@@ -1245,23 +1666,28 @@ export default function IntelligenceWorkspace() {
               )}
             </div>
           </aside>
+          )}
         </div>
       )}
 
       {/* VIEW 2: SECONDARY SOURCES & FULL READER VIEW / VISUAL PREVIEW */}
       {mainView === "reader" && (
-        <div className="ns-ai-workspace-grid" style={{ gridTemplateColumns: "320px minmax(0, 1fr)" }}>
+        <div className="ns-ai-reader-grid">
           <div className="ns-ai-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <strong>Collected Sources ({documents.length})</strong>
             <form
               style={{ display: "flex", gap: 6 }}
               onSubmit={async (e) => {
                 e.preventDefault();
+                setDocSearchError("");
                 if (!docSearchQuery.trim()) { setDocSearchHits(null); return; }
                 try {
                   const res = await searchProjectCollection(id, docSearchQuery.trim());
                   setDocSearchHits(res?.matches || res?.results || []);
-                } catch { setDocSearchHits([]); }
+                } catch (err) {
+                  setDocSearchError(extractIntelligenceApiError(err, "Document search failed."));
+                  setDocSearchHits([]);
+                }
               }}
             >
               <input
@@ -1269,13 +1695,21 @@ export default function IntelligenceWorkspace() {
                 value={docSearchQuery}
                 onChange={(e) => {
                   setDocSearchQuery(e.target.value);
-                  if (!e.target.value.trim()) setDocSearchHits(null);
+                  if (!e.target.value.trim()) {
+                    setDocSearchHits(null);
+                    setDocSearchError("");
+                  }
                 }}
                 placeholder="Search across all collected docs..."
                 style={{ flex: 1, background: "rgba(2,6,23,0.65)", border: "1px solid var(--ns-border)", borderRadius: 8, padding: "6px 10px", color: "#fff", fontSize: "0.8rem" }}
               />
               <button type="submit" className="ns-ai-btn secondary sm">Find</button>
             </form>
+            {docSearchError && (
+              <div style={{ fontSize: "0.78rem", color: "#fecaca", background: "rgba(239,68,68,0.14)", padding: "6px 8px", borderRadius: 8 }}>
+                {docSearchError}
+              </div>
+            )}
             {Array.isArray(docSearchHits) && (
               <div style={{ fontSize: "0.78rem", color: "#7dd3fc", background: "rgba(14,165,233,0.1)", padding: "6px 8px", borderRadius: 8 }}>
                 {docSearchHits.length} keyword match(es) across documents
@@ -1313,6 +1747,11 @@ export default function IntelligenceWorkspace() {
           </div>
 
           <div className="ns-ai-card">
+            {docError && (
+              <div style={{ padding: 10, marginBottom: 10, borderRadius: 8, background: "rgba(239,68,68,0.14)", color: "#fecaca", fontSize: "0.84rem" }}>
+                {docError}
+              </div>
+            )}
             {!selectedDocId ? (
               <p style={{ color: "var(--ns-muted)" }}>Select a collected document to inspect Reader View & Visual Preview.</p>
             ) : docLoading ? (
@@ -1336,7 +1775,10 @@ export default function IntelligenceWorkspace() {
                   </button>
                 </div>
                 <PublicFetchViewer
-                  task={{ targetUrl: loadedDocDetail?.finalUrl || loadedDocDetail?.sourceUrl }}
+                  task={{
+                    _id: loadedDocDetail?._id,
+                    targetUrl: loadedDocDetail?.finalUrl || loadedDocDetail?.sourceUrl,
+                  }}
                   taskId={loadedDocDetail?._id}
                   detail={loadedDocDetail}
                   publicFetch={readerPublicFetch}
@@ -1359,28 +1801,41 @@ export default function IntelligenceWorkspace() {
               columns: ["Product", "Price", "Discount", "Availability", "Source"],
               rows: datasetProducts.slice(0, 20).map((p) => [
                 p.productName || "Item",
-                p.numericPrice != null ? `${p.currency || ""} ${p.numericPrice}`.trim() : (p.priceText || "N/A"),
+                p.formattedPrice || (p.numericPrice != null ? `${p.currency || ""} ${p.numericPrice}`.trim() : (p.priceText || "N/A")),
                 p.discountPercent != null ? `-${p.discountPercent}%` : "—",
-                p.availability || "Unknown",
+                p.stockStatus || p.availability || "Unknown",
                 p.sourceUrl || "",
               ]),
             }
           : rep.comparisonTable;
         const fallbackCharts = (rep.charts || []).length > 0
           ? rep.charts
-          : (datasetProducts.filter(p => Number.isFinite(Number(p.numericPrice))).length >= 2
-              ? [{
-                  title: "Stored Product Price Comparison",
-                  unit: datasetProducts.find(p => p.currency)?.currency || "",
-                  items: datasetProducts.filter(p => Number.isFinite(Number(p.numericPrice))).slice(0, 8).map(p => ({ label: p.productName, value: Number(p.numericPrice) })),
-                }]
-              : []);
+          : (() => {
+              const groups = new Map();
+              for (const p of datasetProducts) {
+                if (!Number.isFinite(Number(p.numericPrice))) continue;
+                const curr = String(p.currency || "UNKNOWN").toUpperCase();
+                if (!groups.has(curr)) groups.set(curr, []);
+                groups.get(curr).push(p);
+              }
+              const charts = [];
+              for (const [curr, items] of groups.entries()) {
+                if (items.length >= 2) {
+                  charts.push({
+                    title: groups.size > 1 ? `Stored Product Price Comparison (${curr})` : "Stored Product Price Comparison",
+                    unit: curr === "UNKNOWN" ? "" : curr,
+                    items: items.slice(0, 8).map(p => ({ label: p.productName, value: Number(p.numericPrice) })),
+                  });
+                }
+              }
+              return charts;
+            })();
         return (
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div className="ns-ai-card">
               <div className="ns-ai-header-row" style={{ marginBottom: 8 }}>
                 <div>
-                  <h2 style={{ margin: 0, fontSize: "1.08rem" }}>Structured Intelligence Report (10 Core Sections + Telemetry)</h2>
+                  <h2 style={{ margin: 0, fontSize: "1.08rem" }}>Structured Intelligence Report (12 Core Sections + Telemetry)</h2>
                   <p style={{ margin: "2px 0 0", fontSize: "0.82rem", color: "var(--ns-muted)" }}>
                     Evidence-grounded analysis synthesized from distributed NetShare nodes and monitors (0 node credits charged for report viewing/export).
                   </p>
@@ -1389,14 +1844,10 @@ export default function IntelligenceWorkspace() {
                   <button
                     type="button"
                     className="ns-ai-btn secondary sm"
-                    onClick={async () => {
-                      try {
-                        const res = await compareProjectSources(id);
-                        setDocComparison(res?.comparison || res || null);
-                      } catch { /* ignore */ }
-                    }}
+                    disabled={compareBusy}
+                    onClick={() => loadComparison(compareProjectId)}
                   >
-                    Compare All Sources
+                    {compareBusy ? "Comparing..." : "Compare All Sources"}
                   </button>
                   {EXPORT_FORMATS.map((fmt) => (
                     <button
@@ -1424,7 +1875,7 @@ export default function IntelligenceWorkspace() {
             </div>
 
             {(latestAssistantMsg || documents.length > 0 || datasetProducts.length > 0) && (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 14 }}>
+              <div className="ns-ai-report-grid">
                 <div className="ns-ai-card">
                   <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>1. Executive Summary</h3>
                   <p style={{ margin: 0, fontSize: "0.86rem", color: "#e2e8f0" }}>
@@ -1433,12 +1884,13 @@ export default function IntelligenceWorkspace() {
                 </div>
 
                 <div className="ns-ai-card">
-                  <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>2. Research Objective &amp; Scope</h3>
+                  <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>2. Investigation Objective &amp; 3. Methodology</h3>
                   <div style={{ fontSize: "0.83rem", color: "#cbd5e1", display: "grid", gap: 4 }}>
                     <div><strong>Objective:</strong> {rep.researchObjective?.objective || project.objective}</div>
                     <div><strong>Seed URL:</strong> {rep.researchObjective?.startUrl || project.startUrl}</div>
-                    <div><strong>Region &amp; Mode:</strong> {rep.researchObjective?.targetRegion || project.targetRegion} · {rep.researchObjective?.collectionMode || project.collectionMode} (max {project.maxPages} pages, {project.maxCreditBudget} cr)</div>
-                    <div><strong>Collection Window:</strong> Latest capture {project.lastCollectionAt ? new Date(project.lastCollectionAt).toLocaleString() : "Pending"}</div>
+                    <div><strong>Region &amp; Collection Mode:</strong> {rep.researchObjective?.targetRegion || project.targetRegion} · {rep.researchObjective?.collectionMode || project.collectionMode} (max {project.maxPages} pages, {project.maxCreditBudget} cr)</div>
+                    <div><strong>AI &amp; Cost Governance:</strong> Category B synthesis runs on stored client evidence with 0 node credits deducted.</div>
+                    <div><strong>Collection Timestamps:</strong> Created {project.createdAt ? new Date(project.createdAt).toLocaleString() : "N/A"} · Latest capture {project.lastCollectionAt ? new Date(project.lastCollectionAt).toLocaleString() : "Pending"}</div>
                   </div>
                 </div>
 
@@ -1505,7 +1957,13 @@ export default function IntelligenceWorkspace() {
 
                 <div className="ns-ai-card">
                   <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>7. Quantitative Metrics</h3>
-                  {rep.numericMetrics?.valid ? (
+                  {Array.isArray(rep.numericMetrics) && rep.numericMetrics.length > 0 ? (
+                    <div style={{ fontSize: "0.84rem", display: "grid", gap: 4 }}>
+                      {rep.numericMetrics.slice(0, 6).map((m, i) => (
+                        <div key={i}><strong>{m.label}:</strong> {m.value}</div>
+                      ))}
+                    </div>
+                  ) : rep.numericMetrics?.valid ? (
                     <div style={{ fontSize: "0.84rem", display: "grid", gap: 4 }}>
                       <div><strong>Count:</strong> {rep.numericMetrics.count} · <strong>Average:</strong> {rep.numericMetrics.average}</div>
                       <div><strong>Min / Max:</strong> {rep.numericMetrics.min} / {rep.numericMetrics.max}</div>
@@ -1531,6 +1989,9 @@ export default function IntelligenceWorkspace() {
                     <div><strong>E-Commerce Monitors:</strong> {cross.ecommerce?.length || 0}</div>
                     <div><strong>Content Change Monitors:</strong> {cross.contentChanges?.length || 0}</div>
                     <div><strong>Regional Nodes:</strong> {cross.regionalAvailability ? `${cross.regionalAvailability.totalOnlineNodes || 0} online` : "Not queried"}</div>
+                    {cross.performance?.length > 0 && <div><strong>Performance Tasks:</strong> {cross.performance.length}</div>}
+                    {cross.accessibility?.length > 0 && <div><strong>Accessibility Scans:</strong> {cross.accessibility.length}</div>}
+                    {cross.localization?.length > 0 && <div><strong>Localization Scans:</strong> {cross.localization.length}</div>}
                   </div>
                 </div>
 
@@ -1544,7 +2005,22 @@ export default function IntelligenceWorkspace() {
                 </div>
 
                 <div className="ns-ai-card">
-                  <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>11. Evidence Gaps &amp; Coverage ({rep.coverageScore ?? 0}%)</h3>
+                  <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>11. Risks, Opportunities &amp; Limitations ({rep.coverageScore ?? 0}% coverage)</h3>
+                  {datasetProducts.some(p => Number(p.discountPercent) > 0) && (
+                    <div style={{ fontSize: "0.82rem", color: "#6ee7b7", marginBottom: 6 }}>
+                      <strong>Identified Opportunities:</strong>{" "}
+                      {datasetProducts
+                        .filter(p => Number(p.discountPercent) > 0)
+                        .slice(0, 3)
+                        .map(p => `${p.productName} (-${p.discountPercent}%)`)
+                        .join(", ")}
+                    </div>
+                  )}
+                  {(historicalChanges?.internalChanges || []).length > 0 && (
+                    <div style={{ fontSize: "0.82rem", color: "#38bdf8", marginBottom: 6 }}>
+                      <strong>Historical Deltas:</strong> {historicalChanges.internalChanges.length} URL(s) changed between re-collections.
+                    </div>
+                  )}
                   {(rep.limitations || ev.missingEvidence || []).length > 0 ? (
                     <ul style={{ margin: 0, paddingLeft: 18, fontSize: "0.82rem", color: "var(--ns-muted)" }}>
                       {(rep.limitations || ev.missingEvidence).map((lim, i) => <li key={i}>{lim}</li>)}
@@ -1558,7 +2034,12 @@ export default function IntelligenceWorkspace() {
                 </div>
 
                 <div className="ns-ai-card">
-                  <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>12. Exports &amp; Next Actions</h3>
+                  <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>12. Collection Timestamps, Exports &amp; Actions</h3>
+                  <div style={{ fontSize: "0.78rem", color: "#94a3b8", marginBottom: 8 }}>
+                    {documents.slice(0, 4).map((d, di) => (
+                      <div key={di}>[{di + 1}] {d.title || d.finalUrl}: {new Date(d.executedAt || d.createdAt).toLocaleString()}</div>
+                    ))}
+                  </div>
                   {(rep.generatedExports || []).length > 0 && (
                     <div style={{ display: "grid", gap: 6, marginBottom: 8 }}>
                       {rep.generatedExports.map((gx, i) => (
@@ -1629,14 +2110,14 @@ export default function IntelligenceWorkspace() {
                 <thead>
                   <tr>
                     <th>Pick</th>
-                    <th>URL & Title</th>
+                    <th>URL &amp; Title</th>
                     <th>Category</th>
                     <th>Depth</th>
                     <th>Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredFrontier.map((item) => (
+                  {filteredFrontier.slice((frontierPage - 1) * 15, frontierPage * 15).map((item) => (
                     <tr key={item._id}>
                       <td>
                         <input
@@ -1662,6 +2143,12 @@ export default function IntelligenceWorkspace() {
                 </tbody>
               </table>
             </div>
+            <WorkspacePagination
+              page={frontierPage}
+              pageSize={15}
+              totalItems={filteredFrontier.length}
+              onChange={setFrontierPage}
+            />
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16 }}>

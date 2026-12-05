@@ -152,9 +152,18 @@ export class MongoGridFsObjectStore extends ObjectStorageAdapter {
   }
 }
 
+const resolveProductionProvider = () => {
+  const raw = String(process.env.INTELLIGENCE_STORAGE_PROVIDER || 'gridfs').trim().toLowerCase();
+  if (raw === 'disabled' || raw === 'none') return 'disabled';
+  if (raw === 'gridfs' || raw === 'external' || raw === 'mongo') return 'gridfs';
+  return raw;
+};
+
 let activeStore = !config.isProduction
-  ? new LocalPrivateObjectStore(process.env.INTELLIGENCE_STORAGE_DIR || './private/intelligence-objects')
-  : (process.env.INTELLIGENCE_STORAGE_PROVIDER === 'gridfs'
+  ? (String(process.env.INTELLIGENCE_STORAGE_PROVIDER || '').trim().toLowerCase() === 'gridfs'
+      ? new MongoGridFsObjectStore()
+      : new LocalPrivateObjectStore(process.env.INTELLIGENCE_STORAGE_DIR || './private/intelligence-objects'))
+  : (resolveProductionProvider() === 'gridfs'
       ? new MongoGridFsObjectStore()
       : null);
 
@@ -167,10 +176,13 @@ export const configureIntelligenceObjectStore = (store) => {
 
 export const getIntelligenceObjectStore = () => {
   if (!activeStore) {
-    if (process.env.INTELLIGENCE_STORAGE_PROVIDER === 'gridfs' || (!config.isProduction)) {
-      activeStore = process.env.INTELLIGENCE_STORAGE_PROVIDER === 'gridfs'
+    const prodProvider = resolveProductionProvider();
+    if (!config.isProduction) {
+      activeStore = String(process.env.INTELLIGENCE_STORAGE_PROVIDER || '').trim().toLowerCase() === 'gridfs'
         ? new MongoGridFsObjectStore()
         : new LocalPrivateObjectStore(process.env.INTELLIGENCE_STORAGE_DIR || './private/intelligence-objects');
+    } else if (prodProvider === 'gridfs') {
+      activeStore = new MongoGridFsObjectStore();
     } else {
       throw storageError(
         'Persistent intelligence object storage is not configured (set INTELLIGENCE_STORAGE_PROVIDER=gridfs or configure external store)',

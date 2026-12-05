@@ -5,6 +5,7 @@ import {
   formatApprovalCountdown,
   getAiCapabilityDisclosure,
   getApprovalPolicySummary,
+  parseSseEventBlock,
   validateResearchProjectForm,
 } from "./intelligenceView.js";
 
@@ -32,7 +33,7 @@ describe("Intelligence workspace view helpers", () => {
     assert.match(getApprovalPolicySummary({ largeSpendRequired: false, autoApproveEligible: true }), /after 3m unless rejected/i);
   });
 
-  it("discloses AI capability mode honestly", () => {
+  it("discloses AI capability mode and configuration validation issues honestly", () => {
     const local = getAiCapabilityDisclosure({ externalConfigured: false, capabilities: {} });
     assert.equal(local.external, false);
     assert.match(local.label, /Deterministic Local/i);
@@ -40,6 +41,23 @@ describe("Intelligence workspace view helpers", () => {
     const ext = getAiCapabilityDisclosure({ externalConfigured: true, provider: "gemini", model: "gemini-2.5-flash" });
     assert.equal(ext.external, true);
     assert.match(ext.label, /gemini/i);
+
+    const misconfigured = getAiCapabilityDisclosure({
+      externalConfigured: false,
+      configurationValidation: { valid: false, errors: ["Missing GEMINI_API_KEY."] },
+    });
+    assert.equal(misconfigured.external, false);
+    assert.match(misconfigured.detail, /Missing GEMINI_API_KEY/);
+  });
+
+  it("parses SSE streaming event blocks accurately", () => {
+    const deltaEvt = parseSseEventBlock('event: delta\ndata: {"delta":"Hello **world**"}');
+    assert.deepEqual(deltaEvt, { eventName: "delta", payload: { delta: "Hello **world**" } });
+
+    const doneEvt = parseSseEventBlock('event: complete\ndata: {"ok":true}');
+    assert.deepEqual(doneEvt, { eventName: "complete", payload: { ok: true } });
+
+    assert.equal(parseSseEventBlock(""), null);
   });
 
   it("extracts nested NetShare error envelope messages before generic fallbacks", () => {

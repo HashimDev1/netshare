@@ -176,6 +176,7 @@ class PublicDataFetchResult {
   final int totalTimeMs;
   final double downloadMB;
   final double uploadMB;
+  final Map<String, dynamic>? tunForwarding;
   final String? error;
   final DateTime executedAt;
 
@@ -190,6 +191,7 @@ class PublicDataFetchResult {
     required this.totalTimeMs,
     required this.downloadMB,
     required this.uploadMB,
+    this.tunForwarding,
     required this.error,
     required this.executedAt,
   });
@@ -223,6 +225,7 @@ class PublicDataFetchResult {
       'httpStatus': httpStatus,
       'ttfbMs': ttfbMs,
       'totalTimeMs': totalTimeMs,
+      if (tunForwarding != null) 'tunForwarding': tunForwarding,
       'error': error,
     },
   };
@@ -397,7 +400,10 @@ class PublicDataFetchExecutor {
           authorizedPort: task.authorizedPort,
           timeout: Duration(milliseconds: dnsRemaining),
         );
-        if (ips.any((ip) => !installedIps.contains(ip.address))) {
+        final eligibleIps = ips
+            .where((ip) => installedIps.contains(ip.address))
+            .toList(growable: false);
+        if (eligibleIps.isEmpty) {
           throw const PublicFetchFailure(
             'DNS changed outside installed TUN routes',
           );
@@ -411,12 +417,28 @@ class PublicDataFetchExecutor {
         if (remaining <= 0) {
           throw const PublicFetchFailure('Task deadline exceeded');
         }
-        final response = await transport.get(
-          uri,
-          ips.first,
-          Duration(milliseconds: remaining),
-          cancellation,
-        );
+        dynamic response;
+        Object? lastHopError;
+        for (final targetIp in eligibleIps) {
+          final hopRemaining = task.timeoutMs - timer.elapsedMilliseconds;
+          if (hopRemaining <= 0) break;
+          try {
+            response = await transport.get(
+              uri,
+              targetIp,
+              Duration(milliseconds: hopRemaining),
+              cancellation,
+            );
+            break;
+          } catch (err) {
+            lastHopError = err;
+            if (cancellation.isCancelled) rethrow;
+          }
+        }
+        if (response == null) {
+          if (lastHopError != null) Error.throwWithStackTrace(lastHopError, StackTrace.current);
+          throw const PublicFetchFailure('Task deadline exceeded');
+        }
         try {
           cancellation.check();
           ttfbMs = timer.elapsedMilliseconds;
@@ -514,10 +536,9 @@ class PublicDataFetchExecutor {
           }
           final inBytes = _delta(after, before, 'bytesIn');
           final outBytes = _delta(after, before, 'bytesOut');
-          if (inBytes <= 0 ||
-              outBytes <= 0 ||
-              _delta(after, before, 'packetsIn') <= 0 ||
-              _delta(after, before, 'packetsOut') <= 0) {
+          final pktIn = _delta(after, before, 'packetsIn');
+          final pktOut = _delta(after, before, 'packetsOut');
+          if (inBytes <= 0 || outBytes <= 0 || pktIn <= 0 || pktOut <= 0) {
             throw const PublicFetchFailure(
               'Authorized TUN forwarding was not confirmed',
             );
@@ -534,6 +555,14 @@ class PublicDataFetchExecutor {
             totalTimeMs: elapsed,
             downloadMB: outBytes / (1024 * 1024),
             uploadMB: inBytes / (1024 * 1024),
+            tunForwarding: {
+              'confirmed': true,
+              'interfaceName': after['interfaceName']?.toString(),
+              'bytesIn': inBytes,
+              'bytesOut': outBytes,
+              'packetsIn': pktIn,
+              'packetsOut': pktOut,
+            },
             error: null,
             executedAt: DateTime.now().toUtc(),
           );

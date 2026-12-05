@@ -11,7 +11,7 @@ const reject = (message, code = 'INVALID_PUBLIC_DATA_FETCH') =>
 const allowedSubmissionFields = new Set(['targetUrl', 'serviceType', 'targetRegion', 'executionLimit']);
 const allowedResultFields = new Set([
   'schemaVersion', 'finalUrl', 'contentType', 'content', 'responseSizeBytes',
-  'httpStatus', 'ttfbMs', 'totalTimeMs', 'error',
+  'httpStatus', 'ttfbMs', 'totalTimeMs', 'tunForwarding', 'executions', 'error',
 ]);
 const allowedPayloadFields = new Set([
   'contractVersion', 'serviceType', 'taskId', 'routingSessionId', 'nodeId', 'executedAt',
@@ -128,6 +128,16 @@ export const validatePublicDataFetchResult = async (task, route, payload) => {
     content: payload.success ? data.content : null,
     responseSizeBytes: data.responseSizeBytes, httpStatus: data.httpStatus,
     ttfbMs: data.ttfbMs, totalTimeMs: data.totalTimeMs,
+    tunForwarding: data.tunForwarding && typeof data.tunForwarding === 'object' && !Array.isArray(data.tunForwarding)
+      ? {
+          confirmed: Boolean(data.tunForwarding.confirmed),
+          interfaceName: typeof data.tunForwarding.interfaceName === 'string' ? data.tunForwarding.interfaceName.slice(0, 64) : null,
+          bytesIn: Number.isInteger(data.tunForwarding.bytesIn) && data.tunForwarding.bytesIn >= 0 ? data.tunForwarding.bytesIn : null,
+          bytesOut: Number.isInteger(data.tunForwarding.bytesOut) && data.tunForwarding.bytesOut >= 0 ? data.tunForwarding.bytesOut : null,
+          packetsIn: Number.isInteger(data.tunForwarding.packetsIn) && data.tunForwarding.packetsIn >= 0 ? data.tunForwarding.packetsIn : null,
+          packetsOut: Number.isInteger(data.tunForwarding.packetsOut) && data.tunForwarding.packetsOut >= 0 ? data.tunForwarding.packetsOut : null,
+        }
+      : null,
     error: payload.success ? null : data.error,
     executedAt,
   };

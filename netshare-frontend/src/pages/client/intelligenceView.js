@@ -59,11 +59,24 @@ export function getApprovalPolicySummary(approval) {
 
 export function getAiCapabilityDisclosure(aiHealth) {
   if (!aiHealth) return { label: "Checking AI status", external: false, detail: "" };
+  const configIssues = [
+    ...(Array.isArray(aiHealth?.configurationValidation?.errors) ? aiHealth.configurationValidation.errors : []),
+    ...(Array.isArray(aiHealth?.configurationValidation?.issues) ? aiHealth.configurationValidation.issues : []),
+  ];
+  if (configIssues.length > 0 && !aiHealth.externalConfigured) {
+    return {
+      label: "AI Configuration Attention Required",
+      external: false,
+      detail: configIssues.join(" "),
+      issues: configIssues,
+    };
+  }
   if (aiHealth.externalConfigured) {
     return {
       label: `Hybrid AI Active (${aiHealth.provider} · ${aiHealth.model})`,
       external: true,
       detail: "External generative AI synthesis is active with strict collection-evidence citation rules and local deterministic fallback.",
+      issues: configIssues,
     };
   }
   return {
@@ -71,7 +84,27 @@ export function getAiCapabilityDisclosure(aiHealth) {
     external: false,
     detail: aiHealth.capabilities?.limitation ||
       "No external LLM API key is configured; search, structured field comparison, change detection, and planning run locally.",
+    issues: [],
   };
+}
+
+export function parseSseEventBlock(block) {
+  const lines = String(block || "").split(/\r?\n/);
+  let eventName = "message";
+  const dataLines = [];
+  for (const line of lines) {
+    if (line.startsWith("event:")) eventName = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+  }
+  if (!dataLines.length) return null;
+  const raw = dataLines.join("\n");
+  let payload = raw;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    // Keep string payload if non-JSON
+  }
+  return { eventName, payload };
 }
 
 export function extractIntelligenceApiError(err, fallback = "Operation failed.") {

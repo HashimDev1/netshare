@@ -81,6 +81,20 @@ export const assertSslCheckIdentity = (task, route, payload) => {
   }
 };
 
+const sanitizeTunForwarding = raw => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const toOptInt = (v) => (Number.isInteger(v) && v >= 0 && Number.isSafeInteger(v) ? v : null);
+  return {
+    confirmed: Boolean(raw.confirmed),
+    interfaceName: typeof raw.interfaceName === 'string' ? raw.interfaceName.slice(0, 64) : null,
+    bytesIn: toOptInt(raw.bytesIn),
+    bytesOut: toOptInt(raw.bytesOut),
+    packetsIn: toOptInt(raw.packetsIn),
+    packetsOut: toOptInt(raw.packetsOut),
+    error: typeof raw.error === 'string' ? shortText(raw.error, 200) : null,
+  };
+};
+
 export const validateSslCheckResult = async (task, route, payload) => {
   assertSslCheckIdentity(task, route, payload);
   if (task.method !== 'GET' || task.executionLimit !== 1) throw reject('Invalid SSL check task');
@@ -165,7 +179,7 @@ export const validateSslCheckResult = async (task, route, payload) => {
       tlsProtocol: shortText(data.tlsProtocol || 'TLS', 64),
       tlsHandshakeMs: data.tlsHandshakeMs,
       totalTimeMs: data.totalTimeMs,
-      tunForwarding: data.tunForwarding || null,
+      tunForwarding: sanitizeTunForwarding(data.tunForwarding),
       error: data.error != null ? shortText(data.error, 500) : null,
       executedAt,
     };
@@ -190,7 +204,7 @@ export const validateSslCheckResult = async (task, route, payload) => {
     tlsProtocol: null,
     tlsHandshakeMs: null,
     totalTimeMs: data.totalTimeMs,
-    tunForwarding: data.tunForwarding || null,
+    tunForwarding: sanitizeTunForwarding(data.tunForwarding),
     error: shortText(data.error, 500),
     executedAt,
   };

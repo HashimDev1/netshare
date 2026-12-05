@@ -111,6 +111,8 @@ function ContentChangeMonitors() {
             <Link
               to="/client/content-monitors/new"
               className={`ps-btn-white ${!creationEnabled ? "disabled" : ""}`}
+              aria-disabled={!creationEnabled}
+              style={!creationEnabled ? { opacity: 0.45, pointerEvents: "none" } : undefined}
               onClick={(e) => {
                 if (!creationEnabled) e.preventDefault();
               }}
@@ -220,7 +222,7 @@ function ContentChangeMonitors() {
           </div>
 
           <div className="ps-filter-pills">
-            {["all", "active", "completed", "budget_exhausted", "cancelled"].map(
+            {["all", "active", "paused", "completed", "budget_exhausted", "cancelled"].map(
               (st) => (
                 <button
                   key={st}
@@ -270,7 +272,7 @@ function ContentChangeMonitors() {
               const changeMeta = getChangeStatusMeta(m.changeStatus, m.totalChanges);
               const progressPct =
                 m.maxRuns > 0
-                  ? Math.min(100, Math.round((m.completedRuns / m.maxRuns) * 100))
+                  ? Math.min(100, Math.round((((m.completedRuns || 0) + (m.failedRuns || 0)) / m.maxRuns) * 100))
                   : 0;
 
               return (

@@ -240,6 +240,5 @@ if (config.nodeEnv !== 'test') {
 
 registerShutdownHandlers(httpServer, io);
 if (config.nodeEnv !== 'test') startMonitoring();
-if (config.nodeEnv !== 'test') startScreenshotArtifactCleanup();
 
 export { app, httpServer, io };

@@ -18,7 +18,8 @@ export const getClientResults = async (req, res) => {
           else if (req.query[key] === 'CONTENT_CHANGE_MONITOR') filter.contentChangeMonitorId = { $ne: null };
           else if (req.query[key] === 'ECOMMERCE_MONITOR') filter.ecommerceMonitorId = { $ne: null };
           else if (req.query[key] === 'SSL_CERTIFICATE_MONITOR') filter.sslCertificateMonitorId = { $ne: null };
-          else Object.assign(filter, { serviceType: req.query[key], regionalUptimeMonitorId: null, contentChangeMonitorId: null, ecommerceMonitorId: null, sslCertificateMonitorId: null });
+          else if (req.query[key] === 'INTELLIGENCE_COLLECTION') filter.intelligenceProjectId = { $ne: null };
+          else Object.assign(filter, { serviceType: req.query[key], regionalUptimeMonitorId: null, contentChangeMonitorId: null, ecommerceMonitorId: null, sslCertificateMonitorId: null, intelligenceProjectId: null });
         } else filter[field] = req.query[key];
       }
     }
@@ -55,12 +56,13 @@ export const getClientResults = async (req, res) => {
         .limit(limit)
         .lean(),
       TestingTask.countDocuments(filter),
-      TestingTask.aggregate([{ $match: owned }, { $group: { _id: '$status', count: { $sum: 1 } } }]),
+      TestingTask.aggregate([{ $match: filter }, { $group: { _id: '$status', count: { $sum: 1 } } }]),
       TestingTask.aggregate([{ $match: owned }, { $group: { _id: { $cond: [
         { $ne: [{ $ifNull: ['$regionalUptimeMonitorId', null] }, null] }, 'REGIONAL_UPTIME_MONITOR',
         { $cond: [{ $ne: [{ $ifNull: ['$contentChangeMonitorId', null] }, null] }, 'CONTENT_CHANGE_MONITOR',
           { $cond: [{ $ne: [{ $ifNull: ['$ecommerceMonitorId', null] }, null] }, 'ECOMMERCE_MONITOR',
-            { $cond: [{ $ne: [{ $ifNull: ['$sslCertificateMonitorId', null] }, null] }, 'SSL_CERTIFICATE_MONITOR', '$serviceType'] }] }] },
+            { $cond: [{ $ne: [{ $ifNull: ['$sslCertificateMonitorId', null] }, null] }, 'SSL_CERTIFICATE_MONITOR',
+              { $cond: [{ $ne: [{ $ifNull: ['$intelligenceProjectId', null] }, null] }, 'INTELLIGENCE_COLLECTION', '$serviceType'] }] }] }] },
       ] } } }]), TestingTask.distinct('targetRegion', owned),
     ]);
     const results = await TaskResult.find({ clientId: req.user._id, taskId: { $in: tasks.map(task => task._id) } })

@@ -118,6 +118,37 @@ function RegionAvailabilityPanel({
         <div className="availability-message" role="status">{emptyAvailabilityMessage}</div>
       )}
 
+      {displayedRegions.length > 0 && !compact && (
+        <div style={{ background: '#121418', border: '1px solid #23272e', borderRadius: 10, padding: 14, marginBottom: 16 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#cbd5e1', marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Regional Node Capacity Comparison ({displayedRegions.length} region{displayedRegions.length === 1 ? '' : 's'})
+          </div>
+          <div style={{ display: 'grid', gap: 8 }}>
+            {(() => {
+              const maxCap = Math.max(1, ...displayedRegions.map(r => Number(r.onlineNodes ?? r.eligibleNodes ?? 0)));
+              return displayedRegions.slice(0, 12).map((r) => {
+                const online = Number(r.onlineNodes ?? r.eligibleNodes ?? 0);
+                const eligible = Number(r.eligibleNodes ?? 0);
+                const pctOnline = Math.max(4, Math.round((online / maxCap) * 100));
+                const pctEligible = Math.round((eligible / maxCap) * 100);
+                return (
+                  <div key={r.countryCode || r.region} style={{ display: 'grid', gap: 3, fontSize: 12.5 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#e2e8f0' }}>
+                      <span>{r.countryName || r.region} {r.countryCode && r.countryCode !== 'UNKNOWN' ? `(${r.countryCode})` : ''}</span>
+                      <span>{eligible} available / {online} online{Number.isFinite(r.averageLatencyMs) ? ` · ${r.averageLatencyMs}ms` : ''}</span>
+                    </div>
+                    <div style={{ height: 8, background: '#1e293b', borderRadius: 99, overflow: 'hidden', position: 'relative' }}>
+                      <div style={{ width: `${pctOnline}%`, height: '100%', background: '#475569', position: 'absolute', inset: 0 }} />
+                      <div style={{ width: `${pctEligible}%`, height: '100%', background: '#10b981', position: 'absolute', inset: 0 }} />
+                    </div>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        </div>
+      )}
+
       {displayedRegions.length > 0 && (
         <div
           className={`region-availability-grid${shouldMarquee ? " is-marquee" : ""}`}
@@ -137,7 +168,7 @@ function RegionAvailabilityPanel({
         </div>
       )}
 
-      {selectedRegion && displayedRegions.length === 0 && !loading && (
+      {selectedRegion && displayedRegions.length === 0 && !loading && !emptyAvailabilityMessage && (
         <div className="availability-message" role="status">
           Availability for {selectedRegion} is not included in the latest response.
         </div>

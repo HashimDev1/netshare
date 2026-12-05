@@ -100,9 +100,9 @@ const renderBlocksToHtml = (doc) => {
   return parts.join('\n');
 };
 
-const buildDocumentCsv = ({ project, docs, frontier, variant }) => {
+const buildDocumentCsv = ({ project, docs, frontier, products = [], variant }) => {
   const normalizedVariant = variant === 'auto'
-    ? (docs.some(d => (d.extractedRecords?.length || 0) > 0 || (d.tables?.length || 0) > 0) ? 'records' : 'documents')
+    ? ((docs.some(d => (d.extractedRecords?.length || 0) > 0 || (d.tables?.length || 0) > 0) || products.length > 0) ? 'records' : 'documents')
     : variant;
 
   if (normalizedVariant === 'links') {
@@ -145,6 +145,29 @@ const buildDocumentCsv = ({ project, docs, frontier, variant }) => {
           collectedRows.push({ doc: d, rec: obj });
         }
       }
+    }
+    for (const p of products) {
+      if (!p) continue;
+      const rec = {
+        name: p.productName || 'Product',
+        price: p.formattedPrice || (p.numericPrice != null ? `${p.currency || ''} ${p.numericPrice}`.trim() : (p.priceText || '')),
+        currency: p.currency || '',
+        discountPercent: p.discountPercent ?? '',
+        availability: p.stockStatus || p.availability || '',
+        sourceKind: p.sourceKind || 'ecommerce',
+      };
+      Object.keys(rec).forEach(k => recordKeys.add(k));
+      collectedRows.push({
+        doc: {
+          finalUrl: p.sourceUrl || '',
+          sourceUrl: p.sourceUrl || '',
+          domain: p.website || '',
+          title: p.productName || 'Stored Product',
+          observedExitCountry: project.targetRegion || 'Unknown',
+          executedAt: p.collectedAt || null,
+        },
+        rec,
+      });
     }
     if (collectedRows.length > 0) {
       const dynamicCols = [...recordKeys].slice(0, 15);
@@ -208,12 +231,15 @@ const resolveUnicodeFont = () => {
   return null;
 };
 
-const buildTenSectionReport = ({ project, docs, frontier, latestAiSummary, dataset }) => {
+const buildTenSectionReport = ({ project, docs, frontier, latestAiSummary, dataset, datasetLoadError = null }) => {
   const generatedAt = new Date().toISOString();
   const analysis = latestAiSummary?.analysis || null;
   const products = Array.isArray(dataset?.products) ? dataset.products : [];
   const evidenceItems = Array.isArray(dataset?.evidence) ? dataset.evidence : [];
   const uptimeSummaries = Array.isArray(dataset?.uptimeSummaries) ? dataset.uptimeSummaries : [];
+  const performanceSummaries = Array.isArray(dataset?.performanceSummaries) ? dataset.performanceSummaries : [];
+  const accessibilityAudits = Array.isArray(dataset?.accessibilityAudits) ? dataset.accessibilityAudits : [];
+  const localizationAudits = Array.isArray(dataset?.localizationAudits) ? dataset.localizationAudits : [];
 
   const failedOrBlocked = frontier.filter(f => ['failed', 'blocked', 'skipped'].includes(f.status));
   const limitedDocs = docs.filter(d => ['limited', 'blocked', 'failed'].includes(d.extractionStatus));
@@ -226,18 +252,28 @@ const buildTenSectionReport = ({ project, docs, frontier, latestAiSummary, datas
       ? `Analyzed ${docs.length} collected document(s) and ${products.length} structured product record(s) for "${project.title}" from ${regions.join(', ') || project.targetRegion || 'configured regions'}. All synthesis and report generation ran on stored client data with zero additional Android node credits.`
       : `Project "${project.title}" initialized for "${project.startUrl}". No collected documents are stored yet.`);
 
-  const fallbackTable = (!analysis?.comparisonTable?.rows?.length && products.length > 0)
+  const comparisonTable = (!analysis?.comparisonTable?.rows?.length && products.length > 0)
     ? {
         headers: ['Product / Item', 'Price', 'Discount', 'Availability', 'Source Domain'],
         rows: products.slice(0, 20).map(p => [
           p.productName || 'Item',
-          p.numericPrice != null ? `${p.currency || ''} ${p.numericPrice}`.trim() : (p.priceText || 'N/A'),
+          p.formattedPrice || (p.numericPrice != null ? `${p.currency || ''} ${p.numericPrice}`.trim() : (p.priceText || 'N/A')),
           p.discountPercent != null ? `${p.discountPercent}%` : '—',
-          p.availability || 'Unknown',
+          p.stockStatus || p.availability || 'Unknown',
           (() => { try { return new URL(p.sourceUrl).hostname; } catch { return p.sourceUrl || ''; } })(),
         ]),
       }
     : (analysis?.comparisonTable || null);
+
+  const structuredMetricsSummary = analysis?.numericMetrics?.valid
+    ? [
+        { label: 'Comparable Metrics Count', value: String(analysis.numericMetrics.count) },
+        { label: 'Minimum Value', value: `${analysis.numericMetrics.currency ? `${analysis.numericMetrics.currency} ` : ''}${analysis.numericMetrics.min}` },
+        { label: 'Maximum Value', value: `${analysis.numericMetrics.currency ? `${analysis.numericMetrics.currency} ` : ''}${analysis.numericMetrics.max}` },
+        { label: 'Average Value', value: `${analysis.numericMetrics.currency ? `${analysis.numericMetrics.currency} ` : ''}${analysis.numericMetrics.average}` },
+        { label: 'Price / Metric Spread', value: `${analysis.numericMetrics.spreadPctMinMax}%` },
+      ]
+    : [];
 
   const numericMetrics = Array.isArray(analysis?.numericMetrics) && analysis.numericMetrics.length
     ? analysis.numericMetrics
@@ -246,30 +282,79 @@ const buildTenSectionReport = ({ project, docs, frontier, latestAiSummary, datas
         { label: 'Discovered Frontier Links', value: String(frontier.length) },
         { label: 'Structured Product Records', value: String(products.length) },
         { label: 'Verified Evidence Items', value: String(evidenceItems.length) },
+        ...(performanceSummaries.length > 0 ? [{ label: 'Performance Tests', value: String(performanceSummaries.length) }] : []),
+        ...(accessibilityAudits.length > 0 ? [{ label: 'Accessibility Scans', value: String(accessibilityAudits.length) }] : []),
+        ...(localizationAudits.length > 0 ? [{ label: 'Localization Scans', value: String(localizationAudits.length) }] : []),
         { label: 'Collection Credits Spent', value: `${project.spentCredits || 0} / ${project.maxCreditBudget || 0}` },
         ...(analysis?.coverageScore != null ? [{ label: 'Evidence Coverage Score', value: `${analysis.coverageScore}%` }] : []),
+        ...structuredMetricsSummary,
       ];
 
+  const pricedProducts = products.filter(p => Number.isFinite(Number(p.numericPrice)));
+  const groupedCharts = [];
+  if (!Array.isArray(analysis?.charts) || !analysis.charts.length) {
+    const byCurrency = new Map();
+    for (const p of pricedProducts) {
+      const curr = String(p.currency || 'UNKNOWN').toUpperCase();
+      if (!byCurrency.has(curr)) byCurrency.set(curr, []);
+      byCurrency.get(curr).push(p);
+    }
+    for (const [curr, group] of byCurrency.entries()) {
+      if (group.length >= 2) {
+        groupedCharts.push({
+          title: byCurrency.size > 1
+            ? `Stored Product Price Comparison (${curr})`
+            : 'Stored Product Price Comparison',
+          type: 'bar',
+          unit: curr === 'UNKNOWN' ? '' : curr,
+          items: group
+            .slice(0, 10)
+            .map(p => ({ label: String(p.productName || 'Item').slice(0, 32), value: Number(p.numericPrice) })),
+        });
+      }
+    }
+  }
   const charts = Array.isArray(analysis?.charts) && analysis.charts.length
     ? analysis.charts
-    : (products.filter(p => Number.isFinite(Number(p.numericPrice))).length >= 2
-        ? [{
-            title: 'Stored Product Price Comparison',
-            type: 'bar',
-            unit: products.find(p => p.currency)?.currency || '',
-            items: products
-              .filter(p => Number.isFinite(Number(p.numericPrice)))
-              .slice(0, 10)
-              .map(p => ({ label: String(p.productName || 'Item').slice(0, 32), value: Number(p.numericPrice) })),
-          }]
-        : []);
+    : groupedCharts;
 
+  const truncated = products.length > 20 || evidenceItems.length > 25 || failedOrBlocked.length > 15;
   const risksAndLimitations = [
+    ...(datasetLoadError ? [`Dataset warning: ${datasetLoadError}`] : []),
     ...(Array.isArray(analysis?.disagreements) ? analysis.disagreements.map(d => `Source Disagreement: ${typeof d === 'string' ? d : JSON.stringify(d)}`) : []),
     ...(Array.isArray(analysis?.limitations) ? analysis.limitations : []),
     ...limitedDocs.slice(0, 10).map(d => `${d.finalUrl} [${d.extractionStatus}]: ${d.extractionNote || d.failureReason || 'Limited extraction'}`),
     ...failedOrBlocked.slice(0, 15).map(f => `${f.url} [${f.status}]: ${f.failureReason || f.skipReason || 'Not collected'}`),
+    ...(truncated ? ['Report preview tables/charts are capped (top 20 products / 25 evidence refs / 15 frontier items); download JSON or CSV for complete rows.'] : []),
     ...(docs.length === 0 ? ['No documents have been collected yet; run approved Android node collection first.'] : []),
+  ];
+
+  const internalChanges = [];
+  const docsByCanonicalUrl = new Map();
+  for (const d of docs) {
+    const key = String(d.canonicalUrl || d.finalUrl || d.sourceUrl || '').trim().toLowerCase().replace(/\/+$/, '');
+    if (!key) continue;
+    const prev = docsByCanonicalUrl.get(key);
+    if (prev && d.contentSha256 && prev.contentSha256 && d.contentSha256 !== prev.contentSha256) {
+      internalChanges.push({
+        url: d.finalUrl || d.sourceUrl,
+        previousCapturedAt: prev.executedAt || prev.createdAt || null,
+        latestCapturedAt: d.executedAt || d.createdAt || null,
+        previousHash: prev.contentSha256,
+        latestHash: d.contentSha256,
+      });
+    }
+    docsByCanonicalUrl.set(key, d);
+  }
+
+  const opportunities = [
+    ...(products.filter(p => Number(p.discountPercent) > 0).slice(0, 5).map(p => `${p.productName}: active ${p.discountPercent}% discount observed at ${p.formattedPrice || p.sourceUrl}.`)),
+    ...(frontier.filter(f => f.status === 'discovered' && f.robotsAllowed).length > 0
+      ? [`${frontier.filter(f => f.status === 'discovered' && f.robotsAllowed).length} additional permitted frontier link(s) remain available for follow-up collection.`]
+      : []),
+    ...(uptimeSummaries.filter(u => Number(u.uptimePercentage) === 100).length > 0
+      ? [`${uptimeSummaries.filter(u => Number(u.uptimePercentage) === 100).length} monitored regional endpoint(s) demonstrated 100% uptime in stored checks.`]
+      : []),
   ];
 
   const timestamps = [
@@ -283,51 +368,85 @@ const buildTenSectionReport = ({ project, docs, frontier, latestAiSummary, datas
     })),
   ].filter(t => t.timestamp);
 
+  const scopeAndMethodology = {
+    startUrl: project.startUrl,
+    targetRegion: project.targetRegion,
+    collectionMode: project.collectionMode,
+    documentsCollected: docs.length,
+    linksDiscovered: frontier.length,
+    exitRegionsObserved: regions,
+    collectionMethods: methods,
+    analysisModel: latestAiSummary?.model || 'netshare-local-evidence-v1',
+    analysisMode: latestAiSummary?.mode || 'local_deterministic',
+    analysisNodeCreditsCharged: 0,
+  };
+  const evidenceReferences = evidenceItems.length
+    ? evidenceItems.slice(0, 50).map(e => ({
+        evidenceId: e.evidenceId,
+        title: e.title,
+        url: e.url,
+        method: e.collectionMethod,
+        quality: e.quality?.level || 'medium',
+        capturedAt: e.capturedAt ? new Date(e.capturedAt).toISOString() : null,
+      }))
+    : docs.map((d, idx) => ({
+        evidenceId: `DOC-${idx + 1}`,
+        title: d.title || d.finalUrl,
+        url: d.finalUrl || d.sourceUrl,
+        method: d.collectionSource || 'collected_document',
+        quality: 'medium',
+        capturedAt: d.executedAt ? new Date(d.executedAt).toISOString() : generatedAt,
+      }));
+  const recommendations = latestAiSummary?.recommendations?.length
+    ? latestAiSummary.recommendations
+    : ['Validate top source findings against original URLs before final procurement or pricing decisions.'];
+
+  const twelveSectionReport = {
+    executiveSummary,
+    investigationObjective: project.objective,
+    methodology: scopeAndMethodology,
+    keyFindings: latestAiSummary?.facts || [],
+    verifiedObservations: evidenceReferences.slice(0, 25),
+    analysis: {
+      interpretations: latestAiSummary?.interpretations || [],
+      numericMetrics,
+      charts,
+    },
+    comparisons: {
+      comparisonTable,
+      historicalChanges: internalChanges,
+      disagreements: Array.isArray(analysis?.disagreements) ? analysis.disagreements : [],
+    },
+    risksAndOpportunities: {
+      risks: risksAndLimitations,
+      opportunities,
+    },
+    recommendations,
+    evidenceReferences,
+    limitations: risksAndLimitations,
+    collectionTimestamps: timestamps,
+  };
+
   return {
     generatedAt,
     executiveSummary,
     researchObjective: project.objective,
-    scopeAndMethodology: {
-      startUrl: project.startUrl,
-      targetRegion: project.targetRegion,
-      collectionMode: project.collectionMode,
-      documentsCollected: docs.length,
-      linksDiscovered: frontier.length,
-      exitRegionsObserved: regions,
-      collectionMethods: methods,
-      analysisModel: latestAiSummary?.model || 'netshare-local-evidence-v1',
-      analysisMode: latestAiSummary?.mode || 'local_deterministic',
-      analysisNodeCreditsCharged: 0,
-    },
+    scopeAndMethodology,
     findings: {
       facts: latestAiSummary?.facts || [],
       interpretations: latestAiSummary?.interpretations || [],
     },
-    comparisonTable: fallbackTable,
+    comparisonTable,
     numericMetrics,
     charts,
+    truncated,
     uptimeSummaries,
-    evidenceReferences: evidenceItems.length
-      ? evidenceItems.slice(0, 50).map(e => ({
-          evidenceId: e.evidenceId,
-          title: e.title,
-          url: e.url,
-          method: e.collectionMethod,
-          quality: e.quality?.level || 'medium',
-          capturedAt: e.capturedAt ? new Date(e.capturedAt).toISOString() : null,
-        }))
-      : docs.map((d, idx) => ({
-          evidenceId: `DOC-${idx + 1}`,
-          title: d.title || d.finalUrl,
-          url: d.finalUrl || d.sourceUrl,
-          method: d.collectionSource || 'collected_document',
-          quality: 'medium',
-          capturedAt: d.executedAt ? new Date(d.executedAt).toISOString() : generatedAt,
-        })),
+    opportunities,
+    historicalChanges: internalChanges,
+    twelveSectionReport,
+    evidenceReferences,
     risksAndLimitations,
-    recommendations: latestAiSummary?.recommendations?.length
-      ? latestAiSummary.recommendations
-      : ['Validate top source findings against original URLs before final procurement or pricing decisions.'],
+    recommendations,
     timestamps,
   };
 };
@@ -455,6 +574,24 @@ const renderPdfBuffer = async ({ project, docs, frontier, latestAiSummary, repor
     pdf.fontSize(8.5).fillColor('#334155').text(`• ${t.label}: ${t.timestamp}`);
   }
 
+  // 11. Opportunities & Historical Comparisons
+  sectionHeading('11. Opportunities & Historical Comparisons');
+  for (const op of (report.opportunities || []).slice(0, 8)) {
+    pdf.fontSize(9.5).fillColor('#0369A1').text(`• Opportunity: ${op}`);
+  }
+  for (const ch of (report.historicalChanges || []).slice(0, 8)) {
+    pdf.fontSize(8.5).fillColor('#475569').text(`• Change detected on ${ch.url}: content hash ${ch.previousHash.slice(0, 8)} -> ${ch.latestHash.slice(0, 8)}`);
+  }
+  if (!(report.opportunities || []).length && !(report.historicalChanges || []).length) {
+    pdf.fontSize(9).fillColor('#475569').text('• No additional historical deltas or promotions recorded in this snapshot.');
+  }
+
+  // 12. Verified Observations & Analysis Summary
+  sectionHeading('12. Verified Observations & Analysis Summary');
+  pdf.fontSize(9).fillColor('#334155')
+    .text(`• Verified observations cataloged: ${(report.twelveSectionReport?.verifiedObservations || []).length}`)
+    .text(`• Methodology: ${sm.collectionMode} collection targeting ${sm.targetRegion}; analysis model ${sm.analysisModel} (0 credits).`);
+
   // Document Appendix (Readable Summaries, Tables & Excerpts)
   docs.forEach((doc, idx) => {
     pdf.addPage();
@@ -467,7 +604,8 @@ const renderPdfBuffer = async ({ project, docs, frontier, latestAiSummary, repor
     if (doc.extractedRecords?.length) {
       pdf.fontSize(10.5).fillColor('#0369A1').text('Extracted Structured Records');
       for (const rec of doc.extractedRecords.slice(0, 20)) {
-        const line = [rec.name || rec.title || rec.Model, rec.price, rec.availability].filter(Boolean).join(' — ');
+        const formattedPrice = rec.price != null ? `${rec.currency ? `${rec.currency} ` : ''}${rec.price}` : null;
+        const line = [rec.name || rec.title || rec.Model, formattedPrice, rec.availability].filter(Boolean).join(' — ');
         if (line) pdf.fontSize(8.5).fillColor('#1E293B').text(`  • ${line}`);
       }
       pdf.moveDown(0.25);
@@ -553,15 +691,19 @@ export const generateProjectExport = async ({
   const project = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
   if (!project) throw fail('Research project not found.', 404, 'PROJECT_NOT_FOUND');
 
+  let datasetLoadError = null;
   const [docs, frontier, agentSessions, dataset] = await Promise.all([
     CollectedDocument.find({ projectId: project._id }).sort({ createdAt: 1 }).lean(),
     CrawlFrontierItem.find({ projectId: project._id, isRobotsFile: { $ne: true } }).sort({ depth: 1, createdAt: 1 }).lean(),
     includeAiAnalysis ? AgentSession.find({ projectId: project._id, clientId }).sort({ updatedAt: -1 }).limit(3).lean() : [],
-    buildClientResearchDataset({ projectId: project._id, clientId, includeClientMonitors: true, limit: 100 }).catch(() => null),
+    buildClientResearchDataset({ projectId: project._id, clientId, includeClientMonitors: true, limit: 100 }).catch((err) => {
+      datasetLoadError = err?.message || 'Unable to load unified monitor and task telemetry dataset.';
+      return null;
+    }),
   ]);
 
   const latestAiSummary = includeAiAnalysis ? extractLatestAiStructured(agentSessions) : null;
-  const report = buildTenSectionReport({ project, docs, frontier, latestAiSummary, dataset });
+  const report = buildTenSectionReport({ project, docs, frontier, latestAiSummary, dataset, datasetLoadError });
   let targetDoc = null;
   if (documentId) {
     targetDoc = docs.find(d => String(d._id) === String(documentId));
@@ -599,6 +741,13 @@ export const generateProjectExport = async ({
       },
       aiAnalysis: latestAiSummary,
       tenSectionReport: report,
+      twelveSectionReport: report.twelveSectionReport,
+      products: Array.isArray(dataset?.products) ? dataset.products : [],
+      uptimeSummaries: Array.isArray(dataset?.uptimeSummaries) ? dataset.uptimeSummaries : [],
+      performanceSummaries: Array.isArray(dataset?.performanceSummaries) ? dataset.performanceSummaries : [],
+      accessibilityAudits: Array.isArray(dataset?.accessibilityAudits) ? dataset.accessibilityAudits : [],
+      localizationAudits: Array.isArray(dataset?.localizationAudits) ? dataset.localizationAudits : [],
+      warnings: datasetLoadError ? [datasetLoadError] : [],
       limitations: {
         robotsPolicyStatus: project.robotsPolicy?.status || 'unchecked',
         blockedOrFailedUrls: frontier
@@ -649,7 +798,13 @@ export const generateProjectExport = async ({
   } else if (format === 'csv') {
     ext = 'csv';
     contentType = 'text/csv; charset=utf-8';
-    const res = buildDocumentCsv({ project, docs, frontier, variant: resolvedVariant === 'default' ? 'auto' : resolvedVariant });
+    const res = buildDocumentCsv({
+      project,
+      docs,
+      frontier,
+      products: Array.isArray(dataset?.products) ? dataset.products : [],
+      variant: resolvedVariant === 'default' ? 'auto' : resolvedVariant,
+    });
     resolvedVariant = res.resolvedVariant;
     bytes = Buffer.from(`\uFEFF${res.csv}`, 'utf8');
   } else if (format === 'pdf') {
@@ -702,7 +857,9 @@ ${report.findings.interpretations.length ? `<h3>Interpretations</h3><ul>${report
 <section id="evidence"><h2>7. Evidence &amp; Source References</h2><ul>${report.evidenceReferences.slice(0, 30).map(e => `<li><code>${escapeHtml(e.evidenceId)}</code> <a href="${escapeHtml(e.url)}">${escapeHtml(e.title)}</a> (${escapeHtml(e.method)}, quality: ${escapeHtml(e.quality)})</li>`).join('')}</ul></section>
 <section id="limitations"><h2>8. Risks &amp; Collection Limitations</h2>${report.risksAndLimitations.length ? `<ul>${report.risksAndLimitations.slice(0, 20).map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>` : '<p>No major risks or blocked pages recorded.</p>'}</section>
 <section id="recommendations"><h2>9. Recommendations</h2><ul>${report.recommendations.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul></section>
-<section id="timestamps"><h2>10. Collection Timestamps</h2><ul>${report.timestamps.slice(0, 25).map(t => `<li><strong>${escapeHtml(t.label)}:</strong> ${escapeHtml(t.timestamp)}</li>`).join('')}</ul></section>`;
+<section id="timestamps"><h2>10. Collection Timestamps</h2><ul>${report.timestamps.slice(0, 25).map(t => `<li><strong>${escapeHtml(t.label)}:</strong> ${escapeHtml(t.timestamp)}</li>`).join('')}</ul></section>
+<section id="opportunities-comparisons"><h2>11. Opportunities &amp; Historical Comparisons</h2>${(report.opportunities?.length || report.historicalChanges?.length) ? `<ul>${(report.opportunities || []).map(o => `<li><strong>Opportunity:</strong> ${escapeHtml(o)}</li>`).join('')}${(report.historicalChanges || []).map(c => `<li><strong>Historical Delta:</strong> ${escapeHtml(c.url)} (${escapeHtml(c.previousHash.slice(0, 8))} &rarr; ${escapeHtml(c.latestHash.slice(0, 8))})</li>`).join('')}</ul>` : '<p>No historical deltas or promotional opportunities recorded yet.</p>'}</section>
+<section id="verified-observations-analysis"><h2>12. Verified Observations &amp; Methodology Verification</h2><p>Verified observations cataloged: <strong>${(report.twelveSectionReport?.verifiedObservations || []).length}</strong>. Analysis ran via <code>${escapeHtml(sm.analysisMode)}</code> (${escapeHtml(sm.analysisModel)}) with zero node credits deducted.</p></section>`;
       const navItems = docs.map((d, i) => `<li><a href="#doc-${i + 1}">${escapeHtml(d.title || d.finalUrl)}</a> <span>(${escapeHtml(d.documentType)})</span></li>`).join('');
       const sections = docs.map((d, i) => `<section id="doc-${i + 1}"><h2>[${i + 1}] ${escapeHtml(d.title || d.finalUrl)}</h2>
 <p class="meta">Source: <a href="${escapeHtml(d.finalUrl)}">${escapeHtml(d.finalUrl)}</a> · Type: ${escapeHtml(d.documentType)} · Exit: ${escapeHtml(d.observedExitCountry)} · Captured: ${escapeHtml(new Date(d.executedAt).toISOString())}</p>
@@ -771,13 +928,22 @@ ${aiBlock}<div class="nav"><h3>Collection Index (${docs.length} documents)</h3><
       `## 10. Collection Timestamps`,
       ...report.timestamps.slice(0, 25).map(t => `- **${t.label}**: ${t.timestamp}`),
       ``,
+      `## 11. Opportunities & Historical Comparisons`,
+      ...(report.opportunities?.length ? report.opportunities.map(o => `- **Opportunity**: ${o}`) : []),
+      ...(report.historicalChanges?.length ? report.historicalChanges.map(c => `- **Historical Delta**: ${c.url} (\`${c.previousHash.slice(0, 8)}\` -> \`${c.latestHash.slice(0, 8)}\`)`) : []),
+      ...(!report.opportunities?.length && !report.historicalChanges?.length ? ['- No historical deltas or opportunities recorded yet.'] : []),
+      ``,
+      `## 12. Verified Observations & Analysis Summary`,
+      `- **Verified Observations**: ${(report.twelveSectionReport?.verifiedObservations || []).length}`,
+      `- **Collection Mode**: ${sm.collectionMode} | **Analysis Credits**: 0`,
+      ``,
       ...docs.flatMap((d, idx) => [
         `---`,
         `## [${idx + 1}] ${d.title || d.finalUrl}`,
         `- Source: ${d.finalUrl || d.sourceUrl}`,
         `- Type: \`${d.documentType}\` | HTTP ${d.httpStatus} | Exit: ${d.observedExitCountry} | Collected: ${new Date(d.executedAt).toISOString()}`,
         d.extractionNote ? `> Note: ${d.extractionNote}` : '',
-        ...(d.extractedRecords?.length ? ['', '### Extracted Records', ...d.extractedRecords.slice(0, 20).map(r => `- **${r.name || r.title || r.Model || 'Item'}**: ${[r.price, r.availability].filter(Boolean).join(' · ')} (${r.url || d.finalUrl})`)] : []),
+        ...(d.extractedRecords?.length ? ['', '### Extracted Records', ...d.extractedRecords.slice(0, 20).map(r => `- **${r.name || r.title || r.Model || 'Item'}**: ${[r.price != null ? `${r.currency ? `${r.currency} ` : ''}${r.price}` : null, r.availability].filter(Boolean).join(' · ')} (${r.url || d.finalUrl})`)] : []),
         ...(d.images?.length ? ['', `### Images (${d.images.length})`, ...d.images.slice(0, 8).map(im => `- ![${im.alt || 'image'}](${im.src})`)] : []),
         ...(d.tables || []).slice(0, 5).flatMap(t => {
           const hdrs = t.headers?.length ? t.headers : (t.rows?.[0]?.map((_, i) => `Col ${i + 1}`) || []);
@@ -816,13 +982,15 @@ ${aiBlock}<div class="nav"><h3>Collection Index (${docs.length} documents)</h3><
       `9. RECOMMENDATIONS:`,
       ...report.recommendations.map(r => `  - ${r}`),
       `10. GENERATED AT: ${report.generatedAt}`,
+      `11. OPPORTUNITIES & HISTORICAL CHANGES: ${(report.opportunities || []).length} opportunity note(s), ${(report.historicalChanges || []).length} historical delta(s)`,
+      `12. VERIFIED OBSERVATIONS: ${(report.twelveSectionReport?.verifiedObservations || []).length} item(s) | Analysis Node Credits: 0`,
       '',
       ...docs.flatMap((d, idx) => [
         `------------------------------------------------------------`,
         `[${idx + 1}] ${d.title || d.finalUrl}`,
         `URL: ${d.finalUrl || d.sourceUrl}`,
         `Type: ${d.documentType} | Status: HTTP ${d.httpStatus} | Exit: ${d.observedExitCountry} | Captured: ${new Date(d.executedAt).toISOString()}`,
-        ...(d.extractedRecords?.length ? ['', 'Extracted Records:', ...d.extractedRecords.slice(0, 20).map(r => `  - ${r.name || r.title || r.Model || 'Item'}: ${[r.price, r.availability].filter(Boolean).join(' | ')}`)] : []),
+        ...(d.extractedRecords?.length ? ['', 'Extracted Records:', ...d.extractedRecords.slice(0, 20).map(r => `  - ${r.name || r.title || r.Model || 'Item'}: ${[r.price != null ? `${r.currency ? `${r.currency} ` : ''}${r.price}` : null, r.availability].filter(Boolean).join(' | ')}`)] : []),
         ...(d.images?.length ? ['', `Images (${d.images.length}):`, ...d.images.slice(0, 8).map(im => `  - ${im.alt || 'Image'}: ${im.src}`)] : []),
         '',
         String(d.plainText || '').slice(0, 12000),

@@ -2,11 +2,23 @@ import { useMemo, useState } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { parseInlineTokens, parseMarkdownBlocks } from "../../pages/client/intelligenceMarkdown";
 
-function InlineSegments({ text }) {
+function InlineSegments({ text, onCitationClick }) {
   const tokens = useMemo(() => parseInlineTokens(text), [text]);
   return (
     <>
       {tokens.map((t, idx) => {
+        if (t.type === "image") {
+          return (
+            <img
+              key={idx}
+              src={t.url}
+              alt={t.alt}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              style={{ maxWidth: "100%", borderRadius: 8, margin: "6px 0", display: "block" }}
+            />
+          );
+        }
         if (t.type === "link") {
           return (
             <a
@@ -21,6 +33,23 @@ function InlineSegments({ text }) {
             </a>
           );
         }
+        if (t.type === "citation") {
+          return onCitationClick ? (
+            <button
+              key={idx}
+              type="button"
+              className="ns-ai-citation-pill"
+              style={{ margin: "0 2px", padding: "1px 6px", fontSize: "0.72rem", cursor: "pointer" }}
+              onClick={() => onCitationClick(t.ref)}
+              title={`Inspect source reference ${t.ref}`}
+            >
+              [{t.ref}]
+            </button>
+          ) : (
+            <span key={idx} className="ns-ai-chip" style={{ fontSize: "0.72rem", margin: "0 2px" }}>[{t.ref}]</span>
+          );
+        }
+        if (t.type === "strike") return <del key={idx}>{t.value}</del>;
         if (t.type === "bold") return <strong key={idx}>{t.value}</strong>;
         if (t.type === "italic") return <em key={idx}>{t.value}</em>;
         if (t.type === "code") return <code key={idx} className="ns-ai-inline-code">{t.value}</code>;
@@ -81,35 +110,60 @@ export function ChartSpecCard({ chart }) {
   );
 }
 
-export default function IntelligenceMarkdownRenderer({ content }) {
+export default function IntelligenceMarkdownRenderer({ content, onCitationClick = null }) {
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
   return (
     <div className="ns-ai-md">
       {blocks.map((block, idx) => {
         if (block.type === "heading") {
           const Tag = block.level === 1 ? "h2" : block.level === 2 ? "h3" : "h4";
-          return <Tag key={idx} className="ns-ai-md-h"><InlineSegments text={block.text} /></Tag>;
+          return <Tag key={idx} className="ns-ai-md-h"><InlineSegments text={block.text} onCitationClick={onCitationClick} /></Tag>;
         }
         if (block.type === "paragraph") {
-          return <p key={idx} className="ns-ai-md-p"><InlineSegments text={block.text} /></p>;
+          return <p key={idx} className="ns-ai-md-p"><InlineSegments text={block.text} onCitationClick={onCitationClick} /></p>;
+        }
+        if (block.type === "hr") {
+          return <hr key={idx} style={{ border: "none", borderTop: "1px solid var(--ns-border)", margin: "10px 0" }} />;
         }
         if (block.type === "blockquote") {
-          return <blockquote key={idx} className="ns-ai-md-quote"><InlineSegments text={block.text} /></blockquote>;
+          return <blockquote key={idx} className="ns-ai-md-quote"><InlineSegments text={block.text} onCitationClick={onCitationClick} /></blockquote>;
         }
         if (block.type === "code") {
           return <CodeBlock key={idx} lang={block.lang} code={block.code} />;
         }
         if (block.type === "ul") {
+          const rows = Array.isArray(block.structuredItems) && block.structuredItems.length
+            ? block.structuredItems
+            : (block.items || []).map(it => ({ text: it, checked: null, children: [] }));
           return (
             <ul key={idx} className="ns-ai-md-list">
-              {block.items.map((it, j) => <li key={j}><InlineSegments text={it} /></li>)}
+              {rows.map((it, j) => (
+                <li key={j}>
+                  {it.checked !== null && (
+                    <input type="checkbox" readOnly checked={it.checked} aria-label="Task status" style={{ marginRight: 6 }} />
+                  )}
+                  <InlineSegments text={it.text} onCitationClick={onCitationClick} />
+                  {Array.isArray(it.children) && it.children.length > 0 && (
+                    <ul className="ns-ai-md-list" style={{ marginTop: 4 }}>
+                      {it.children.map((ch, k) => (
+                        <li key={k}>
+                          {ch.checked !== null && (
+                            <input type="checkbox" readOnly checked={ch.checked} aria-label="Subtask status" style={{ marginRight: 6 }} />
+                          )}
+                          <InlineSegments text={ch.text} onCitationClick={onCitationClick} />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              ))}
             </ul>
           );
         }
         if (block.type === "ol") {
           return (
             <ol key={idx} className="ns-ai-md-list">
-              {block.items.map((it, j) => <li key={j}><InlineSegments text={it} /></li>)}
+              {block.items.map((it, j) => <li key={j}><InlineSegments text={it} onCitationClick={onCitationClick} /></li>)}
             </ol>
           );
         }
@@ -119,14 +173,14 @@ export default function IntelligenceMarkdownRenderer({ content }) {
               <table className="ns-ai-md-table">
                 <thead>
                   <tr>
-                    {block.headers.map((h, j) => <th key={j}><InlineSegments text={h} /></th>)}
+                    {block.headers.map((h, j) => <th key={j}><InlineSegments text={h} onCitationClick={onCitationClick} /></th>)}
                   </tr>
                 </thead>
                 <tbody>
                   {block.rows.map((row, rIdx) => (
                     <tr key={rIdx}>
                       {block.headers.map((_, cIdx) => (
-                        <td key={cIdx}><InlineSegments text={row[cIdx] ?? ""} /></td>
+                        <td key={cIdx}><InlineSegments text={row[cIdx] ?? ""} onCitationClick={onCitationClick} /></td>
                       ))}
                     </tr>
                   ))}

@@ -5,6 +5,7 @@ import ClientLayout from '../../layouts/ClientLayout';
 import { useSocket } from '../../context/socketState';
 import { actualRefundCredits, certStatusLabel, classifySslHealth, displayTimestamp } from './sslMonitorView';
 import { downloadCsv, downloadJson } from './monitorExport';
+import { EvidenceChart } from './ResultEvidence';
 import ServiceAiInsightCard from '../../components/client/ServiceAiInsightCard';
 import './EcommerceMonitors.css';
 
@@ -20,6 +21,7 @@ export default function SslMonitorDetails() {
   const [stateBusy, setStateBusy] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [runPage, setRunPage] = useState(1);
 
   const load = useCallback(async signal => {
     setLoading(true);
@@ -119,16 +121,30 @@ export default function SslMonitorDetails() {
                   className="ps-btn-dark"
                   onClick={() => downloadCsv(
                     `ssl-monitor-${monitor._id}.csv`,
-                    ['Sequence', 'Status', 'Certificate Status', 'Days Remaining', 'Issuer', 'Handshake (ms)', 'Protocol', 'SHA-256 Fingerprint', 'Timestamp', 'Error'],
+                    [
+                      'Sequence', 'Status', 'Certificate Status', 'Subject', 'Trusted', 'Days Remaining',
+                      'Issuer', 'Valid From', 'Valid To', 'Handshake (ms)', 'Protocol',
+                      'SHA-256 Fingerprint', 'Previous Fingerprint', 'Fingerprint Changed', 'Issuer Changed',
+                      'Region', 'Credits Charged', 'Timestamp', 'Error',
+                    ],
                     runs.map(r => [
                       r.sequence,
                       r.status,
                       r.certificateStatus || '',
+                      r.subject || '',
+                      r.trusted == null ? '' : (r.trusted ? 'true' : 'false'),
                       r.daysRemaining ?? '',
                       r.issuer || '',
+                      r.validFrom || '',
+                      r.validTo || '',
                       r.tlsHandshakeMs ?? '',
                       r.tlsProtocol || '',
                       r.fingerprintSha256 || '',
+                      r.previousFingerprintSha256 || '',
+                      r.fingerprintChanged ? 'true' : 'false',
+                      r.issuerChanged ? 'true' : 'false',
+                      r.nodeRegion || r.region || '',
+                      r.creditsCharged ?? '',
                       r.completedAt || r.scheduledAt || '',
                       r.errorReason || '',
                     ])
@@ -147,7 +163,12 @@ export default function SslMonitorDetails() {
           </div>
         </header>
 
-        {error && <div className="ps-alert error" role="alert">{error}</div>}
+        {error && (
+          <div className="ps-alert error" role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <span>{error}</span>
+            <button type="button" className="ps-btn-dark" onClick={() => setRevision(v => v + 1)}>Retry</button>
+          </div>
+        )}
         {cancelError && <div className="ps-alert error" role="alert">{cancelError}</div>}
         {loading && !monitor && <div className="ec-empty">Loading SSL certificate observations…</div>}
 
@@ -215,21 +236,29 @@ export default function SslMonitorDetails() {
                 <div><span>Valid To (Expires)</span><strong style={{ display: 'block' }}>{displayTimestamp(monitor.lastValidTo)}</strong></div>
                 <div><span>Hostname Match &amp; Trust</span><strong style={{ display: 'block' }}>{monitor.lastTrusted === true ? 'Trusted & Domain Matched' : monitor.lastTrusted === false ? 'Failed Verification' : 'Pending'}</strong></div>
                 <div><span>Next Scheduled Check</span><strong style={{ display: 'block' }}>{monitor.nextRunAt ? displayTimestamp(monitor.nextRunAt) : 'None remaining'}</strong></div>
-                {monitor.lastDaysRemaining != null && (
-                  <div style={{ gridColumn: '1 / -1' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
-                      <span>Expiration Countdown Window (warning threshold: {monitor.warningDays} days)</span>
-                      <strong style={{ color: monitor.lastDaysRemaining <= (monitor.warningDays || 14) ? '#fbbf24' : '#34d399' }}>
-                        {monitor.lastDaysRemaining} days remaining
-                      </strong>
+                {monitor.lastDaysRemaining != null && (() => {
+                  const spanDays = (monitor.lastValidFrom && monitor.lastValidTo)
+                    ? Math.max(1, Math.round((new Date(monitor.lastValidTo).getTime() - new Date(monitor.lastValidFrom).getTime()) / 86400000))
+                    : Math.max(90, Number(monitor.lastDaysRemaining) || 90);
+                  const warnPct = Math.min(100, Math.max(2, Math.round(((monitor.warningDays || 30) / spanDays) * 100)));
+                  return (
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4, flexWrap: 'wrap', gap: 6 }}>
+                        <span>Expiration Window ({spanDays}d validity · warn &le;{monitor.warningDays}d at {warnPct}% mark)</span>
+                        <strong style={{ color: monitor.lastDaysRemaining <= (monitor.warningDays || 14) ? '#fbbf24' : '#34d399' }}>
+                          {monitor.lastDaysRemaining} days remaining
+                        </strong>
+                      </div>
+                      <div style={{ position: 'relative' }}>
+                        <progress
+                          max={spanDays}
+                          value={Math.max(0, Math.min(spanDays, Number(monitor.lastDaysRemaining) || 0))}
+                          style={{ width: '100%' }}
+                        />
+                      </div>
                     </div>
-                    <progress
-                      max={365}
-                      value={Math.max(0, Math.min(365, Number(monitor.lastDaysRemaining) || 0))}
-                      style={{ width: '100%' }}
-                    />
-                  </div>
-                )}
+                  );
+                })()}
               </div>
               <details style={{ marginTop: 12 }}>
                 <summary style={{ cursor: 'pointer', fontSize: 12.5, color: '#94a3b8' }}>
@@ -288,47 +317,72 @@ export default function SslMonitorDetails() {
 
             <section className="ec-panel">
               <div className="ec-panel-heading">
+                <div><p className="ec-kicker">HANDSHAKE LATENCY</p><h2>TLS Handshake Duration Trend</h2></div>
+                <span>{runs.filter(r => Number.isFinite(r.tlsHandshakeMs)).length} measured sample(s)</span>
+              </div>
+              <EvidenceChart
+                rows={[...runs].sort((a, b) => a.sequence - b.sequence)}
+                valueKey="tlsHandshakeMs"
+                label="TLS handshake latency"
+                unit="ms"
+              />
+            </section>
+
+            <section className="ec-panel">
+              <div className="ec-panel-heading">
                 <div><p className="ec-kicker">EXECUTION EVIDENCE</p><h2>TLS Probe History</h2></div>
                 <span>{runs.length} recorded checks</span>
               </div>
               {runs.length ? (
-                <div className="ec-table-wrap">
-                  <table className="ec-table ec-observations">
-                    <thead>
-                      <tr>
-                        <th>Check</th>
-                        <th>Time</th>
-                        <th>Verdict</th>
-                        <th>Days left</th>
-                        <th>Issuer</th>
-                        <th>Handshake</th>
-                        <th>Protocol</th>
-                        <th>Fingerprint / Notes</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {runs.map(row => (
-                        <tr key={`${row.sequence}-${row.status}`}>
-                          <td>#{row.sequence}</td>
-                          <td>{displayTimestamp(row.completedAt || row.scheduledAt)}</td>
-                          <td><span className={`ec-status ${row.status}`}>{certStatusLabel(row.certificateStatus || row.status)}</span></td>
-                          <td>{row.daysRemaining != null ? `${row.daysRemaining} d` : '—'}</td>
-                          <td>{row.issuer || '—'}</td>
-                          <td>{Number.isFinite(row.tlsHandshakeMs) ? `${row.tlsHandshakeMs} ms` : '—'}</td>
-                          <td>{row.tlsProtocol || '—'}</td>
-                          <td>
-                            {row.fingerprintSha256 && <code title={row.fingerprintSha256}>{row.fingerprintSha256.slice(0, 16)}…</code>}
-                            {row.fingerprintChanged && <small style={{ display: 'block', color: '#f59e0b' }}>Fingerprint rotated</small>}
-                            {row.errorReason && <small className="ec-observation-error">{row.errorReason}</small>}
-                          </td>
+                <>
+                  <div className="ec-table-wrap">
+                    <table className="ec-table ec-observations">
+                      <thead>
+                        <tr>
+                          <th>Check</th>
+                          <th>Time</th>
+                          <th>Region</th>
+                          <th>Verdict</th>
+                          <th>Days left</th>
+                          <th>Issuer</th>
+                          <th>Handshake</th>
+                          <th>Protocol</th>
+                          <th>Fingerprint / Notes</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {runs.slice((runPage - 1) * 25, runPage * 25).map(row => (
+                          <tr key={`${row.sequence}-${row.status}`}>
+                            <td>#{row.sequence}</td>
+                            <td>{displayTimestamp(row.completedAt || row.scheduledAt)}</td>
+                            <td>{row.nodeRegion || row.region || monitor.targetRegion || '—'}</td>
+                            <td><span className={`ec-status ${row.status}`}>{certStatusLabel(row.certificateStatus || row.status)}</span></td>
+                            <td>{row.daysRemaining != null ? `${row.daysRemaining} d` : '—'}</td>
+                            <td>{row.issuer || '—'}</td>
+                            <td>{Number.isFinite(row.tlsHandshakeMs) ? `${row.tlsHandshakeMs} ms` : '—'}</td>
+                            <td>{row.tlsProtocol || '—'}</td>
+                            <td>
+                              {row.fingerprintSha256 && <code title={row.fingerprintSha256}>{row.fingerprintSha256.slice(0, 16)}…</code>}
+                              {row.fingerprintChanged && <small style={{ display: 'block', color: '#f59e0b' }}>Fingerprint rotated</small>}
+                              {row.errorReason && <small className="ec-observation-error">{row.errorReason}</small>}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {runs.length > 25 && (
+                    <div className="ev-pagination" style={{ marginTop: 12 }}>
+                      <button type="button" className="ps-btn-dark" disabled={runPage <= 1} onClick={() => setRunPage(p => p - 1)}>Previous</button>
+                      <span>Page {runPage} of {Math.ceil(runs.length / 25)} ({runs.length} checks)</span>
+                      <button type="button" className="ps-btn-dark" disabled={runPage >= Math.ceil(runs.length / 25)} onClick={() => setRunPage(p => p + 1)}>Next</button>
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className="ec-empty">No SSL probe runs have completed yet.</div>
               )}
+              <p className="ec-footnote">TLS inspection records the leaf X.509 certificate, issuer, validity window, and trust verdict observed by the exit node on port 443; full OCSP/CRL revocation and intermediate bundle trees are omitted when not returned by the platform socket layer.</p>
             </section>
 
             {showConfirm && (

@@ -62,6 +62,7 @@ class TaskExecutorService {
     required Map<String, String> headers,
     required List<int> bodyBytes,
     required int latencyMs,
+    int? ttfbMs,
   }) {
     if (serviceType == 'accessibility_testing') {
       final result = <String, dynamic>{
@@ -73,7 +74,7 @@ class TaskExecutorService {
 
       if (isHtml && bodyBytes.isNotEmpty) {
         final sample = utf8.decode(
-          bodyBytes.take(32768).toList(),
+          bodyBytes.take(262144).toList(),
           allowMalformed: true,
         );
         result['hasHtmlLang'] = RegExp(
@@ -81,7 +82,7 @@ class TaskExecutorService {
           caseSensitive: false,
         ).hasMatch(sample);
         result['hasDocumentTitle'] = RegExp(
-          r'<title\b[^>]*>[^<]+</title>',
+          r'<title\b[^>]*>[^<\s][^<]*</title>',
           caseSensitive: false,
         ).hasMatch(sample);
         result['hasMainLandmark'] = RegExp(
@@ -103,6 +104,49 @@ class TaskExecutorService {
         result['imagesMissingAlt'] = imgTags
             .where((m) => !RegExp(r'\balt\s*=', caseSensitive: false).hasMatch(m.group(0) ?? ''))
             .length;
+        final emptyAltCount = imgTags
+            .where((m) => RegExp(r'\balt\s*=\s*(?:""|\x27\x27)(?:\s|>|/)', caseSensitive: false).hasMatch(m.group(0) ?? ''))
+            .length;
+        if (emptyAltCount > 0) result['imagesEmptyAltCount'] = emptyAltCount;
+
+        final navCount = RegExp(r'<nav\b|\brole\s*=\s*["\x27]navigation["\x27]', caseSensitive: false).allMatches(sample).length;
+        final headerCount = RegExp(r'<header\b|\brole\s*=\s*["\x27]banner["\x27]', caseSensitive: false).allMatches(sample).length;
+        final footerCount = RegExp(r'<footer\b|\brole\s*=\s*["\x27]contentinfo["\x27]', caseSensitive: false).allMatches(sample).length;
+        if (navCount > 0) result['navCount'] = navCount;
+        if (headerCount > 0) result['headerCount'] = headerCount;
+        if (footerCount > 0) result['footerCount'] = footerCount;
+
+        final hasSkipLink = RegExp(
+          r'<a\b[^>]*href\s*=\s*["\x27]#[^"\x27]+["\x27][^>]*>[^<]*(?:skip|main|content)',
+          caseSensitive: false,
+        ).hasMatch(sample);
+        if (hasSkipLink) result['hasSkipLink'] = true;
+
+        final labelForIds = RegExp(
+          r'<label\b[^>]*\bfor\s*=\s*["\x27]([^"\x27]+)["\x27]',
+          caseSensitive: false,
+        ).allMatches(sample).map((m) => m.group(1) ?? '').where((s) => s.isNotEmpty).toSet();
+        final controlTags = RegExp(r'<(?:input|select|textarea)\b[^>]*>', caseSensitive: false).allMatches(sample);
+        var unlabeledCount = 0;
+        for (final match in controlTags) {
+          final tag = match.group(0) ?? '';
+          if (RegExp(r'\btype\s*=\s*["\x27]?(?:hidden|submit|button|reset|image)["\x27\s/>]', caseSensitive: false).hasMatch(tag)) {
+            continue;
+          }
+          final hasAria = RegExp(r'\b(?:aria-label|aria-labelledby|title)\s*=\s*["\x27][^"\x27]+', caseSensitive: false).hasMatch(tag);
+          final idMatch = RegExp(r'\bid\s*=\s*["\x27]([^"\x27]+)["\x27]', caseSensitive: false).firstMatch(tag);
+          final hasMatchingLabel = idMatch != null && labelForIds.contains(idMatch.group(1));
+          if (!hasAria && !hasMatchingLabel) {
+            unlabeledCount += 1;
+          }
+        }
+        if (unlabeledCount > 0) result['unlabeledFormFields'] = unlabeledCount;
+
+        final positiveTabIndexCount = RegExp(
+          r'\btabindex\s*=\s*["\x27]?([1-9]\d*)',
+          caseSensitive: false,
+        ).allMatches(sample).length;
+        if (positiveTabIndexCount > 0) result['positiveTabIndexCount'] = positiveTabIndexCount;
       }
 
       return result;
@@ -113,35 +157,57 @@ class TaskExecutorService {
         'httpSuccess': statusCode >= 200 && statusCode < 400,
         'responseSizeBytes': bodyBytes.length,
         'durationMs': latencyMs,
+        if (ttfbMs != null) 'ttfbMs': ttfbMs,
+        if (ttfbMs != null && latencyMs > 0)
+          'throughputBytesPerSec': ((bodyBytes.length * 1000) / latencyMs).round(),
       };
     }
     if (serviceType == 'localization_testing') {
-      final contentType = headers['content-type'];
+      final contentType = (headers['content-type'] ?? '').toLowerCase();
+      final isHtml = contentType.contains('text/html') || contentType.contains('application/xhtml+xml');
       String? htmlLanguage;
       String? metaLanguage;
       String? textDirection;
       int hreflangCount = 0;
-      if (contentType?.toLowerCase().startsWith('text/html') == true) {
+      List<String> hreflangLocales = const [];
+      if (isHtml && bodyBytes.isNotEmpty) {
         final sample = utf8.decode(
-          bodyBytes.take(16384).toList(),
+          bodyBytes.take(262144).toList(),
           allowMalformed: true,
         );
         htmlLanguage = RegExp(
           r'<html\b[^>]*\blang\s*=\s*["\x27]([^"\x27]+)',
           caseSensitive: false,
         ).firstMatch(sample)?.group(1);
-        textDirection = RegExp(
+        textDirection = (RegExp(
           r'<html\b[^>]*\bdir\s*=\s*["\x27]([^"\x27]+)',
           caseSensitive: false,
-        ).firstMatch(sample)?.group(1)?.toLowerCase();
-        metaLanguage = RegExp(
+        ).firstMatch(sample)?.group(1) ??
+            RegExp(
+              r'<body\b[^>]*\bdir\s*=\s*["\x27]([^"\x27]+)',
+              caseSensitive: false,
+            ).firstMatch(sample)?.group(1))?.toLowerCase();
+        metaLanguage = (RegExp(
           r'<meta\b[^>]*(?:http-equiv\s*=\s*["\x27]content-language["\x27]|name\s*=\s*["\x27]language["\x27])[^>]*\bcontent\s*=\s*["\x27]([^"\x27]+)',
           caseSensitive: false,
-        ).firstMatch(sample)?.group(1);
-        hreflangCount = RegExp(
-          r'<link\b[^>]*\bhreflang\s*=\s*["\x27][^"\x27]+',
+        ).firstMatch(sample)?.group(1) ??
+            RegExp(
+              r'<meta\b[^>]*\bcontent\s*=\s*["\x27]([^"\x27]+)["\x27][^>]*(?:http-equiv\s*=\s*["\x27]content-language["\x27]|name\s*=\s*["\x27]language["\x27])',
+              caseSensitive: false,
+            ).firstMatch(sample)?.group(1));
+        final hreflangMatches = RegExp(
+          r'<link\b[^>]*\bhreflang\s*=\s*["\x27]([^"\x27]+)["\x27]',
           caseSensitive: false,
-        ).allMatches(sample).length;
+        ).allMatches(sample).toList();
+        hreflangCount = hreflangMatches.length;
+        if (hreflangCount > 0) {
+          hreflangLocales = hreflangMatches
+              .map((m) => (m.group(1) ?? '').trim())
+              .where((s) => s.isNotEmpty)
+              .toSet()
+              .take(25)
+              .toList();
+        }
       }
       return {
         'contentLanguage': headers['content-language'],
@@ -149,6 +215,7 @@ class TaskExecutorService {
         'metaLanguage': ?metaLanguage,
         'textDirection': ?textDirection,
         if (hreflangCount > 0) 'hreflangCount': hreflangCount,
+        if (hreflangLocales.isNotEmpty) 'hreflangLocales': hreflangLocales,
         'responseHeaders': {
           for (final key in ['content-language', 'content-type', 'vary'])
             if (headers[key] != null) key: headers[key],
@@ -679,6 +746,7 @@ class TaskExecutorService {
             headers: responseHeaders,
             bodyBytes: bodyBytes,
             latencyMs: latencyMs,
+            ttfbMs: responseHeadersMs,
           ),
           if (!isSuccess)
             'error': !tunConfirmed && requireTunForwarding
