@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/config/backend_config.dart';
 import '../core/config/ice_server_config.dart';
 import 'backend_connectivity_service.dart';
+import 'auth_service.dart';
 import 'egress_probe_service.dart';
 import 'socket_service.dart';
 import 'node_service.dart';
@@ -25,6 +26,10 @@ class ForegroundNodeService {
   static bool _isRunning = false;
   static bool _bridgeInitialized = false;
   static StreamSubscription<dynamic>? _nativeEventSub;
+  static int _transitionEpoch = 0;
+
+  static final ValueNotifier<NetworkExecutionDecision?> executionDecisionNotifier =
+      ValueNotifier<NetworkExecutionDecision?>(null);
 
   static final ValueNotifier<bool> isRunningNotifier = ValueNotifier<bool>(
     false,
@@ -64,6 +69,17 @@ class ForegroundNodeService {
                 ? Map<String, dynamic>.from(raw['network'] as Map)
                 : <String, dynamic>{};
             unawaited(_handleNativeNetworkTransition(net));
+          } else if (event == 'vpn_revoked') {
+            final net = raw['network'] is Map
+                ? Map<String, dynamic>.from(raw['network'] as Map)
+                : <String, dynamic>{};
+            _addLog(
+              'NetShare internal TUN released (${raw['reason'] ?? 'revoked'}). Continuing participation without interrupting external VPN.',
+            );
+            _syncExecutionDecision(net);
+            if (_isRunning && net.isNotEmpty) {
+              unawaited(_handleNativeNetworkTransition(net));
+            }
           } else if (event == 'service_started') {
             final wasRunning = _isRunning;
             _isRunning = true;
@@ -91,8 +107,9 @@ class ForegroundNodeService {
           await _backgroundChannel.invokeMethod<bool>('isForegroundAgentRunning') ?? false;
       final prefs = await SharedPreferences.getInstance();
       final desired = prefs.getBool(_prefDesiredRunning) ?? false;
+      final hasSession = await AuthService.hasValidVerifiedSession();
 
-      if (nativeRunning && desired) {
+      if (nativeRunning && desired && hasSession) {
         _isRunning = true;
         isRunningNotifier.value = true;
         _attachSocketCallbacks();
@@ -214,34 +231,73 @@ class ForegroundNodeService {
     } catch (_) {}
   }
 
+  static NetworkExecutionDecision _syncExecutionDecision(
+    Map<String, dynamic> net,
+  ) {
+    final egress = EgressProbeService.current;
+    final decision = NetworkExecutionPolicy.resolve(
+      nativeNetwork: net,
+      egressExternalVpnActive: egress.externalVpnActive,
+      verificationStatus: egress.verificationStatus,
+      verified: egress.verified,
+    );
+    executionDecisionNotifier.value = decision;
+    return decision;
+  }
+
+  static Future<NetworkExecutionDecision> refreshExecutionDecision() async {
+    final net = await getNativeNetworkState();
+    return _syncExecutionDecision(net);
+  }
+
   static Future<void> _handleNativeNetworkTransition(Map<String, dynamic> net) async {
     if (!_isRunning) return;
+    final epoch = ++_transitionEpoch;
     final networkType = net['networkType']?.toString() ?? 'unknown';
     final externalVpn = net['externalVpnActive'] == true;
-    _addLog('Network switch detected ($networkType, externalVPN=$externalVpn). Refreshing connection & exit country...');
-    EgressProbeService.markUnverified(
+    final vpnRouted = net['vpnRouted'] is bool ? net['vpnRouted'] == true : externalVpn;
+    _syncExecutionDecision(net);
+    _addLog(
+      'Network transition ($networkType, externalVPN=$externalVpn, mode=${executionDecisionNotifier.value?.wireName ?? 'unknown'}). Re-verifying exit region without touching external VPN...',
+    );
+    EgressProbeService.markVerifying(
       networkType: networkType,
       externalVpnActive: externalVpn,
+      vpnRouted: vpnRouted,
       reason: 'Re-verifying after network transition',
     );
     NodeSocketService.emitNetworkChanged(
       networkType: networkType,
       externalVpnActive: externalVpn,
+      vpnRouted: vpnRouted,
     );
     try {
       await NodeService.reportNetworkState(
         networkType: networkType,
         externalVpnActive: externalVpn,
+        vpnRouted: vpnRouted,
         invalidateCountry: true,
       );
     } catch (_) {}
+
+    if (epoch != _transitionEpoch || !_isRunning) return;
 
     if (net['isConnected'] == true) {
       if (!NodeSocketService.isConnected) {
         await NodeSocketService.reconnect();
       }
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-      await _verifyEgressAndSyncNotification(reason: 'network_changed', networkSnapshot: net);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (epoch != _transitionEpoch || !_isRunning) return;
+      final latestNet = await getNativeNetworkState();
+      if (epoch != _transitionEpoch || !_isRunning) return;
+      _syncExecutionDecision(latestNet);
+      await _verifyEgressAndSyncNotification(
+        reason: 'network_changed',
+        networkSnapshot: latestNet,
+      );
+      if (epoch == _transitionEpoch && _isRunning) {
+        _syncExecutionDecision(latestNet);
+      }
     } else {
       await _updateForegroundNotification();
     }
@@ -272,6 +328,12 @@ class ForegroundNodeService {
   static Future<void> start({String? customServerUrl, String? apiKey}) async {
     if (_isRunning) return;
 
+    final hasVerifiedSession = await AuthService.hasValidVerifiedSession();
+    if (!hasVerifiedSession) {
+      _addLog('Participation blocked: verified authentication session required.');
+      throw StateError('Verify your email and sign in before starting node participation.');
+    }
+
     await initBridge();
     _isRunning = true;
     isRunningNotifier.value = true;
@@ -285,16 +347,16 @@ class ForegroundNodeService {
       }
     }
 
-    var vpnPermission = await NetShareVpnBridge.checkPermission();
-    if (!vpnPermission) {
-      _addLog('Android VPN permission is required for secure task routing.');
-      vpnPermission = await NetShareVpnBridge.requestPermission();
-    }
-    if (!vpnPermission) {
-      _isRunning = false;
-      isRunningNotifier.value = false;
-      _addLog('Node Agent start cancelled: VPN permission denied.');
-      throw StateError('Android VPN permission is required');
+    final netState = await getNativeNetworkState();
+    final decision = _syncExecutionDecision(netState);
+    if (decision.externalVpnActive) {
+      _addLog(
+        'External VPN active — participating in compatible passthrough mode without interrupting your VPN.',
+      );
+    } else {
+      _addLog(
+        'Foreground participation starting in ${decision.wireName} mode (internal TUN only used if needed for browser inspect).',
+      );
     }
 
     try {

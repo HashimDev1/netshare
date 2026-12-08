@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Sun, Eye, EyeOff, ArrowUpRight } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import { useAuth } from "../../context/authState";
+import { getAuthorizedHomeRoute, savePendingVerification } from "../../context/authSessionHelpers";
 import "./Login.css";
 
 function Login() {
@@ -27,28 +28,43 @@ function Login() {
 
   const handleLogin = async (e) => {
     e.preventDefault();
+    if (loading) return;
     setError("");
     setLoading(true);
 
     try {
       const res = await axiosInstance.post("/auth/login", form);
 
-      login(res.data.token, res.data.user);
+      if (!res.data?.token || res.data?.user?.isVerified !== true) {
+        setError("Email verification is required before logging in.");
+        return;
+      }
 
-      if (res.data.user.role === "admin") {
-        navigate("/admin/dashboard");
-      } else if (res.data.user.role === "node_participant") {
-        navigate("/node/dashboard");
-      } else if (
-        res.data.user.role === "platform_client" ||
-        res.data.user.role === "both"
-      ) {
-        navigate("/client/dashboard");
-      } else {
-        navigate("/node/dashboard");
+      if (login(res.data.token, res.data.user)) {
+        navigate(getAuthorizedHomeRoute(res.data.user.role), { replace: true });
       }
     } catch (err) {
-      setError(err.response?.data?.message || "Login failed");
+      const data = err.response?.data;
+      if (
+        err.response?.status === 403 &&
+        (data?.code === "EMAIL_VERIFICATION_REQUIRED" || data?.verificationRequired)
+      ) {
+        const targetEmail = data.email || form.email.trim().toLowerCase();
+        savePendingVerification("signup", {
+          email: targetEmail,
+          verificationToken: data.verificationToken || null,
+          cooldownSeconds: data.resendCooldownRemaining ?? 0,
+          deliveryMessage: "Please verify your email to finish activating your account.",
+        });
+        navigate("/verify-signup-otp", {
+          state: {
+            email: targetEmail,
+            verificationToken: data.verificationToken || null,
+          },
+        });
+        return;
+      }
+      setError(data?.message || "Login failed");
     } finally {
       setLoading(false);
     }

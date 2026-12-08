@@ -26,6 +26,7 @@
   min-height: 100vh;
   width: 100%;
   background: var(--ps-canvas);
+  color-scheme: dark;
   display: flex;
   color: var(--ps-text-primary);
   font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -111,6 +112,8 @@
   flex: 1;
   padding: 16px 14px;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -274,6 +277,54 @@
   max-width: calc(100% - var(--ps-sidebar-width));
 }
 
+.client-layout-root.no-sidebar .client-main-wrapper {
+  margin-left: 0;
+  width: 100%;
+  max-width: 100%;
+}
+
+.client-layout-root.full-bleed {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.client-layout-root.full-bleed .client-main-wrapper {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.client-layout-root.full-bleed .client-layout-content {
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.client-topbar-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--ps-border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ps-text-primary);
+  font-size: 0.82rem;
+  font-weight: 550;
+  text-decoration: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.client-topbar-back-link:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.07);
+}
+
 .client-topbar-container {
   height: var(--ps-topbar-height);
   min-height: var(--ps-topbar-height);
@@ -377,23 +428,22 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 42px;
-  padding: 0 17px;
-  border-radius: 9999px;
-  background: #111213;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--ps-surface-card);
+  border: 1px solid var(--ps-border-subtle);
+  color: var(--ps-text-primary);
   font-size: 12.5px;
   font-weight: 600;
   text-decoration: none;
-  transition: all 0.2s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .client-topbar-cta:hover {
-  background: #ffffff;
-  color: #070709;
-  border-color: #ffffff;
-  transform: translateY(-1px);
+  background: var(--ps-surface-card-hover);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 /* Wallet Pill */
@@ -401,19 +451,18 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 40px;
-  padding: 0 14px;
-  border-radius: 9999px;
-  background: #111213;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--ps-surface-card);
   border: 1px solid var(--ps-border-subtle);
   text-decoration: none;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .client-wallet-pill:hover {
-  border-color: rgba(6, 182, 212, 0.4);
-  background: #191b1c;
-  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.22);
+  background: var(--ps-surface-card-hover);
 }
 
 .client-wallet-pill-icon {
@@ -450,21 +499,20 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
-  border-radius: 9999px;
-  background: #111213;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--ps-surface-card);
   border: 1px solid var(--ps-border-subtle);
-  color: #e2e8f0;
+  color: var(--ps-text-primary);
   text-decoration: none;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .client-cart-pill:hover {
-  border-color: rgba(6, 182, 212, 0.45);
+  border-color: rgba(255, 255, 255, 0.22);
   color: #ffffff;
-  background: #191b1c;
-  transform: translateY(-1px);
+  background: var(--ps-surface-card-hover);
 }
 
 .client-cart-badge {
@@ -494,30 +542,31 @@
 .client-profile-trigger {
   display: flex;
   align-items: center;
-  gap: 9px;
-  height: 42px;
-  padding: 0 13px 0 5px;
-  border-radius: 9999px;
-  background: #111213;
+  gap: 8px;
+  height: 38px;
+  padding: 0 11px 0 6px;
+  border-radius: 10px;
+  background: var(--ps-surface-card);
   border: 1px solid var(--ps-border-subtle);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .client-profile-trigger:hover,
 .client-profile-trigger.active {
-  border-color: rgba(6, 182, 212, 0.3);
-  background: #191b1c;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: var(--ps-surface-card-hover);
 }
 
 .client-user-avatar {
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   flex: 0 0 auto;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #06b6d4, #a855f7);
-  color: #ffffff;
-  font-size: 13px;
+  border-radius: 7px;
+  background: rgba(6, 182, 212, 0.14);
+  border: 1px solid rgba(6, 182, 212, 0.28);
+  color: var(--ps-cyan);
+  font-size: 12px;
   font-weight: 700;
   display: flex;
   align-items: center;

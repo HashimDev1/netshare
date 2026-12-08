@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Plus, RefreshCw, Store, Edit, ImageOff, Package, Tag, KeyRound, Trash2, X } from "lucide-react";
+import { Plus, RefreshCw, Store, Edit, ImageOff, Package, Tag, KeyRound, Trash2, X, Eye, EyeOff, Ban, CheckCircle } from "lucide-react";
 import AdminLayout from "../../layouts/AdminLayout";
 import AdminPagination from "./AdminPagination";
 import {
@@ -7,6 +7,8 @@ import {
   adminCreateMarketplaceProduct,
   adminDeleteProductInventoryItem,
   adminGetMarketplaceProducts,
+  adminRevealProductInventoryItem,
+  adminToggleProductInventoryStatus,
   adminUpdateMarketplaceProduct,
 } from "../../api/marketplaceApi";
 import "./MarketplaceProducts.css";
@@ -28,6 +30,7 @@ const emptyForm = {
   imageUrl: "",
   stock: "10",
   status: "active",
+  isDemo: false,
 };
 
 const emptyVaultEntry = {
@@ -38,6 +41,8 @@ const emptyVaultEntry = {
   loginPassword: "",
   accessUrl: "",
   notes: "",
+  expiryDate: "",
+  licenseTerms: "",
 };
 
 function MarketplaceProducts() {
@@ -51,6 +56,9 @@ function MarketplaceProducts() {
   const [pageSize, setPageSize] = useState(25);
   const [vaultProductId, setVaultProductId] = useState("");
   const [vaultForm, setVaultForm] = useState(emptyVaultEntry);
+  const [bulkLines, setBulkLines] = useState("");
+  const [bulkMode, setBulkMode] = useState(false);
+  const [revealedVaultItems, setRevealedVaultItems] = useState({});
   const [vaultSaving, setVaultSaving] = useState(false);
   const newestProducts = [...products].sort(
     (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
@@ -102,6 +110,7 @@ function MarketplaceProducts() {
       imageUrl: product.imageUrl || "",
       stock: product.stock ?? "0",
       status: product.status || "active",
+      isDemo: Boolean(product.isDemo),
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -114,6 +123,9 @@ function MarketplaceProducts() {
           ? "license_key"
           : "voucher_code";
     setVaultProductId(product._id);
+    setRevealedVaultItems({});
+    setBulkLines("");
+    setBulkMode(false);
     setVaultForm({
       ...emptyVaultEntry,
       deliveryType: defaultType,
@@ -130,8 +142,36 @@ function MarketplaceProducts() {
     try {
       setVaultSaving(true);
       setMessage("");
-      await adminAddProductInventory(vaultProductId, { entry: vaultForm });
-      setMessage("Added voucher / login entry to Digital Vault.");
+      let entries = [];
+      if (bulkMode) {
+        const lines = bulkLines
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        entries = lines.map((line, i) => {
+          if (vaultForm.deliveryType === "account_login") {
+            const [loginEmail = "", loginPassword = "", notes = vaultForm.notes] = line.split("|").map((s) => s.trim());
+            return {
+              ...vaultForm,
+              label: vaultForm.label ? `${vaultForm.label} #${i + 1}` : `Account #${i + 1}`,
+              loginEmail,
+              loginPassword,
+              notes,
+            };
+          }
+          if (vaultForm.deliveryType === "access_link") {
+            const [accessUrl = "", notes = vaultForm.notes] = line.split("|").map((s) => s.trim());
+            return { ...vaultForm, accessUrl, notes };
+          }
+          const [code = "", notes = vaultForm.notes] = line.split("|").map((s) => s.trim());
+          return { ...vaultForm, code, notes };
+        });
+      } else {
+        entries = [vaultForm];
+      }
+      await adminAddProductInventory(vaultProductId, { entries });
+      setMessage(`Added ${entries.length} entry(s) to encrypted Digital Vault.`);
+      setBulkLines("");
       setVaultForm((prev) => ({
         ...emptyVaultEntry,
         deliveryType: prev.deliveryType,
@@ -140,6 +180,42 @@ function MarketplaceProducts() {
       await loadProducts();
     } catch (error) {
       setMessage(error.response?.data?.message || "Failed to add vault entry");
+    } finally {
+      setVaultSaving(false);
+    }
+  };
+
+  const handleToggleVaultStatus = async (productId, entry) => {
+    const nextStatus = entry.status === "disabled" ? "available" : "disabled";
+    try {
+      setVaultSaving(true);
+      await adminToggleProductInventoryStatus(productId, entry._id, nextStatus);
+      setMessage(`Vault item set to ${nextStatus}.`);
+      await loadProducts();
+    } catch (error) {
+      setMessage(error.response?.data?.message || "Failed to update vault item status");
+    } finally {
+      setVaultSaving(false);
+    }
+  };
+
+  const handleRevealVaultItem = async (productId, itemId) => {
+    if (revealedVaultItems[itemId]) {
+      setRevealedVaultItems((prev) => {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      return;
+    }
+    try {
+      setVaultSaving(true);
+      const data = await adminRevealProductInventoryItem(productId, itemId);
+      if (data?.item) {
+        setRevealedVaultItems((prev) => ({ ...prev, [itemId]: data.item }));
+      }
+    } catch (error) {
+      setMessage(error.response?.data?.message || "Failed to reveal vault secret");
     } finally {
       setVaultSaving(false);
     }
@@ -307,6 +383,10 @@ function MarketplaceProducts() {
               <input name="requiresTargetConfig" type="checkbox" checked={Boolean(form.requiresTargetConfig)} onChange={handleChange} />
               <span>Require Target URL &amp; Region Config</span>
             </label>
+            <label className="amp-field" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <input name="isDemo" type="checkbox" checked={Boolean(form.isDemo)} onChange={handleChange} />
+              <span>Demo / Sandbox Test Product</span>
+            </label>
           </div>
 
           <label className="amp-field amp-description-field">
@@ -353,7 +433,10 @@ function MarketplaceProducts() {
                   <span className={`amp-status ${product.status === "active" ? "is-active" : "is-inactive"}`}>{product.status || "active"}</span>
                 </div>
                 <div className="amp-card-content">
-                  <div className="amp-card-title-row"><span className="amp-category"><Tag size={12} />{product.category?.replaceAll("_", " ") || "Other"}</span></div>
+                  <div className="amp-card-title-row">
+                    <span className="amp-category"><Tag size={12} />{product.category?.replaceAll("_", " ") || "Other"}</span>
+                    {product.isDemo && <span className="amp-status is-inactive" style={{ marginLeft: 8 }}>DEMO</span>}
+                  </div>
                   <h3>{product.name}</h3>
                   <p>{product.description}</p>
                   <div className="amp-card-details">
@@ -412,6 +495,19 @@ function MarketplaceProducts() {
               </div>
 
               <form onSubmit={handleAddVaultEntry} style={{ display: "grid", gap: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <span style={{ fontSize: 12, color: "#94a3b8" }}>
+                    Summary: Available {activeVaultProduct.inventorySummary?.available ?? activeVaultProduct.availableDigitalStock ?? 0} · Assigned {activeVaultProduct.inventorySummary?.assigned ?? 0} · Disabled {activeVaultProduct.inventorySummary?.disabled ?? 0}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBulkMode((v) => !v)}
+                    style={{ fontSize: 12 }}
+                  >
+                    {bulkMode ? "Switch to Single Entry" : "Bulk Import (Multiple Lines)"}
+                  </button>
+                </div>
+
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
                   <label className="amp-field">
                     <span>Deliverable Type</span>
@@ -434,39 +530,82 @@ function MarketplaceProducts() {
                     />
                   </label>
                   <label className="amp-field">
-                    <span>Voucher / License Code</span>
+                    <span>Expiry Date <small>(Optional)</small></span>
                     <input
-                      value={vaultForm.code}
-                      onChange={(e) => setVaultForm((p) => ({ ...p, code: e.target.value }))}
-                      placeholder="e.g. XXXX-YYYY-ZZZZ"
+                      type="date"
+                      value={vaultForm.expiryDate}
+                      onChange={(e) => setVaultForm((p) => ({ ...p, expiryDate: e.target.value }))}
                     />
                   </label>
                   <label className="amp-field">
-                    <span>Login Email / Username</span>
+                    <span>License Terms <small>(Optional)</small></span>
                     <input
-                      value={vaultForm.loginEmail}
-                      onChange={(e) => setVaultForm((p) => ({ ...p, loginEmail: e.target.value }))}
-                      placeholder="e.g. account@example.com"
+                      value={vaultForm.licenseTerms}
+                      onChange={(e) => setVaultForm((p) => ({ ...p, licenseTerms: e.target.value }))}
+                      placeholder="e.g. Single user, 30 days"
                     />
                   </label>
-                  <label className="amp-field">
-                    <span>Password / PIN</span>
-                    <input
-                      value={vaultForm.loginPassword}
-                      onChange={(e) => setVaultForm((p) => ({ ...p, loginPassword: e.target.value }))}
-                      placeholder="Account password or PIN"
-                    />
-                  </label>
-                  <label className="amp-field">
-                    <span>Redemption / Access URL</span>
-                    <input
-                      type="url"
-                      value={vaultForm.accessUrl}
-                      onChange={(e) => setVaultForm((p) => ({ ...p, accessUrl: e.target.value }))}
-                      placeholder="https://..."
-                    />
-                  </label>
+
+                  {!bulkMode && (
+                    <>
+                      <label className="amp-field">
+                        <span>Voucher / License Code</span>
+                        <input
+                          value={vaultForm.code}
+                          onChange={(e) => setVaultForm((p) => ({ ...p, code: e.target.value }))}
+                          placeholder="e.g. XXXX-YYYY-ZZZZ"
+                        />
+                      </label>
+                      <label className="amp-field">
+                        <span>Login Email / Username</span>
+                        <input
+                          value={vaultForm.loginEmail}
+                          onChange={(e) => setVaultForm((p) => ({ ...p, loginEmail: e.target.value }))}
+                          placeholder="e.g. account@example.com"
+                        />
+                      </label>
+                      <label className="amp-field">
+                        <span>Password / PIN</span>
+                        <input
+                          type="password"
+                          value={vaultForm.loginPassword}
+                          onChange={(e) => setVaultForm((p) => ({ ...p, loginPassword: e.target.value }))}
+                          placeholder="Account password or PIN"
+                        />
+                      </label>
+                      <label className="amp-field">
+                        <span>Redemption / Access URL</span>
+                        <input
+                          type="url"
+                          value={vaultForm.accessUrl}
+                          onChange={(e) => setVaultForm((p) => ({ ...p, accessUrl: e.target.value }))}
+                          placeholder="https://..."
+                        />
+                      </label>
+                    </>
+                  )}
                 </div>
+
+                {bulkMode && (
+                  <label className="amp-field">
+                    <span>
+                      {vaultForm.deliveryType === "account_login"
+                        ? "One account per line: email|password|optional_notes"
+                        : "One code or URL per line (optional: value|notes)"}
+                    </span>
+                    <textarea
+                      rows={4}
+                      value={bulkLines}
+                      onChange={(e) => setBulkLines(e.target.value)}
+                      placeholder={
+                        vaultForm.deliveryType === "account_login"
+                          ? "user1@example.com|Secret123|Region US\nuser2@example.com|Secret456|Region US"
+                          : "CODE-1111-2222\nCODE-3333-4444"
+                      }
+                    />
+                  </label>
+                )}
+
                 <label className="amp-field">
                   <span>Instructions / Notes</span>
                   <input
@@ -477,56 +616,84 @@ function MarketplaceProducts() {
                 </label>
                 <div style={{ display: "flex", justifyContent: "flex-end" }}>
                   <button type="submit" disabled={vaultSaving}>
-                    <Plus size={15} /> {vaultSaving ? "Adding..." : "Add to Digital Vault"}
+                    <Plus size={15} /> {vaultSaving ? "Encrypting & Saving..." : bulkMode ? "Bulk Import to Vault" : "Add to Digital Vault"}
                   </button>
                 </div>
               </form>
 
               <div style={{ display: "grid", gap: 8 }}>
                 <strong style={{ color: "#ffffff", fontSize: 13 }}>
-                  Stocked Entries ({(activeVaultProduct.digitalInventory || []).length})
+                  Stocked Entries ({(activeVaultProduct.digitalInventory || []).length}) — Encrypted at Rest
                 </strong>
                 {(activeVaultProduct.digitalInventory || []).length === 0 ? (
                   <p style={{ color: "#94a3b8", fontSize: 12.5, margin: 0 }}>
                     No pre-stocked codes or logins yet. Orders for this item will await manual Admin delivery unless stocked here.
                   </p>
                 ) : (
-                  (activeVaultProduct.digitalInventory || []).map((entry) => (
-                    <div
-                      key={entry._id}
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 10,
-                        padding: 10,
-                        borderRadius: 8,
-                        border: "1px solid #262b33",
-                        background: "#0e1116",
-                        fontSize: 12,
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <strong style={{ color: "#ffffff" }}>
-                          [{entry.status}] {entry.label || activeVaultProduct.name} ({entry.deliveryType})
-                        </strong>
-                        <div style={{ color: "#94a3b8", wordBreak: "break-all" }}>
-                          {entry.code ? `Code: ${entry.code} ` : ""}
-                          {entry.loginEmail ? `Login: ${entry.loginEmail} ` : ""}
-                          {entry.accessUrl ? `URL: ${entry.accessUrl}` : ""}
+                  (activeVaultProduct.digitalInventory || []).map((entry) => {
+                    const revealed = revealedVaultItems[entry._id] || null;
+                    const codeText = revealed?.code || entry.codeMasked || "";
+                    const pwText = revealed?.loginPassword || entry.loginPasswordMasked || "";
+                    return (
+                      <div
+                        key={entry._id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 10,
+                          padding: 10,
+                          borderRadius: 8,
+                          border: "1px solid #262b33",
+                          background: "#0e1116",
+                          fontSize: 12,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <strong style={{ color: "#ffffff" }}>
+                            [{entry.status}] {entry.label || activeVaultProduct.name} ({entry.deliveryType}){entry.isDemo ? " · DEMO" : ""}
+                          </strong>
+                          <div style={{ color: "#94a3b8", wordBreak: "break-all" }}>
+                            {codeText ? `Code: ${codeText} ` : ""}
+                            {entry.loginEmail ? `Login: ${entry.loginEmail} ` : ""}
+                            {pwText ? `Pass: ${pwText} ` : ""}
+                            {entry.accessUrl ? `URL: ${entry.accessUrl}` : ""}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {(entry.hasCode || entry.hasPassword) && (
+                            <button
+                              type="button"
+                              disabled={vaultSaving}
+                              onClick={() => handleRevealVaultItem(activeVaultProduct._id, entry._id)}
+                            >
+                              {revealed ? <EyeOff size={14} /> : <Eye size={14} />} {revealed ? "Hide" : "Reveal"}
+                            </button>
+                          )}
+                          {entry.status !== "assigned" && (
+                            <button
+                              type="button"
+                              disabled={vaultSaving}
+                              onClick={() => handleToggleVaultStatus(activeVaultProduct._id, entry)}
+                            >
+                              {entry.status === "disabled" ? <CheckCircle size={14} /> : <Ban size={14} />}
+                              {entry.status === "disabled" ? "Enable" : "Disable"}
+                            </button>
+                          )}
+                          {entry.status !== "assigned" && (
+                            <button
+                              type="button"
+                              disabled={vaultSaving}
+                              onClick={() => handleRemoveVaultEntry(activeVaultProduct._id, entry._id)}
+                            >
+                              <Trash2 size={14} /> Remove
+                            </button>
+                          )}
                         </div>
                       </div>
-                      {entry.status !== "assigned" && (
-                        <button
-                          type="button"
-                          disabled={vaultSaving}
-                          onClick={() => handleRemoveVaultEntry(activeVaultProduct._id, entry._id)}
-                        >
-                          <Trash2 size={14} /> Remove
-                        </button>
-                      )}
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

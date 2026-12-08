@@ -8,8 +8,8 @@ function ProtectedRoute({ children }) {
     return <h2 style={{ padding: "40px" }}>Loading...</h2>;
   }
 
-  if (!user) {
-    return <Navigate to="/login" />;
+  if (!user || user.isVerified !== true) {
+    return <Navigate to="/login" replace />;
   }
 
   return children;

@@ -36,6 +36,7 @@ import Dispute from './models/Dispute.js';
 import TaskResult from './models/TaskResult.js';
 import CreditTransaction from './models/CreditTransaction.js';
 import TopUpRequest from './models/TopUpRequest.js';
+import TopUpQuote from './models/TopUpQuote.js';
 import WithdrawalRequest from './models/WithdrawalRequest.js';
 import ScreenshotArtifact from './models/ScreenshotArtifact.js';
 import RegionalUptimeMonitor from './models/RegionalUptimeMonitor.js';
@@ -73,7 +74,7 @@ await ensureIdentityIndexes();
 await ensureFinancialIndexes();
 // Do not serve writes before the deduplication/ownership indexes are ready.
 await Promise.all([AnomalyAlert.init(), Notification.init(), Dispute.init(), TaskResult.init(),
-  CreditTransaction.init(), TopUpRequest.init(), WithdrawalRequest.init()]);
+  CreditTransaction.init(), TopUpRequest.init(), TopUpQuote.init(), WithdrawalRequest.init()]);
 await Promise.all([RegionalUptimeMonitor.init(), RegionalUptimeRun.init()]);
 await Promise.all([ContentChangeMonitor.init(), ContentChangeRun.init()]);
 await Promise.all([EcommerceMonitor.init(), EcommerceObservation.init()]);

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
+import '../services/api_service.dart';
 import '../services/auth_service.dart';
 import '../widgets/brand_logo.dart';
 import '../widgets/custom_button.dart';
@@ -75,7 +76,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (!mounted) return;
 
       if (response['verificationRequired'] == false &&
-          response['token'] != null) {
+          response['token'] != null &&
+          response['user'] is Map &&
+          response['user']['isVerified'] == true) {
         Navigator.pushAndRemoveUntil(
           context,
           MaterialPageRoute(builder: (_) => const NodeDashboardScreen()),
@@ -84,22 +87,57 @@ class _RegisterScreenState extends State<RegisterScreen> {
         return;
       }
 
-      final developmentOtp = response['devOtp']?.toString();
-      if (developmentOtp == null) {
-        showMessage(
-          'Registration successful. Check your email for the verification code.',
-        );
-      }
+      final targetEmail =
+          response['email']?.toString() ??
+          response['identifier']?.toString() ??
+          email.toLowerCase();
+      final token = response['verificationToken']?.toString();
+      final cooldown =
+          (response['resendCooldownSeconds'] as num?)?.toInt() ?? 60;
+      final statusMsg = response['message']?.toString() ??
+          'Check your email for your verification code, including your Spam folder.';
+
+      showMessage(statusMsg);
 
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
           builder: (_) => VerifyOtpScreen(
-            email: response['identifier']?.toString() ?? email,
-            developmentOtp: developmentOtp,
+            email: targetEmail,
+            verificationToken: token,
+            initialCooldownSeconds: cooldown,
+            initialStatusMessage: statusMsg,
           ),
         ),
       );
+    } on ApiException catch (e) {
+      if (e.responseData?['verificationRequired'] == true) {
+        final targetEmail =
+            e.responseData?['email']?.toString() ?? email.toLowerCase();
+        final token = e.responseData?['verificationToken']?.toString();
+        final cooldown =
+            (e.responseData?['resendCooldownRemaining'] as num?)?.toInt() ?? 0;
+        await AuthService.savePendingVerification(
+          email: targetEmail,
+          verificationToken: token,
+          cooldownSeconds: cooldown,
+        );
+        if (!mounted) return;
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => VerifyOtpScreen(
+              email: targetEmail,
+              verificationToken: token,
+              initialCooldownSeconds: cooldown,
+              initialErrorMessage:
+                  e.errorCode == 'EMAIL_DELIVERY_FAILED' ? e.message : null,
+            ),
+          ),
+        );
+        return;
+      }
+      showMessage(e.message);
     } catch (e) {
       showMessage(e.toString().replaceAll('Exception:', '').trim());
     } finally {
@@ -126,8 +164,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     return Scaffold(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: p.canvas,
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
@@ -147,27 +186,27 @@ class _RegisterScreenState extends State<RegisterScreen> {
               Text(
                 'NETSHARE  /  ONBOARDING',
                 style: TextStyle(
-                  color: AppColors.cyan.withValues(alpha: 0.8),
+                  color: p.cyan.withValues(alpha: 0.85),
                   fontSize: 10,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1.2,
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
+              Text(
                 'Join NetShare',
                 style: TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.w900,
-                  color: AppColors.textPrimary,
+                  color: p.textPrimary,
                   letterSpacing: -0.5,
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
+              Text(
                 'Register your device as a NetShare Node Participant.',
                 style: TextStyle(
-                  color: AppColors.textSecondary,
+                  color: p.textSecondary,
                   fontSize: 13,
                   fontWeight: FontWeight.w500,
                 ),
@@ -226,10 +265,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
               Center(
                 child: TextButton(
                   onPressed: isLoading ? null : openExistingVerification,
-                  child: const Text(
+                  child: Text(
                     'Account already created? Verify OTP',
                     style: TextStyle(
-                      color: AppColors.cyan,
+                      color: p.cyan,
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                     ),
@@ -242,10 +281,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text(
+                  Text(
                     'Already registered? ',
                     style: TextStyle(
-                      color: AppColors.textSecondary,
+                      color: p.textSecondary,
                       fontSize: 13,
                     ),
                   ),
@@ -256,10 +295,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         MaterialPageRoute(builder: (_) => const LoginScreen()),
                       );
                     },
-                    child: const Text(
+                    child: Text(
                       'Sign In',
                       style: TextStyle(
-                        color: AppColors.cyan,
+                        color: p.cyan,
                         fontWeight: FontWeight.w800,
                         fontSize: 13,
                       ),

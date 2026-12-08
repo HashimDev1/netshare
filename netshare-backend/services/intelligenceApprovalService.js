@@ -129,7 +129,7 @@ export const requestCollectionApproval = async ({
   }
 
   let items = [];
-  const isFrontierAction = !['create_monitor', 'page_inspect', 'ssl_check'].includes(actionType);
+  const isFrontierAction = !['create_monitor', 'page_inspect', 'ssl_check', 'service_audit'].includes(actionType);
   let validatedServiceTarget = null;
 
   let normalizedMonitor = null;
@@ -159,6 +159,13 @@ export const requestCollectionApproval = async ({
     }
     validatedServiceTarget = await validatePublicCollectionUrl(monitorConfig?.targetUrl || project.startUrl, { allowHttp: false });
     if (!validatedServiceTarget.valid) throw fail(validatedServiceTarget.reason, 400, 'SECURITY_REJECTED');
+  } else if (actionType === 'service_audit') {
+    const allowedAudits = ['performance_testing', 'accessibility_testing', 'localization_testing'];
+    if (!allowedAudits.includes(monitorConfig?.serviceType)) {
+      throw fail('serviceType must be one of performance_testing, accessibility_testing, or localization_testing.', 400, 'INVALID_APPROVAL');
+    }
+    validatedServiceTarget = await validatePublicCollectionUrl(monitorConfig?.targetUrl || project.startUrl, { allowHttp: true });
+    if (!validatedServiceTarget.valid) throw fail(validatedServiceTarget.reason, 400, 'SECURITY_REJECTED');
   }
 
   // Prevent duplicate pending approvals & duplicate billing for identical in-flight requests
@@ -173,6 +180,8 @@ export const requestCollectionApproval = async ({
     };
     if (actionType === 'create_monitor') {
       dupQuery['monitorConfig.kind'] = (monitorConfig?.kind || 'ecommerce');
+    } else if (actionType === 'service_audit') {
+      dupQuery['monitorConfig.serviceType'] = monitorConfig?.serviceType;
     }
     const existingDup = await CollectionApproval.findOne(dupQuery);
     if (existingDup) {
@@ -402,12 +411,17 @@ export const approveCollectionRequest = async ({
       else monitorRes = await createEcommerceMonitor({ clientId, input: normalized.payload, idempotencyKey });
       const createdMonitorId = String(monitorRes._id || monitorRes.monitor?._id || '');
       summary = { kind: normalized.kind, monitorId: createdMonitorId, dispatchedTasks: [] };
-    } else if (claimed.actionType === 'page_inspect' || claimed.actionType === 'ssl_check') {
+    } else if (claimed.actionType === 'page_inspect' || claimed.actionType === 'ssl_check' || claimed.actionType === 'service_audit') {
       const cfg = claimed.monitorConfig || {};
+      const dispatchType = claimed.actionType === 'page_inspect'
+        ? BROWSER_PAGE_INSPECT
+        : claimed.actionType === 'ssl_check'
+          ? SSL_CERTIFICATE_CHECK
+          : cfg.serviceType;
       summary = await queueAndDispatchProjectServiceTask({
         projectId: project._id,
         clientId,
-        serviceType: claimed.actionType === 'page_inspect' ? BROWSER_PAGE_INSPECT : SSL_CERTIFICATE_CHECK,
+        serviceType: dispatchType,
         targetUrl: cfg.targetUrl || project.startUrl,
         targetRegion: cfg.targetRegion || project.targetRegion,
         browserPageInspect: cfg.captureScreenshot !== undefined ? { captureScreenshot: Boolean(cfg.captureScreenshot) } : null,
@@ -483,6 +497,10 @@ export const approveCollectionRequest = async ({
       const actionToolMap = {
         page_inspect: { toolName: 'RunPageInspection', label: 'Approval granted — running browser page inspection on Android network' },
         ssl_check: { toolName: 'CheckSslCertificate', label: 'Approval granted — verifying SSL/TLS certificate on Android network' },
+        service_audit: {
+          toolName: 'RunServiceAudit',
+          label: `Approval granted — running ${String(claimed.monitorConfig?.serviceType || 'technical audit').replace(/_/g, ' ')} on Android network`,
+        },
       };
       const meta = actionToolMap[claimed.actionType] || {
         toolName: 'CollectWebPage',

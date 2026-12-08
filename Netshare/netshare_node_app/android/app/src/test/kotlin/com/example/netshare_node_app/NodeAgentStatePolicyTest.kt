@@ -42,4 +42,97 @@ class NodeAgentStatePolicyTest {
         assertTrue(NodeAgentStatePolicy.requiresOemBatteryGuidance("realme"))
         assertFalse(NodeAgentStatePolicy.requiresOemBatteryGuidance("Google"))
     }
+
+    @Test
+    fun detectsExternalVpnOwnershipAndRefusesInternalTunAcquisition() {
+        assertEquals(
+            NodeAgentStatePolicy.VpnOwnership.EXTERNAL_VPN,
+            NodeAgentStatePolicy.detectVpnOwnership(
+                ownTunActive = false,
+                vpnNetworkCount = 1,
+                activeNetworkHasVpnTransport = true,
+                activeLinkIsOwnTun = false
+            )
+        )
+        assertEquals(
+            NodeAgentStatePolicy.VpnOwnership.EXTERNAL_VPN,
+            NodeAgentStatePolicy.detectVpnOwnership(
+                ownTunActive = true,
+                vpnNetworkCount = 2,
+                activeNetworkHasVpnTransport = true,
+                activeLinkIsOwnTun = false
+            )
+        )
+        assertEquals(
+            NodeAgentStatePolicy.VpnOwnership.NETSHARE_TUN,
+            NodeAgentStatePolicy.detectVpnOwnership(
+                ownTunActive = true,
+                vpnNetworkCount = 1,
+                activeNetworkHasVpnTransport = false,
+                activeLinkIsOwnTun = false
+            )
+        )
+        assertEquals(
+            NodeAgentStatePolicy.VpnOwnership.NONE,
+            NodeAgentStatePolicy.detectVpnOwnership(
+                ownTunActive = false,
+                vpnNetworkCount = 0,
+                activeNetworkHasVpnTransport = false,
+                activeLinkIsOwnTun = false
+            )
+        )
+
+        assertFalse(NodeAgentStatePolicy.canAcquireInternalVpn(externalVpnActive = true, isConnected = true))
+        assertFalse(NodeAgentStatePolicy.canAcquireInternalVpn(externalVpnActive = false, isConnected = false))
+        assertTrue(NodeAgentStatePolicy.canAcquireInternalVpn(externalVpnActive = false, isConnected = true))
+    }
+
+    @Test
+    fun resolvesAuthoritativeExecutionModesForDirectExternalVpnAndOffline() {
+        assertEquals(
+            NodeAgentStatePolicy.ExecutionMode.UNAVAILABLE,
+            NodeAgentStatePolicy.resolveExecutionMode(
+                isConnected = false,
+                externalVpnActive = true,
+                ownTunActive = false,
+                isValidated = false
+            )
+        )
+        assertEquals(
+            NodeAgentStatePolicy.ExecutionMode.EXTERNAL_VPN_PASSTHROUGH,
+            NodeAgentStatePolicy.resolveExecutionMode(
+                isConnected = true,
+                externalVpnActive = true,
+                ownTunActive = true,
+                isValidated = true
+            )
+        )
+        assertEquals(
+            NodeAgentStatePolicy.ExecutionMode.NETSHARE_MANAGED_VPN,
+            NodeAgentStatePolicy.resolveExecutionMode(
+                isConnected = true,
+                externalVpnActive = false,
+                ownTunActive = true,
+                isValidated = true
+            )
+        )
+        assertEquals(
+            NodeAgentStatePolicy.ExecutionMode.VERIFYING,
+            NodeAgentStatePolicy.resolveExecutionMode(
+                isConnected = true,
+                externalVpnActive = false,
+                ownTunActive = false,
+                isValidated = false
+            )
+        )
+        assertEquals(
+            NodeAgentStatePolicy.ExecutionMode.DIRECT,
+            NodeAgentStatePolicy.resolveExecutionMode(
+                isConnected = true,
+                externalVpnActive = false,
+                ownTunActive = false,
+                isValidated = true
+            )
+        )
+    }
 }

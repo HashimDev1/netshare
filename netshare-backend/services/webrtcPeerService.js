@@ -46,8 +46,8 @@ const DC_OPEN_TIMEOUT_MS = config.webrtc.dcOpenTimeoutMs;
 const IDLE_TIMEOUT_MS = config.webrtc.idleTimeoutMs;
 const MAX_PENDING_ICE_CANDIDATES = 64;
 const MAX_CANDIDATE_LENGTH = 2048;
-const WEBRTC_CHUNK_SIZE_CHARS = 48 * 1024;
-const MAX_WEBRTC_CHUNKS = 64;
+const WEBRTC_CHUNK_SIZE_CHARS = 12 * 1024;
+const MAX_WEBRTC_CHUNKS = 256;
 const MAX_WEBRTC_ASSEMBLED_CHARS = 2 * 1024 * 1024;
 const MAX_CONCURRENT_CHUNK_GROUPS = 8;
 
@@ -234,10 +234,11 @@ export const createPeer = (routingSessionId, callbacks = {}, options = {}) => {
 
   const iceConfig = getNativeIceConfig(options);
   let pc;
+  let nativePc = null;
   if (options.peerConnection) {
     pc = options.peerConnection;
   } else {
-    const nativePc = new PeerConnection(`netshare-${routingSessionId}`, {
+    nativePc = new PeerConnection(`netshare-${routingSessionId}`, {
       iceServers: iceConfig.iceServers,
     });
     pc = new RTCPeerConnection({ peerConnection: nativePc, iceServers: [] });
@@ -246,6 +247,7 @@ export const createPeer = (routingSessionId, callbacks = {}, options = {}) => {
   const entry = {
     routingSessionId,
     pc,
+    nativePc,
     dc: null,
     state: 'created',
     iceRestartCount: 0,
@@ -396,7 +398,7 @@ const dispatchVerifiedEnvelope = (routingSessionId, entry, msg, callbacks) => {
     if (!groupId || groupId.length > 80 ||
         !Number.isInteger(total) || total < 1 || total > MAX_WEBRTC_CHUNKS ||
         !Number.isInteger(index) || index < 0 || index >= total ||
-        typeof data !== 'string' || data.length > 64 * 1024) {
+        typeof data !== 'string' || data.length > 16 * 1024) {
       logger.warn({ routingSessionId, groupId, index, total }, 'Rejected malformed DataChannel chunk');
       return;
     }
@@ -804,6 +806,26 @@ export const isPeerInState = (routingSessionId, ...states) => {
   const entry = peerRegistry.get(routingSessionId);
   if (!entry) return false;
   return states.includes(entry.state);
+};
+
+export const getPeerCandidatePair = (routingSessionId) => {
+  const entry = peerRegistry.get(routingSessionId);
+  if (!entry?.nativePc || typeof entry.nativePc.getSelectedCandidatePair !== 'function') {
+    return null;
+  }
+  try {
+    const pair = entry.nativePc.getSelectedCandidatePair();
+    if (!pair) return null;
+    return {
+      localType: pair.local?.type || 'unknown',
+      remoteType: pair.remote?.type || 'unknown',
+      rttMs: typeof entry.nativePc.rtt === 'function' ? entry.nativePc.rtt() : null,
+      bytesSent: typeof entry.nativePc.bytesSent === 'function' ? entry.nativePc.bytesSent() : null,
+      bytesReceived: typeof entry.nativePc.bytesReceived === 'function' ? entry.nativePc.bytesReceived() : null,
+    };
+  } catch {
+    return null;
+  }
 };
 
 /**

@@ -21,6 +21,8 @@ const contentChangeMonitorSchema = new mongoose.Schema({
   // Target configuration
   targetUrl:        { type: String, required: true, maxlength: 2048 },
   targetRegion:     { type: String, required: true, trim: true, maxlength: 80 },
+  objective:        { type: String, default: null, trim: true, maxlength: 500 },
+  alertOnCategories:{ type: [String], default: undefined },
 
   // Scheduling configuration
   intervalMinutes:  { type: Number, required: true, min: 5, max: 1440 },
@@ -52,6 +54,9 @@ const contentChangeMonitorSchema = new mongoose.Schema({
   lastContentHash:     { type: String, match: /^[a-f0-9]{64}$/, default: null },
   lastContentPreview:  { type: String, maxlength: 2048, default: null },
   lastContentType:     { type: String, maxlength: 100, default: null },
+  lastChangeCategory:  { type: String, maxlength: 64, default: null },
+  lastChangeImportance:{ type: String, enum: ['low', 'medium', 'high', 'critical', null], default: null },
+  lastMeaningfulSummary:{ type: String, maxlength: 500, default: null },
   totalChanges:        { type: Number, default: 0, min: 0 },
 
   // Lifecycle

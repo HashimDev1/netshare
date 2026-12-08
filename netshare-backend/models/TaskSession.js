@@ -46,6 +46,11 @@ const taskSessionSchema = new mongoose.Schema(
       default: 0,
     },
 
+    allocationEvidence: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
     logs: [
       {
         message: String,

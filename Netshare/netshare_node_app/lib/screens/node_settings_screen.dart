@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 import '../models/node_device_model.dart';
 import '../services/node_service.dart';
 import '../widgets/custom_button.dart';
@@ -88,28 +88,31 @@ class _NodeSettingsScreenState extends State<NodeSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     return Scaffold(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: p.canvas,
       appBar: AppBar(
+        backgroundColor: p.canvas,
+        foregroundColor: p.textPrimary,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'NETSHARE  /  CONFIG',
               style: TextStyle(
-                color: AppColors.cyan.withValues(alpha: 0.8),
+                color: p.cyan.withValues(alpha: 0.85),
                 fontSize: 10,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1.2,
               ),
             ),
             const SizedBox(height: 2),
-            const Text(
+            Text(
               'Node Settings',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w800,
-                color: AppColors.textPrimary,
+                color: p.textPrimary,
               ),
             ),
           ],
@@ -120,10 +123,10 @@ class _NodeSettingsScreenState extends State<NodeSettingsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               'CONTRIBUTION THRESHOLDS',
               style: TextStyle(
-                color: AppColors.textMuted,
+                color: p.textMuted,
                 fontSize: 10.5,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1.0,
@@ -133,9 +136,9 @@ class _NodeSettingsScreenState extends State<NodeSettingsScreen> {
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
-                color: AppColors.surface,
+                color: p.surface,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.border),
+                border: Border.all(color: p.border),
               ),
               child: Column(
                 children: [

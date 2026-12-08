@@ -1,26 +1,47 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import axiosInstance from '../../api/axiosInstance';
-import ClientLayout from '../../layouts/ClientLayout';
-import { useSocket } from '../../context/socketState';
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Download, Eye, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import axiosInstance from "../../api/axiosInstance";
+import ClientLayout from "../../layouts/ClientLayout";
+import { useSocket } from "../../context/socketState";
 import {
-  SSL_SERVICE_TAGLINE,
+  CompactMetricsRow,
+  MonitorEmptyState,
+  MonitorPageHeader,
+  MonitorToolbar,
+  RowActionMenu,
+} from "../../components/client/MonitorPagePrimitives";
+import { downloadJson } from "./monitorExport";
+import {
   certStatusLabel,
   displayTimestamp,
+  formatIssuerShort,
+  formatSslExpiration,
   isSslMonitorCreationEnabled,
-  shortFingerprint,
   summarizeSslMonitors,
-} from './sslMonitorView';
-import './EcommerceMonitors.css';
+} from "./sslMonitorView";
 
-const metrics = [
-  ['total', 'Monitored endpoints'],
-  ['active', 'Active monitors'],
-  ['healthy', 'Valid certificates'],
-  ['alerts', 'Cert warnings / alerts'],
-  ['checks', 'Completed TLS checks'],
-  ['credits', 'Credits consumed'],
+const HELP_SECTIONS = [
+  {
+    heading: "Why monitor SSL certificates",
+    body: "Detect expiring certificates, untrusted chains, or domain mismatches from real regional nodes before visitors see browser security warnings.",
+  },
+  {
+    heading: "How checks work",
+    bullets: [
+      "Enter an HTTPS URL and expiry warning window (for example, 30 days before expiry).",
+      "Verified regional devices verify live port 443 TLS handshakes and certificate validity.",
+      "Pause or cancel any monitor anytime—unused reserved credits return automatically.",
+    ],
+  },
 ];
+
+const statusToneClass = (certStatus) => {
+  if (certStatus === "valid") return "completed";
+  if (certStatus === "expiring_soon" || certStatus === "changed") return "pending";
+  if (["expired", "untrusted", "failed"].includes(certStatus)) return "failed";
+  return "";
+};
 
 export default function SslMonitors() {
   const navigate = useNavigate();
@@ -28,23 +49,39 @@ export default function SslMonitors() {
   const [monitors, setMonitors] = useState([]);
   const [capabilities, setCapabilities] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [busyId, setBusyId] = useState("");
+  const [confirmCancel, setConfirmCancel] = useState(null);
   const [revision, setRevision] = useState(0);
 
-  const load = useCallback(async signal => {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [healthFilter, setHealthFilter] = useState("all");
+  const [regionFilter, setRegionFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("newest");
+
+  const load = useCallback(async (signal) => {
     setLoading(true);
-    setError('');
+    setError("");
     try {
-      const capRes = await axiosInstance.get('/tasks/capabilities', { signal });
+      const [capRes, listRes] = await Promise.all([
+        axiosInstance.get("/tasks/capabilities", { signal }),
+        axiosInstance.get("/ssl-monitors?limit=100", { signal }),
+      ]);
       setCapabilities(capRes.data);
-      const listRes = await axiosInstance.get('/ssl-monitors?limit=100', { signal });
-      if (listRes.data?.serviceType !== 'SSL_CERTIFICATE_MONITOR' || !Array.isArray(listRes.data?.monitors)) {
-        throw new Error('The SSL monitor response is incomplete.');
+      if (
+        listRes.data?.serviceType !== "SSL_CERTIFICATE_MONITOR" ||
+        !Array.isArray(listRes.data?.monitors)
+      ) {
+        throw new Error("Unable to read SSL monitors.");
       }
       setMonitors(listRes.data.monitors);
     } catch (err) {
-      if (err.code !== 'ERR_CANCELED') {
-        setError(err.response?.data?.message || err.message || 'Could not load SSL certificate monitors.');
+      if (err.code !== "ERR_CANCELED") {
+        setError(
+          err.response?.data?.message ||
+            "Could not load SSL certificate monitors. Please retry."
+        );
       }
     } finally {
       setLoading(false);
@@ -61,161 +98,339 @@ export default function SslMonitors() {
 
   useEffect(() => {
     if (!socket) return undefined;
-    const onMonitorUpdated = () => setRevision(v => v + 1);
-    socket.on('monitor:updated', onMonitorUpdated);
-    return () => socket.off('monitor:updated', onMonitorUpdated);
+    const onMonitorUpdated = () => setRevision((v) => v + 1);
+    socket.on("monitor:updated", onMonitorUpdated);
+    return () => socket.off("monitor:updated", onMonitorUpdated);
   }, [socket]);
 
   const summary = useMemo(() => summarizeSslMonitors(monitors), [monitors]);
   const canCreate = isSslMonitorCreationEnabled(capabilities);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [healthFilter, setHealthFilter] = useState('all');
+
+  const regionOptions = useMemo(() => {
+    const regions = [...new Set(monitors.map((m) => m.targetRegion).filter(Boolean))].sort();
+    return [
+      { value: "all", label: "All regions" },
+      ...regions.map((r) => ({ value: r, label: r })),
+    ];
+  }, [monitors]);
 
   const filteredMonitors = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return monitors.filter(m => {
-      if (healthFilter === 'valid' && m.lastCertificateStatus !== 'valid') return false;
-      if (healthFilter === 'alerts' && ['valid', 'pending'].includes(m.lastCertificateStatus || 'pending')) return false;
-      if (healthFilter === 'pending' && (m.lastCertificateStatus || 'pending') !== 'pending') return false;
+    const rows = monitors.filter((m) => {
+      if (healthFilter === "valid" && m.lastCertificateStatus !== "valid") return false;
+      if (
+        healthFilter === "attention" &&
+        ["valid", "pending"].includes(m.lastCertificateStatus || "pending")
+      ) {
+        return false;
+      }
+      if (healthFilter === "paused" && m.status !== "paused") return false;
+      if (healthFilter === "pending" && (m.lastCertificateStatus || "pending") !== "pending") {
+        return false;
+      }
+      if (regionFilter !== "all" && m.targetRegion !== regionFilter) return false;
       if (q) {
-        const hay = `${m.hostname || ''} ${m.targetUrl || ''} ${m.lastIssuer || ''} ${m.targetRegion || ''}`.toLowerCase();
+        const hay = `${m.hostname || ""} ${m.targetUrl || ""} ${m.lastIssuer || ""} ${m.targetRegion || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [monitors, searchQuery, healthFilter]);
+
+    if (sortBy === "expiry") {
+      return [...rows].sort((a, b) => {
+        const da = typeof a.lastDaysRemaining === "number" ? a.lastDaysRemaining : 999999;
+        const db = typeof b.lastDaysRemaining === "number" ? b.lastDaysRemaining : 999999;
+        return da - db;
+      });
+    }
+    if (sortBy === "domain") {
+      return [...rows].sort((a, b) =>
+        String(a.hostname || a.targetUrl || "").localeCompare(
+          String(b.hostname || b.targetUrl || "")
+        )
+      );
+    }
+    return rows;
+  }, [monitors, searchQuery, healthFilter, regionFilter, sortBy]);
+
+  const handleTogglePause = async (monitor) => {
+    const action = monitor.status === "paused" ? "resume" : "pause";
+    try {
+      setBusyId(monitor._id);
+      setActionError("");
+      await axiosInstance.put(`/ssl-monitors/${encodeURIComponent(monitor._id)}/${action}`);
+      setRevision((v) => v + 1);
+    } catch (err) {
+      setActionError(err.response?.data?.message || `Could not ${action} monitor.`);
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!confirmCancel) return;
+    try {
+      setBusyId(confirmCancel._id);
+      setActionError("");
+      await axiosInstance.delete(`/ssl-monitors/${encodeURIComponent(confirmCancel._id)}`);
+      setConfirmCancel(null);
+      setRevision((v) => v + 1);
+    } catch (err) {
+      setActionError(err.response?.data?.message || "Could not cancel monitor.");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const hasFilters = Boolean(searchQuery.trim() || healthFilter !== "all" || regionFilter !== "all");
 
   return (
-    <ClientLayout pageTitle="SSL Certificate Monitoring" pageSubtitle="Regional X.509 certificate & TLS checks">
-      <main className="ec-page">
-        <header className="ps-page-header ec-header">
-          <div>
-            <p className="ec-kicker">NETSHARE / TLS SECURITY &amp; COMPLIANCE</p>
-            <h1 className="ps-page-title">SSL Certificate Monitoring</h1>
-            <p className="ps-page-subtitle">{SSL_SERVICE_TAGLINE}</p>
-          </div>
-          <div className="ec-actions">
-            <button className="ps-btn-dark" disabled={loading} onClick={() => setRevision(v => v + 1)}>Refresh</button>
-            {canCreate && <Link className="ps-btn-white" to="/client/ssl-monitors/new">Create SSL monitor</Link>}
-          </div>
-        </header>
+    <ClientLayout pageTitle="SSL Certificate Monitoring" pageSubtitle="">
+      <div className="ps-monitor-page">
+        <MonitorPageHeader
+          title="SSL Certificate Monitoring"
+          subtitle="Track HTTPS certificate health, expiration windows, and regional TLS checks."
+          createTo="/client/ssl-monitors/new"
+          createLabel="New Monitor"
+          canCreate={canCreate}
+          onRefresh={() => setRevision((v) => v + 1)}
+          refreshing={loading}
+          helpTitle="SSL Certificate Monitoring Guide"
+          helpSections={HELP_SECTIONS}
+        />
 
         {capabilities && !canCreate && (
-          <div className="ec-notice" role="status">
-            <strong>New SSL monitor scheduling is currently unavailable</strong>
-            <span>Existing stored certificate history remains accessible below. Contact platform operations to enable new SSL schedules.</span>
+          <div className="ps-alert error" role="status">
+            <span>New SSL monitor scheduling is currently unavailable. Existing records remain readable below.</span>
           </div>
         )}
 
-        {error && (
+        {(error || actionError) && (
           <div className="ps-alert error" role="alert">
-            <span>{error}</span>
-            <button className="ps-btn-dark" onClick={() => setRevision(v => v + 1)}>Retry</button>
+            <span>{error || actionError}</span>
+            <button type="button" className="ps-btn-dark" style={{ height: 32 }} onClick={() => setRevision((v) => v + 1)}>
+              Retry
+            </button>
           </div>
         )}
 
-        <section className="ec-metrics" aria-label="SSL monitoring summary">
-          {metrics.map(([key, label]) => (
-            <article className="ec-metric" key={key}>
-              <span>{label}</span>
-              <strong>{loading && !monitors.length ? 'Loading' : error && !monitors.length ? 'Unavailable' : summary[key]}</strong>
-              <small>Verified TLS observations</small>
-            </article>
-          ))}
-        </section>
+        <CompactMetricsRow
+          loading={loading && !monitors.length}
+          error={Boolean(error && !monitors.length)}
+          metrics={[
+            { key: "total", label: "Monitored endpoints", value: summary.total },
+            { key: "active", label: "Active monitors", value: summary.active },
+            { key: "healthy", label: "Valid certificates", value: summary.healthy, tone: "good" },
+            {
+              key: "alerts",
+              label: "Requiring attention",
+              value: summary.alerts,
+              tone: summary.alerts > 0 ? "warn" : "",
+            },
+          ]}
+        />
 
-        <section className="ec-guide-grid" aria-label="How SSL monitoring works">
-          <article className="ec-guide-card">
-            <h3>Why teams monitor SSL</h3>
-            <p>Catch expiring certificates, untrusted chains, or wrong-domain TLS configs before customers see security warnings.</p>
-          </article>
-          <article className="ec-guide-card">
-            <h3>How checks run</h3>
-            <ul>
-              <li>1. Enter your HTTPS website and choose a warning window (e.g., 30 days before expiry).</li>
-              <li>2. NetShare checks the live certificate from residential Android devices in your chosen region.</li>
-              <li>3. Alerts trigger on expiry, untrusted CAs, hostname mismatch, or fingerprint changes.</li>
-            </ul>
-          </article>
-          <article className="ec-guide-card">
-            <h3>Common use cases &amp; pricing</h3>
-            <p>Protect e-commerce checkouts, customer portals, and APIs. Checks reserve credits upfront and refund unused budget if cancelled (<Link className="ec-inline-link" to="/client/marketplace">view credit packs</Link>).</p>
-          </article>
-        </section>
+        <section className="ps-monitor-panel" aria-label="SSL Certificate Inventory">
+          <MonitorToolbar
+            search={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchPlaceholder="Search domain or organization..."
+            filters={[
+              {
+                label: "Certificate status",
+                value: healthFilter,
+                onChange: setHealthFilter,
+                options: [
+                  { value: "all", label: "All statuses" },
+                  { value: "valid", label: "Valid certificates" },
+                  { value: "attention", label: "Requires attention" },
+                  { value: "pending", label: "Not yet checked" },
+                  { value: "paused", label: "Paused monitors" },
+                ],
+              },
+              {
+                label: "Region",
+                value: regionFilter,
+                onChange: setRegionFilter,
+                options: regionOptions,
+              },
+            ]}
+            sortValue={sortBy}
+            onSortChange={setSortBy}
+            sortOptions={[
+              { value: "newest", label: "Sort: Newest" },
+              { value: "expiry", label: "Sort: Expiring soonest" },
+              { value: "domain", label: "Sort: Domain A–Z" },
+            ]}
+          />
 
-        <section className="ec-panel">
-          <div className="ec-panel-heading" style={{ flexWrap: 'wrap', gap: 12 }}>
-            <div>
-              <p className="ec-kicker">CERTIFICATE INVENTORY</p>
-              <h2>Monitored HTTPS endpoints</h2>
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <input
-                type="search"
-                placeholder="Search domains or issuers..."
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                style={{ background: 'rgba(2,6,23,0.65)', border: '1px solid rgba(148,163,184,0.25)', borderRadius: 8, padding: '6px 10px', color: '#f8fafc', fontSize: 13 }}
-              />
-              {[['all', 'All'], ['valid', 'Valid'], ['alerts', 'Alerts'], ['pending', 'Pending']].map(([val, lbl]) => (
-                <button key={val} type="button" className={healthFilter === val ? 'ps-btn-white' : 'ps-btn-dark'} onClick={() => setHealthFilter(val)} style={{ fontSize: 12, padding: '6px 10px' }}>{lbl}</button>
-              ))}
-            </div>
-          </div>
           {loading && !monitors.length ? (
-            <div className="ec-empty">Loading SSL certificate monitors…</div>
+            <div className="ps-loading-state">Loading SSL certificate monitors...</div>
           ) : !error && !filteredMonitors.length ? (
-            <div className="ec-empty">
-              <strong>{monitors.length ? 'No endpoints match current filter' : 'No SSL monitors yet'}</strong>
-              <p>{monitors.length ? 'Clear the domain search or health filter to view all monitors.' : 'Create a monitor to verify HTTPS certificates, expiry windows, and SHA-256 fingerprints from regional nodes.'}</p>
-              {canCreate && !monitors.length && <Link className="ps-btn-white" to="/client/ssl-monitors/new">Set up an SSL monitor</Link>}
-            </div>
+            <MonitorEmptyState
+              hasFilters={hasFilters}
+              onClearFilters={() => {
+                setSearchQuery("");
+                setHealthFilter("all");
+                setRegionFilter("all");
+              }}
+              emptyTitle="No monitors yet."
+              emptyDescription="Add an HTTPS endpoint to monitor certificate validity and expiration dates."
+              createTo="/client/ssl-monitors/new"
+              createLabel="New Monitor"
+              canCreate={canCreate}
+            />
           ) : (
-            <div className="ec-table-wrap">
-              <table className="ec-table">
+            <div className="ps-table-wrapper">
+              <table className="ps-monitor-table">
                 <thead>
                   <tr>
                     <th>Domain</th>
-                    <th>Certificate health</th>
-                    <th>Days left</th>
-                    <th>Issuer</th>
-                    <th>SHA-256 fingerprint</th>
+                    <th>Certificate status</th>
+                    <th>Expiration</th>
                     <th>Region</th>
-                    <th>Last check</th>
-                    <th>Schedule</th>
+                    <th>Last checked</th>
+                    <th style={{ textAlign: "right" }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredMonitors.map(monitor => (
-                    <tr
-                      key={monitor._id}
-                      onClick={() => navigate(`/client/ssl-monitors/${monitor._id}`)}
-                      tabIndex="0"
-                      onKeyDown={event => { if (event.key === 'Enter') navigate(`/client/ssl-monitors/${monitor._id}`); }}
-                    >
-                      <td>
-                        <strong>{monitor.hostname || monitor.targetUrl}</strong>
-                        <small>{monitor.targetUrl}</small>
-                      </td>
-                      <td>
-                        <span className={`ec-stock ${monitor.lastCertificateStatus === 'valid' ? 'in' : monitor.lastCertificateStatus === 'pending' ? 'unknown' : 'out'}`}>
-                          {certStatusLabel(monitor.lastCertificateStatus)}
-                        </span>
-                      </td>
-                      <td>{monitor.lastDaysRemaining != null ? `${monitor.lastDaysRemaining} days` : 'Not recorded'}</td>
-                      <td>{monitor.lastIssuer || 'Not recorded'}</td>
-                      <td><code>{shortFingerprint(monitor.lastFingerprintSha256)}</code></td>
-                      <td>{monitor.targetRegion}</td>
-                      <td>{displayTimestamp(monitor.lastRunAt)}</td>
-                      <td><span className={`ec-status ${monitor.status}`}>{monitor.status?.replaceAll('_', ' ') || 'Unknown'}</span></td>
-                    </tr>
-                  ))}
+                  {filteredMonitors.map((monitor) => {
+                    const certStatus = monitor.lastCertificateStatus || "pending";
+                    const monitorPaused = monitor.status === "paused";
+                    const monitorExhausted = monitor.status === "budget_exhausted";
+                    const monitorEnded = ["completed", "cancelled"].includes(monitor.status);
+                    const issuerOrg = formatIssuerShort(monitor.lastIssuer);
+
+                    const rowActions = [
+                      {
+                        label: "View details",
+                        icon: <Eye size={14} />,
+                        onClick: () => navigate(`/client/ssl-monitors/${monitor._id}`),
+                      },
+                      {
+                        label: "Check again",
+                        icon: <RefreshCw size={14} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/submit-task?serviceType=SSL_CERTIFICATE_CHECK&targetUrl=${encodeURIComponent(
+                              monitor.targetUrl || ""
+                            )}&targetRegion=${encodeURIComponent(monitor.targetRegion || "")}`
+                          ),
+                      },
+                      ...(["active", "paused"].includes(monitor.status)
+                        ? [
+                            {
+                              label: monitorPaused ? "Resume monitor" : "Pause monitor",
+                              icon: monitorPaused ? <Play size={14} /> : <Pause size={14} />,
+                              disabled: busyId === monitor._id,
+                              onClick: () => handleTogglePause(monitor),
+                            },
+                          ]
+                        : []),
+                      {
+                        label: "Edit monitor",
+                        icon: <Link size={14} style={{ display: "none" }} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/ssl-monitors/new?targetUrl=${encodeURIComponent(
+                              monitor.targetUrl || ""
+                            )}&targetRegion=${encodeURIComponent(monitor.targetRegion || "")}`
+                          ),
+                      },
+                      {
+                        label: "Ask AI",
+                        icon: <Sparkles size={14} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/agent?serviceType=SSL_CERTIFICATE_MONITOR&targetId=${encodeURIComponent(
+                              monitor._id
+                            )}`
+                          ),
+                      },
+                      {
+                        label: "Export JSON",
+                        icon: <Download size={14} />,
+                        onClick: () =>
+                          downloadJson(`ssl-monitor-${monitor.hostname || monitor._id}.json`, monitor),
+                      },
+                      ...(["active", "paused"].includes(monitor.status)
+                        ? [
+                            {
+                              label: "Cancel monitor",
+                              icon: <Trash2 size={14} />,
+                              danger: true,
+                              disabled: busyId === monitor._id,
+                              onClick: () => setConfirmCancel(monitor),
+                            },
+                          ]
+                        : []),
+                    ];
+
+                    return (
+                      <tr
+                        key={monitor._id}
+                        tabIndex={0}
+                        onClick={() => navigate(`/client/ssl-monitors/${monitor._id}`)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") navigate(`/client/ssl-monitors/${monitor._id}`);
+                        }}
+                      >
+                        <td>
+                          <span className="ps-cell-primary" title={monitor.targetUrl || monitor.hostname}>
+                            {monitor.hostname || monitor.targetUrl}
+                          </span>
+                          <span className="ps-cell-secondary" title={monitor.lastIssuer || ""}>
+                            {issuerOrg !== "Not yet checked" ? `Issuer: ${issuerOrg}` : monitor.targetUrl}
+                          </span>
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <span className={`ps-badge ${statusToneClass(certStatus)}`}>
+                              {certStatusLabel(certStatus)}
+                            </span>
+                            {(monitorPaused || monitorExhausted || monitorEnded) && (
+                              <span className="ps-badge pending" style={{ fontSize: 10.5 }}>
+                                {monitor.status?.replaceAll("_", " ")}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>{formatSslExpiration(monitor)}</td>
+                        <td style={{ whiteSpace: "nowrap" }}>{monitor.targetRegion || "—"}</td>
+                        <td style={{ whiteSpace: "nowrap", color: "var(--ps-text-muted)" }}>
+                          {monitor.lastRunAt ? displayTimestamp(monitor.lastRunAt) : "Not yet checked"}
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          <RowActionMenu actions={rowActions} />
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
         </section>
-      </main>
+
+        {confirmCancel && (
+          <div className="ps-help-backdrop" role="dialog" aria-modal="true" onClick={() => setConfirmCancel(null)}>
+            <div className="ps-help-dialog" onClick={(e) => e.stopPropagation()}>
+              <h2 style={{ margin: 0, fontSize: 17, color: "#ffffff" }}>Cancel SSL monitor?</h2>
+              <p style={{ margin: 0, fontSize: 13, color: "var(--ps-text-muted)" }}>
+                Monitoring for <strong>{confirmCancel.hostname || confirmCancel.targetUrl}</strong> will stop and any unused reserved credits will be refunded to your wallet.
+              </p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="ps-btn-dark" onClick={() => setConfirmCancel(null)}>
+                  Keep running
+                </button>
+                <button type="button" className="ps-btn-danger" disabled={busyId === confirmCancel._id} onClick={handleConfirmCancel}>
+                  {busyId === confirmCancel._id ? "Cancelling..." : "Confirm cancel"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     </ClientLayout>
   );
 }

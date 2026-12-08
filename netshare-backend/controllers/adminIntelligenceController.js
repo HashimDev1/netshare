@@ -154,7 +154,7 @@ export const getAdminIntelligenceOverview = async (req, res, next) => {
           estimatedCostUsd: 0,
         },
       },
-      aiHealth: getAiProviderHealth(),
+      aiHealth: getAiProviderHealth({ includeDiagnostics: true }),
       storageStatus: getStorageCapabilityStatus(),
       queueStatus,
       projects,
@@ -291,7 +291,7 @@ export const cancelAdminIntelligenceProject = async (req, res, next) => {
 export const getAdminAiProviderHealth = async (req, res, next) => {
   try {
     return res.json({
-      health: getAiProviderHealth(),
+      health: getAiProviderHealth({ includeDiagnostics: true }),
       tools: getToolCatalog(),
       limits: { ...config.intelligenceLimits },
     });
@@ -302,8 +302,13 @@ export const getAdminAiProviderHealth = async (req, res, next) => {
 
 export const runAdminAiProviderCheck = async (req, res, next) => {
   try {
-    const result = await checkAiProviderConnection();
-    return res.json(result);
+    const provider = req.body?.provider ? String(req.body.provider).trim().toLowerCase() : null;
+    const model = req.body?.model ? String(req.body.model).trim() : null;
+    const result = await checkAiProviderConnection({ provider, model });
+    return res.json({
+      ...result,
+      health: getAiProviderHealth({ includeDiagnostics: true }),
+    });
   } catch (err) {
     return next(err);
   }

@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Sun, Eye, EyeOff, ArrowUpRight, Check } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import { useAuth } from "../../context/authState";
+import { getAuthorizedHomeRoute, savePendingVerification } from "../../context/authSessionHelpers";
 import "./Register.css";
 
 function Register() {
@@ -69,28 +70,47 @@ function Register() {
 
       const res = await axiosInstance.post("/auth/register", payload);
 
-      // Direct email signup returns token and user immediately while SMTP is disabled
-      if (res.data.token && res.data.user) {
-        login(res.data.token, res.data.user);
-        if (res.data.user.role === "admin") {
-          navigate("/admin/dashboard");
-        } else if (res.data.user.role === "node_participant") {
-          navigate("/node/dashboard");
-        } else {
-          navigate("/client/dashboard");
+      // Authoritative gate: only establish session if account is already verified.
+      if (res.data.verificationRequired === false && res.data.token && res.data.user?.isVerified === true) {
+        if (login(res.data.token, res.data.user)) {
+          navigate(getAuthorizedHomeRoute(res.data.user.role), { replace: true });
         }
         return;
       }
 
-      // Redirect to email OTP verification page when production SMTP verification is enabled
+      const targetEmail = res.data.email || res.data.identifier || form.email.trim().toLowerCase();
+      savePendingVerification("signup", {
+        email: targetEmail,
+        verificationToken: res.data.verificationToken || null,
+        cooldownSeconds: res.data.resendCooldownSeconds ?? 60,
+        deliveryMessage: res.data.message || "Check your email for your verification code, including your Spam folder.",
+      });
+
       navigate("/verify-signup-otp", {
         state: {
-          email: res.data.identifier || form.email.trim(),
-          devOtp: res.data.devOtp,
+          email: targetEmail,
+          verificationToken: res.data.verificationToken || null,
         },
       });
     } catch (err) {
-      setError(err.response?.data?.message || "Registration failed. Please try again.");
+      const data = err.response?.data;
+      if (data?.verificationRequired && (data?.email || form.email.trim())) {
+        const targetEmail = data.email || form.email.trim().toLowerCase();
+        savePendingVerification("signup", {
+          email: targetEmail,
+          verificationToken: data.verificationToken || null,
+          cooldownSeconds: data.resendCooldownRemaining ?? 0,
+          deliveryError: data.code === "EMAIL_DELIVERY_FAILED" ? data.message : "",
+        });
+        navigate("/verify-signup-otp", {
+          state: {
+            email: targetEmail,
+            verificationToken: data.verificationToken || null,
+          },
+        });
+        return;
+      }
+      setError(data?.message || "Registration failed. Please try again.");
     } finally {
       setLoading(false);
     }

@@ -6,8 +6,10 @@ import { refreshDailyBudgets } from './trafficPolicyService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { HEALTH_CONFIG } from '../lib/nodeHealth.js';
 import config from '../config/env.js';
-import { isCountryVerificationFresh, normalizeCountry, getGeoIpMetadata } from './geoIpService.js';
-import { matchesCountry } from './taskAllocationService.js';
+import { isCountryVerificationFresh, normalizeCountry, getGeoIpMetadata, resolveSupportedCountry } from './geoIpService.js';
+import { getDevLocalhostDeviceRegion, isDevLocalhostDeviceEligibleEnabled } from '../config/localhostDevHelper.js';
+import { passesEgressPolicy, matchesCountry } from './taskAllocationService.js';
+import { emitNodeAvailabilityUpdate } from './notificationService.js';
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const exactRegex = (value) => ({ $regex: `^${escapeRegex(value)}$`, $options: 'i' });
@@ -20,17 +22,28 @@ const buildCanonicalRegionFilter = (region) => {
     const code = norm.countryCode;
     const nameRegex = exactRegex(norm.countryName);
     const codeRegex = exactRegex(code);
-    return {
-      $or: [
-        { egressVerified: true, egressCountryCode: code },
-        { egressVerified: true, countryCode: code },
-        { egressVerified: true, egressCountryName: nameRegex },
-        { countryCode: code },
-        { region: codeRegex },
-        { region: nameRegex },
-        { countryName: nameRegex },
-      ],
-    };
+    const clauses = [
+      { egressVerified: true, egressCountryCode: code },
+      { egressVerified: true, countryCode: code },
+      { egressVerified: true, egressCountryName: nameRegex },
+      { countryCode: code },
+      { region: codeRegex },
+      { region: nameRegex },
+      { countryName: nameRegex },
+    ];
+    if (isDevLocalhostDeviceEligibleEnabled()) {
+      const devFallback = getDevLocalhostDeviceRegion(resolveSupportedCountry);
+      if (devFallback.countryCode === code) {
+        clauses.push({
+          externalVpnDetected: { $ne: true },
+          $or: [
+            { geoDetectionMethod: 'local_loopback' },
+            { egressDetectionMethod: 'local_loopback' },
+          ],
+        });
+      }
+    }
+    return { $or: clauses };
   }
   return { region: exactRegex(raw) };
 };
@@ -69,11 +82,21 @@ const buildEgressIntegrityFilter = (now = new Date()) => {
     region: { $nin: ['', 'UNKNOWN', 'unknown'] },
   };
 
-  return { $or: [verifiedNodeGuard, syntheticFixtureGuard] };
+  const branches = [verifiedNodeGuard, syntheticFixtureGuard];
+  if (isDevLocalhostDeviceEligibleEnabled()) {
+    branches.push({
+      externalVpnDetected: { $ne: true },
+      $or: [
+        { geoDetectionMethod: 'local_loopback' },
+        { egressDetectionMethod: 'local_loopback' },
+      ],
+    });
+  }
+  return { $or: branches };
 };
 
 // The task claim and capacity reservation must survive/roll back together.
-export const claimTaskOnNode = async (taskId, nodeId, region) => {
+export const claimTaskOnNode = async (taskId, nodeId, region, options = {}) => {
   await refreshDailyBudgets(nodeId);
   const countryFilter = buildCanonicalRegionFilter(region);
   if (!countryFilter) return null;
@@ -81,8 +104,9 @@ export const claimTaskOnNode = async (taskId, nodeId, region) => {
   const now = new Date();
   const integrityFilter = buildEgressIntegrityFilter(now);
 
+  let claimed = null;
   try {
-    return await runTransaction(async session => {
+    claimed = await runTransaction(async session => {
       const task = await TestingTask.findOneAndUpdate(
         { _id: taskId, status: 'pending', assignedNodeId: null },
         { $set: { status: 'assigned', assignedNodeId: nodeId } },
@@ -120,7 +144,13 @@ export const claimTaskOnNode = async (taskId, nodeId, region) => {
       );
       if (!node) throw Object.assign(new Error('Node capacity unavailable'), { code: 'NO_CAPACITY' });
 
-      // Canonical country & freshness cross-check identical to rankEligibleNodes().
+      // Canonical egress, connection requirement, & freshness cross-check aligned with rankEligibleNodes().
+      if (!passesEgressPolicy(node, now.getTime(), {
+        serviceType: task.serviceType || options.serviceType,
+        connectionRequirement: task.connectionRequirement || options.connectionRequirement,
+      })) {
+        throw Object.assign(new Error('Node eligibility or region mismatch'), { code: 'NO_CAPACITY' });
+      }
       if (!matchesCountry(node, region)) {
         throw Object.assign(new Error('Node country mismatch'), { code: 'NO_CAPACITY' });
       }
@@ -145,24 +175,34 @@ export const claimTaskOnNode = async (taskId, nodeId, region) => {
     if (error.code === 'NO_CAPACITY') return null;
     throw error;
   }
+  if (claimed?.node) {
+    emitNodeAvailabilityUpdate(claimed.node);
+  }
+  return claimed;
 };
 
 // Only an unstarted, identity-bound assignment may be retried. Release the
 // task, route and capacity together, so a crash cannot orphan a reservation.
-export const releaseUnstartedAssignment = (taskId, nodeId, routeId) => runTransaction(async session => {
-  const route = await RoutingSession.findOne({ _id: routeId, taskId, nodeId,
-    status: { $in: ['created', 'negotiating'] } }).session(session);
-  if (!route) return null;
-  const task = await TestingTask.findOneAndUpdate({ _id: taskId, assignedNodeId: nodeId, status: 'assigned' },
-    { $set: { status: 'pending', assignedNodeId: null } }, { new: true, session });
-  if (!task) return null;
-  await RoutingSession.updateOne({ _id: routeId }, { $set: { status: 'failed', endedAt: new Date(),
-    closeReason: 'dc_open_timeout', failureDetail: 'Assignment did not start before deadline' },
-    $push: { stateHistory: { from: route.status, to: 'failed', reason: 'assignment_timeout', timestamp: new Date() } } }, { session });
-  await NodeDevice.updateOne({ _id: nodeId }, [{ $set: {
-    currentActiveTasks: { $max: [0, { $subtract: ['$currentActiveTasks', 1] }] },
-    status: { $cond: [{ $in: ['$status', ['active', 'busy']] },
-      { $cond: [{ $gte: [{ $subtract: ['$currentActiveTasks', 1] }, '$maxConcurrentTasks'] }, 'busy', 'active'] }, '$status'] },
-  } }], { session });
-  return task;
-});
+export const releaseUnstartedAssignment = async (taskId, nodeId, routeId) => {
+  const released = await runTransaction(async session => {
+    const route = await RoutingSession.findOne({ _id: routeId, taskId, nodeId,
+      status: { $in: ['created', 'negotiating'] } }).session(session);
+    if (!route) return null;
+    const task = await TestingTask.findOneAndUpdate({ _id: taskId, assignedNodeId: nodeId, status: 'assigned' },
+      { $set: { status: 'pending', assignedNodeId: null } }, { new: true, session });
+    if (!task) return null;
+    await RoutingSession.updateOne({ _id: routeId }, { $set: { status: 'failed', endedAt: new Date(),
+      closeReason: 'dc_open_timeout', failureDetail: 'Assignment did not start before deadline' },
+      $push: { stateHistory: { from: route.status, to: 'failed', reason: 'assignment_timeout', timestamp: new Date() } } }, { session });
+    const releasedNode = await NodeDevice.findOneAndUpdate({ _id: nodeId }, [{ $set: {
+      currentActiveTasks: { $max: [0, { $subtract: ['$currentActiveTasks', 1] }] },
+      status: { $cond: [{ $in: ['$status', ['active', 'busy']] },
+        { $cond: [{ $gte: [{ $subtract: ['$currentActiveTasks', 1] }, '$maxConcurrentTasks'] }, 'busy', 'active'] }, '$status'] },
+    } }], { new: true, session });
+    return { task, releasedNode };
+  });
+  if (released?.releasedNode) {
+    emitNodeAvailabilityUpdate(released.releasedNode);
+  }
+  return released?.task || null;
+};

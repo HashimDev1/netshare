@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import '../core/theme/theme_controller.dart';
 
 num? recordedNumber(dynamic value) =>
     value is num && value.isFinite && value >= 0 ? value : null;
@@ -23,32 +24,23 @@ class EvidenceTheme extends StatelessWidget {
   final Widget child;
   const EvidenceTheme({super.key, required this.child});
   @override
-  Widget build(BuildContext context) => Theme(
-    data: ThemeData(
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: Colors.black,
-      colorScheme: const ColorScheme.dark(
-        primary: Color(0xFF36BCC8),
-        surface: Color(0xFF0B0B0B),
-      ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-      ),
-      cardTheme: CardThemeData(
-        color: const Color(0xFF0B0B0B),
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: const BorderSide(color: Color(0xFF282828)),
+  Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
+    return Theme(
+      data: Theme.of(context).copyWith(
+        scaffoldBackgroundColor: p.canvas,
+        cardTheme: CardThemeData(
+          color: p.surface,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: p.border),
+          ),
         ),
       ),
-      inputDecorationTheme: const InputDecorationTheme(
-        border: OutlineInputBorder(),
-      ),
-    ),
-    child: child,
-  );
+      child: child,
+    );
+  }
 }
 
 class EvidenceMetrics extends StatelessWidget {

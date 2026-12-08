@@ -167,6 +167,17 @@ const researchProjectSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    category: {
+      type: String,
+      enum: ['general', 'competitor_intelligence', 'market_pricing', 'security_audit', 'technical_diagnostics', 'content_monitoring'],
+      default: 'general',
+      index: true,
+    },
+    lastActivityAt: {
+      type: Date,
+      default: Date.now,
+      index: true,
+    },
     lastCollectionAt: {
       type: Date,
       default: null,

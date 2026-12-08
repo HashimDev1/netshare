@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 import '../services/vpn_service.dart';
 import '../widgets/brand_logo.dart';
 import '../widgets/custom_button.dart';
@@ -30,6 +30,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final PageController _pageController = PageController();
   int _currentPage = 0;
   bool _vpnGranted = false;
+  bool _externalVpnActive = false;
   bool _isCheckingVpn = false;
   bool _batteryIgnored = false;
 
@@ -40,10 +41,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<void> _checkPermissions() async {
-    final hasVpn = await NetShareVpnBridge.checkPermission();
+    final netState = await NetShareVpnBridge.readNativeNetworkState();
+    final externalVpn = netState['externalVpnActive'] == true ||
+        netState['vpnRouted'] == true;
+    final hasVpn = externalVpn ? false : await NetShareVpnBridge.checkPermission();
     final batteryIgnored = await NetShareVpnBridge.isBatteryOptimizationIgnored();
     if (mounted) {
       setState(() {
+        _externalVpnActive = externalVpn;
         _vpnGranted = hasVpn;
         _batteryIgnored = batteryIgnored;
       });
@@ -51,6 +56,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<void> _requestVpn() async {
+    final netState = await NetShareVpnBridge.readNativeNetworkState();
+    if (netState['externalVpnActive'] == true || netState['vpnRouted'] == true) {
+      if (mounted) {
+        setState(() {
+          _externalVpnActive = true;
+          _vpnGranted = false;
+        });
+      }
+      return;
+    }
     setState(() => _isCheckingVpn = true);
     try {
       final granted = await NetShareVpnBridge.requestPermission();
@@ -106,8 +121,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     return Scaffold(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: p.canvas,
       body: SafeArea(
         child: Column(
           children: [
@@ -123,10 +139,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   if (_currentPage < 3)
                     TextButton(
                       onPressed: _finishOnboarding,
-                      child: const Text(
+                      child: Text(
                         'Skip',
                         style: TextStyle(
-                          color: AppColors.textSecondary,
+                          color: p.textSecondary,
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                         ),
@@ -149,7 +165,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     width: active ? 22 : 6,
                     height: 6,
                     decoration: BoxDecoration(
-                      color: active ? AppColors.cyan : AppColors.hairlineBorder,
+                      color: active ? p.cyan : p.border,
                       borderRadius: BorderRadius.circular(3),
                     ),
                   );
@@ -166,10 +182,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   _checkPermissions();
                 },
                 children: [
-                  _buildStep1Welcome(),
-                  _buildStep2DataAndBattery(),
-                  _buildStep3VpnAndForeground(),
-                  _buildStep4Ready(),
+                  _buildStep1Welcome(p),
+                  _buildStep2DataAndBattery(p),
+                  _buildStep3VpnAndForeground(p),
+                  _buildStep4Ready(p),
                 ],
               ),
             ),
@@ -178,9 +194,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: AppColors.surface,
+                color: p.surface,
                 border: Border(
-                  top: BorderSide(color: AppColors.hairlineBorder),
+                  top: BorderSide(color: p.border),
                 ),
               ),
               child: Row(
@@ -189,8 +205,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     OutlinedButton(
                       onPressed: _prevPage,
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.textPrimary,
-                        side: BorderSide(color: AppColors.hairlineBorder),
+                        foregroundColor: p.textPrimary,
+                        side: BorderSide(color: p.border),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10),
                         ),
@@ -218,7 +234,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
-  Widget _buildStep1Welcome() {
+  Widget _buildStep1Welcome(NetSharePalette p) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -228,13 +244,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
-              color: AppColors.cyan.withValues(alpha: 0.12),
+              color: p.cyan.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(6),
             ),
-            child: const Text(
+            child: Text(
               'STEP 1 OF 4 · OVERVIEW',
               style: TextStyle(
-                color: AppColors.cyan,
+                color: p.cyan,
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.8,
@@ -242,26 +258,27 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          const Text(
+          Text(
             'Welcome to NetShare Node Network',
             style: TextStyle(
-              color: AppColors.textPrimary,
+              color: p.textPrimary,
               fontSize: 24,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.5,
             ),
           ),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             'You are contributing your spare mobile internet connection to help verified clients perform authorized website accessibility and latency testing.',
             style: TextStyle(
-              color: AppColors.textSecondary,
+              color: p.textSecondary,
               fontSize: 14,
               height: 1.5,
             ),
           ),
           const SizedBox(height: 24),
           _buildInfoCard(
+            p,
             icon: Icons.shield_outlined,
             title: 'Privacy & Security Guarantee',
             description:
@@ -269,6 +286,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ),
           const SizedBox(height: 14),
           _buildInfoCard(
+            p,
             icon: Icons.monetization_on_outlined,
             title: 'Earn Credits Automatically',
             description:
@@ -279,7 +297,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
-  Widget _buildStep2DataAndBattery() {
+  Widget _buildStep2DataAndBattery(NetSharePalette p) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -289,13 +307,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
-              color: AppColors.cyan.withValues(alpha: 0.12),
+              color: p.cyan.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(6),
             ),
-            child: const Text(
+            child: Text(
               'STEP 2 OF 4 · USAGE & POWER',
               style: TextStyle(
-                color: AppColors.cyan,
+                color: p.cyan,
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.8,
@@ -303,26 +321,27 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          const Text(
+          Text(
             'Bandwidth & Battery Transparency',
             style: TextStyle(
-              color: AppColors.textPrimary,
+              color: p.textPrimary,
               fontSize: 24,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.5,
             ),
           ),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             'You retain full control over your bandwidth limits and device power consumption at all times.',
             style: TextStyle(
-              color: AppColors.textSecondary,
+              color: p.textSecondary,
               fontSize: 14,
               height: 1.5,
             ),
           ),
           const SizedBox(height: 20),
           _buildInfoCard(
+            p,
             icon: Icons.data_usage_outlined,
             title: 'Bandwidth Safeguards',
             description:
@@ -330,6 +349,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ),
           const SizedBox(height: 14),
           _buildInfoCard(
+            p,
             icon: Icons.battery_charging_full_outlined,
             title: 'Background Battery Optimization',
             description:
@@ -340,9 +360,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             width: double.infinity,
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: AppColors.surface,
+              color: p.surface,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.hairlineBorder),
+              border: Border.all(color: p.border),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -350,10 +370,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
+                    Text(
                       'Background Power Optimization',
                       style: TextStyle(
-                        color: AppColors.textPrimary,
+                        color: p.textPrimary,
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
                       ),
@@ -365,16 +385,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: _batteryIgnored
-                            ? AppColors.emerald.withValues(alpha: 0.15)
-                            : AppColors.amber.withValues(alpha: 0.15),
+                            ? p.emerald.withValues(alpha: 0.15)
+                            : p.amber.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
                         _batteryIgnored ? 'Optimal' : 'Standard',
                         style: TextStyle(
                           color: _batteryIgnored
-                              ? AppColors.emerald
-                              : AppColors.amber,
+                              ? p.emerald
+                              : p.amber,
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
                         ),
@@ -383,10 +403,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   'To prevent Android from killing participation when your phone is locked or minimized, you can optionally allow background execution in battery settings.',
                   style: TextStyle(
-                    color: AppColors.textSecondary,
+                    color: p.textSecondary,
                     fontSize: 12,
                     height: 1.4,
                   ),
@@ -401,9 +421,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         : 'Configure Battery Settings (Optional)',
                   ),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.cyan,
+                    foregroundColor: p.cyan,
                     side: BorderSide(
-                      color: AppColors.cyan.withValues(alpha: 0.3),
+                      color: p.cyan.withValues(alpha: 0.3),
                     ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(8),
@@ -418,7 +438,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
-  Widget _buildStep3VpnAndForeground() {
+  Widget _buildStep3VpnAndForeground(NetSharePalette p) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -428,13 +448,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
-              color: AppColors.cyan.withValues(alpha: 0.12),
+              color: p.cyan.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(6),
             ),
-            child: const Text(
+            child: Text(
               'STEP 3 OF 4 · PERMISSIONS & CONSENT',
               style: TextStyle(
-                color: AppColors.cyan,
+                color: p.cyan,
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.8,
@@ -442,26 +462,27 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          const Text(
+          Text(
             'Android VPN & System Consent',
             style: TextStyle(
-              color: AppColors.textPrimary,
+              color: p.textPrimary,
               fontSize: 24,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.5,
             ),
           ),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             'Android requires explicit user confirmation before an application can bind the local VpnService and start controlled traffic forwarding.',
             style: TextStyle(
-              color: AppColors.textSecondary,
+              color: p.textSecondary,
               fontSize: 14,
               height: 1.5,
             ),
           ),
           const SizedBox(height: 20),
           _buildInfoCard(
+            p,
             icon: Icons.vpn_lock_outlined,
             title: 'Controlled TUN Forwarding Only',
             description:
@@ -469,6 +490,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ),
           const SizedBox(height: 14),
           _buildInfoCard(
+            p,
             icon: Icons.notifications_active_outlined,
             title: 'Persistent Status Notification',
             description:
@@ -479,12 +501,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             width: double.infinity,
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: AppColors.surface,
+              color: p.surface,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: _vpnGranted
-                    ? AppColors.emerald.withValues(alpha: 0.4)
-                    : AppColors.cyan.withValues(alpha: 0.4),
+                color: (_externalVpnActive || _vpnGranted)
+                    ? p.emerald.withValues(alpha: 0.4)
+                    : p.border,
               ),
             ),
             child: Column(
@@ -493,38 +515,49 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 Row(
                   children: [
                     Icon(
-                      _vpnGranted ? Icons.check_circle : Icons.warning_amber,
-                      color: _vpnGranted ? AppColors.emerald : AppColors.cyan,
+                      (_externalVpnActive || _vpnGranted)
+                          ? Icons.check_circle
+                          : Icons.vpn_lock_outlined,
+                      color: (_externalVpnActive || _vpnGranted)
+                          ? p.emerald
+                          : p.amber,
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      _vpnGranted
-                          ? 'VPN Permission Granted'
-                          : 'VPN Permission Required',
-                      style: const TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Text(
+                        _externalVpnActive
+                            ? 'External VPN Active — Passthrough Mode Ready'
+                            : (_vpnGranted
+                                ? 'Optional TUN Permission Granted'
+                                : 'Optional Internal TUN Permission'),
+                        style: TextStyle(
+                          color: p.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  _vpnGranted
-                      ? 'The system has authorized NetShare VpnService. Ready to execute authorized testing tasks.'
-                      : 'Tap below to open Android\'s official consent dialog. If another VPN is active, Android allows only one active VPN per profile.',
-                  style: const TextStyle(
-                    color: AppColors.textSecondary,
+                  _externalVpnActive
+                      ? 'An external VPN is connected. NetShare participates safely in passthrough mode without touching or disconnecting your VPN.'
+                      : (_vpnGranted
+                          ? 'The system has authorized NetShare VpnService for specialized browser inspection tasks.'
+                          : 'You can start node participation right away without granting Android VPN permission. Optional VPN consent is only needed later if your node executes isolated Browser Page Inspect tasks while no external VPN is connected.'),
+                  style: TextStyle(
+                    color: p.textSecondary,
                     fontSize: 12,
                     height: 1.4,
                   ),
                 ),
-                if (!_vpnGranted) ...[
+                if (!_externalVpnActive && !_vpnGranted) ...[
                   const SizedBox(height: 14),
                   CustomButton(
-                    text: _isCheckingVpn ? 'Prompting Android...' : 'Grant VPN Consent',
+                    text: _isCheckingVpn ? 'Prompting Android...' : 'Grant Optional TUN Consent',
+                    outlined: true,
                     onPressed: _isCheckingVpn ? null : _requestVpn,
                   ),
                 ],
@@ -536,7 +569,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
-  Widget _buildStep4Ready() {
+  Widget _buildStep4Ready(NetSharePalette p) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -546,13 +579,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
-              color: AppColors.emerald.withValues(alpha: 0.12),
+              color: p.emerald.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(6),
             ),
-            child: const Text(
+            child: Text(
               'STEP 4 OF 4 · READY',
               style: TextStyle(
-                color: AppColors.emerald,
+                color: p.emerald,
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.8,
@@ -560,38 +593,46 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          const Text(
+          Text(
             'Setup Completed',
             style: TextStyle(
-              color: AppColors.textPrimary,
+              color: p.textPrimary,
               fontSize: 24,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.5,
             ),
           ),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             'Your Android node participant agent is ready. You can start and stop participation anytime directly from your dashboard.',
             style: TextStyle(
-              color: AppColors.textSecondary,
+              color: p.textSecondary,
               fontSize: 14,
               height: 1.5,
             ),
           ),
           const SizedBox(height: 24),
           _buildCheckItem(
+            p,
             'Node account authenticated & verified',
             completed: true,
           ),
           _buildCheckItem(
+            p,
             'Task execution engine initialized',
             completed: true,
           ),
           _buildCheckItem(
-            'Android VPN consent prepared',
-            completed: _vpnGranted,
+            p,
+            _externalVpnActive
+                ? 'External VPN passthrough ready (non-intrusive)'
+                : (_vpnGranted
+                    ? 'Optional internal TUN consent prepared'
+                    : 'Participation ready (internal TUN optional)'),
+            completed: true,
           ),
           _buildCheckItem(
+            p,
             'Observed public-IP country detection active',
             completed: true,
           ),
@@ -599,20 +640,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: AppColors.surface,
+              color: p.surface,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.hairlineBorder),
+              border: Border.all(color: p.border),
             ),
-            child: const Row(
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.info_outline, color: AppColors.cyan, size: 20),
-                SizedBox(width: 12),
+                Icon(Icons.info_outline, color: p.cyan, size: 20),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Text(
                     'You can review or adjust your bandwidth quota, speed caps, and maximum concurrent tasks anytime from Node Settings.',
                     style: TextStyle(
-                      color: AppColors.textSecondary,
+                      color: p.textSecondary,
                       fontSize: 12.5,
                       height: 1.4,
                     ),
@@ -626,7 +667,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
-  Widget _buildCheckItem(String label, {required bool completed}) {
+  Widget _buildCheckItem(
+    NetSharePalette p,
+    String label, {
+    required bool completed,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Row(
@@ -637,12 +682,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: completed
-                  ? AppColors.emerald.withValues(alpha: 0.15)
-                  : AppColors.amber.withValues(alpha: 0.15),
+                  ? p.emerald.withValues(alpha: 0.15)
+                  : p.amber.withValues(alpha: 0.15),
             ),
             child: Icon(
               completed ? Icons.check : Icons.hourglass_top,
-              color: completed ? AppColors.emerald : AppColors.amber,
+              color: completed ? p.emerald : p.amber,
               size: 14,
             ),
           ),
@@ -651,9 +696,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             child: Text(
               label,
               style: TextStyle(
-                color: completed
-                    ? AppColors.textPrimary
-                    : AppColors.textSecondary,
+                color: completed ? p.textPrimary : p.textSecondary,
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
               ),
@@ -664,7 +707,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
-  Widget _buildInfoCard({
+  Widget _buildInfoCard(
+    NetSharePalette p, {
     required IconData icon,
     required String title,
     required String description,
@@ -672,9 +716,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: p.surface,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.hairlineBorder),
+        border: Border.all(color: p.border),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -682,11 +726,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: AppColors.canvas,
+              color: p.canvas,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.hairlineBorder),
+              border: Border.all(color: p.border),
             ),
-            child: Icon(icon, color: AppColors.cyan, size: 20),
+            child: Icon(icon, color: p.cyan, size: 20),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -695,8 +739,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               children: [
                 Text(
                   title,
-                  style: const TextStyle(
-                    color: AppColors.textPrimary,
+                  style: TextStyle(
+                    color: p.textPrimary,
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
                   ),
@@ -704,8 +748,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 const SizedBox(height: 4),
                 Text(
                   description,
-                  style: const TextStyle(
-                    color: AppColors.textSecondary,
+                  style: TextStyle(
+                    color: p.textSecondary,
                     fontSize: 12.5,
                     height: 1.45,
                   ),

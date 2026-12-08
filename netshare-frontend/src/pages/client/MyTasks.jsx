@@ -1,25 +1,41 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, RefreshCcw, Search, ExternalLink, Star, Plus, Copy, Check } from "lucide-react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
+import { Check, Copy, Download, Eye, Sparkles } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useSocket } from "../../context/socketState";
-import "./MyTasks.css";
+import {
+  CompactMetricsRow,
+  MonitorEmptyState,
+  MonitorPageHeader,
+  MonitorToolbar,
+  RowActionMenu,
+} from "../../components/client/MonitorPagePrimitives";
+
+const HELP_SECTIONS = [
+  {
+    heading: "Submitted Tasks",
+    body: "Track execution progress, assigned execution region, credit cost, and verified test outcomes across all services.",
+  },
+  {
+    heading: "Reports & AI Analysis",
+    body: "Click any task row to inspect full overview metrics, historical logs, CSV downloads, or open the task directly in AI Agent.",
+  },
+];
 
 function MyTasks() {
+  const navigate = useNavigate();
   const { socket } = useSocket();
   const [tasks, setTasks] = useState([]);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [serviceFilter, setServiceFilter] = useState("all");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const [sortBy, setSortBy] = useState("newest");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [ratings, setRatings] = useState({});
   const [actionMessage, setActionMessage] = useState("");
   const [actionError, setActionError] = useState("");
-  const [copiedId, setCopiedId] = useState(null);
+  const [copiedId, setCopiedId] = useState("");
 
   const fetchTasks = useCallback(async () => {
     try {
@@ -34,17 +50,48 @@ function MyTasks() {
     }
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const refresh = () =>
+      axiosInstance
+        .get("/tasks/my-tasks")
+        .then((res) => {
+          if (active) setTasks(res.data.tasks || []);
+        })
+        .catch((error) => {
+          if (active) setActionError(error.response?.data?.message || "Could not load tasks.");
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+
+    void refresh();
+    const timer = setInterval(refresh, 10000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onTaskStatus = () => void fetchTasks();
+    socket.on("task:status", onTaskStatus);
+    return () => socket.off("task:status", onTaskStatus);
+  }, [socket, fetchTasks]);
+
   const handleCopyId = (id) => {
     if (navigator.clipboard) {
       navigator.clipboard.writeText(id);
       setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 2000);
+      setTimeout(() => setCopiedId(""), 1800);
     }
   };
 
   const downloadReport = async (task) => {
     try {
       setActionMessage("");
+      setActionError("");
       const res = await axiosInstance.get(`/tasks/${task._id}/report.csv`, {
         responseType: "blob",
       });
@@ -57,98 +104,54 @@ function MyTasks() {
       link.remove();
       URL.revokeObjectURL(url);
     } catch (error) {
-      setActionMessage(error.response?.data?.message || "Report download failed");
+      setActionError(error.response?.data?.message || "Report download failed.");
     }
   };
 
-  const submitRating = async (task) => {
-    const rating = Number(ratings[task._id] || 5);
-    try {
-      setActionMessage("");
-      await axiosInstance.post(`/tasks/${task._id}/rating`, { rating });
-      setActionMessage("Node rating saved.");
-      await fetchTasks();
-    } catch (error) {
-      setActionMessage(error.response?.data?.message || "Rating failed");
-    }
+  const formatServiceType = (type) => {
+    if (!type) return "Web Check";
+    return type
+      .replace(/_/g, " ")
+      .replace(/\b\w/g, (char) => char.toUpperCase());
   };
-
-  useEffect(() => {
-    let active = true;
-    const refresh = () =>
-      axiosInstance
-        .get("/tasks/my-tasks")
-        .then((res) => {
-          if (active) setTasks(res.data.tasks || []);
-        })
-        .catch((error) => {
-          if (active)
-            setActionMessage(
-              error.response?.data?.message || "Could not refresh task status"
-            );
-        })
-        .finally(() => {
-          if (active) setLoading(false);
-        });
-
-    refresh();
-    const timer = setInterval(refresh, 10000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!socket) return undefined;
-    const onTaskStatus = () => {
-      void fetchTasks();
-    };
-    socket.on("task:status", onTaskStatus);
-    return () => socket.off("task:status", onTaskStatus);
-  }, [socket, fetchTasks]);
 
   const serviceOptions = useMemo(() => {
-    return [...new Set(tasks.map((t) => t.serviceType).filter(Boolean))];
+    const types = [...new Set(tasks.map((t) => t.serviceType).filter(Boolean))];
+    return [
+      { value: "all", label: "All services" },
+      ...types.map((s) => ({ value: s, label: formatServiceType(s) })),
+    ];
+  }, [tasks]);
+
+  const stats = useMemo(() => {
+    return {
+      total: tasks.length,
+      running: tasks.filter((t) => ["pending", "assigned", "running"].includes(t.status)).length,
+      completed: tasks.filter((t) => ["completed", "settled"].includes(t.status)).length,
+      failed: tasks.filter((t) => t.status === "failed").length,
+    };
   }, [tasks]);
 
   const filteredTasks = useMemo(() => {
-    let data = [...tasks];
-
-    if (status !== "all") {
-      data = data.filter((task) => task.status === status);
-    }
-
-    if (serviceFilter !== "all") {
-      data = data.filter((task) => task.serviceType === serviceFilter);
-    }
-
-    if (dateFrom) {
-      const minTs = Date.parse(dateFrom);
-      if (Number.isFinite(minTs)) {
-        data = data.filter((task) => Date.parse(task.createdAt) >= minTs);
+    const q = search.trim().toLowerCase();
+    const rows = tasks.filter((task) => {
+      if (status !== "all" && task.status !== status) return false;
+      if (serviceFilter !== "all" && task.serviceType !== serviceFilter) return false;
+      if (q) {
+        const hay = `${task.targetUrl || ""} ${task.serviceType || ""} ${task.targetRegion || ""} ${task._id || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-    }
+      return true;
+    });
 
-    if (dateTo) {
-      const maxTs = Date.parse(`${dateTo}T23:59:59.999Z`);
-      if (Number.isFinite(maxTs)) {
-        data = data.filter((task) => Date.parse(task.createdAt) <= maxTs);
-      }
+    if (sortBy === "oldest") {
+      return [...rows].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
     }
-
-    if (search.trim()) {
-      data = data.filter(
-        (task) =>
-          task.targetUrl.toLowerCase().includes(search.toLowerCase()) ||
-          task.serviceType.toLowerCase().includes(search.toLowerCase()) ||
-          task.targetRegion.toLowerCase().includes(search.toLowerCase()) ||
-          task._id.toLowerCase().includes(search.toLowerCase())
-      );
+    if (sortBy === "cost") {
+      return [...rows].sort((a, b) => Number(b.estimatedCost || 0) - Number(a.estimatedCost || 0));
     }
-
-    return data;
-  }, [search, status, serviceFilter, dateFrom, dateTo, tasks]);
+    return rows;
+  }, [tasks, search, status, serviceFilter, sortBy]);
 
   const pageSize = 20;
   const totalPages = Math.max(1, Math.ceil(filteredTasks.length / pageSize));
@@ -158,411 +161,202 @@ function MyTasks() {
     return filteredTasks.slice(start, start + pageSize);
   }, [filteredTasks, currentPage]);
 
-  const formatServiceType = (type) => {
-    if (!type) return "Web Test";
-    return type
-      .replace(/_/g, " ")
-      .replace(/\b\w/g, (char) => char.toUpperCase());
-  };
+  const hasFilters = Boolean(search.trim() || status !== "all" || serviceFilter !== "all");
 
   return (
     <ClientLayout pageTitle="My Tasks" pageSubtitle="">
-      <div className="ps-mytasks-page">
-        {/* Top Header Row */}
-        <div className="ps-page-header">
-          <div>
-            <h1 className="ps-page-title">My Testing Tasks</h1>
-            <p className="ps-page-subtitle">
-              Monitor execution progress, assigned nodes, costs, and audit logs.
-            </p>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <button
-              type="button"
-              className="ps-btn-dark"
-              onClick={fetchTasks}
-              title="Refresh tasks"
-            >
-              <RefreshCcw size={14} />
-              <span>Refresh</span>
-            </button>
-            <Link to="/client/submit-task" className="ps-btn-white">
-              <Plus size={15} />
-              <span>Submit Task</span>
-            </Link>
-          </div>
-        </div>
+      <div className="ps-monitor-page">
+        <MonitorPageHeader
+          title="My Tasks"
+          subtitle="Track submitted checks, execution status, and inspection results."
+          createTo="/client/submit-task"
+          createLabel="Submit Task"
+          onRefresh={fetchTasks}
+          refreshing={loading}
+          helpTitle="My Tasks Guide"
+          helpSections={HELP_SECTIONS}
+        />
 
         {actionError && (
           <div className="ps-alert error" role="alert">
             <span>{actionError}</span>
+            <button type="button" className="ps-btn-dark" style={{ height: 32 }} onClick={fetchTasks}>
+              Retry
+            </button>
           </div>
         )}
         {actionMessage && (
-          <div className="ps-alert success">
+          <div className="ps-alert success" role="status">
             <span>{actionMessage}</span>
           </div>
         )}
 
-        {/* Tasks Table Panel Card */}
-        <div className="ps-card ps-table-panel-card">
-          <div className="ps-card-decor" aria-hidden="true">
-            <div className="ps-card-decor-outer" />
-          </div>
+        <CompactMetricsRow
+          loading={loading && !tasks.length}
+          error={Boolean(actionError && !tasks.length)}
+          metrics={[
+            { key: "total", label: "Total tasks", value: stats.total },
+            { key: "running", label: "Pending / running", value: stats.running },
+            { key: "completed", label: "Completed", value: stats.completed, tone: "good" },
+            {
+              key: "failed",
+              label: "Failed",
+              value: stats.failed,
+              tone: stats.failed > 0 ? "bad" : "",
+            },
+          ]}
+        />
 
-          {/* Table Filters */}
-          <div className="ps-table-filter-bar" style={{ flexWrap: "wrap", gap: 10 }}>
-            <div className="ps-search-input-wrap">
-              <Search size={15} />
-              <input
-                type="text"
-                placeholder="Search by URL, service, region or ID..."
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
+        <section className="ps-monitor-panel" aria-label="Submitted tasks">
+          <MonitorToolbar
+            search={search}
+            onSearchChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
+            searchPlaceholder="Search by URL, region, or ID..."
+            filters={[
+              {
+                label: "Status",
+                value: status,
+                onChange: (val) => {
+                  setStatus(val);
                   setPage(1);
-                }}
-                className="ps-search-field"
-              />
-            </div>
+                },
+                options: [
+                  { value: "all", label: "All statuses" },
+                  { value: "pending", label: "Pending" },
+                  { value: "assigned", label: "Assigned" },
+                  { value: "running", label: "Running" },
+                  { value: "completed", label: "Completed" },
+                  { value: "settled", label: "Settled" },
+                  { value: "failed", label: "Failed" },
+                  { value: "cancelled", label: "Cancelled" },
+                ],
+              },
+              {
+                label: "Service",
+                value: serviceFilter,
+                onChange: (val) => {
+                  setServiceFilter(val);
+                  setPage(1);
+                },
+                options: serviceOptions,
+              },
+            ]}
+            sortValue={sortBy}
+            onSortChange={setSortBy}
+            sortOptions={[
+              { value: "newest", label: "Sort: Newest" },
+              { value: "oldest", label: "Sort: Oldest" },
+              { value: "cost", label: "Sort: Cost" },
+            ]}
+          />
 
-            <select
-              aria-label="Filter by service"
-              className="ps-select"
-              style={{ width: 170, height: 34 }}
-              value={serviceFilter}
-              onChange={(e) => {
-                setServiceFilter(e.target.value);
-                setPage(1);
+          {loading && !tasks.length ? (
+            <div className="ps-loading-state">Loading tasks...</div>
+          ) : !actionError && !filteredTasks.length ? (
+            <MonitorEmptyState
+              hasFilters={hasFilters}
+              onClearFilters={() => {
+                setSearch("");
+                setStatus("all");
+                setServiceFilter("all");
               }}
-            >
-              <option value="all">All services</option>
-              {serviceOptions.map((svc) => (
-                <option key={svc} value={svc}>
-                  {formatServiceType(svc)}
-                </option>
-              ))}
-            </select>
-
-            <input
-              type="date"
-              aria-label="From date"
-              className="ps-input"
-              style={{ width: 145, height: 34 }}
-              value={dateFrom}
-              onChange={(e) => {
-                setDateFrom(e.target.value);
-                setPage(1);
-              }}
+              emptyTitle="No tasks yet."
+              emptyDescription="Submit a task to test availability, performance, SSL, or capture page data."
+              createTo="/client/submit-task"
+              createLabel="Submit Task"
             />
-            <input
-              type="date"
-              aria-label="To date"
-              className="ps-input"
-              style={{ width: 145, height: 34 }}
-              value={dateTo}
-              onChange={(e) => {
-                setDateTo(e.target.value);
-                setPage(1);
-              }}
-            />
-
-            <div className="ps-filter-pills">
-              {["all", "pending", "assigned", "running", "completed", "settled", "failed", "cancelled"].map(
-                (st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    className={`ps-filter-pill-btn ${
-                      status === st ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      setStatus(st);
-                      setPage(1);
-                    }}
-                  >
-                    {st.charAt(0).toUpperCase() + st.slice(1)}
-                  </button>
-                )
-              )}
-            </div>
-          </div>
-
-          {/* Data Table */}
-          <div className="ps-table-wrapper">
-            <table className="ps-data-table">
-              <thead>
-                <tr>
-                  <th style={{ width: "10%" }}>Task ID</th>
-                  <th style={{ width: "20%" }}>Target URL</th>
-                  <th style={{ width: "13%" }}>Service Type</th>
-                  <th style={{ width: "8%" }}>Region</th>
-                  <th style={{ width: "9%" }}>Status</th>
-                  <th style={{ width: "7%" }}>Cost</th>
-                  <th style={{ width: "10%" }}>Assigned Node</th>
-                  <th style={{ width: "9%" }}>Created</th>
-                  <th style={{ width: "14%", textAlign: "right" }}>Actions &amp; Report</th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {loading ? (
+          ) : (
+            <div className="ps-table-wrapper">
+              <table className="ps-monitor-table">
+                <thead>
                   <tr>
-                    <td colSpan="9" className="ps-loading-state">
-                      Loading tasks...
-                    </td>
+                    <th>Target &amp; service</th>
+                    <th>Region</th>
+                    <th>Status</th>
+                    <th>Cost</th>
+                    <th>Created</th>
+                    <th style={{ textAlign: "right" }}>Actions</th>
                   </tr>
-                ) : filteredTasks.length === 0 ? (
-                  <tr>
-                    <td colSpan="9" className="ps-empty-state">
-                      {tasks.length === 0 ? (
-                        <div>
-                          <p style={{ margin: "0 0 14px 0" }}>
-                            No testing tasks submitted yet.
-                          </p>
-                          <Link to="/client/submit-task" className="ps-btn-white">
-                            Submit First Task
-                          </Link>
-                        </div>
-                      ) : (
-                        "No tasks match your current filter."
-                      )}
-                    </td>
-                  </tr>
-                ) : (
-                  pagedTasks.map((task) => {
+                </thead>
+                <tbody>
+                  {pagedTasks.map((task) => {
                     const isCopied = copiedId === task._id;
-                    const shortId = `${task._id.slice(0, 6)}...${task._id.slice(
-                      -4
-                    )}`;
+                    const canCsv = ["completed", "settled"].includes(task.status);
+                    const rowActions = [
+                      {
+                        label: "View details",
+                        icon: <Eye size={14} />,
+                        onClick: () => navigate(`/client/tasks/${task._id}`),
+                      },
+                      {
+                        label: "Ask AI",
+                        icon: <Sparkles size={14} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/agent?serviceType=${encodeURIComponent(
+                              task.serviceType || ""
+                            )}&targetId=${encodeURIComponent(task._id)}`
+                          ),
+                      },
+                      {
+                        label: isCopied ? "ID Copied" : "Copy task ID",
+                        icon: isCopied ? <Check size={14} /> : <Copy size={14} />,
+                        onClick: () => handleCopyId(task._id),
+                      },
+                      ...(canCsv
+                        ? [
+                            {
+                              label: "Download CSV",
+                              icon: <Download size={14} />,
+                              onClick: () => downloadReport(task),
+                            },
+                          ]
+                        : []),
+                    ];
 
                     return (
-                      <tr key={task._id}>
-                        {/* Task ID with Copy */}
+                      <tr
+                        key={task._id}
+                        tabIndex={0}
+                        onClick={() => navigate(`/client/tasks/${task._id}`)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") navigate(`/client/tasks/${task._id}`);
+                        }}
+                      >
                         <td>
-                          <div
-                            style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 6,
-                          }}
-                        >
-                          <code
-                            style={{
-                              fontSize: 12,
-                              color: "#a2a6ab",
-                              background: "#16181b",
-                              padding: "3px 6px",
-                              borderRadius: 6,
-                              border: "1px solid #292a2e",
-                            }}
-                          >
-                            {shortId}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyId(task._id)}
-                            title="Copy ID"
-                            style={{
-                              background: "none",
-                              border: "none",
-                              color: "#777d84",
-                              cursor: "pointer",
-                              padding: 2,
-                            }}
-                          >
-                            {isCopied ? (
-                              <Check size={13} style={{ color: "#10b981" }} />
-                            ) : (
-                              <Copy size={13} />
-                            )}
-                          </button>
-                        </div>
-                      </td>
-
-                      {/* Target URL */}
-                      <td>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                            maxWidth: "clamp(200px, 25vw, 480px)",
-                          }}
-                        >
-                          <ExternalLink
-                            size={13}
-                            style={{ color: "#06b6d4", flexShrink: 0 }}
-                          />
-                          <Link
-                            to={`/client/tasks/${task._id}`}
-                            style={{
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                              color: "#ffffff",
-                              textDecoration: "none",
-                              fontWeight: 500,
-                            }}
-                            title={task.targetUrl}
-                          >
+                          <span className="ps-cell-primary" title={task.targetUrl}>
                             {task.targetUrl}
-                          </Link>
-                        </div>
-                      </td>
-
-                        {/* Service Type */}
-                        <td>{formatServiceType(task.serviceType)}</td>
-
-                        {/* Region */}
-                        <td>
-                          <span
-                            style={{
-                              padding: "3px 8px",
-                              borderRadius: 6,
-                              background: "#16181b",
-                              border: "1px solid #292a2e",
-                              fontSize: 11.5,
-                              fontWeight: 600,
-                            }}
-                          >
-                            {task.targetRegion}
+                          </span>
+                          <span className="ps-cell-secondary">
+                            {formatServiceType(task.serviceType)} · {task._id.slice(-8)}
                           </span>
                         </td>
-
-                        {/* Status */}
+                        <td style={{ whiteSpace: "nowrap" }}>{task.targetRegion || "—"}</td>
                         <td>
-                          <span className={`ps-badge ${task.status || ""}`}>
-                            {task.status}
-                          </span>
+                          <span className={`ps-badge ${task.status || ""}`}>{task.status}</span>
                         </td>
-
-                        {/* Cost */}
-                        <td style={{ fontWeight: 600, color: "#ffffff" }}>
+                        <td style={{ whiteSpace: "nowrap", fontWeight: 600 }}>
                           {task.estimatedCost} credits
                         </td>
-
-                        {/* Assigned Node */}
-                        <td style={{ color: "#92979d", fontSize: 12.5 }}>
-                          {task.assignedNodeId
-                            ? task.assignedNodeId.deviceName || "Assigned"
-                            : "Pending node"}
-                        </td>
-
-                        {/* Created Date */}
-                        <td style={{ color: "#92979d", fontSize: 12 }}>
+                        <td style={{ whiteSpace: "nowrap", color: "var(--ps-text-muted)" }}>
                           {new Date(task.createdAt).toLocaleDateString()}
                         </td>
-
-                        {/* Actions */}
                         <td style={{ textAlign: "right" }}>
-                          <div
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 8,
-                            }}
-                          >
-                            <Link
-                              to={`/client/tasks/${task._id}`}
-                              className="ps-btn-dark"
-                              style={{
-                                height: 32,
-                                padding: "0 12px",
-                                fontSize: 12,
-                              }}
-                            >
-                              Details
-                            </Link>
-
-                            {["completed", "settled"].includes(task.status) && (
-                              <button
-                                type="button"
-                                onClick={() => downloadReport(task)}
-                                className="ps-btn-dark"
-                                style={{
-                                  height: 32,
-                                  padding: "0 10px",
-                                  fontSize: 12,
-                                }}
-                                title="Download CSV Report"
-                              >
-                                <Download size={13} />
-                              </button>
-                            )}
-
-                            {["completed", "settled"].includes(task.status) &&
-                              (task.clientRating?.rating ? (
-                                <span
-                                  style={{
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    gap: 3,
-                                    fontSize: 12,
-                                    color: "#f59e0b",
-                                    fontWeight: 600,
-                                  }}
-                                >
-                                  <Star size={13} fill="#f59e0b" />
-                                  {task.clientRating.rating}/5
-                                </span>
-                              ) : (
-                                <div
-                                  style={{
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    gap: 4,
-                                  }}
-                                >
-                                  <select
-                                    aria-label={`Rate node for task ${task._id}`}
-                                    value={ratings[task._id] || 5}
-                                    onChange={(e) =>
-                                      setRatings((curr) => ({
-                                        ...curr,
-                                        [task._id]: e.target.value,
-                                      }))
-                                    }
-                                    className="ps-select"
-                                    style={{
-                                      height: 32,
-                                      padding: "0 8px",
-                                      fontSize: 11.5,
-                                      width: 60,
-                                    }}
-                                  >
-                                    {[5, 4, 3, 2, 1].map((val) => (
-                                      <option key={val} value={val}>
-                                        {val}★
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <button
-                                    type="button"
-                                    onClick={() => submitRating(task)}
-                                    className="ps-btn-dark"
-                                    style={{
-                                      height: 32,
-                                      padding: "0 10px",
-                                      fontSize: 11.5,
-                                    }}
-                                  >
-                                    Rate
-                                  </button>
-                                </div>
-                              ))}
-                          </div>
+                          <RowActionMenu actions={rowActions} />
                         </td>
                       </tr>
                     );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           {filteredTasks.length > pageSize && (
-            <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, padding: "14px 18px" }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10 }}>
               <button
                 type="button"
                 className="ps-btn-dark"
@@ -571,7 +365,7 @@ function MyTasks() {
               >
                 Previous
               </button>
-              <span style={{ color: "#92979d", fontSize: 12 }}>
+              <span style={{ color: "var(--ps-text-muted)", fontSize: 12 }}>
                 Page {currentPage} of {totalPages}
               </span>
               <button
@@ -584,7 +378,7 @@ function MyTasks() {
               </button>
             </div>
           )}
-        </div>
+        </section>
       </div>
     </ClientLayout>
   );

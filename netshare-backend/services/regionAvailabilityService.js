@@ -1,7 +1,18 @@
 import NodeDevice from "../models/NodeDevice.js";
 import { isAllocationEligible, matchesCountry } from "./taskAllocationService.js";
 import { refreshDailyBudgets } from './trafficPolicyService.js';
-import { isCountryVerificationFresh, normalizeCountry } from './geoIpService.js';
+import {
+  isCountryVerificationFresh,
+  normalizeCountry,
+  resolveSupportedCountry,
+  getCountryFlag,
+  classifyEgressConnection,
+} from './geoIpService.js';
+import {
+  getDevLocalhostDeviceRegion,
+  isDevLocalhostDeviceEligibleEnabled,
+  isEligibleDevLocalhostNode,
+} from '../config/localhostDevHelper.js';
 import { isNodeConnected } from './socketService.js';
 import { HEALTH_CONFIG } from '../lib/nodeHealth.js';
 import config from '../config/env.js';
@@ -14,16 +25,23 @@ export const normalizeRegion = (region) => String(region || "").trim().toLowerCa
 
 const emptyRegion = (region) => {
   const norm = normalizeCountry(region);
+  const code = norm.countryCode !== 'UNKNOWN' ? norm.countryCode : '';
   return {
     region,
-    countryCode: norm.countryCode !== 'UNKNOWN' ? norm.countryCode : '',
+    countryCode: code,
     countryName: norm.countryName !== 'Unknown' ? norm.countryName : region,
+    flag: getCountryFlag(code),
     available: false,
     onlineNodes: 0,
     eligibleNodes: 0,
+    directNodes: 0,
+    vpnNodes: 0,
+    connectionTypes: { direct: 0, vpn: 0 },
     availableSlots: 0,
     averageLatencyMs: null,
     averageReliability: null,
+    lastUpdated: null,
+    supportedServices: [],
     status: 'unavailable',
   };
 };
@@ -39,7 +57,7 @@ export const getRegionAvailability = async (requestedRegions = []) => {
 
   const allDevices = await NodeDevice.find({})
     .select(
-      "userId status region countryCode countryName observedIp egressIp egressCountryCode egressCountryName egressVerified egressDetectedAt egressExpiresAt egressDetectionMethod geoConfidence geoDetectionMethod geoProvider geoDatabaseVersion geoDetectedAt externalVpnDetected bandwidthLimitMB usedBandwidthMB maxConcurrentTasks currentActiveTasks latencyMs reliabilityScore ratingCount healthScore lastSeenAt"
+      "userId status region countryCode countryName observedIp egressIp egressCountryCode egressCountryName egressVerified egressDetectedAt egressExpiresAt egressDetectionMethod geoConfidence geoDetectionMethod geoProvider geoDatabaseVersion geoDetectedAt externalVpnDetected vpnRouted splitTunnelDetected egressConnectionClass verificationStatus networkRevision lastNetworkType bandwidthLimitMB usedBandwidthMB maxConcurrentTasks currentActiveTasks latencyMs reliabilityScore ratingCount healthScore lastSeenAt"
     )
     .populate("userId", "status isVerified role")
     .lean();
@@ -72,11 +90,14 @@ export const getRegionAvailability = async (requestedRegions = []) => {
       ["node_participant", "both"].includes(owner.role);
     if (!ownerAuthorized) continue;
 
-    if (!isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs)) continue;
+    const devLocalNode = isEligibleDevLocalhostNode(node);
+    if (!isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs) && !devLocalNode) continue;
 
     const rawCountry = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
       ? node.egressCountryCode
-      : node.countryCode;
+      : (node.countryCode && node.countryCode !== 'UNKNOWN'
+          ? node.countryCode
+          : (devLocalNode ? getDevLocalhostDeviceRegion(resolveSupportedCountry).countryCode : node.countryCode));
     const norm = normalizeCountry(rawCountry || node.egressCountryName || node.countryName);
     if (norm.countryCode === 'UNKNOWN' || !norm.countryName || norm.countryName === 'Unknown') continue;
 
@@ -114,7 +135,7 @@ export const getRegionAvailability = async (requestedRegions = []) => {
         seenAt <= now &&
         now - seenAt <= maxHeartbeatAge &&
         isNodeConnected(node._id) &&
-        isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs)
+        (isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs) || isEligibleDevLocalhostNode(node))
       );
     });
 
@@ -128,7 +149,7 @@ export const getRegionAvailability = async (requestedRegions = []) => {
       return (
         ownerCanParticipate &&
         matchesCountry(node, region) &&
-        isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs) &&
+        (isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs) || isEligibleDevLocalhostNode(node)) &&
         isAllocationEligible(node, region, now)
       );
     });
@@ -139,17 +160,48 @@ export const getRegionAvailability = async (requestedRegions = []) => {
     const current = {
       countryCode: displayCode,
       countryName: displayName,
+      flag: getCountryFlag(displayCode),
       region: displayName,
       onlineNodes: onlineInCountry.length,
       eligibleNodes: eligibleNodes.length,
+      directNodes: 0,
+      vpnNodes: 0,
       availableSlots: 0,
       latencyTotal: 0,
       latencySamples: 0,
       reliabilityTotal: 0,
       reliabilitySamples: 0,
+      latestUpdatedMs: 0,
     };
 
+    const seenEligibleIds = new Set();
     for (const node of eligibleNodes) {
+      const idStr = String(node._id);
+      if (seenEligibleIds.has(idStr)) continue;
+      seenEligibleIds.add(idStr);
+
+      const connClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+        ? node.egressConnectionClass
+        : classifyEgressConnection({
+            externalVpnDetected: Boolean(node.externalVpnDetected),
+            vpnRouted: Boolean(node.vpnRouted),
+            splitTunnelDetected: Boolean(node.splitTunnelDetected),
+            verified: Boolean(node.egressVerified),
+          });
+      if (connClass === 'vpn' || node.externalVpnDetected) {
+        current.vpnNodes += 1;
+      } else {
+        current.directNodes += 1;
+      }
+
+      const nodeUpdatedMs = Math.max(
+        node.egressDetectedAt ? new Date(node.egressDetectedAt).getTime() : 0,
+        node.lastSeenAt ? new Date(node.lastSeenAt).getTime() : 0
+      );
+      if (Number.isFinite(nodeUpdatedMs) && nodeUpdatedMs > current.latestUpdatedMs) {
+        current.latestUpdatedMs = nodeUpdatedMs;
+      }
+
       current.availableSlots += Number(node.maxConcurrentTasks) - Number(node.currentActiveTasks);
       if (Number.isFinite(node.latencyMs) && node.latencyMs >= 0) {
         current.latencyTotal += node.latencyMs;
@@ -173,14 +225,30 @@ export const getRegionAvailability = async (requestedRegions = []) => {
     const isAvailable = current.eligibleNodes > 0 && current.availableSlots > 0;
     const isBusy = current.onlineNodes > 0 && current.availableSlots === 0;
 
+    const supportedServices = isAvailable
+      ? [
+          'PUBLIC_DATA_FETCH',
+          'performance_testing',
+          'accessibility_testing',
+          'localization_testing',
+          'SSL_CERTIFICATE_CHECK',
+          'INTELLIGENCE_DOCUMENT_FETCH',
+          ...(current.directNodes > 0 ? ['BROWSER_PAGE_INSPECT'] : []),
+        ]
+      : [];
+
     return {
       countryCode: current.countryCode,
       countryName: current.countryName,
+      flag: current.flag,
       region: current.region,
       available: isAvailable,
       status: isAvailable ? 'available' : isBusy ? 'busy' : 'unavailable',
       onlineNodes: current.onlineNodes,
       eligibleNodes: current.eligibleNodes,
+      directNodes: current.directNodes,
+      vpnNodes: current.vpnNodes,
+      connectionTypes: { direct: current.directNodes, vpn: current.vpnNodes },
       availableSlots: current.availableSlots,
       averageLatencyMs:
         current.latencySamples > 0
@@ -189,6 +257,8 @@ export const getRegionAvailability = async (requestedRegions = []) => {
       averageReliability: current.reliabilitySamples > 0
         ? Number((current.reliabilityTotal / current.reliabilitySamples).toFixed(2))
         : null,
+      lastUpdated: current.latestUpdatedMs > 0 ? new Date(current.latestUpdatedMs).toISOString() : null,
+      supportedServices,
     };
   });
 
@@ -250,9 +320,14 @@ export const getGlobalAvailabilitySummary = async () => {
         owner.isVerified === true &&
         ["node_participant", "both"].includes(owner.role);
 
+      const devLocalNode = isEligibleDevLocalhostNode(node);
       const targetCountry = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
         ? node.egressCountryCode
-        : (node.countryCode && node.countryCode !== 'UNKNOWN' ? node.countryCode : (node.countryName || node.region));
+        : (node.countryCode && node.countryCode !== 'UNKNOWN'
+            ? node.countryCode
+            : (devLocalNode
+                ? getDevLocalhostDeviceRegion(resolveSupportedCountry).countryCode
+                : (node.countryName || node.region)));
       if (ownerAuthorized && isAllocationEligible(node, targetCountry, now)) {
         totalEligibleNodes += 1;
       }
@@ -270,6 +345,7 @@ export const getGlobalAvailabilitySummary = async () => {
     totalBusyNodes,
     totalOfflineNodes,
     countriesWithAvailableNodes,
+    devLocalhostTestingActive: isDevLocalhostDeviceEligibleEnabled(),
     countries: countryRegions,
     lastRefreshedAt: new Date().toISOString(),
   };

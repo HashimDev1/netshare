@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw, Search, ShieldCheck, AlertTriangle, KeyRound, Plus, Trash2, X } from "lucide-react";
+import { RefreshCw, Search, ShieldCheck, AlertTriangle, KeyRound, Plus, Trash2, X, RotateCw } from "lucide-react";
 import AdminLayout from "../../layouts/AdminLayout";
 import AdminPagination from "./AdminPagination";
 import {
@@ -7,6 +7,8 @@ import {
   adminGetMarketplaceAnalytics,
   adminGetMarketplaceOrders,
   adminReconcileMarketplaceOrder,
+  adminRecoverPendingMarketplaceOrders,
+  adminRetryMarketplaceOrderFulfillment,
   adminUpdateMarketplaceOrderStatus,
 } from "../../api/marketplaceApi";
 import "./MarketplaceOrders.css";
@@ -101,6 +103,32 @@ function MarketplaceOrders() {
     }
   };
 
+  const handleRetryFulfillment = async (orderId) => {
+    try {
+      setUpdatingId(orderId);
+      const data = await adminRetryMarketplaceOrderFulfillment(orderId);
+      setMessage(data.message || "Fulfillment retry completed.");
+      await loadOrdersAndAnalytics();
+    } catch (error) {
+      setMessage(error.response?.data?.message || "Retry fulfillment failed");
+    } finally {
+      setUpdatingId("");
+    }
+  };
+
+  const handleRecoverPendingDemoOrders = async () => {
+    try {
+      setUpdatingId("recover-all");
+      const data = await adminRecoverPendingMarketplaceOrders();
+      setMessage(data.message || "Pending order recovery finished.");
+      await loadOrdersAndAnalytics();
+    } catch (error) {
+      setMessage(error.response?.data?.message || "Pending order recovery failed");
+    } finally {
+      setUpdatingId("");
+    }
+  };
+
   const openDeliverModal = (order) => {
     const items = Array.isArray(order.items) && order.items.length > 0
       ? order.items
@@ -119,6 +147,8 @@ function MarketplaceOrders() {
       loginPassword: "",
       accessUrl: "",
       notes: "",
+      expiryDate: "",
+      licenseTerms: "",
     }));
     setDeliverOrder(order);
     setDeliverables(rows);
@@ -157,16 +187,26 @@ function MarketplaceOrders() {
             <p>Review Safepay transactions, payment events, commissions, node reward pools, and order fulfillment.</p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (page === 1) void loadOrdersAndAnalytics();
-              else setPage(1);
-            }}
-          >
-            <RefreshCw size={18} />
-            Refresh
-          </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              disabled={updatingId === "recover-all"}
+              onClick={handleRecoverPendingDemoOrders}
+            >
+              <RotateCw size={16} />
+              {updatingId === "recover-all" ? "Recovering..." : "Retry Pending Fulfillment"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (page === 1) void loadOrdersAndAnalytics();
+                else setPage(1);
+              }}
+            >
+              <RefreshCw size={18} />
+              Refresh
+            </button>
+          </div>
         </div>
 
         {analytics && (
@@ -278,7 +318,12 @@ function MarketplaceOrders() {
                     <td>
                       <div className="amo-product">
                         <div>
-                          <strong>{order.orderNumber || order._id}</strong>
+                          <strong>
+                            {order.orderNumber || order._id}
+                            {order.isDemoOrder && (
+                              <span className="amo-status pending" style={{ marginLeft: 6 }}>DEMO</span>
+                            )}
+                          </strong>
                           <span className="amo-secondary">{order.productName}</span>
                           {order.reconciliationMismatch && (
                             <span className="amo-mismatch-badge">
@@ -336,6 +381,18 @@ function MarketplaceOrders() {
 
                     <td>
                       <div className="amo-actions">
+                        {(order.paymentStatus === "paid" || order.paymentProvider === "credits") &&
+                          ["pending_delivery", "partially_delivered", "fulfillment_failed"].includes(order.deliveryStatus) &&
+                          !["cancelled", "rejected", "refunded"].includes(order.orderStatus || order.status) && (
+                            <button
+                              type="button"
+                              disabled={updatingId === order._id}
+                              onClick={() => handleRetryFulfillment(order._id)}
+                              title="Retry automatic inventory / demo digital fulfillment without recharging"
+                            >
+                              <RotateCw size={14} /> Retry Fulfillment
+                            </button>
+                          )}
                         {(order.paymentStatus === "paid" || order.paymentProvider === "credits") &&
                           !["cancelled", "rejected", "refunded"].includes(order.orderStatus || order.status) && (
                             <button
@@ -555,6 +612,27 @@ function MarketplaceOrders() {
                       }
                     />
                   </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <input
+                      type="date"
+                      value={row.expiryDate || ""}
+                      title="Optional Expiry Date"
+                      onChange={(e) =>
+                        setDeliverables((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, expiryDate: e.target.value } : item))
+                        )
+                      }
+                    />
+                    <input
+                      value={row.licenseTerms || ""}
+                      placeholder="License / plan terms (optional)"
+                      onChange={(e) =>
+                        setDeliverables((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, licenseTerms: e.target.value } : item))
+                        )
+                      }
+                    />
+                  </div>
                   <input
                     value={row.notes}
                     placeholder="Redemption instructions or validity note"
@@ -582,6 +660,8 @@ function MarketplaceOrders() {
                         loginPassword: "",
                         accessUrl: "",
                         notes: "",
+                        expiryDate: "",
+                        licenseTerms: "",
                       },
                     ])
                   }

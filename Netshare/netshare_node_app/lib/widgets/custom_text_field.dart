@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 
 class CustomTextField extends StatefulWidget {
   final TextEditingController controller;
@@ -50,6 +50,7 @@ class _CustomTextFieldState extends State<CustomTextField> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     final effectiveSuffix = widget.suffixIcon ??
         (widget.obscureText
             ? IconButton(
@@ -61,7 +62,7 @@ class _CustomTextFieldState extends State<CustomTextField> {
                   _obscured
                       ? Icons.visibility_outlined
                       : Icons.visibility_off_outlined,
-                  color: AppColors.textMuted,
+                  color: p.textMuted,
                   size: 19,
                 ),
               )
@@ -72,10 +73,10 @@ class _CustomTextFieldState extends State<CustomTextField> {
       children: [
         Text(
           widget.label,
-          style: const TextStyle(
+          style: TextStyle(
             fontWeight: FontWeight.w600,
             fontSize: 12,
-            color: AppColors.textSecondary,
+            color: p.textSecondary,
             letterSpacing: 0.2,
           ),
         ),
@@ -86,44 +87,44 @@ class _CustomTextFieldState extends State<CustomTextField> {
           keyboardType: widget.keyboardType,
           enabled: widget.enabled,
           maxLines: _obscured ? 1 : widget.maxLines,
-          style: const TextStyle(
-            color: AppColors.textPrimary,
+          style: TextStyle(
+            color: p.textPrimary,
             fontSize: 14,
             fontWeight: FontWeight.w500,
           ),
           decoration: InputDecoration(
             hintText: widget.hint,
-            hintStyle: const TextStyle(
-              color: AppColors.textMuted,
+            hintStyle: TextStyle(
+              color: p.textMuted,
               fontWeight: FontWeight.w400,
               fontSize: 13.5,
             ),
             prefixIcon: widget.icon != null
                 ? Icon(
                     widget.icon,
-                    color: AppColors.textMuted,
+                    color: p.textMuted,
                     size: 18,
                   )
                 : null,
             suffixIcon: effectiveSuffix,
             filled: true,
-            fillColor: AppColors.surfaceElevated,
+            fillColor: p.surfaceElevated,
             contentPadding: const EdgeInsets.symmetric(
               horizontal: 14,
               vertical: 13,
             ),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppColors.border),
+              borderSide: BorderSide(color: p.border),
             ),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: AppColors.border),
+              borderSide: BorderSide(color: p.border),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(
-                color: AppColors.cyan,
+              borderSide: BorderSide(
+                color: p.cyan,
                 width: 1.5,
               ),
             ),

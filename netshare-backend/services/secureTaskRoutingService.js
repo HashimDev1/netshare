@@ -21,7 +21,7 @@ import RoutingSession from '../models/RoutingSession.js';
 import NodeDevice from '../models/NodeDevice.js';
 import { trafficPolicyFor } from './trafficPolicyService.js';
 import BandwidthUsage from '../models/BandwidthUsage.js';
-import { notifyAndPush, emitUserEvent } from './notificationService.js';
+import { notifyAndPush, emitUserEvent, emitNodeAvailabilityUpdate } from './notificationService.js';
 import {
   createRoutingSession,
   transitionRoutingSession,
@@ -35,7 +35,9 @@ import {
   addRemoteIceCandidate,
   sendMessage,
   closePeer,
+  getPeerCandidatePair,
 } from './webrtcPeerService.js';
+import { issueSessionIceServers, recordObservedCandidatePair } from './webrtcTurnService.js';
 import {
   validateTarget,
   validateTaskExecutionTarget,
@@ -85,6 +87,10 @@ const terminateAndroidRouteOnce = async (routingSessionId, {
   if (context) {
     if (context.completed || context.terminated) {
       return { terminated: false, alreadyTerminal: true };
+    }
+    if (context.executionTimer) {
+      clearTimeout(context.executionTimer);
+      context.executionTimer = null;
     }
     context.terminated = true;
     androidRouteContexts.delete(key);
@@ -256,10 +262,34 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
     emitToNode,
     completed: false,
     terminated: false,
+    executionTimer: null,
   };
   androidRouteContexts.set(routingSessionId, context);
 
+  const executionDeadlineMs = Number(prepared.taskEnvelope?.timeoutMs || 25000) + 25000;
+  context.executionTimer = setTimeout(() => {
+    terminateAndroidRouteOnce(routingSessionId, {
+      reason: 'execution_timeout',
+      detail: 'Task execution exceeded deadline before completion',
+      errorCode: 'EXECUTION_TIMEOUT',
+      errorMessage: 'Task execution timed out before result delivery',
+    }).catch(() => {});
+  }, executionDeadlineMs);
+  if (typeof context.executionTimer.unref === 'function') {
+    context.executionTimer.unref();
+  }
+
   try {
+    let issuedIce = null;
+    try {
+      issuedIce = await issueSessionIceServers({
+        sessionId: routingSessionId,
+        nodeId: nodeId.toString(),
+      });
+    } catch (iceErr) {
+      logger.warn({ routingSessionId, err: iceErr.message }, 'Falling back to static ICE config after TURN issuance failure');
+    }
+
     createPeer(routingSessionId, {
       onIceCandidate: ({ candidate, mid }) => {
         if (context.completed || context.terminated) return;
@@ -271,6 +301,10 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
       },
       onOpen: async () => {
         if (context.completed || context.terminated) return;
+        const selectedPair = getPeerCandidatePair(routingSessionId);
+        if (selectedPair) {
+          recordObservedCandidatePair(selectedPair);
+        }
         try {
           const claimed = await TestingTask.findOneAndUpdate(
             { _id: context.taskId, assignedNodeId: nodeId, status: 'assigned' },
@@ -317,6 +351,10 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
           // Receipt acknowledgement is sent before settlement closes the peer.
           await sendMessage(routingSessionId, 'ack', { receivedMsgId: msg.msgId });
           const outcome = await settleTaskResult(routingSessionId, msg.payload);
+          if (context.executionTimer) {
+            clearTimeout(context.executionTimer);
+            context.executionTimer = null;
+          }
           context.completed = true;
           androidRouteContexts.delete(routingSessionId);
           emitToNode('secure_route:settled', {
@@ -349,7 +387,7 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
           errorMessage: 'DataChannel closed before task completion',
         });
       },
-    });
+    }, issuedIce ? { backendNativeIceServers: issuedIce.backendNativeIceServers } : {});
 
     await transitionRoutingSession(routingSessionId, 'negotiating', {
       reason: 'Backend offer created for Android secure node',
@@ -360,11 +398,16 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
       routingSessionId,
       authToken: prepared.authToken,
       sdp,
-      iceServers: config.webrtc.iceServers,
+      iceServers: issuedIce?.iceServers || config.webrtc.iceServers,
+      ...(issuedIce?.iceTransportPolicy === 'relay' ? { iceTransportPolicy: 'relay' } : {}),
     });
 
     return { ...prepared, routingSessionId };
   } catch (error) {
+    if (context.executionTimer) {
+      clearTimeout(context.executionTimer);
+      context.executionTimer = null;
+    }
     androidRouteContexts.delete(routingSessionId);
     closePeer(routingSessionId, 'android_route_start_failed');
     await handleTaskFailure(routingSessionId, context.taskId, 'webrtc_start_failed', error.message);
@@ -404,6 +447,10 @@ export const abortAndroidSecureRouting = async (routingSessionId, reason = 'rout
   const key = String(routingSessionId || '');
   const context = androidRouteContexts.get(key);
   if (!context) return false;
+  if (context.executionTimer) {
+    clearTimeout(context.executionTimer);
+    context.executionTimer = null;
+  }
   context.terminated = true;
   androidRouteContexts.delete(key);
   if (context.emitToNode) {
@@ -511,6 +558,7 @@ const normalizeRouteCloseReason = (reason) => {
 export const handleTaskFailure = async (routingSessionId, taskId, reason, detail = '') => {
   let taskWasFailed = false;
   let failedTaskMeta = null;
+  let failedNodeMeta = null;
   try {
     await runTransaction(async transaction => {
       const task = taskId ? await TestingTask.findById(taskId).session(transaction) : null;
@@ -572,6 +620,12 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
         if (['active', 'busy'].includes(node.status)) node.status =
           node.currentActiveTasks >= node.maxConcurrentTasks ? 'busy' : 'active';
         await node.save({ session: transaction });
+        failedNodeMeta = {
+          _id: String(node._id),
+          status: node.status,
+          currentActiveTasks: node.currentActiveTasks,
+          maxConcurrentTasks: node.maxConcurrentTasks || 1,
+        };
       }
     });
   } finally {
@@ -604,6 +658,9 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
           emitUserEvent(failedTaskMeta.clientId, 'wallet:updated', { reason: 'task_refund' });
         }
         emitUserEvent(failedTaskMeta.clientId, 'task:status', { taskId: failedTaskMeta.taskId, status: 'failed' });
+        if (failedNodeMeta) {
+          emitNodeAvailabilityUpdate(failedNodeMeta);
+        }
         if (failedTaskMeta.regionalUptimeMonitorId) {
           notifyAndPush({
             userId: failedTaskMeta.clientId,

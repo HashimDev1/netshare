@@ -181,50 +181,44 @@ class BackendConnectivityService {
       if (ready.statusCode == 503) {
         return _snapshot(
           BackendConnectionState.starting,
-          'Backend starting. Database or transaction readiness is pending.',
+          'NetShare services are starting. Retrying...',
           attempt,
         );
       }
       if (ready.statusCode == 401 || ready.statusCode == 403) {
         return _snapshot(
           BackendConnectionState.authenticationRequired,
-          'Authentication required by the backend health endpoint.',
+          'Authentication required. Please sign in again.',
           attempt,
         );
       }
       return _snapshot(
         BackendConnectionState.unavailable,
-        'Backend unavailable (HTTP ${ready.statusCode}).',
+        'NetShare service temporarily unavailable.',
         attempt,
       );
     } on TimeoutException {
       return _snapshot(
         BackendConnectionState.timedOut,
-        'Connection timed out.',
+        'Connection timed out. Please retry.',
         attempt,
       );
     } on SocketException {
       return _snapshot(
         BackendConnectionState.unreachable,
-        kIsWeb
-            ? 'Backend unreachable. Ensure backend server is running on port 8000.'
-            : 'Backend unreachable. Check USB and ADB reverse.',
+        'Unable to reach NetShare. Check your connection and retry.',
         attempt,
       );
     } on http.ClientException {
       return _snapshot(
         BackendConnectionState.unreachable,
-        kIsWeb
-            ? 'Backend unreachable. Ensure backend server is running on port 8000.'
-            : 'Backend unreachable. Check USB and ADB reverse.',
+        'Unable to reach NetShare. Check your connection and retry.',
         attempt,
       );
     } catch (_) {
       return _snapshot(
         BackendConnectionState.unreachable,
-        kIsWeb
-            ? 'Backend unreachable. Ensure backend server is running on port 8000.'
-            : 'Backend unreachable. Check USB and ADB reverse.',
+        'Unable to reach NetShare. Check your connection and retry.',
         attempt,
       );
     }

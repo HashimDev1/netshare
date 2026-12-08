@@ -18,6 +18,14 @@ export const protect = async (req, res, next) => {
 
     const decoded = jwt.verify(token, config.jwt.secret, { algorithms: ['HS256'] });
 
+    // Never allow scoped challenge/reset tokens to authenticate API requests
+    if (!decoded?.id || (decoded.purpose && decoded.purpose !== 'access')) {
+      return res.status(401).json({
+        success: false,
+        error: { code: 'INVALID_TOKEN', message: 'Invalid or unverified session token', requestId: req.requestId },
+      });
+    }
+
     let revoked = false;
     try {
       revoked = await isTokenRevoked(token);
@@ -82,7 +90,18 @@ export const protect = async (req, res, next) => {
       }
     }
 
-    if (!req.user.isVerified) return res.status(403).json({ message: 'Account verification required' });
+    if (req.user.isVerified !== true) {
+      return res.status(403).json({
+        success: false,
+        code: 'EMAIL_VERIFICATION_REQUIRED',
+        message: 'Email verification is required before accessing NetShare.',
+        error: {
+          code: 'EMAIL_VERIFICATION_REQUIRED',
+          message: 'Email verification is required before accessing NetShare.',
+          requestId: req.requestId,
+        },
+      });
+    }
     if (req.user.status === 'restricted' && !['GET', 'HEAD'].includes(req.method)) {
       return res.status(403).json({ message: 'Account restricted: read-only access. Contact support.' });
     }

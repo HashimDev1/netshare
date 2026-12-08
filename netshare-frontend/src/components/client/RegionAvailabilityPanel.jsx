@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { Activity, RefreshCw } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Activity, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import "./RegionAvailabilityPanel.css";
 
 const formatMetric = (value, suffix = "") =>
@@ -16,7 +16,9 @@ function RegionAvailabilityPanel({
   selectedRegion,
   compact = false,
   marquee = false,
+  simplified = false,
 }) {
+  const [expandedRegionKey, setExpandedRegionKey] = useState("");
   const displayedRegions = useMemo(() => {
     if (!selectedRegion) return availability;
     return availability.filter(
@@ -30,30 +32,49 @@ function RegionAvailabilityPanel({
     : "Waiting for first update";
   const shouldMarquee = marquee && displayedRegions.length > 1;
 
-  const renderRegionCard = (region, duplicate = false) => (
-    <article className="region-availability-card" key={`${region.countryCode || region.region}-${duplicate ? "copy" : "main"}`}>
-      <div className="region-availability-card-heading">
-        <h3>
-          {region.countryName || region.region}
-          {region.countryCode && region.countryCode !== 'UNKNOWN' && (
-            <span style={{ fontSize: '0.8em', color: '#777d84', marginLeft: 6, fontWeight: 500 }}>
-              {region.countryCode}
+  const renderRegionCard = (region, duplicate = false) => {
+    const directCount = Number(region.directNodes ?? region.connectionTypes?.direct ?? 0);
+    const vpnCount = Number(region.vpnNodes ?? region.connectionTypes?.vpn ?? 0);
+    const services = Array.isArray(region.supportedServices) ? region.supportedServices : [];
+    const regionUpdated = region.lastUpdated
+      ? new Date(region.lastUpdated).toLocaleTimeString()
+      : null;
+
+    return (
+      <article className="region-availability-card" key={`${region.countryCode || region.region}-${duplicate ? "copy" : "main"}`}>
+        <div className="region-availability-card-heading">
+          <h3>
+            {region.flag ? <span style={{ marginRight: 6 }}>{region.flag}</span> : null}
+            {region.countryName || region.region}
+            {region.countryCode && region.countryCode !== 'UNKNOWN' && (
+              <span style={{ fontSize: '0.8em', color: '#777d84', marginLeft: 6, fontWeight: 500 }}>
+                {region.countryCode}
+              </span>
+            )}
+          </h3>
+          <span className={`region-state ${region.available ? "online" : region.onlineNodes > 0 ? "busy" : "offline"}`}>
+            {region.available ? "Available" : region.onlineNodes > 0 ? "Busy" : "Unavailable"}
+          </span>
+        </div>
+        <div className="region-metrics">
+          <div><strong>{region.onlineNodes ?? region.eligibleNodes ?? 0}</strong><span>Online nodes</span></div>
+          <div><strong>{region.eligibleNodes ?? 0}</strong><span>Available nodes</span></div>
+          <div><strong>{directCount} direct / {vpnCount} VPN</strong><span>Connection mix</span></div>
+          <div><strong>{region.availableSlots ?? 0}</strong><span>Open slots</span></div>
+          <div><strong>{formatMetric(region.averageLatencyMs, " ms")}</strong><span>Average latency</span></div>
+          <div><strong>{formatMetric(region.averageReliability, "%")}</strong><span>Reliability</span></div>
+        </div>
+        {(regionUpdated || services.length > 0) && (
+          <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--ps-border-subtle, #23272e)', display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--ps-text-muted, #94a3b8)' }}>
+            <span>
+              Services: {services.length > 0 ? `${services.length} active` : 'None'}
             </span>
-          )}
-        </h3>
-        <span className={`region-state ${region.available ? "online" : region.onlineNodes > 0 ? "busy" : "offline"}`}>
-          {region.available ? "Available" : region.onlineNodes > 0 ? "Busy" : "Unavailable"}
-        </span>
-      </div>
-      <div className="region-metrics">
-        <div><strong>{region.onlineNodes ?? region.eligibleNodes ?? 0}</strong><span>Online nodes</span></div>
-        <div><strong>{region.eligibleNodes ?? 0}</strong><span>Available nodes</span></div>
-        <div><strong>{region.availableSlots ?? 0}</strong><span>Open slots</span></div>
-        <div><strong>{formatMetric(region.averageLatencyMs, " ms")}</strong><span>Average latency</span></div>
-        <div><strong>{formatMetric(region.averageReliability, "%")}</strong><span>Reliability</span></div>
-      </div>
-    </article>
-  );
+            {regionUpdated && <span>Node check: {regionUpdated}</span>}
+          </div>
+        )}
+      </article>
+    );
+  };
 
   const totalOnlineNodes = Number(summary?.totalOnlineNodes ?? 0);
   const totalEligibleNodes = Number(summary?.totalEligibleNodes ?? 0);
@@ -74,6 +95,101 @@ function RegionAvailabilityPanel({
     } else {
       emptyAvailabilityMessage = "No nodes are currently online.";
     }
+  }
+
+  if (simplified) {
+    return (
+      <section className="ps-card ns-avail-section" aria-labelledby="availability-title">
+        <div className="ns-avail-section-head">
+          <h2 id="availability-title" className="ns-avail-section-title">
+            Available Regions
+          </h2>
+          <div className="region-availability-updated" aria-live="polite">
+            {refreshing && <RefreshCw size={14} className="availability-spinner" />}
+            <span>{updatedLabel}</span>
+          </div>
+        </div>
+
+        {error && (
+          <div className="availability-message warning" role="status">
+            {availability.length ? `${error} Showing last available snapshot.` : error}
+          </div>
+        )}
+        {stale && availability.length > 0 && (
+          <div className="availability-message warning" role="status">
+            Snapshot updating...
+          </div>
+        )}
+        {loading && availability.length === 0 ? (
+          <div className="availability-message" role="status">Loading regional availability...</div>
+        ) : displayedRegions.length === 0 && !error ? (
+          <div className="ns-avail-empty" role="status">No regions currently available.</div>
+        ) : displayedRegions.length > 0 ? (
+          <div className="ns-regions-grid">
+            {displayedRegions.map((region) => {
+              const regionKey = region.countryCode || region.region;
+              const online = Number(region.onlineNodes ?? region.eligibleNodes ?? 0);
+              const availableCount = Number(region.eligibleNodes ?? 0);
+              const busyCount = Math.max(0, online - availableCount);
+              const directCount = Number(region.directNodes ?? region.connectionTypes?.direct ?? 0);
+              const vpnCount = Number(region.vpnNodes ?? region.connectionTypes?.vpn ?? 0);
+              const isExpanded = expandedRegionKey === regionKey;
+              const connectionLabel =
+                directCount > 0 && vpnCount > 0
+                  ? `${directCount} Direct · ${vpnCount} VPN`
+                  : vpnCount > 0
+                    ? `${vpnCount} VPN`
+                    : directCount > 0
+                      ? `${directCount} Direct`
+                      : null;
+
+              return (
+                <article className="ns-region-card" key={regionKey}>
+                  <div className="ns-region-card-top">
+                    <div className="ns-region-name">
+                      {region.flag ? <span aria-hidden="true">{region.flag}</span> : null}
+                      <span>{region.countryName || region.region}</span>
+                    </div>
+                    <span className={`region-state ${region.available ? "online" : online > 0 ? "busy" : "offline"}`}>
+                      {region.available ? "Available" : online > 0 ? "Busy" : "Unavailable"}
+                    </span>
+                  </div>
+
+                  <div className="ns-region-metrics-row">
+                    <span><strong>{availableCount}</strong> available</span>
+                    <span><strong>{busyCount}</strong> busy</span>
+                    {connectionLabel && <span>{connectionLabel}</span>}
+                  </div>
+
+                  <div className="ns-region-card-foot">
+                    <button
+                      type="button"
+                      className="ns-region-expand-btn"
+                      aria-expanded={isExpanded}
+                      onClick={() => setExpandedRegionKey(isExpanded ? "" : regionKey)}
+                    >
+                      <span>{isExpanded ? "Hide details" : "Details"}</span>
+                      {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                    </button>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="ns-region-details">
+                      <div><span>Open slots</span><strong>{region.availableSlots ?? 0}</strong></div>
+                      <div><span>Avg latency</span><strong>{formatMetric(region.averageLatencyMs, " ms")}</strong></div>
+                      <div><span>Reliability</span><strong>{formatMetric(region.averageReliability, "%")}</strong></div>
+                      {region.lastUpdated && (
+                        <div><span>Updated</span><strong>{new Date(region.lastUpdated).toLocaleTimeString()}</strong></div>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        ) : null}
+      </section>
+    );
   }
 
   return (
@@ -98,6 +214,11 @@ function RegionAvailabilityPanel({
           <div><span style={{ color: '#888' }}>Eligible nodes: </span><strong style={{ color: '#10b981' }}>{totalEligibleNodes}</strong></div>
           <div><span style={{ color: '#888' }}>Busy nodes: </span><strong style={{ color: '#f59e0b' }}>{totalBusyNodes}</strong></div>
           <div><span style={{ color: '#888' }}>Available countries: </span><strong>{countriesWithAvailableNodes}</strong></div>
+          {summary?.devLocalhostTestingActive && (
+            <div style={{ marginLeft: 'auto', color: '#38bdf8', fontWeight: 600 }}>
+              Dev Mode: Localhost / ADB-reverse devices eligible
+            </div>
+          )}
         </div>
       )}
 

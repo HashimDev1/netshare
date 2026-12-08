@@ -24,6 +24,10 @@ class NodeService {
     );
   }
 
+  static Future<Map<String, dynamic>> getNodeDashboard() {
+    return ApiService.get(ApiConstants.nodeDashboard, auth: true);
+  }
+
   static Future<Map<String, dynamic>> getMyNode() {
     return ApiService.get(ApiConstants.myNode, auth: true);
   }
@@ -70,6 +74,9 @@ class NodeService {
     String? observedPublicIp,
     required String networkType,
     required bool externalVpnActive,
+    bool? vpnRouted,
+    String? egressChallengeToken,
+    int? networkRevision,
   }) {
     return ApiService.post(
       ApiConstants.verifyEgress,
@@ -78,6 +85,10 @@ class NodeService {
           'observedPublicIp': observedPublicIp,
         'networkType': networkType,
         'externalVpnActive': externalVpnActive,
+        'vpnRouted': ?vpnRouted,
+        if (egressChallengeToken != null && egressChallengeToken.isNotEmpty)
+          'egressChallengeToken': egressChallengeToken,
+        'networkRevision': ?networkRevision,
       },
       auth: true,
     );
@@ -86,6 +97,7 @@ class NodeService {
   static Future<Map<String, dynamic>> reportNetworkState({
     required String networkType,
     required bool externalVpnActive,
+    bool? vpnRouted,
     bool invalidateCountry = true,
   }) {
     return ApiService.post(
@@ -93,6 +105,7 @@ class NodeService {
       {
         'networkType': networkType,
         'externalVpnActive': externalVpnActive,
+        'vpnRouted': ?vpnRouted,
         'invalidateCountry': invalidateCountry,
       },
       auth: true,

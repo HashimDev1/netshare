@@ -27,6 +27,17 @@ const paymentEventSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    topUpId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "TopUpRequest",
+      default: null,
+      index: true,
+    },
+    purpose: {
+      type: String,
+      enum: ["marketplace_order", "wallet_topup", "unknown"],
+      default: "unknown",
+    },
     signatureValid: {
       type: Boolean,
       required: true,

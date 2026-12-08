@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import net from 'net';
 import path from 'path';
@@ -396,6 +397,8 @@ export const extractClientIp = (reqOrSocket, isTrustedProxy = false, trustedProx
   if (reqOrSocket.headers && (reqOrSocket.socket || reqOrSocket.ip)) {
     const directIp = normalizeExtractedIp(reqOrSocket.socket?.remoteAddress || reqOrSocket.connection?.remoteAddress || reqOrSocket.ip);
     if (canHonorForwarded(directIp)) {
+      const cfIp = extractFromForwardedHeader(reqOrSocket.headers['cf-connecting-ip'], trustedProxyIps);
+      if (cfIp) return cfIp;
       const forwardedIp = extractFromForwardedHeader(reqOrSocket.headers['x-forwarded-for'], trustedProxyIps);
       if (forwardedIp) return forwardedIp;
     }
@@ -406,6 +409,8 @@ export const extractClientIp = (reqOrSocket, isTrustedProxy = false, trustedProx
   if (reqOrSocket.handshake) {
     const directIp = normalizeExtractedIp(reqOrSocket.handshake.address || reqOrSocket.conn?.remoteAddress);
     if (canHonorForwarded(directIp)) {
+      const cfIp = extractFromForwardedHeader(reqOrSocket.handshake.headers?.['cf-connecting-ip'], trustedProxyIps);
+      if (cfIp) return cfIp;
       const forwardedIp = extractFromForwardedHeader(reqOrSocket.handshake.headers?.['x-forwarded-for'], trustedProxyIps);
       if (forwardedIp) return forwardedIp;
     }
@@ -623,4 +628,114 @@ export const resolveIpLocation = (ip) => {
     databaseVersion: _dbMetadata.versionId,
     detectedAt,
   };
+};
+
+/**
+ * Converts a 2-letter ISO country code into a Unicode regional flag emoji.
+ */
+export const getCountryFlag = (countryCode) => {
+  const code = String(countryCode || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code) || code === 'ZZ' || code === 'XX') return '';
+  return String.fromCodePoint(
+    0x1f1e6 + (code.charCodeAt(0) - 65),
+    0x1f1e6 + (code.charCodeAt(1) - 65)
+  );
+};
+
+/**
+ * Classifies verified egress without ever misrepresenting VPN/proxy traffic as direct/residential.
+ */
+export const classifyEgressConnection = ({
+  externalVpnDetected = false,
+  vpnRouted = false,
+  splitTunnelDetected = false,
+  verified = false,
+} = {}) => {
+  if (externalVpnDetected || vpnRouted) return 'vpn';
+  if (splitTunnelDetected) return 'unknown';
+  if (verified) return 'direct';
+  return 'unknown';
+};
+
+const _consumedChallengeNonces = new Map();
+const CHALLENGE_TTL_MS = 90_000;
+
+const getChallengeSigningSecret = () =>
+  config.jwt?.secret || process.env.JWT_SECRET || 'netshare-egress-challenge-dev';
+
+const pruneConsumedNonces = (now = Date.now()) => {
+  for (const [nonce, exp] of _consumedChallengeNonces.entries()) {
+    if (exp <= now || _consumedChallengeNonces.size > 5000) {
+      _consumedChallengeNonces.delete(nonce);
+    } else {
+      break;
+    }
+  }
+};
+
+/**
+ * Issues a short-lived single-use HMAC-signed challenge bound to user, peer IP, and expiry
+ * so egress verification payloads cannot be replayed or forged.
+ */
+export const issueEgressChallenge = ({ userId, nodeId = null, observedIp = '', ttlMs = CHALLENGE_TTL_MS } = {}) => {
+  const now = Date.now();
+  const payload = {
+    u: String(userId || ''),
+    n: nodeId ? String(nodeId) : '',
+    ip: String(observedIp || ''),
+    nonce: crypto.randomBytes(12).toString('hex'),
+    iat: now,
+    exp: now + Math.max(10_000, Math.min(300_000, Number(ttlMs) || CHALLENGE_TTL_MS)),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getChallengeSigningSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+};
+
+export const verifyEgressChallenge = (token, { userId, nodeId = null, currentIp = '', consume = true } = {}) => {
+  if (!token || typeof token !== 'string' || !token.includes('.')) {
+    return { valid: false, reason: 'Malformed challenge token' };
+  }
+  const parts = token.split('.');
+  if (parts.length !== 2) return { valid: false, reason: 'Invalid challenge token format' };
+  const [encoded, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', getChallengeSigningSecret())
+    .update(encoded)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { valid: false, reason: 'Invalid challenge signature' };
+  }
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+  } catch {
+    return { valid: false, reason: 'Unreadable challenge payload' };
+  }
+  const now = Date.now();
+  if (!payload?.nonce || !Number.isFinite(payload.exp) || payload.exp <= now) {
+    return { valid: false, reason: 'Expired egress challenge token' };
+  }
+  if (String(payload.u || '') !== String(userId || '')) {
+    return { valid: false, reason: 'Challenge token user mismatch' };
+  }
+  if (payload.n && nodeId && String(payload.n) !== String(nodeId)) {
+    return { valid: false, reason: 'Challenge token node mismatch' };
+  }
+  if (payload.ip && currentIp && payload.ip !== currentIp) {
+    return { valid: false, reason: 'Egress peer IP changed since challenge issued' };
+  }
+  pruneConsumedNonces(now);
+  if (_consumedChallengeNonces.has(payload.nonce)) {
+    return { valid: false, reason: 'Replayed egress challenge token' };
+  }
+  if (consume) {
+    _consumedChallengeNonces.set(payload.nonce, payload.exp);
+  }
+  return { valid: true, payload };
 };

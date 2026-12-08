@@ -22,14 +22,21 @@ def health():
 
 @app.route("/ready", methods=["GET"])
 def ready():
-    """Readiness probe for backend orchestrator."""
-    return jsonify({
-        "ready": True,
+    """Readiness probe for backend orchestrator verifying model & schema load."""
+    model_loaded = ranker.model is not None
+    schema_valid = getattr(ranker, "schema_valid", True)
+    is_ready = bool(model_loaded and schema_valid)
+    payload = {
+        "ready": is_ready,
         "service": "NetShare ML Ranking Microservice",
         "modelType": ranker.model_type,
         "modelVersion": ranker.model_version,
-        "modelLoaded": ranker.model is not None,
-    }), 200
+        "modelLoaded": model_loaded,
+        "schemaValid": schema_valid,
+        "schemaVersion": getattr(ranker, "schema_version", "1.0.0"),
+        "readyForProduction": ranker.is_production_ready,
+    }
+    return jsonify(payload), (200 if is_ready else 503)
 
 
 @app.route("/predict-score", methods=["POST"])
@@ -139,6 +146,10 @@ def server_error(_error):
 
 
 if __name__ == "__main__":
+    try:
+        ranker.predict_score(25.0, 2000.0, 99.0, 99.0)
+    except Exception:
+        pass
     port = int(os.environ.get("PORT", 5001))
     print(f"[NetShare ML] Starting service on port {port} (Model: {ranker.model_type})...")
-    app.run(host="0.0.0.0", port=port, debug=False)
+    app.run(host="0.0.0.0", port=port, debug=False, threaded=True)

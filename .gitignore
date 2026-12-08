@@ -41,7 +41,11 @@ coverage/
 ml-service/__pycache__/
 ml-service/**/__pycache__/
 ml-service/*.pyc
+ml-service/.venv/
 .pytest_cache/
+
+# Local developer binaries & runtime pids (Memurai, Mailpit)
+local-tools/
 
 # Browser debug temp profiles
 .chrome_temp_*/

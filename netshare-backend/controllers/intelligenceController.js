@@ -20,7 +20,7 @@ import {
   rejectCollectionRequest,
   cancelCollectionRequest,
 } from '../services/intelligenceApprovalService.js';
-import { generateProjectExport, readExportArtifactBytes } from '../services/intelligenceExportService.js';
+import { generateProjectExport, generateUniversalAgentSessionExport, readExportArtifactBytes } from '../services/intelligenceExportService.js';
 import {
   analyzeProjectChanges,
   askResearchAgent,
@@ -46,14 +46,33 @@ const assertValidObjectId = (value, label = 'id') => {
   return String(value);
 };
 import { getToolCatalog } from '../services/intelligenceToolRegistry.js';
+import { getServiceCatalogWithAvailability } from '../services/intelligenceServiceRegistry.js';
 import { buildProjectEvidence, deriveResearchRunState } from '../services/intelligenceEvidenceService.js';
 import { getStorageCapabilityStatus } from '../services/storageAdapterService.js';
-import { generateClientServiceInsight, getClientPublicFetchLibrary } from '../services/serviceInsightService.js';
+import { generateClientServiceInsight, getClientPublicFetchLibrary, saveServiceResultToProject } from '../services/serviceInsightService.js';
+import {
+  PROJECT_CATEGORIES,
+  enrichProjectsForDashboard,
+  resolveAuthorizedImportedProjects,
+  suggestProjectsForObjective,
+} from '../services/universalAgentContextService.js';
 
 export const getIntelligenceDashboard = async (req, res, next) => {
   try {
     const clientId = req.user._id;
-    const [projects, exportsCount, pendingApprovals, recentProjects, recentExports, sessions, unreadAlertsCount] = await Promise.all([
+    const [
+      projects,
+      exportsCount,
+      pendingApprovals,
+      recentProjects,
+      recentExports,
+      sessions,
+      unreadAlertsCount,
+      uptimeActive,
+      contentActive,
+      ecommerceActive,
+      sslActive,
+    ] = await Promise.all([
       ResearchProject.find({ clientId, deletedAt: null }).sort({ updatedAt: -1 }).lean(),
       ExportArtifact.countDocuments({ clientId }),
       CollectionApproval.find({ clientId, status: 'pending' }).sort({ expiresAt: 1 }).lean(),
@@ -61,8 +80,13 @@ export const getIntelligenceDashboard = async (req, res, next) => {
       ExportArtifact.find({ clientId }).sort({ createdAt: -1 }).limit(8).lean(),
       AgentSession.find({ clientId }).select('usageSummary').lean(),
       Notification.countDocuments({ userId: clientId, status: 'unread' }),
+      RegionalUptimeMonitor.countDocuments({ clientId, status: 'active' }),
+      ContentChangeMonitor.countDocuments({ clientId, status: 'active' }),
+      EcommerceMonitor.countDocuments({ clientId, status: 'active' }),
+      SslCertificateMonitor.countDocuments({ clientId, status: 'active' }),
     ]);
 
+    const activeMonitorsCount = uptimeActive + contentActive + ecommerceActive + sslActive;
     const summary = {
       activeProjects: projects.filter(p => !['completed', 'cancelled', 'failed'].includes(p.status)).length,
       completedCollections: projects.filter(p => p.status === 'completed').length,
@@ -74,14 +98,17 @@ export const getIntelligenceDashboard = async (req, res, next) => {
       creditsSpent: projects.reduce((a, p) => a + (p.spentCredits || 0), 0),
       creditsReserved: projects.reduce((a, p) => a + (p.reservedCredits || 0), 0),
       activeScheduled: projects.filter(p => p.collectionFrequencyMinutes && p.status !== 'cancelled').length,
+      activeMonitorsCount,
     };
+
+    const enrichedRecent = await enrichProjectsForDashboard({ clientId, projects: recentProjects });
 
     return res.json({
       summary: { ...summary, unreadAlertsCount },
       aiHealth: getAiProviderHealth(),
       storageStatus: getStorageCapabilityStatus(),
       pendingApprovals,
-      recentProjects,
+      recentProjects: enrichedRecent,
       recentExports,
     });
   } catch (err) {
@@ -93,15 +120,64 @@ export const listProjects = async (req, res, next) => {
   try {
     const clientId = req.user._id;
     const filter = { clientId, deletedAt: null };
-    if (req.query.status && req.query.status !== 'all') {
-      filter.status = String(req.query.status);
-    }
     if (req.query.q) {
       const rx = new RegExp(String(req.query.q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       filter.$or = [{ title: rx }, { startUrl: rx }, { objective: rx }, { seedDomain: rx }];
     }
-    const projects = await ResearchProject.find(filter).sort({ updatedAt: -1 }).limit(100).lean();
-    return res.json({ projects });
+    const rawProjects = await ResearchProject.find(filter).sort({ lastActivityAt: -1, updatedAt: -1 }).limit(100).lean();
+    let enriched = await enrichProjectsForDashboard({ clientId, projects: rawProjects });
+    if (req.query.status && req.query.status !== 'all') {
+      const targetStatus = String(req.query.status).toLowerCase();
+      enriched = enriched.filter(p =>
+        String(p.status || '').toLowerCase() === targetStatus ||
+        String(p.displayStatus || '').toLowerCase() === targetStatus
+      );
+    }
+    if (req.query.category && req.query.category !== 'all') {
+      const targetCat = String(req.query.category).toLowerCase();
+      enriched = enriched.filter(p => String(p.category || 'general').toLowerCase() === targetCat);
+    }
+    const sortBy = String(req.query.sort || 'activity').toLowerCase();
+    if (sortBy === 'documents') {
+      enriched.sort((a, b) => (b.collectedDocumentsCount || 0) - (a.collectedDocumentsCount || 0));
+    } else if (sortBy === 'title') {
+      enriched.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+    } else {
+      enriched.sort((a, b) => new Date(b.lastActivityAt || b.updatedAt || 0) - new Date(a.lastActivityAt || a.updatedAt || 0));
+    }
+    return res.json({ projects: enriched });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const updateProjectHandler = async (req, res, next) => {
+  try {
+    assertValidObjectId(req.params.id, 'projectId');
+    const clientId = req.user._id;
+    const project = await ResearchProject.findOne({ _id: req.params.id, clientId, deletedAt: null });
+    if (!project) return res.status(404).json({ message: 'Research project not found.' });
+
+    if (req.body?.title !== undefined) {
+      const cleanTitle = String(req.body.title || '').trim();
+      if (!cleanTitle) return res.status(400).json({ message: 'Project title cannot be empty.' });
+      project.title = cleanTitle.slice(0, 140);
+    }
+    if (req.body?.objective !== undefined) {
+      const cleanObj = String(req.body.objective || '').trim();
+      if (cleanObj) project.objective = cleanObj.slice(0, 2500);
+    }
+    if (req.body?.category !== undefined) {
+      const cat = String(req.body.category || '').trim();
+      if (!PROJECT_CATEGORIES.includes(cat)) {
+        return res.status(400).json({ message: `Category must be one of: ${PROJECT_CATEGORIES.join(', ')}` });
+      }
+      project.category = cat;
+    }
+    project.lastActivityAt = new Date();
+    await project.save();
+    const [enriched] = await enrichProjectsForDashboard({ clientId, projects: [project.toObject()] });
+    return res.json({ project: enriched });
   } catch (err) {
     return next(err);
   }
@@ -386,6 +462,28 @@ export const planAgentHandler = async (req, res, next) => {
   }
 };
 
+export const planUniversalAgentHandler = async (req, res, next) => {
+  try {
+    const clientId = req.user._id;
+    const projectId = req.body?.projectId ? assertValidObjectId(req.body.projectId, 'projectId') : null;
+    const sessionId = req.body?.sessionId ? assertValidObjectId(req.body.sessionId, 'sessionId') : null;
+    const importedIds = req.body?.importedProjectIds !== undefined
+      ? await assertOwnedProjectIds(clientId, req.body.importedProjectIds || [])
+      : [];
+    const session = await createResearchPlanForObjective({
+      projectId,
+      clientId,
+      sessionId,
+      importedProjectIds: importedIds,
+      objectiveOverride: req.body?.objective || req.body?.question || '',
+      createNew: req.body?.createNew === true,
+    });
+    return res.json({ session, aiHealth: getAiProviderHealth() });
+  } catch (err) {
+    return next(err);
+  }
+};
+
 export const askAgentHandler = async (req, res, next) => {
   try {
     assertValidObjectId(req.params.id, 'projectId');
@@ -395,6 +493,8 @@ export const askAgentHandler = async (req, res, next) => {
       clientId: req.user._id,
       question: req.body?.question,
       sessionId: req.body?.sessionId || null,
+      preferredProvider: req.body?.provider || null,
+      preferredModel: req.body?.model || null,
     });
     return res.json(out);
   } catch (err) {
@@ -438,6 +538,8 @@ export const askAgentStreamHandler = async (req, res, next) => {
       clientId: req.user._id,
       question: req.body?.question,
       sessionId: req.body?.sessionId || null,
+      preferredProvider: req.body?.provider || null,
+      preferredModel: req.body?.model || null,
       abortSignal: streamAbortController.signal,
       onStreamEvent: (event, data) => writeEvent(event, data),
     });
@@ -470,7 +572,9 @@ export const getAiProviderHealthHandler = async (req, res, next) => {
 
 export const verifyAiProviderHandler = async (req, res, next) => {
   try {
-    const verification = await checkAiProviderConnection();
+    const provider = req.body?.provider ? String(req.body.provider).trim().toLowerCase() : null;
+    const model = req.body?.model ? String(req.body.model).trim() : null;
+    const verification = await checkAiProviderConnection({ provider, model });
     return res.json({ verification, aiHealth: getAiProviderHealth() });
   } catch (err) {
     return next(err);
@@ -574,7 +678,403 @@ export const createExportHandler = async (req, res, next) => {
       documentId: req.body?.documentId || null,
       includeAiAnalysis: req.body?.includeAiAnalysis !== false,
     });
-    return res.status(201).json({ exportArtifact: artifact });
+    return res.status(201).json({ exportArtifact: artifact, export: artifact });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const assertOwnedProjectIds = async (clientId, rawIds = []) => {
+  if (!Array.isArray(rawIds) || rawIds.length === 0) return [];
+  const cleanIds = [];
+  for (const id of rawIds) {
+    cleanIds.push(assertValidObjectId(id, 'importedProjectId'));
+  }
+  const uniqueIds = [...new Set(cleanIds)].slice(0, 12);
+  const owned = await resolveAuthorizedImportedProjects({ clientId, projectIds: uniqueIds });
+  if (owned.length !== uniqueIds.length) {
+    const err = new Error('One or more imported projects were not found or belong to another account.');
+    err.status = 404;
+    err.statusCode = 404;
+    err.code = 'PROJECT_NOT_FOUND';
+    err.isOperational = true;
+    throw err;
+  }
+  return owned.map(p => String(p._id));
+};
+
+export const listUniversalAgentSessionsHandler = async (req, res, next) => {
+  try {
+    const clientId = req.user._id;
+    const matchFilter = {
+      clientId: new mongoose.Types.ObjectId(String(clientId)),
+      archivedAt: null,
+    };
+    if (req.query.q) {
+      const rx = new RegExp(String(req.query.q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      matchFilter.$or = [{ title: rx }, { objective: rx }];
+    }
+    const sessions = await AgentSession.aggregate([
+      { $match: matchFilter },
+      { $sort: { updatedAt: -1 } },
+      { $limit: 40 },
+      {
+        $project: {
+          title: 1,
+          objective: 1,
+          scope: 1,
+          projectId: 1,
+          importedProjectIds: 1,
+          runStatus: 1,
+          usageSummary: 1,
+          preferredProvider: 1,
+          preferredModel: 1,
+          updatedAt: 1,
+          createdAt: 1,
+          messageCount: { $size: { $ifNull: ['$messages', []] } },
+          lastMessagePreview: {
+            $substrCP: [
+              { $ifNull: [{ $arrayElemAt: ['$messages.content', -1] }, ''] },
+              0,
+              120,
+            ],
+          },
+        },
+      },
+    ]);
+    const projIdSet = new Set();
+    for (const s of sessions) {
+      if (s.projectId) projIdSet.add(String(s.projectId));
+      for (const ip of (s.importedProjectIds || [])) projIdSet.add(String(ip));
+    }
+    const ownedProjects = projIdSet.size > 0
+      ? await ResearchProject.find({ _id: { $in: [...projIdSet] }, clientId, deletedAt: null })
+          .select('title startUrl status category')
+          .lean()
+      : [];
+    const projMap = new Map(ownedProjects.map(p => [String(p._id), p]));
+
+    const items = sessions.map(s => ({
+      _id: s._id,
+      title: s.title,
+      objective: s.objective,
+      scope: s.scope || (s.projectId ? 'project' : 'global'),
+      projectId: s.projectId || null,
+      projectTitle: s.projectId ? (projMap.get(String(s.projectId))?.title || 'Project') : null,
+      importedProjectIds: (s.importedProjectIds || []).map(String),
+      importedProjects: (s.importedProjectIds || [])
+        .map(id => projMap.get(String(id)))
+        .filter(Boolean)
+        .map(p => ({ _id: p._id, title: p.title, startUrl: p.startUrl })),
+      runStatus: s.runStatus,
+      messageCount: Number(s.messageCount || 0),
+      lastMessagePreview: String(s.lastMessagePreview || ''),
+      preferredProvider: s.preferredProvider || 'auto',
+      preferredModel: s.preferredModel || 'auto',
+      usageSummary: s.usageSummary,
+      updatedAt: s.updatedAt,
+      createdAt: s.createdAt,
+    }));
+
+    return res.json({ sessions: items, aiHealth: getAiProviderHealth() });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const createUniversalAgentSessionHandler = async (req, res, next) => {
+  try {
+    const clientId = req.user._id;
+    let projectId = null;
+    if (req.body?.projectId) {
+      projectId = assertValidObjectId(req.body.projectId, 'projectId');
+      const owned = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null }).select('_id title objective').lean();
+      if (!owned) return res.status(404).json({ message: 'Research project not found.' });
+    }
+    const importedIds = await assertOwnedProjectIds(clientId, req.body?.importedProjectIds || []);
+    const title = String(req.body?.title || '').trim().slice(0, 140) || 'New Universal AI Conversation';
+    const objective = String(req.body?.objective || '').trim().slice(0, 500);
+    const rawAttached = req.body?.attachedResult;
+    const attachedResult = rawAttached?.serviceType && rawAttached?.targetId
+      ? {
+          serviceType: String(rawAttached.serviceType).trim().toUpperCase().slice(0, 80),
+          targetId: String(assertValidObjectId(rawAttached.targetId, 'attachedResult.targetId')),
+          label: String(rawAttached.label || '').trim().slice(0, 200),
+        }
+      : undefined;
+
+    const session = await AgentSession.create({
+      projectId: projectId || null,
+      scope: projectId ? 'project' : 'global',
+      clientId,
+      title,
+      objective,
+      importedProjectIds: importedIds,
+      ...(req.body?.preferredProvider ? { preferredProvider: String(req.body.preferredProvider).trim().slice(0, 40) } : {}),
+      ...(req.body?.preferredModel ? { preferredModel: String(req.body.preferredModel).trim().slice(0, 120) } : {}),
+      ...(attachedResult ? { attachedResult } : {}),
+      researchPlan: [],
+    });
+    return res.status(201).json({ session, aiHealth: getAiProviderHealth() });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const getUniversalAgentSessionHandler = async (req, res, next) => {
+  try {
+    assertValidObjectId(req.params.sessionId, 'sessionId');
+    const clientId = req.user._id;
+    const session = await AgentSession.findOne({ _id: req.params.sessionId, clientId, archivedAt: null }).lean();
+    if (!session) return res.status(404).json({ message: 'Agent conversation not found.' });
+
+    const projIdsToLoad = [
+      ...(session.projectId ? [String(session.projectId)] : []),
+      ...((session.importedProjectIds || []).map(String)),
+    ];
+    const uniqueProjIds = [...new Set(projIdsToLoad)];
+    const rawProjects = uniqueProjIds.length > 0
+      ? await ResearchProject.find({ _id: { $in: uniqueProjIds }, clientId, deletedAt: null }).lean()
+      : [];
+    const enrichedProjects = await enrichProjectsForDashboard({ clientId, projects: rawProjects });
+
+    const pendingApprovals = uniqueProjIds.length > 0
+      ? await CollectionApproval.find({ projectId: { $in: uniqueProjIds }, clientId, status: 'pending' }).sort({ expiresAt: 1 }).lean()
+      : [];
+
+    return res.json({
+      session,
+      importedProjects: enrichedProjects,
+      pendingApprovals,
+      aiHealth: getAiProviderHealth(),
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const updateUniversalAgentSessionHandler = async (req, res, next) => {
+  try {
+    assertValidObjectId(req.params.sessionId, 'sessionId');
+    const clientId = req.user._id;
+    const session = await AgentSession.findOne({ _id: req.params.sessionId, clientId, archivedAt: null });
+    if (!session) return res.status(404).json({ message: 'Agent conversation not found.' });
+
+    if (req.body?.title !== undefined) {
+      const clean = String(req.body.title || '').trim();
+      if (!clean) return res.status(400).json({ message: 'Session title cannot be empty.' });
+      session.title = clean.slice(0, 140);
+    }
+    if (req.body?.importedProjectIds !== undefined) {
+      session.importedProjectIds = await assertOwnedProjectIds(clientId, req.body.importedProjectIds || []);
+    }
+    if (req.body?.attachedResult !== undefined) {
+      const r = req.body.attachedResult;
+      if (r && r.serviceType && r.targetId) {
+        session.attachedResult = {
+          serviceType: String(r.serviceType).trim().toUpperCase().slice(0, 80),
+          targetId: String(assertValidObjectId(r.targetId, 'attachedResult.targetId')),
+          label: String(r.label || '').trim().slice(0, 200),
+        };
+      } else {
+        session.attachedResult = { serviceType: '', targetId: '', label: '' };
+      }
+    }
+    if (req.body?.archived === true) {
+      session.archivedAt = new Date();
+    }
+    if (req.body?.preferredProvider !== undefined) {
+      session.preferredProvider = String(req.body.preferredProvider || 'auto').trim().slice(0, 40) || 'auto';
+    }
+    if (req.body?.preferredModel !== undefined) {
+      session.preferredModel = String(req.body.preferredModel || 'auto').trim().slice(0, 120) || 'auto';
+    }
+    await session.save();
+    return res.json({ session });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const deleteUniversalAgentSessionHandler = async (req, res, next) => {
+  try {
+    assertValidObjectId(req.params.sessionId, 'sessionId');
+    const session = await AgentSession.findOneAndUpdate(
+      { _id: req.params.sessionId, clientId: req.user._id, archivedAt: null },
+      { $set: { archivedAt: new Date() } },
+      { new: true }
+    );
+    if (!session) return res.status(404).json({ message: 'Agent conversation not found.' });
+    return res.json({ deleted: true, sessionId: String(session._id) });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const askUniversalAgentHandler = async (req, res, next) => {
+  try {
+    const clientId = req.user._id;
+    const projectId = req.body?.projectId ? assertValidObjectId(req.body.projectId, 'projectId') : null;
+    const sessionId = req.body?.sessionId ? assertValidObjectId(req.body.sessionId, 'sessionId') : null;
+    const importedProjectIds = req.body?.importedProjectIds !== undefined
+      ? await assertOwnedProjectIds(clientId, req.body.importedProjectIds || [])
+      : null;
+    const rawAttached = req.body?.attachedResult;
+    const attachedResult = rawAttached === null
+      ? null
+      : (rawAttached?.serviceType && rawAttached?.targetId
+          ? {
+              serviceType: String(rawAttached.serviceType).trim().toUpperCase().slice(0, 80),
+              targetId: String(assertValidObjectId(rawAttached.targetId, 'attachedResult.targetId')),
+              label: String(rawAttached.label || '').trim().slice(0, 200),
+            }
+          : undefined);
+
+    const out = await askResearchAgent({
+      projectId,
+      clientId,
+      question: req.body?.question,
+      sessionId,
+      importedProjectIds,
+      attachedResult,
+      preferredProvider: req.body?.provider || null,
+      preferredModel: req.body?.model || null,
+      requestId: req.body?.requestId || req.headers['x-request-id'] || null,
+      allowGlobal: true,
+    });
+    return res.json(out);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const askUniversalAgentStreamHandler = async (req, res, next) => {
+  try {
+    const clientId = req.user._id;
+    const projectId = req.body?.projectId ? assertValidObjectId(req.body.projectId, 'projectId') : null;
+    const sessionId = req.body?.sessionId ? assertValidObjectId(req.body.sessionId, 'sessionId') : null;
+    const importedProjectIds = req.body?.importedProjectIds !== undefined
+      ? await assertOwnedProjectIds(clientId, req.body.importedProjectIds || [])
+      : null;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+    let closed = false;
+    const streamAbortController = new AbortController();
+    const writeEvent = (event, data) => {
+      if (closed || res.writableEnded) return;
+      res.write(`event: ${event}\n`);
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+
+    const onDisconnect = () => {
+      if (!closed && !res.writableEnded) {
+        closed = true;
+        streamAbortController.abort(new Error('Client disconnected from SSE stream.'));
+        cancelAgentRun({
+          projectId,
+          clientId,
+          sessionId,
+        }).catch(() => {});
+      }
+    };
+    req.on('aborted', onDisconnect);
+    res.on('close', onDisconnect);
+
+    const out = await askResearchAgent({
+      projectId,
+      clientId,
+      question: req.body?.question,
+      sessionId,
+      importedProjectIds,
+      attachedResult: (() => {
+        const r = req.body?.attachedResult;
+        if (r === null) return null;
+        if (r?.serviceType && r?.targetId) {
+          return {
+            serviceType: String(r.serviceType).trim().toUpperCase().slice(0, 80),
+            targetId: String(assertValidObjectId(r.targetId, 'attachedResult.targetId')),
+            label: String(r.label || '').trim().slice(0, 200),
+          };
+        }
+        return undefined;
+      })(),
+      allowGlobal: true,
+      preferredProvider: req.body?.provider || null,
+      preferredModel: req.body?.model || null,
+      requestId: req.body?.requestId || req.headers['x-request-id'] || null,
+      abortSignal: streamAbortController.signal,
+      onStreamEvent: (event, data) => writeEvent(event, data),
+    });
+
+    if (!closed && !res.writableEnded) {
+      closed = true;
+      res.end();
+    }
+    return out;
+  } catch (err) {
+    if (res.headersSent) {
+      if (!res.writableEnded) {
+        res.write(`event: error\n`);
+        res.write(`data: ${JSON.stringify({ message: err.message || 'Agent stream failed', code: err.code || 'AGENT_STREAM_ERROR' })}\n\n`);
+        res.end();
+      }
+      return undefined;
+    }
+    return next(err);
+  }
+};
+
+export const cancelUniversalAgentHandler = async (req, res, next) => {
+  try {
+    const projectId = req.body?.projectId ? assertValidObjectId(req.body.projectId, 'projectId') : null;
+    const sessionId = req.body?.sessionId ? assertValidObjectId(req.body.sessionId, 'sessionId') : null;
+    const out = await cancelAgentRun({
+      projectId,
+      clientId: req.user._id,
+      sessionId,
+    });
+    return res.json(out);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const suggestMatchingProjectsHandler = async (req, res, next) => {
+  try {
+    const matches = await suggestProjectsForObjective({
+      clientId: req.user._id,
+      objective: req.body?.objective || req.query?.objective || '',
+      url: req.body?.url || req.query?.url || '',
+    });
+    return res.json({ matches });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const invokeUniversalToolHandler = async (req, res, next) => {
+  try {
+    const clientId = req.user._id;
+    const projectId = req.body?.projectId ? assertValidObjectId(req.body.projectId, 'projectId') : null;
+    const sessionId = req.body?.sessionId ? assertValidObjectId(req.body.sessionId, 'sessionId') : null;
+    const importedProjectIds = req.body?.importedProjectIds !== undefined
+      ? await assertOwnedProjectIds(clientId, req.body.importedProjectIds || [])
+      : [];
+    const params = extractIsolatedToolParams(req.body);
+    const result = await invokeAgentTool({
+      projectId,
+      clientId,
+      sessionId,
+      importedProjectIds,
+      toolName: req.params.toolName,
+      params,
+    });
+    return res.json({ result: stripInternalToolMeta(result) });
   } catch (err) {
     return next(err);
   }
@@ -645,6 +1145,17 @@ export const getToolCatalogHandler = async (req, res, next) => {
   }
 };
 
+export const getServiceRegistryHandler = async (req, res, next) => {
+  try {
+    const rawRegions = String(req.query.regions || '').trim();
+    const regions = rawRegions ? rawRegions.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const catalog = await getServiceCatalogWithAvailability({ regions });
+    return res.json(catalog);
+  } catch (err) {
+    return next(err);
+  }
+};
+
 export const getProjectEvidenceHandler = async (req, res, next) => {
   try {
     const payload = await buildProjectEvidence({
@@ -667,7 +1178,31 @@ export const generateServiceInsightHandler = async (req, res, next) => {
       targetId: req.body?.targetId,
       question: req.body?.question || null,
     });
-    return res.json({ insight });
+    if (insight && insight.ready === false) {
+      return res.json({
+        ready: false,
+        pending: Boolean(insight.pending),
+        status: insight.status,
+        message: insight.message,
+        insight: null,
+      });
+    }
+    return res.json({ ready: true, insight });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const saveServiceResultToProjectHandler = async (req, res, next) => {
+  try {
+    const out = await saveServiceResultToProject({
+      clientId: req.user._id,
+      serviceType: req.body?.serviceType,
+      targetId: req.body?.targetId,
+      title: req.body?.title || null,
+      objective: req.body?.objective || null,
+    });
+    return res.status(201).json(out);
   } catch (err) {
     return next(err);
   }
@@ -803,6 +1338,23 @@ export const getClientAlertsHandler = async (req, res, next) => {
       signals,
       unreadCount: notifications.filter(n => (n.status ? n.status === 'unread' : !n.read)).length,
     });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const exportUniversalAgentSessionHandler = async (req, res, next) => {
+  try {
+    const sessionId = assertValidObjectId(req.params.sessionId, 'sessionId');
+    const format = String(req.body?.format || 'pdf').toLowerCase();
+    const includeAiAnalysis = req.body?.includeAiAnalysis !== false;
+    const artifact = await generateUniversalAgentSessionExport({
+      sessionId,
+      clientId: req.user._id,
+      format,
+      includeAiAnalysis,
+    });
+    return res.status(201).json({ exportArtifact: artifact, export: artifact });
   } catch (err) {
     return next(err);
   }

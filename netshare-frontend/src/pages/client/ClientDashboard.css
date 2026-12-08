@@ -1,436 +1,607 @@
 /* =====================================================================
-   Client Dashboard Overview — PacketStream Style
+   Client Overview Dashboard — NetShare Design System
    ===================================================================== */
 
 .ps-overview-page {
   width: 100%;
+  max-width: 1480px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
 }
 
-.ps-overview-page .ps-card {
-  background-color: #080808;
-  border-color: rgba(255, 255, 255, 0.1);
-  border-radius: 15px;
-  padding: 24px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
-  animation: dashboard-card-enter 650ms backwards cubic-bezier(0.2, 0.75, 0.25, 1);
-  transition: transform 260ms ease, border-color 260ms ease, box-shadow 260ms ease;
+.ps-spin {
+  animation: ps-ov-spin 0.85s linear infinite;
 }
 
-.ps-overview-page .ps-card:hover {
-  transform: translateY(-4px);
-  border-color: rgba(255, 255, 255, 0.18);
-  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.34);
-}
-
-.ps-overview-page .ps-card-teal {
-  background:
-    radial-gradient(ellipse 85% 90% at 100% 0%, rgba(6, 182, 212, 0.055), transparent 72%),
-    #080808;
-}
-
-.ps-overview-page .ps-card-violet {
-  background:
-    radial-gradient(ellipse 85% 90% at 100% 0%, rgba(168, 85, 247, 0.05), transparent 72%),
-    #080808;
-}
-
-.ps-overview-page .ps-task-overview-card {
-  background:
-    radial-gradient(ellipse 85% 90% at 100% 0%, rgba(16, 185, 129, 0.045), transparent 72%),
-    #080808;
+@keyframes ps-ov-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* ---------------------------------------------------------------------
-   Row 1 & 3: Two Large Cards (Exact Match to Image 1)
+   Summary Metrics Row (4 compact equally sized cards)
    --------------------------------------------------------------------- */
 
-.ps-dashboard-metrics-grid {
+.ps-ov-metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  justify-content: start;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
   width: 100%;
 }
 
-.ps-hero-stat-card,
-.ps-task-overview-card {
-  min-height: 185px;
+.ps-ov-metric-card {
+  min-width: 0;
+  min-height: 112px;
+  padding: 16px 18px;
+  background: var(--ps-card-bg);
+  border: 1px solid var(--ps-card-border);
+  border-radius: 12px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  gap: 8px;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
-.ps-card-header-clean {
-  position: relative;
-  z-index: 2;
+.ps-ov-metric-card:hover {
+  border-color: var(--ps-border-hover);
+  background: var(--ps-surface-card-hover);
 }
 
-.ps-overview-page .ps-card-decor-outer {
-  transform-origin: center;
-  animation: dashboard-orbit 36s linear infinite;
-}
-
-.ps-overview-page .ps-card-decor-inner {
-  transform-origin: center;
-  animation: dashboard-orbit 48s linear infinite reverse;
-}
-
-.ps-dashboard-metrics-grid .ps-card:nth-child(2),
-.ps-activity-section .ps-card {
-  animation-delay: 100ms;
-}
-
-.ps-availability-section .region-availability,
-.ps-recent-table-section .ps-card {
-  animation: dashboard-card-enter 650ms 180ms backwards cubic-bezier(0.2, 0.75, 0.25, 1);
-}
-
-.ps-card-action-row {
-  position: relative;
-  z-index: 2;
-  margin-top: auto;
-}
-
-.ps-task-overview-metrics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin: 14px 0 10px;
-}
-
-.ps-task-overview-stat {
+.ps-ov-metric-top {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.025);
-  text-decoration: none;
-  transition: background 180ms ease, border-color 180ms ease;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
-.ps-task-overview-stat:hover {
-  background: rgba(255, 255, 255, 0.055);
-  border-color: rgba(255, 255, 255, 0.17);
+.ps-ov-metric-label {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ps-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.ps-task-overview-stat span {
+.ps-ov-metric-icon {
   color: var(--ps-text-muted);
-  font-size: 11px;
+  flex-shrink: 0;
 }
 
-.ps-task-overview-stat strong {
-  color: var(--ps-text-white);
-  font-size: 22px;
-  line-height: 1.1;
+.ps-ov-metric-value {
+  font-size: clamp(22px, 1.75vw, 28px);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: var(--ps-text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-ov-metric-value.is-unavailable {
+  font-size: 18px;
+  color: var(--ps-text-muted);
+}
+
+.ps-ov-metric-context {
+  font-size: 12px;
+  color: var(--ps-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------------------------------------------------------------------
-   Row 2: Full-Width Daily Activity
+   Quick Actions Row (3 compact horizontal actions)
    --------------------------------------------------------------------- */
 
-.ps-activity-section {
+.ps-ov-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
   width: 100%;
 }
 
-.ps-activity-card {
-  min-height: 170px;
-  width: 100%;
-}
-
-.ps-overview-page .ps-availability-section .region-availability {
-  margin-top: 0;
-  background: #090909;
-  border-color: rgba(255, 255, 255, 0.1);
-  border-radius: 16px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
-}
-
-.ps-overview-page .ps-availability-section .region-availability::before {
-  opacity: 0.35;
-}
-
-.ps-overview-page .ps-availability-section .region-availability-card {
-  background: #0d0d0d;
-  border-color: rgba(255, 255, 255, 0.08);
-  border-radius: 12px;
-}
-
-.ps-overview-page .ps-availability-section .region-availability-card:hover {
-  background: #111111;
-  border-color: rgba(255, 255, 255, 0.16);
-}
-
-.ps-activity-empty {
-  padding: 36px 0 16px;
-  color: var(--ps-text-dim);
-  font-size: 14px;
-}
-
-.ps-activity-empty p {
-  margin: 0;
-}
-
-.ps-activity-chart-wrap {
-  margin-top: 24px;
-  width: 100%;
-}
-
-.ps-activity-bars {
+.ps-ov-action-card {
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 10px;
-  height: 120px;
-  padding-bottom: 24px;
-  border-bottom: 1px solid var(--ps-card-border);
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 13px 16px;
+  background: var(--ps-card-bg);
+  border: 1px solid var(--ps-card-border);
+  border-radius: 10px;
+  text-decoration: none;
+  color: var(--ps-text-primary);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
-.ps-activity-col {
+.ps-ov-action-card:hover {
+  border-color: var(--ps-border-hover);
+  background: var(--ps-surface-card-hover);
+}
+
+.ps-ov-action-card:focus-visible {
+  outline: 2px solid var(--ps-cyan);
+  outline-offset: 2px;
+}
+
+.ps-ov-action-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--ps-border-subtle);
+  color: var(--ps-cyan);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ps-ov-action-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
   flex: 1;
+}
+
+.ps-ov-action-body strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ps-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-ov-action-body span {
+  font-size: 12px;
+  color: var(--ps-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-ov-action-chevron {
+  color: var(--ps-text-dim);
+  flex-shrink: 0;
+}
+
+.ps-ov-action-card:hover .ps-ov-action-chevron {
+  color: var(--ps-text-primary);
+}
+
+/* ---------------------------------------------------------------------
+   Shared Card Header & Empty State (Chart + Recent Activity)
+   --------------------------------------------------------------------- */
+
+.ps-ov-card {
+  width: 100%;
+  min-width: 0;
+  background: var(--ps-card-bg);
+  border: 1px solid var(--ps-card-border);
+  border-radius: 12px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ps-ov-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ps-ov-section-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--ps-text-primary);
+}
+
+.ps-ov-card-meta {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ps-text-muted);
+}
+
+.ps-ov-card-count {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ps-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-ov-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 13.5px;
+  color: var(--ps-text-muted);
+  border: 1px dashed var(--ps-border-subtle);
+  border-radius: 8px;
+}
+
+/* ---------------------------------------------------------------------
+   Task Activity Chart (Solid accent bars, readable scale, clean tooltips)
+   --------------------------------------------------------------------- */
+
+.ps-ov-chart {
+  width: 100%;
+  min-width: 0;
+  padding-top: 6px;
+}
+
+.ps-ov-chart-plot {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.ps-ov-chart-y {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-bottom: 24px;
+  min-width: 24px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--ps-text-dim);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.ps-ov-chart-bars-area {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 156px;
+  padding-bottom: 24px;
+}
+
+.ps-ov-chart-grid {
+  position: absolute;
+  inset: 0 0 24px 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.ps-ov-chart-gridline {
+  width: 100%;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+}
+
+.ps-ov-chart-gridline:last-child {
+  border-top: 1px solid var(--ps-card-border);
+}
+
+.ps-ov-chart-cols {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, 1fr));
+  gap: 8px;
+  height: 100%;
+  align-items: end;
+}
+
+.ps-ov-chart-col {
+  position: relative;
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  position: relative;
+  outline: none;
 }
 
-.ps-activity-bar-track {
+.ps-ov-chart-bar-wrap {
   width: 100%;
   max-width: 28px;
   height: 100%;
   display: flex;
   align-items: flex-end;
-  background: rgba(255, 255, 255, 0.02);
-  border-radius: 6px;
-}
-
-.ps-activity-bar-fill {
-  width: 100%;
-  border-radius: 6px;
-  background: linear-gradient(180deg, #06b6d4, rgba(6, 182, 212, 0.35));
-  display: flex;
-  align-items: flex-start;
   justify-content: center;
-  position: relative;
-  transform-origin: bottom;
-  animation: activity-bar-rise 800ms both cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 
-.ps-activity-bar-fill:hover {
-  background: linear-gradient(180deg, #28c3d4, rgba(6, 182, 212, 0.6));
+.ps-ov-chart-bar {
+  width: 100%;
+  background: var(--ps-cyan);
+  border-radius: 4px 4px 0 0;
+  transition: background-color 0.14s ease;
 }
 
-.ps-activity-bar-fill.is-empty {
-  background: rgba(255, 255, 255, 0.12);
-  animation: none;
+.ps-ov-chart-col:hover .ps-ov-chart-bar,
+.ps-ov-chart-col:focus-visible .ps-ov-chart-bar {
+  background: #22d3ee;
 }
 
-.ps-activity-val {
-  font-size: 9.5px;
-  font-weight: 700;
-  color: #ffffff;
-  margin-top: 2px;
+.ps-ov-chart-col:focus-visible {
+  outline: 1px solid var(--ps-border-hover);
+  border-radius: 4px;
 }
 
-.ps-activity-label {
+.ps-ov-chart-x {
   position: absolute;
   bottom: -22px;
-  font-size: 10px;
-  color: var(--ps-text-dim);
+  font-size: 11px;
+  color: var(--ps-text-muted);
   white-space: nowrap;
+  user-select: none;
+}
+
+.ps-ov-chart-tooltip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #141619;
+  border: 1px solid var(--ps-border-hover);
+  border-radius: 6px;
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.ps-ov-chart-tooltip strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ps-text-primary);
+}
+
+.ps-ov-chart-tooltip span {
+  font-size: 11px;
+  color: var(--ps-text-muted);
 }
 
 /* ---------------------------------------------------------------------
-   Row 5: Recent Executions Panel
+   Unified Recent Activity List
    --------------------------------------------------------------------- */
 
-.ps-recent-table-section {
-  width: 100%;
-  min-width: 0;
+.ps-ov-view-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ps-cyan);
+  text-decoration: none;
 }
 
-.ps-recent-table-section .ps-table-panel-card {
-  width: 100%;
-  max-width: none;
-  min-width: 0;
-  box-sizing: border-box;
-  padding: 32px 36px;
+.ps-ov-view-all:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
-.ps-recent-table-section .ps-table-wrapper {
-  width: 100%;
-  min-width: 0;
+.ps-ov-activity-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--ps-border-subtle);
 }
 
-.ps-recent-table-section .ps-data-table {
-  min-width: 1040px;
-}
-
-.ps-panel-header-row {
+.ps-ov-activity-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 20px;
-  flex-wrap: wrap;
   gap: 12px;
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--ps-border-subtle);
+  text-decoration: none;
+  color: var(--ps-text-primary);
+  min-width: 0;
+  transition: background-color 0.14s ease;
 }
 
-.ps-table-filter-bar {
-  display: flex;
+.ps-ov-activity-row:last-child {
+  border-bottom: none;
+  padding-bottom: 4px;
+}
+
+.ps-ov-activity-row:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.ps-ov-activity-row:focus-visible {
+  outline: 2px solid var(--ps-cyan);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+.ps-ov-activity-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
-  flex-wrap: wrap;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--ps-border-subtle);
+  color: var(--ps-text-secondary);
 }
 
-.ps-search-input-wrap {
+.ps-ov-activity-icon.tone-good {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.25);
+}
+
+.ps-ov-activity-icon.tone-warn {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.25);
+}
+
+.ps-ov-activity-icon.tone-bad {
+  color: #fb7185;
+  background: rgba(244, 63, 94, 0.1);
+  border-color: rgba(244, 63, 94, 0.25);
+}
+
+.ps-ov-activity-icon.tone-info {
+  color: var(--ps-cyan);
+  background: rgba(6, 182, 212, 0.1);
+  border-color: rgba(6, 182, 212, 0.25);
+}
+
+.ps-ov-activity-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ps-ov-activity-title {
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--ps-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-ov-activity-secondary {
+  font-size: 12.5px;
+  color: var(--ps-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-ov-activity-meta {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 40px;
-  padding: 0 14px;
-  border-radius: var(--ps-btn-radius);
-  background: #16181c;
-  border: 1px solid var(--ps-card-border);
-  color: var(--ps-text-dim);
-  flex: 1;
-  max-width: 380px;
+  flex-shrink: 0;
 }
 
-.ps-search-field {
-  flex: 1;
-  background: transparent;
-  border: none;
-  outline: none;
-  color: #ffffff;
-  font-size: 13px;
-}
-
-.ps-search-field::placeholder {
-  color: var(--ps-text-dim);
-}
-
-.ps-filter-pills {
-  display: flex;
+.ps-ov-activity-badge {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: #16181c;
-  padding: 3px;
-  border-radius: var(--ps-btn-radius);
-  border: 1px solid var(--ps-card-border);
-}
-
-.ps-filter-pill-btn {
-  height: 32px;
-  padding: 0 14px;
-  border-radius: var(--ps-btn-radius);
-  border: none;
-  background: transparent;
-  color: var(--ps-text-dim);
-  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
   font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s ease;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ps-text-secondary);
+  border: 1px solid var(--ps-border-subtle);
 }
 
-.ps-filter-pill-btn:hover {
-  color: #ffffff;
+.ps-ov-activity-badge.tone-good {
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.25);
 }
 
-.ps-filter-pill-btn.active {
-  background: #252830;
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+.ps-ov-activity-badge.tone-warn {
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.25);
+}
+
+.ps-ov-activity-badge.tone-bad {
+  background: rgba(244, 63, 94, 0.12);
+  color: #fb7185;
+  border-color: rgba(244, 63, 94, 0.25);
+}
+
+.ps-ov-activity-badge.tone-info {
+  background: rgba(6, 182, 212, 0.12);
+  color: #28c3d4;
+  border-color: rgba(6, 182, 212, 0.25);
+}
+
+.ps-ov-activity-time {
+  font-size: 12px;
+  color: var(--ps-text-dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-ov-activity-arrow {
+  color: var(--ps-text-dim);
 }
 
 /* ---------------------------------------------------------------------
-   Responsive Design
+   Responsive Breakpoints (1920, 1440, 1280, 1024, 768, mobile)
    --------------------------------------------------------------------- */
 
 @media (max-width: 1024px) {
-  .ps-dashboard-metrics-grid {
+  .ps-ov-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
 
-@media (max-width: 680px) {
-  .ps-dashboard-metrics-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@keyframes dashboard-card-enter {
-  from { opacity: 0; transform: translateY(14px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes activity-bar-rise {
-  from { transform: scaleY(0.08); opacity: 0.4; }
-  to { transform: scaleY(1); opacity: 1; }
-}
-
-@keyframes dashboard-orbit {
-  to { transform: rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ps-overview-page .ps-card,
-  .ps-activity-bar-fill,
-  .ps-overview-page .ps-card-decor-outer,
-  .ps-overview-page .ps-card-decor-inner,
-  .ps-availability-section .region-availability,
-  .ps-recent-table-section .ps-card {
-    animation: none;
-    transition: none;
-  }
-
-  .ps-overview-page .ps-card:hover {
-    transform: none;
+  .ps-ov-actions {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 768px) {
-  .ps-card {
-    padding: 24px 20px;
-    border-radius: 18px;
+  .ps-ov-actions {
+    grid-template-columns: 1fr;
   }
 
-  .ps-overview-page .ps-card {
-    padding: 24px 20px;
+  .ps-ov-chart-x.is-odd {
+    display: none;
   }
 
-  .ps-recent-table-section .ps-table-panel-card {
-    padding: 22px 18px;
+  .ps-ov-activity-row {
+    flex-wrap: wrap;
+    gap: 8px 10px;
   }
 
-  .ps-hero-stat-card,
-  .ps-task-overview-card {
-    min-height: 170px;
+  .ps-ov-activity-main {
+    flex: 1 1 200px;
   }
 
-  .ps-numeral {
-    font-size: 34px;
+  .ps-ov-activity-meta {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .ps-ov-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 
-  .ps-table-filter-bar {
-    flex-direction: column;
-    align-items: stretch;
+  .ps-ov-metric-card {
+    min-height: 98px;
+    padding: 14px;
   }
 
-  .ps-search-input-wrap {
-    max-width: 100%;
+  .ps-ov-metric-value {
+    font-size: 19px;
+    white-space: normal;
+    word-break: break-word;
   }
 
-  .ps-filter-pills {
-    overflow-x: auto;
-    white-space: nowrap;
+  .ps-ov-card {
+    padding: 16px;
+  }
+
+  .ps-ov-activity-badge {
+    display: none;
   }
 }

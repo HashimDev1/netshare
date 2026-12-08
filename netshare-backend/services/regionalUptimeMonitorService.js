@@ -12,7 +12,9 @@ import { validateTarget } from './targetValidationService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
+import { notifyOnce } from './notificationService.js';
 import config from '../config/env.js';
+import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 
 export const REGIONAL_UPTIME_MONITOR = 'REGIONAL_UPTIME_MONITOR';
 export const UPTIME_MONITOR_LIMITS = Object.freeze({
@@ -35,14 +37,21 @@ export const ensureRegionalUptimeMonitorEnabled = () => {
 
 export const validateRegionalUptimeMonitorSubmission = input => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('Invalid monitor request');
-  const allowed = new Set(['targetUrl', 'targetRegion', 'expectedStatusCode', 'intervalMinutes', 'maxRuns', 'creditBudget']);
+  const allowed = new Set(['targetUrl', 'targetRegion', 'expectedStatusCode', 'latencyThresholdMs', 'intervalMinutes', 'maxRuns', 'creditBudget']);
   if (Object.keys(input).some(key => !allowed.has(key))) throw fail('Unknown monitor request fields are not permitted');
-  const { targetUrl, targetRegion, expectedStatusCode, intervalMinutes, maxRuns, creditBudget } = input;
+  const { targetUrl, targetRegion, expectedStatusCode, latencyThresholdMs, intervalMinutes, maxRuns, creditBudget } = input;
   if (typeof targetUrl !== 'string' || !targetUrl.trim() || targetUrl.length > 2048) throw fail('Target URL is required and must not exceed 2048 characters');
   let parsed;
   try { parsed = new URL(targetUrl); } catch { throw fail('Target URL is malformed'); }
-  if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443') || parsed.username || parsed.password || parsed.hash) {
+  if (parsed.username || parsed.password || parsed.hash) {
+    throw fail('Monitor targets must be URLs without credentials or fragments');
+  }
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  if (!devLocalhost && (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443'))) {
     throw fail('Monitor targets must be public HTTPS URLs on port 443 without credentials or fragments');
+  }
+  if (devLocalhost && !['http:', 'https:'].includes(parsed.protocol)) {
+    throw fail('Monitor targets must use http:// or https:// protocol');
   }
   if (typeof targetRegion !== 'string' || !targetRegion.trim() || targetRegion.trim().length > 80) throw fail('Target region must be between 1 and 80 characters');
   const country = resolveSupportedCountry(targetRegion);
@@ -54,11 +63,24 @@ export const validateRegionalUptimeMonitorSubmission = input => {
   }
   if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > UPTIME_MONITOR_LIMITS.maxRuns) throw fail(`Maximum runs must be between 1 and ${UPTIME_MONITOR_LIMITS.maxRuns}`);
   if (!Number.isInteger(creditBudget) || creditBudget < 1 || creditBudget > UPTIME_MONITOR_LIMITS.maxBudgetCredits) throw fail(`Credit budget must be between 1 and ${UPTIME_MONITOR_LIMITS.maxBudgetCredits}`);
-  return { targetUrl: parsed.toString(), targetRegion: region, expectedStatusCode, intervalMinutes, maxRuns, creditBudget };
+  if (latencyThresholdMs != null && (!Number.isInteger(latencyThresholdMs) || latencyThresholdMs < 50 || latencyThresholdMs > 120000)) {
+    throw fail('Latency alert threshold must be an integer between 50 and 120000 ms');
+  }
+  return {
+    targetUrl: parsed.toString(),
+    targetRegion: region,
+    expectedStatusCode,
+    ...(latencyThresholdMs != null ? { latencyThresholdMs } : {}),
+    intervalMinutes,
+    maxRuns,
+    creditBudget,
+  };
 };
 
 export const validateRegionalUptimeTarget = async targetUrl => {
-  const result = await validateTarget(targetUrl, { allowedPorts: [443] });
+  const parsed = new URL(targetUrl);
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  const result = await validateTarget(targetUrl, devLocalhost ? {} : { allowedPorts: [443] });
   if (!result.valid) throw fail(`Target rejected: ${result.reason}`, 400, 'TARGET_REJECTED');
   return result;
 };
@@ -284,14 +306,42 @@ export const settleRegionalUptimeRun = async ({ task, node, payload, session }) 
   const status = payload.statusCode;
   const hasHttpResponse = Number.isInteger(status) && status >= 100 && status <= 599;
   const expected = hasHttpResponse && status === run.expectedStatusCode;
+  const rd = payload.resultData || {};
+  const errStr = String(rd.error || (!expected && hasHttpResponse ? `Expected HTTP ${run.expectedStatusCode}; received HTTP ${status}` : ''));
+  let failureCategory = null;
+  if (!hasHttpResponse) {
+    if (/\bunverified|region\b/i.test(errStr)) failureCategory = 'unverified_region';
+    else if (/\b(?:dns|nxdomain|unknownhost|enotfound)\b/i.test(errStr)) failureCategory = 'dns_failure';
+    else if (/\b(?:tls|ssl|cert|handshake|pkix)\b/i.test(errStr)) failureCategory = 'tls_failure';
+    else if (/\b(?:timeout|timed out|etimedout)\b/i.test(errStr)) failureCategory = 'timeout';
+    else if (/\b(?:node|webrtc|ice|offline|route_expired|no\s+eligible)\b/i.test(errStr)) failureCategory = 'node_unavailable';
+    else failureCategory = 'target_unreachable';
+  } else if (!expected) {
+    failureCategory = 'http_error';
+  }
+
   run.status = hasHttpResponse ? 'completed' : 'failed';
   run.httpStatus = hasHttpResponse ? status : null;
   run.responseLatencyMs = Number.isFinite(payload.latencyMs) ? payload.latencyMs : null;
+  run.dnsLookupMs = Number.isFinite(Number(rd.dnsLookupMs)) ? Number(rd.dnsLookupMs) : null;
+  run.tcpConnectMs = Number.isFinite(Number(rd.tcpConnectMs)) ? Number(rd.tcpConnectMs) : null;
+  run.tlsHandshakeMs = Number.isFinite(Number(rd.tlsHandshakeMs)) ? Number(rd.tlsHandshakeMs) : null;
+  run.ttfbMs = Number.isFinite(Number(rd.ttfbMs)) ? Number(rd.ttfbMs) : null;
+  run.failureCategory = failureCategory;
   run.availabilitySuccess = hasHttpResponse ? expected : false;
   run.errorReason = hasHttpResponse
     ? (expected ? null : `Expected HTTP ${run.expectedStatusCode}; received HTTP ${status}`)
-    : safeError(payload.resultData?.error || 'No valid HTTP response was received');
-  run.nodeRegion = node.region || null;
+    : safeError(rd.error || 'No valid HTTP response was received');
+  run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+    ? node.egressCountryName
+    : (node.region || null);
+  run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+    ? node.egressCountryCode
+    : 'UNKNOWN';
+  run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+    ? node.egressConnectionClass
+    : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
+  run.observedExternalVpn = Boolean(node.externalVpnDetected);
   run.completedAt = new Date();
   await run.save({ session });
 
@@ -314,6 +364,32 @@ export const settleRegionalUptimeRun = async ({ task, node, payload, session }) 
   }
   monitor.lastRunAt = run.completedAt;
   await maybeFinishMonitor(monitor, session);
+
+  if (run.availabilitySuccess === false) {
+    await notifyOnce({
+      userId: monitor.clientId,
+      eventKey: `regional_uptime:${monitor._id}:down:${run._id}`,
+      type: 'monitor_alert',
+      title: `Regional Outage (${run.nodeRegion || monitor.targetRegion})`,
+      relatedType: 'regional_uptime_monitor',
+      relatedId: monitor._id,
+      message: `${monitor.targetUrl} failed check in ${run.nodeRegion || monitor.targetRegion} (${failureCategory || 'error'}): ${run.errorReason || 'Unavailable'}`,
+    }, session).catch(() => {});
+  } else if (
+    monitor.latencyThresholdMs &&
+    run.responseLatencyMs != null &&
+    run.responseLatencyMs > monitor.latencyThresholdMs
+  ) {
+    await notifyOnce({
+      userId: monitor.clientId,
+      eventKey: `regional_uptime:${monitor._id}:slow:${run._id}`,
+      type: 'monitor_alert',
+      title: `Latency Threshold Exceeded (${run.nodeRegion || monitor.targetRegion})`,
+      relatedType: 'regional_uptime_monitor',
+      relatedId: monitor._id,
+      message: `${monitor.targetUrl} responded in ${run.responseLatencyMs}ms (threshold ${monitor.latencyThresholdMs}ms) from ${run.nodeRegion || monitor.targetRegion}.`,
+    }, session).catch(() => {});
+  }
   return run;
 };
 

@@ -3,10 +3,8 @@ import Wallet from '../models/Wallet.js';
 import CreditTransaction from '../models/CreditTransaction.js';
 import logger from '../lib/logger.js';
 import config from '../config/env.js';
+import { fromSubunits, toSubunits } from './creditPrecision.js';
 
-/**
- * Checks if the current MongoDB connection supports transactions (replica set).
- */
 const supportsTransactions = () => {
   try {
     const topology = mongoose.connection?.client?.topology;
@@ -19,267 +17,151 @@ const supportsTransactions = () => {
   }
 };
 
-/**
- * Deduct credits from user wallet with atomic transaction.
- * Creates a CreditTransaction record in the same atomic operation.
- */
-export const deductCredits = async ({ userId, taskId = null, orderId = null, category = 'other', amount, description, idempotencyKey = null, session: externalSession = null }) => {
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error('Amount must be greater than zero');
-  }
+const readWalletSubunits = (wallet) => ({
+  balance: toSubunits(wallet.balance || 0),
+  earned: toSubunits(wallet.earnedCredits || 0),
+  withdrawable: toSubunits(wallet.withdrawableCredits || 0),
+  spent: toSubunits(wallet.spentCredits || 0),
+  purchased: toSubunits(wallet.purchasedCredits || 0),
+  promotional: toSubunits(wallet.promotionalCredits || 0),
+});
 
-  if (externalSession) {
-    if (idempotencyKey && await CreditTransaction.exists({ userId, idempotencyKey }).session(externalSession)) {
-      return Wallet.findOne({ userId }).session(externalSession);
-    }
-    const wallet = await Wallet.findOne({ userId }).session(externalSession);
-    if (!wallet) throw new Error('Wallet not found');
-    if (wallet.balance < amount) throw Object.assign(new Error('Insufficient wallet balance'), { status: 400, code: 'INSUFFICIENT_FUNDS' });
-    wallet.balance -= amount;
-    wallet.spentCredits += amount;
-    wallet.withdrawableCredits = Math.max(0, (wallet.withdrawableCredits || 0) - amount);
-    await wallet.save({ session: externalSession });
-    await CreditTransaction.create([{ userId, taskId, orderId, category, type: 'debit', amount, description,
-      status: 'completed', ...(idempotencyKey && { idempotencyKey }) }], { session: externalSession });
-    return wallet;
-  }
+const applyWalletMutation = (wallet, mode, amountSubunits, { withdrawable = false, category = 'other' } = {}) => {
+  const current = readWalletSubunits(wallet);
+  let nextBalance = current.balance;
+  let nextEarned = current.earned;
+  let nextWithdrawable = current.withdrawable;
+  let nextSpent = current.spent;
+  let nextPurchased = current.purchased;
+  let nextPromotional = current.promotional;
 
-  // Idempotency check
-  if (idempotencyKey) {
-    const existing = await CreditTransaction.findOne({ idempotencyKey });
-    if (existing) {
-      logger.warn({ idempotencyKey, userId }, 'Duplicate debit operation prevented');
-      const wallet = await Wallet.findOne({ userId });
-      return wallet;
-    }
-  }
-
-  if (supportsTransactions()) {
-    const session = await mongoose.startSession();
-    try {
-      let resultWallet;
-      await session.withTransaction(async () => {
-        if (idempotencyKey && await CreditTransaction.exists({ idempotencyKey }).session(session)) {
-          resultWallet = await Wallet.findOne({ userId }).session(session);
-          return;
-        }
-        const wallet = await Wallet.findOne({ userId }).session(session);
-        if (!wallet) throw new Error('Wallet not found');
-        if (wallet.balance < amount) throw Object.assign(new Error('Insufficient wallet balance'), { status: 400, code: 'INSUFFICIENT_FUNDS' });
-
-        wallet.balance -= amount;
-        wallet.spentCredits += amount;
-        wallet.withdrawableCredits = Math.max(0, (wallet.withdrawableCredits || 0) - amount);
-        await wallet.save({ session });
-
-        await CreditTransaction.create([{
-          userId,
-          taskId,
-          orderId,
-          category,
-          type: 'debit',
-          amount,
-          description,
-          status: 'completed',
-          ...(idempotencyKey && { idempotencyKey }),
-        }], { session });
-
-        resultWallet = wallet;
+  if (mode === 'debit') {
+    if (current.balance < amountSubunits) {
+      throw Object.assign(new Error('Insufficient wallet balance'), {
+        status: 400,
+        code: 'INSUFFICIENT_FUNDS',
       });
-      session.endSession();
-      return resultWallet;
-    } catch (err) {
-      session.endSession();
-      if ((err.code === 11000 || err.message?.includes('E11000')) && idempotencyKey) {
-        logger.warn({ idempotencyKey, userId }, 'Concurrent duplicate debit prevented by unique constraint');
-        return await Wallet.findOne({ userId });
+    }
+    nextBalance = current.balance - amountSubunits;
+    nextSpent = current.spent + amountSubunits;
+    nextWithdrawable = Math.min(nextBalance, current.withdrawable);
+  } else if (mode === 'credit') {
+    nextBalance = current.balance + amountSubunits;
+    if (category === 'topup' || category === 'client_payment') {
+      // Top-ups never inflate node task earnings or withdrawable payout balances.
+      nextPurchased = current.purchased + amountSubunits;
+    } else if (category === 'promotional_bonus') {
+      nextPromotional = current.promotional + amountSubunits;
+    } else {
+      nextEarned = current.earned + amountSubunits;
+      if (withdrawable) {
+        nextWithdrawable = current.withdrawable + amountSubunits;
       }
-      throw err;
     }
-  } else {
-    // Fallback: non-transactional (standalone MongoDB)
-    if (config.isProduction) {
-      logger.error({ userId, amount }, 'CRITICAL: MongoDB transactions unavailable in production — refusing financial operation');
-      throw new Error('Financial operations require MongoDB transaction support. Configure a replica set.');
-    }
-    logger.warn({ userId, amount }, 'MongoDB transactions not available — using non-atomic wallet operation (dev only)');
-    const wallet = await Wallet.findOne({ userId });
-    if (!wallet) throw new Error('Wallet not found');
-    if (wallet.balance < amount) throw new Error('Insufficient wallet balance');
-
-    wallet.balance -= amount;
-    wallet.spentCredits += amount;
-    wallet.withdrawableCredits = Math.max(0, (wallet.withdrawableCredits || 0) - amount);
-    await wallet.save();
-
-    await CreditTransaction.create({
-      userId,
-      taskId,
-      orderId,
-      category,
-      type: 'debit',
-      amount,
-      description,
-      status: 'completed',
-      ...(idempotencyKey && { idempotencyKey }),
-    });
-
-    return wallet;
+  } else if (mode === 'refund') {
+    nextBalance = current.balance + amountSubunits;
+    nextSpent = Math.max(0, current.spent - amountSubunits);
   }
+
+  wallet.balanceSubunits = nextBalance;
+  wallet.earnedSubunits = nextEarned;
+  wallet.withdrawableSubunits = Math.max(0, Math.min(nextBalance, nextWithdrawable));
+  wallet.spentSubunits = nextSpent;
+  wallet.purchasedSubunits = nextPurchased;
+  wallet.promotionalSubunits = nextPromotional;
+
+  wallet.balance = fromSubunits(wallet.balanceSubunits);
+  wallet.earnedCredits = fromSubunits(wallet.earnedSubunits);
+  wallet.withdrawableCredits = fromSubunits(wallet.withdrawableSubunits);
+  wallet.spentCredits = fromSubunits(wallet.spentSubunits);
+  wallet.purchasedCredits = fromSubunits(wallet.purchasedSubunits);
+  wallet.promotionalCredits = fromSubunits(wallet.promotionalSubunits);
+
+  return {
+    balanceBefore: fromSubunits(current.balance),
+    balanceBeforeSubunits: current.balance,
+    balanceAfter: wallet.balance,
+    balanceAfterSubunits: wallet.balanceSubunits,
+  };
 };
 
-/**
- * Add credits to user wallet with atomic transaction.
- */
-export const addCredits = async ({ userId, taskId = null, orderId = null, category = 'other', amount, description, idempotencyKey = null, withdrawable = false, session: externalSession = null }) => {
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error('Amount must be greater than zero');
-  }
-
-  if (externalSession) {
-    if (idempotencyKey && await CreditTransaction.exists({ userId, idempotencyKey }).session(externalSession)) {
-      return Wallet.findOne({ userId }).session(externalSession);
-    }
-    const wallet = await Wallet.findOne({ userId }).session(externalSession);
-    if (!wallet) throw new Error('Wallet not found');
-    wallet.balance += amount;
-    wallet.earnedCredits += amount;
-    if (withdrawable) wallet.withdrawableCredits = (wallet.withdrawableCredits || 0) + amount;
-    await wallet.save({ session: externalSession });
-    await CreditTransaction.create([{ userId, taskId, orderId, category, type: 'credit', amount, description,
-      status: 'completed', ...(idempotencyKey && { idempotencyKey }) }], { session: externalSession });
-    return wallet;
-  }
-
-  // Idempotency check
-  if (idempotencyKey) {
-    const existing = await CreditTransaction.findOne({ idempotencyKey });
-    if (existing) {
-      logger.warn({ idempotencyKey, userId }, 'Duplicate credit operation prevented');
-      const wallet = await Wallet.findOne({ userId });
-      return wallet;
-    }
-  }
-
-  if (supportsTransactions()) {
-    const session = await mongoose.startSession();
-    try {
-      let resultWallet;
-      await session.withTransaction(async () => {
-        if (idempotencyKey && await CreditTransaction.exists({ idempotencyKey }).session(session)) {
-          resultWallet = await Wallet.findOne({ userId }).session(session);
-          return;
-        }
-        const wallet = await Wallet.findOne({ userId }).session(session);
-        if (!wallet) throw new Error('Wallet not found');
-
-        wallet.balance += amount;
-        wallet.earnedCredits += amount;
-        if (withdrawable) wallet.withdrawableCredits = (wallet.withdrawableCredits || 0) + amount;
-        await wallet.save({ session });
-
-        await CreditTransaction.create([{
-          userId,
-          taskId,
-          orderId,
-          category,
-          type: 'credit',
-          amount,
-          description,
-          status: 'completed',
-          ...(idempotencyKey && { idempotencyKey }),
-        }], { session });
-
-        resultWallet = wallet;
-      });
-      session.endSession();
-      return resultWallet;
-    } catch (err) {
-      session.endSession();
-      if ((err.code === 11000 || err.message?.includes('E11000')) && idempotencyKey) {
-        logger.warn({ idempotencyKey, userId }, 'Concurrent duplicate credit prevented by unique constraint');
-        return await Wallet.findOne({ userId });
-      }
-      throw err;
-    }
-  } else {
-    if (config.isProduction) {
-      logger.error({ userId, amount }, 'CRITICAL: MongoDB transactions unavailable in production — refusing financial operation');
-      throw new Error('Financial operations require MongoDB transaction support. Configure a replica set.');
-    }
-    logger.warn({ userId, amount }, 'MongoDB transactions not available — using non-atomic wallet operation (dev only)');
-    const wallet = await Wallet.findOne({ userId });
-    if (!wallet) throw new Error('Wallet not found');
-
-    wallet.balance += amount;
-    wallet.earnedCredits += amount;
-    if (withdrawable) wallet.withdrawableCredits = (wallet.withdrawableCredits || 0) + amount;
-    await wallet.save();
-
-    await CreditTransaction.create({
-      userId,
-      taskId,
-      orderId,
-      category,
-      type: 'credit',
-      amount,
-      description,
-      status: 'completed',
-      ...(idempotencyKey && { idempotencyKey }),
-    });
-
-    return wallet;
-  }
-};
-
-/**
- * Refund credits to user wallet with atomic transaction.
- * Restores balance and decrements spentCredits without inflating earnedCredits.
- */
-export const refundCredits = async ({
+const executeWalletOperation = async ({
+  mode,
   userId,
   taskId = null,
   orderId = null,
-  category = 'refund',
+  topUpId = null,
+  category = 'other',
   amount,
   description,
   idempotencyKey = null,
+  withdrawable = false,
+  metadata = null,
   session: externalSession = null,
 }) => {
-  if (!Number.isFinite(amount) || amount <= 0) {
+  const amountSubunits = toSubunits(amount);
+  if (!Number.isSafeInteger(amountSubunits) || amountSubunits < 1) {
     throw new Error('Amount must be greater than zero');
   }
+  const normalizedAmount = fromSubunits(amountSubunits);
+  const txType = mode === 'debit' ? 'debit' : 'credit';
 
-  if (externalSession) {
-    if (idempotencyKey && await CreditTransaction.exists({ idempotencyKey }).session(externalSession)) {
-      return Wallet.findOne({ userId }).session(externalSession);
+  const performStep = async (session) => {
+    if (idempotencyKey) {
+      const existsQuery = CreditTransaction.exists(
+        session && externalSession ? { userId, idempotencyKey } : { idempotencyKey }
+      );
+      if (session) existsQuery.session(session);
+      if (await existsQuery) {
+        const walletQuery = Wallet.findOne({ userId });
+        if (session) walletQuery.session(session);
+        return walletQuery;
+      }
     }
-    const wallet = await Wallet.findOne({ userId }).session(externalSession);
+
+    const walletQuery = Wallet.findOne({ userId });
+    if (session) walletQuery.session(session);
+    const wallet = await walletQuery;
     if (!wallet) throw new Error('Wallet not found');
-    wallet.balance += amount;
-    wallet.spentCredits = Math.max(0, (wallet.spentCredits || 0) - amount);
-    await wallet.save({ session: externalSession });
-    await CreditTransaction.create([{
+
+    const balances = applyWalletMutation(wallet, mode, amountSubunits, { withdrawable, category });
+    await wallet.save(session ? { session } : undefined);
+
+    const txPayload = {
       userId,
       taskId,
       orderId,
+      ...(topUpId && { topUpId }),
       category,
-      type: 'credit',
-      amount,
+      type: txType,
+      amount: normalizedAmount,
+      amountSubunits,
+      balanceBefore: balances.balanceBefore,
+      balanceBeforeSubunits: balances.balanceBeforeSubunits,
+      balanceAfter: balances.balanceAfter,
+      balanceAfterSubunits: balances.balanceAfterSubunits,
       description,
       status: 'completed',
+      ...(metadata != null && { metadata }),
       ...(idempotencyKey && { idempotencyKey }),
-    }], { session: externalSession });
+    };
+    if (session) {
+      await CreditTransaction.create([txPayload], { session });
+    } else {
+      await CreditTransaction.create(txPayload);
+    }
     return wallet;
+  };
+
+  if (externalSession) {
+    return performStep(externalSession);
   }
 
-  // Idempotency check
   if (idempotencyKey) {
     const existing = await CreditTransaction.findOne({ idempotencyKey });
     if (existing) {
-      logger.warn({ idempotencyKey, userId }, 'Duplicate refund operation prevented');
-      const wallet = await Wallet.findOne({ userId });
-      return wallet;
+      logger.warn({ idempotencyKey, userId }, `Duplicate ${mode} operation prevented`);
+      return Wallet.findOne({ userId });
     }
   }
 
@@ -288,69 +170,34 @@ export const refundCredits = async ({
     try {
       let resultWallet;
       await session.withTransaction(async () => {
-        if (idempotencyKey && await CreditTransaction.exists({ idempotencyKey }).session(session)) {
-          resultWallet = await Wallet.findOne({ userId }).session(session);
-          return;
-        }
-        const wallet = await Wallet.findOne({ userId }).session(session);
-        if (!wallet) throw new Error('Wallet not found');
-
-        wallet.balance += amount;
-        wallet.spentCredits = Math.max(0, (wallet.spentCredits || 0) - amount);
-        await wallet.save({ session });
-
-        await CreditTransaction.create([{
-          userId,
-          taskId,
-          orderId,
-          category,
-          type: 'credit',
-          amount,
-          description,
-          status: 'completed',
-          ...(idempotencyKey && { idempotencyKey }),
-        }], { session });
-
-        resultWallet = wallet;
+        resultWallet = await performStep(session);
       });
       session.endSession();
       return resultWallet;
     } catch (err) {
       session.endSession();
       if ((err.code === 11000 || err.message?.includes('E11000')) && idempotencyKey) {
-        logger.warn({ idempotencyKey, userId }, 'Concurrent duplicate refund prevented by unique constraint');
-        return await Wallet.findOne({ userId });
+        logger.warn({ idempotencyKey, userId }, `Concurrent duplicate ${mode} prevented by unique constraint`);
+        return Wallet.findOne({ userId });
       }
       throw err;
     }
-  } else {
-    if (config.isProduction) {
-      logger.error({ userId, amount }, 'CRITICAL: MongoDB transactions unavailable in production — refusing financial operation');
-      throw new Error('Financial operations require MongoDB transaction support. Configure a replica set.');
-    }
-    logger.warn({ userId, amount }, 'MongoDB transactions not available — using non-atomic wallet operation (dev only)');
-    const wallet = await Wallet.findOne({ userId });
-    if (!wallet) throw new Error('Wallet not found');
-
-    wallet.balance += amount;
-    wallet.spentCredits = Math.max(0, (wallet.spentCredits || 0) - amount);
-    await wallet.save();
-
-    await CreditTransaction.create({
-      userId,
-      taskId,
-      orderId,
-      category,
-      type: 'credit',
-      amount,
-      description,
-      status: 'completed',
-      ...(idempotencyKey && { idempotencyKey }),
-    });
-
-    return wallet;
   }
+
+  if (config.isProduction) {
+    logger.error({ userId, amount }, 'CRITICAL: MongoDB transactions unavailable in production — refusing financial operation');
+    throw new Error('Financial operations require MongoDB transaction support. Configure a replica set.');
+  }
+  logger.warn({ userId, amount }, 'MongoDB transactions not available — using non-atomic wallet operation (dev only)');
+  return performStep(null);
 };
+
+export const deductCredits = (opts) => executeWalletOperation({ ...opts, mode: 'debit' });
+
+export const addCredits = (opts) => executeWalletOperation({ ...opts, mode: 'credit' });
+
+export const refundCredits = ({ category = 'refund', ...opts }) =>
+  executeWalletOperation({ ...opts, category, mode: 'refund' });
 
 /**
  * Refunds client tokens/credits for a failed TestingTask if:
@@ -363,7 +210,6 @@ export const refundFailedTaskCredits = async (task, { reason = 'Task execution f
     return null;
   }
 
-  // Skip monitor probe runs which manage in-flight/reserved budgets on the monitor entity itself
   const isMonitorTask = Boolean(
     task.regionalUptimeRunId ||
     task.regionalUptimeMonitorId ||
@@ -381,7 +227,7 @@ export const refundFailedTaskCredits = async (task, { reason = 'Task execution f
   const idempotencyKey = `task-refund:${task._id}`;
   const description = `Refund for failed task ${task._id}: ${reason}`;
 
-  return await refundCredits({
+  return refundCredits({
     userId: task.clientId,
     taskId: task._id,
     amount: task.estimatedCost,

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Store,
   ShoppingCart,
@@ -16,7 +16,6 @@ import NodeLayout from "../../layouts/NodeLayout";
 import { useAuth } from "../../context/authState";
 import { useCart } from "../../context/cartState";
 import {
-  createMarketplaceOrder,
   getMarketplaceProducts,
 } from "../../api/marketplaceApi";
 import { formatPkr } from "./marketplaceCartView";
@@ -24,6 +23,7 @@ import "./Marketplace.css";
 
 function Marketplace() {
   const location = useLocation();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const { addItem, itemCount } = useCart();
   const isNodeExperience =
@@ -31,6 +31,7 @@ function Marketplace() {
   const Layout = isNodeExperience ? NodeLayout : ClientLayout;
   const ordersPath = isNodeExperience ? "/node/orders" : "/client/orders";
   const cartPath = isNodeExperience ? "/node/cart" : "/client/cart";
+  const checkoutPath = isNodeExperience ? "/node/checkout" : "/client/checkout";
 
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -122,32 +123,28 @@ function Marketplace() {
     }
   };
 
-  const handleRedeemCredits = async (product) => {
-    const ok = window.confirm(
-      `Redeem "${product.name}" immediately using ${product.requiredCredits} wallet credits?`
-    );
-    if (!ok) return;
-    try {
-      setBuyingId(product._id);
-      setMessage({ type: "", text: "" });
-      const data = await createMarketplaceOrder(product._id);
-      const deliveredCount = data?.order?.deliveredItems?.length || 0;
-      setMessage({
-        type: "success",
-        text:
-          deliveredCount > 0
-            ? `${data.message || "Order created"} — ${deliveredCount} voucher / login deliverable(s) assigned! View them in My Orders.`
-            : data.message || "Marketplace credit order created successfully",
-      });
-      await loadProducts();
-    } catch (error) {
-      setMessage({
-        type: "error",
-        text: error.response?.data?.message || "Credit redemption failed",
-      });
-    } finally {
-      setBuyingId("");
-    }
+  const handleBuyNow = (product) => {
+    const qty = getQty(product);
+    const unitPricePkr = product.pricePkr ?? product.requiredCredits ?? 0;
+    const rawConfig = configs[product._id];
+    const hasConfig =
+      rawConfig &&
+      Object.values(rawConfig).some((v) => String(v || "").trim().length > 0);
+    setBuyingId(product._id);
+    navigate(checkoutPath, {
+      state: {
+        directItem: {
+          productId: product._id,
+          name: product.name,
+          quantity: qty,
+          unitPricePkr,
+          pricePkr: unitPricePkr,
+          requiredCredits: product.requiredCredits || unitPricePkr,
+          isDemo: Boolean(product.isDemo),
+          config: hasConfig ? rawConfig : null,
+        },
+      },
+    });
   };
 
   return (
@@ -252,6 +249,9 @@ function Marketplace() {
                         {product.category?.replaceAll("_", " ") || "DIGITAL SERVICE"}
                       </span>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        {product.isDemo && (
+                          <span className="ps-badge pending">DEMO</span>
+                        )}
                         {Number(product.availableDigitalStock || 0) > 0 && (
                           <span className="ps-stock-tag" style={{ color: "#5eead4" }}>
                             Instant Vault: {product.availableDigitalStock}
@@ -378,22 +378,20 @@ function Marketplace() {
                         )}
                       </button>
 
-                      {product.requiredCredits > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRedeemCredits(product)}
-                          disabled={buyingId === product._id || product.stock <= 0}
-                          className="ps-btn-dark"
-                          style={{ width: "100%", height: 36, fontSize: 12 }}
-                        >
-                          <Coins size={13} />
-                          <span>
-                            {buyingId === product._id
-                              ? "Redeeming..."
-                              : `Redeem with ${product.requiredCredits} Credits`}
-                          </span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleBuyNow(product)}
+                        disabled={buyingId === product._id || product.stock <= 0}
+                        className="ps-btn-dark"
+                        style={{ width: "100%", height: 36, fontSize: 12 }}
+                      >
+                        <Coins size={13} />
+                        <span>
+                          {buyingId === product._id
+                            ? "Opening Checkout..."
+                            : `Buy Now · ${product.requiredCredits || unitPricePkr} Credits`}
+                        </span>
+                      </button>
                     </div>
                   </div>
                 </div>

@@ -12,6 +12,7 @@ import {
 } from "../../api/marketplaceApi";
 import {
   canRetryOrderPayment,
+  formatDeliveryStatusLabel,
   formatOrderStatusLabel,
   formatPaymentStatusLabel,
   formatPkr,
@@ -174,13 +175,25 @@ function MyOrders() {
 
                         <td>
                           <strong style={{ color: "#ffffff" }}>{summary}</strong>
-                          {Array.isArray(order.deliveredItems) && order.deliveredItems.length > 0 ? (
+                          {order.paymentStatus === "refunded" || order.orderStatus === "refunded" ? (
+                            <div style={{ fontSize: 11.5, color: "#94a3b8", marginTop: 3 }}>
+                              Refunded
+                            </div>
+                          ) : order.deliveryStatus === "delivered" ? (
                             <div style={{ fontSize: 11.5, color: "#10b981", marginTop: 3 }}>
-                              {order.deliveredItems.length} voucher / login deliverable(s) ready — click Details
+                              Delivered · {order.deliveredItems?.length || 1} digital item(s) — open Details
+                            </div>
+                          ) : order.deliveryStatus === "partially_delivered" ? (
+                            <div style={{ fontSize: 11.5, color: "#38bdf8", marginTop: 3 }}>
+                              Partially delivered ({order.deliveredItems?.length || 0} ready)
+                            </div>
+                          ) : order.deliveryStatus === "fulfillment_failed" ? (
+                            <div style={{ fontSize: 11.5, color: "#f87171", marginTop: 3 }}>
+                              Fulfillment failed
                             </div>
                           ) : order.deliveryStatus === "pending_delivery" && order.paymentStatus === "paid" ? (
                             <div style={{ fontSize: 11.5, color: "#f59e0b", marginTop: 3 }}>
-                              Awaiting digital delivery (vouchers / logins)
+                              {formatDeliveryStatusLabel("pending_delivery")}
                             </div>
                           ) : null}
                         </td>

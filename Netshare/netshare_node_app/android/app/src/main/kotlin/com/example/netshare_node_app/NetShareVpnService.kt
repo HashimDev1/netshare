@@ -262,6 +262,11 @@ class NetShareVpnService : VpnService() {
                     stopSelfResult(startId)
                     return START_NOT_STICKY
                 }
+                if (NetShareNodeService.hasActiveExternalVpn(this)) {
+                    Log.w(TAG, "[EXTERNAL_VPN_PRESERVED] Refusing NetShareVpnService startup because an external VPN is active")
+                    stopTunnel("External VPN active - preserved")
+                    return START_NOT_STICKY
+                }
                 try {
                     val sessionName = intent.getStringExtra(EXTRA_SESSION_NAME) ?: DEFAULT_SESSION_NAME
                     val virtualIp = intent.getStringExtra(EXTRA_VIRTUAL_IP) ?: DEFAULT_VIRTUAL_IP
@@ -319,6 +324,12 @@ class NetShareVpnService : VpnService() {
         routeIps: List<String>,
         policyJson: String
     ) {
+        if (NetShareNodeService.hasActiveExternalVpn(this)) {
+            Log.w(TAG, "[EXTERNAL_VPN_PRESERVED] Refusing startTunnel because an external VPN is active")
+            stopTunnel("External VPN active - preserved")
+            return
+        }
+
         val normalizedMethod = routeMethod.uppercase()
         val parsedIps = routeIps.mapNotNull { parsePublicIpv4(it) }.toSet()
         if (routeSessionId.isBlank() || routeHost.isBlank() ||
@@ -882,7 +893,7 @@ class NetShareVpnService : VpnService() {
      * Called by the system when VPN permission is revoked by the user or another VPN app is started.
      */
     override fun onRevoke() {
-        Log.w(TAG, "VPN permission revoked by system or user")
+        Log.w(TAG, "[ON_REVOKE] NetShareVpnService permission revoked by system/user or external VPN; closing internal TUN only")
         activeStartSignature = null
         trafficPolicy = null
         routingSessionId = ""
@@ -905,6 +916,13 @@ class NetShareVpnService : VpnService() {
         }
         stopSelf()
         notifyStateChanged(State.REVOKED, currentRoutingScope)
+        NetShareNodeApplication.emitForegroundEvent(
+            mapOf(
+                "event" to "vpn_revoked",
+                "reason" to "on_revoke",
+                "network" to NetShareNodeService.inspectNetwork(this)
+            )
+        )
         super.onRevoke()
     }
 

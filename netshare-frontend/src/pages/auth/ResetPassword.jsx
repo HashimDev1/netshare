@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { Sun, ArrowUpRight, Eye, EyeOff, CheckCircle2 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
+import { clearPendingVerification, loadPendingVerification } from "../../context/authSessionHelpers";
 import "./Register.css";
 
 function ResetPassword() {
@@ -19,15 +20,16 @@ function ResetPassword() {
     confirmPassword: "",
   });
 
-  const email = location.state?.email || "";
-  const otp = location.state?.otp || "";
+  const pending = loadPendingVerification("reset");
+  const email = location.state?.email || pending?.email || "";
+  const resetToken = location.state?.resetToken || pending?.resetToken || "";
+  const otp = location.state?.otp || pending?.otp || "";
 
-  // Guard: if no email or otp in state, redirect to forgot-password
   useEffect(() => {
-    if (!email || !otp) {
+    if (!email || (!resetToken && !otp)) {
       navigate("/forgot-password", { replace: true });
     }
-  }, [email, otp, navigate]);
+  }, [email, resetToken, otp, navigate]);
 
   const handleChange = (e) => {
     setForm((prev) => ({
@@ -61,15 +63,16 @@ function ResetPassword() {
     try {
       const res = await axiosInstance.post("/auth/reset-password", {
         email,
-        otp,
+        ...(resetToken ? { resetToken } : { otp }),
         newPassword: form.newPassword,
       });
 
+      clearPendingVerification("reset");
       setSuccessMessage(res.data.message || "Password reset successfully! Redirecting to login...");
 
       setTimeout(() => {
-        navigate("/login");
-      }, 1500);
+        navigate("/login", { replace: true });
+      }, 1200);
     } catch (err) {
       setError(err.response?.data?.message || "Failed to reset password. Please request a new code.");
     } finally {

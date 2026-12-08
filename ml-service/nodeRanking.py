@@ -52,9 +52,30 @@ class NodeRankingModel:
         self.model_path = None
         self.model_version = "analytical-fallback"
         self.model_type = "AnalyticalFallback"
+        self.schema_version = "1.0.0"
+        self.schema_valid = False
         self.use_sklearn = SKLEARN_AVAILABLE
         self.is_production_ready = False
+        self.validate_schema()
         self.load_model(model_path)
+
+    def validate_schema(self):
+        """Validates feature schema artifact if present against required input features."""
+        expected = ["latency", "bandwidth", "reliability", "successRate"]
+        if os.path.isfile(SCHEMA_FILE):
+            try:
+                with open(SCHEMA_FILE, "r", encoding="utf-8") as fh:
+                    schema = json.load(fh)
+                names = [f.get("name") for f in schema.get("features", []) if isinstance(f, dict)]
+                self.schema_version = str(schema.get("version") or "1.0.0")
+                self.schema_valid = (names == expected)
+                return self.schema_valid
+            except Exception as e:
+                logger.error(f"Failed validating schema file at {SCHEMA_FILE}: {e}")
+                self.schema_valid = False
+                return False
+        self.schema_valid = list(FEATURE_CONSTRAINTS.keys()) == expected
+        return self.schema_valid
 
     def load_model(self, custom_path=None):
         """
@@ -199,10 +220,12 @@ class NodeRankingModel:
             "modelLoaded": self.model is not None,
             "modelType": self.model_type,
             "modelVersion": self.model_version,
+            "schemaValid": self.schema_valid,
+            "schemaVersion": self.schema_version,
             "modelArtifact": os.path.basename(self.model_path) if self.model_path else None,
             "readyForProduction": self.is_production_ready,
             "dataProvenance": (
-                "experimental_synthetic_validation_only (19 real TaskResults available; 100 minimum required)"
+                "experimental_synthetic_validation_only (random forest trained on 5,000 synthetic samples; 19 real TaskResults available)"
             ),
             "features": list(FEATURE_CONSTRAINTS.keys()),
             "featureConstraints": FEATURE_CONSTRAINTS,

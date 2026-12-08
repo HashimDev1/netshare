@@ -156,7 +156,7 @@ export const buildClientResearchDataset = async ({
       : Promise.resolve([]),
     specialTaskIds.length > 0
       ? TaskResult.find({ taskId: { $in: specialTaskIds } })
-          .select('taskId browserPageInspect sslCheck sslCertificateCheck summaryMetrics resultData observedExitCountry observedExitCountryCode provenance completedAt success')
+          .select('taskId browserPageInspect sslCheck sslCertificateCheck summaryMetrics resultData observedExitCountry observedExitCountryCode observedConnectionClass observedNetworkType observedExternalVpn provenance completedAt success')
           .lean()
       : Promise.resolve([]),
     ecommerceMonitors.length > 0
@@ -402,20 +402,28 @@ export const buildClientResearchDataset = async ({
       collectionTaskId: String(task._id),
       provenance: {
         nodeRef: maskNodeRef(task.assignedNodeId),
+        requestedRegion: task.targetRegion || null,
         region: tr?.observedExitCountry && tr.observedExitCountry !== 'Unknown'
           ? tr.observedExitCountry
           : (task.targetRegion || null),
+        connectionClass: tr?.observedConnectionClass || 'unknown',
+        networkType: tr?.observedNetworkType || 'unknown',
+        externalVpn: Boolean(tr?.observedExternalVpn),
         recordProvenance: tr?.provenance || null,
         taskStatus: task.status,
       },
       nodeProvenance: {
         nodeRef: maskNodeRef(task.assignedNodeId),
+        requestedRegion: task.targetRegion || null,
         region: tr?.observedExitCountry && tr.observedExitCountry !== 'Unknown'
           ? tr.observedExitCountry
           : (task.targetRegion || null),
         exitCountryCode: tr?.observedExitCountryCode && tr.observedExitCountryCode !== 'UNKNOWN'
           ? tr.observedExitCountryCode
           : null,
+        connectionClass: tr?.observedConnectionClass || 'unknown',
+        networkType: tr?.observedNetworkType || 'unknown',
+        externalVpn: Boolean(tr?.observedExternalVpn),
         detectionMethod: tr?.provenance || null,
         taskStatus: task.status,
       },

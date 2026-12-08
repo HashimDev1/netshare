@@ -41,18 +41,47 @@ export const clearMarketplaceCart = async () => {
   return res.data;
 };
 
-export const checkoutMarketplaceWithSafepay = async ({ termsAccepted = true, idempotencyKey = "" } = {}) => {
+export const checkoutMarketplaceWithSafepay = async ({
+  termsAccepted = true,
+  idempotencyKey = "",
+  selectedItemIds = null,
+  directItem = null,
+} = {}) => {
   const res = await axiosInstance.post(
     "/marketplace/checkout",
-    { termsAccepted },
+    {
+      termsAccepted,
+      ...(Array.isArray(selectedItemIds) && selectedItemIds.length > 0 ? { selectedItemIds } : {}),
+      ...(directItem ? { directItem } : {}),
+    },
     idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : undefined
   );
   return res.data;
 };
 
-export const createMarketplaceOrder = async (productId) => {
+export const checkoutMarketplaceWithCredits = async ({
+  termsAccepted = true,
+  idempotencyKey = "",
+  selectedItemIds = null,
+  directItem = null,
+} = {}) => {
+  const res = await axiosInstance.post(
+    "/marketplace/checkout-credits",
+    {
+      termsAccepted,
+      ...(Array.isArray(selectedItemIds) && selectedItemIds.length > 0 ? { selectedItemIds } : {}),
+      ...(directItem ? { directItem } : {}),
+    },
+    idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : undefined
+  );
+  return res.data;
+};
+
+export const createMarketplaceOrder = async (productId, { quantity = 1, config = null } = {}) => {
   const res = await axiosInstance.post("/marketplace/orders", {
     productId,
+    quantity,
+    ...(config ? { config } : {}),
   });
   return res.data;
 };
@@ -62,8 +91,17 @@ export const getMyMarketplaceOrders = async () => {
   return res.data;
 };
 
-export const getMarketplaceOrderById = async (id) => {
-  const res = await axiosInstance.get(`/marketplace/orders/${encodeURIComponent(id)}`);
+export const getMarketplaceOrderById = async (id, { masked = true } = {}) => {
+  const res = await axiosInstance.get(`/marketplace/orders/${encodeURIComponent(id)}`, {
+    params: masked ? { masked: "1" } : undefined,
+  });
+  return res.data;
+};
+
+export const revealMarketplaceOrderDeliveredItem = async (orderId, itemId) => {
+  const res = await axiosInstance.post(
+    `/marketplace/orders/${encodeURIComponent(orderId)}/delivered/${encodeURIComponent(itemId)}/reveal`
+  );
   return res.data;
 };
 
@@ -139,10 +177,37 @@ export const adminDeleteProductInventoryItem = async (productId, itemId) => {
   return res.data;
 };
 
+export const adminToggleProductInventoryStatus = async (productId, itemId, status) => {
+  const res = await axiosInstance.patch(
+    `/marketplace/admin/products/${encodeURIComponent(productId)}/inventory/${encodeURIComponent(itemId)}`,
+    { status }
+  );
+  return res.data;
+};
+
+export const adminRevealProductInventoryItem = async (productId, itemId) => {
+  const res = await axiosInstance.post(
+    `/marketplace/admin/products/${encodeURIComponent(productId)}/inventory/${encodeURIComponent(itemId)}/reveal`
+  );
+  return res.data;
+};
+
 export const adminDeliverMarketplaceOrder = async (orderId, payload) => {
   const res = await axiosInstance.post(
     `/marketplace/admin/orders/${encodeURIComponent(orderId)}/deliver`,
     payload
   );
+  return res.data;
+};
+
+export const adminRetryMarketplaceOrderFulfillment = async (orderId) => {
+  const res = await axiosInstance.post(
+    `/marketplace/admin/orders/${encodeURIComponent(orderId)}/retry-fulfillment`
+  );
+  return res.data;
+};
+
+export const adminRecoverPendingMarketplaceOrders = async () => {
+  const res = await axiosInstance.post("/marketplace/admin/orders/recover-pending", {});
   return res.data;
 };

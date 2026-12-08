@@ -14,8 +14,9 @@ test("formats delivery types and statuses clearly for clients", () => {
   assert.equal(formatDeliveryTypeLabel("access_link"), "Access / Activation Link");
 
   assert.equal(formatDeliveryStatusLabel("delivered"), "Delivered");
-  assert.equal(formatDeliveryStatusLabel("partially_delivered"), "Partially Delivered");
-  assert.equal(formatDeliveryStatusLabel("pending_delivery"), "Awaiting Digital Delivery");
+  assert.equal(formatDeliveryStatusLabel("partially_delivered"), "Partially delivered");
+  assert.equal(formatDeliveryStatusLabel("pending_delivery"), "Awaiting delivery");
+  assert.equal(formatDeliveryStatusLabel("fulfillment_failed"), "Fulfillment failed");
   assert.equal(formatDeliveryStatusLabel("not_applicable"), "N/A");
 });
 

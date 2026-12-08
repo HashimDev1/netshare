@@ -1,5 +1,14 @@
-import { useState, useEffect } from "react";
-import { User, Lock, Shield } from "lucide-react";
+import { useState, useEffect, useRef } from "react";
+import {
+  User,
+  Lock,
+  Shield,
+  Upload,
+  X,
+  Eye,
+  EyeOff,
+  AlertTriangle,
+} from "lucide-react";
 import { getProfile, updateProfile, changePassword } from "../../api/userApi";
 import { useAuth } from "../../context/authState";
 import axiosInstance from "../../api/axiosInstance";
@@ -7,6 +16,50 @@ import ClientLayout from "../../layouts/ClientLayout";
 import NodeLayout from "../../layouts/NodeLayout";
 import AdminLayout from "../../layouts/AdminLayout";
 import "./Profile.css";
+
+const TABS = [
+  { id: "profile", label: "Profile", Icon: User },
+  { id: "security", label: "Security", Icon: Lock },
+  { id: "role", label: "Account Role", Icon: Shield },
+];
+
+const ROLE_OPTIONS = [
+  {
+    value: "platform_client",
+    title: "Platform Client",
+    description:
+      "Submit tasks, run uptime, content, e-commerce, and SSL monitors, access AI Agent and Intelligence workspaces, and manage billing and orders.",
+  },
+  {
+    value: "node_participant",
+    title: "Node Participant",
+    description:
+      "Register a node device, manage participation windows, contribute bandwidth to verified tasks, earn withdrawable credits, and redeem marketplace items.",
+  },
+  {
+    value: "both",
+    title: "Both (Dual Client & Node)",
+    description:
+      "Full access to both Platform Client workspaces and Node Participant earning sessions under a single NetShare account.",
+  },
+];
+
+const ROLE_LABELS = {
+  platform_client: "Platform Client",
+  node_participant: "Node Participant",
+  both: "Dual Client & Node",
+  admin: "Administrator",
+};
+
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const ALLOWED_AVATAR_TYPES = ["image/png", "image/jpeg"];
+
+function formatFileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function Profile() {
   const { user } = useAuth();
@@ -17,90 +70,148 @@ function Profile() {
       ? NodeLayout
       : ClientLayout;
 
+  const [activeTab, setActiveTab] = useState("profile");
+  const tabRefs = useRef({});
+  const fileInputRef = useRef(null);
+
+  const [profileLoading, setProfileLoading] = useState(true);
   const [profileData, setProfileData] = useState({
     name: "",
     phone: "",
     profileImage: "",
   });
+  const [profileMeta, setProfileMeta] = useState({
+    email: "",
+    role: "",
+    status: "",
+    verificationMethod: "",
+    isVerified: null,
+  });
+
+  const [photo, setPhoto] = useState(null);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
   const [passData, setPassData] = useState({
     oldPassword: "",
     newPassword: "",
     confirmPassword: "",
   });
-  const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState({
+    old: false,
+    next: false,
+    confirm: false,
+    role: false,
+  });
   const [passLoading, setPassLoading] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
   const [passMessage, setPassMessage] = useState("");
   const [passError, setPassError] = useState("");
-  const [photo, setPhoto] = useState(null);
-  const [role, setRole] = useState("both");
-  const [rolePassword, setRolePassword] = useState("");
 
-  const changeRole = async (event) => {
-    event.preventDefault();
-    if (
-      !window.confirm(
-        `Change your account role to ${role}? Stop participation and finish tasks first.`
-      )
-    )
-      return;
-    setLoading(true);
-    setError("");
-    try {
-      await axiosInstance.put("/users/role", {
-        role,
-        password: rolePassword,
-        confirm: true,
-      });
-      window.location.assign("/login");
-    } catch (err) {
-      setError(err.response?.data?.message || "Role change failed");
-    } finally {
-      setLoading(false);
-      setRolePassword("");
+  const [selectedRole, setSelectedRole] = useState(null);
+  const [rolePassword, setRolePassword] = useState("");
+  const [roleLoading, setRoleLoading] = useState(false);
+  const [roleError, setRoleError] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    async function loadProfile() {
+      try {
+        const res = await getProfile();
+        if (!mounted || !res?.user) return;
+        setProfileData({
+          name: res.user.name || "",
+          phone: res.user.phone || "",
+          profileImage: res.user.profileImage || "",
+        });
+        setProfileMeta({
+          email: res.user.email || "",
+          role: res.user.role || "",
+          status: res.user.status || "",
+          verificationMethod: res.user.verificationMethod || "",
+          isVerified:
+            typeof res.user.isVerified === "boolean"
+              ? res.user.isVerified
+              : null,
+        });
+      } catch (err) {
+        console.error(err);
+        if (mounted) {
+          setError(err.response?.data?.message || "Failed to load profile");
+        }
+      } finally {
+        if (mounted) setProfileLoading(false);
+      }
     }
+    void loadProfile();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const currentRole = profileMeta.role || user?.role || "";
+  const isAdmin = currentRole === "admin";
+  const targetRole =
+    selectedRole ??
+    (currentRole && currentRole !== "admin" ? currentRole : "both");
+
+  const handleTabKeyDown = (event, index) => {
+    let nextIndex = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + TABS.length) % TABS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = TABS.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = TABS[nextIndex];
+    setActiveTab(nextTab.id);
+    tabRefs.current[nextTab.id]?.focus();
   };
 
-  const pickPhoto = async (event) => {
+  const pickPhoto = (event) => {
     const file = event.target.files?.[0];
     setPhoto(null);
+    setSelectedFile(null);
     if (!file) return;
-    if (
-      !["image/png", "image/jpeg"].includes(file.type) ||
-      file.size > 2 * 1024 * 1024
-    ) {
+
+    if (!ALLOWED_AVATAR_TYPES.includes(file.type) || file.size > MAX_AVATAR_BYTES) {
       setError("Choose a PNG/JPEG image of at most 2 MB.");
+      event.target.value = "";
       return;
     }
+
     const reader = new FileReader();
-    reader.onerror = () => setError("Could not read image.");
+    reader.onerror = () => {
+      setError("Could not read image.");
+      setSelectedFile(null);
+    };
     reader.onload = () => {
       setPhoto({
         mimeType: file.type,
         base64: String(reader.result).split(",")[1],
+      });
+      setSelectedFile({
+        name: file.name,
+        size: file.size,
       });
       setError("");
     };
     reader.readAsDataURL(file);
   };
 
-  async function fetchProfile() {
-    try {
-      const res = await getProfile();
-      setProfileData({
-        name: res.user.name || "",
-        phone: res.user.phone || "",
-        profileImage: res.user.profileImage || "",
-      });
-    } catch (err) {
-      console.error(err);
+  const clearSelectedPhoto = () => {
+    setPhoto(null);
+    setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
     }
-  }
-
-  useEffect(() => {
-    void Promise.resolve().then(fetchProfile);
-  }, []);
+  };
 
   const handleProfileUpdate = async (e) => {
     e.preventDefault();
@@ -116,9 +227,11 @@ function Profile() {
       setMessage(res.message);
       setProfileData((prev) => ({
         ...prev,
-        profileImage: res.user.profileImage,
+        name: res.user?.name ?? prev.name,
+        phone: res.user?.phone ?? prev.phone,
+        profileImage: res.user?.profileImage ?? prev.profileImage,
       }));
-      setPhoto(null);
+      clearSelectedPhoto();
     } catch (err) {
       setError(err.response?.data?.message || "Failed to update profile");
     } finally {
@@ -156,247 +269,646 @@ function Profile() {
     }
   };
 
+  const changeRole = async (event) => {
+    event.preventDefault();
+    if (isAdmin || !targetRole || targetRole === currentRole) return;
+    if (
+      !window.confirm(
+        `Change your account role to ${ROLE_LABELS[targetRole] || targetRole}? Stop participation and finish tasks first.`
+      )
+    ) {
+      return;
+    }
+
+    setRoleLoading(true);
+    setRoleError("");
+    try {
+      await axiosInstance.put("/users/role", {
+        role: targetRole,
+        password: rolePassword,
+        confirm: true,
+      });
+      window.location.assign("/login");
+    } catch (err) {
+      setRoleError(err.response?.data?.message || "Role change failed");
+    } finally {
+      setRoleLoading(false);
+      setRolePassword("");
+    }
+  };
+
+  const avatarSrc = photo
+    ? `data:${photo.mimeType};base64,${photo.base64}`
+    : profileData.profileImage?.startsWith("data:image/")
+    ? profileData.profileImage
+    : "";
+  const avatarInitial =
+    (profileData.name || user?.name || "U").trim().charAt(0).toUpperCase() || "U";
+  const smsPhoneLocked =
+    profileMeta.verificationMethod === "sms" && Boolean(profileData.phone);
+
+  const hasTypedNewPassword = passData.newPassword.length > 0;
+  const passwordRules = [
+    {
+      label: "8–128 characters",
+      met:
+        passData.newPassword.length >= 8 && passData.newPassword.length <= 128,
+    },
+    {
+      label: "At least one uppercase letter",
+      met: /[A-Z]/.test(passData.newPassword),
+    },
+    {
+      label: "At least one lowercase letter",
+      met: /[a-z]/.test(passData.newPassword),
+    },
+    {
+      label: "At least one number",
+      met: /\d/.test(passData.newPassword),
+    },
+  ];
+
   return (
     <Layout pageTitle="Settings" pageSubtitle="">
-      <div className="ps-profile-page">
-        {/* Header */}
+      <div className="ps-settings-page">
         <div className="ps-page-header">
           <div>
             <h1 className="ps-page-title">Account Settings</h1>
             <p className="ps-page-subtitle">
-              Manage your personal identity, credentials, security, and account role.
+              Manage your personal identity, password security, and workspace role.
             </p>
           </div>
         </div>
 
-        <div className="ps-profile-grid">
-          {/* Card 1: Profile Information */}
-          <div className="ps-card ps-profile-card">
-            <div className="ps-card-decor" aria-hidden="true">
-              <div className="ps-card-decor-outer" />
-            </div>
-
-            <div className="ps-card-header-clean" style={{ marginBottom: 20 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <User size={18} style={{ color: "#06b6d4" }} />
-                <h2 className="ps-card-title">Profile Information</h2>
-              </div>
-              <span className="ps-meta-label">IDENTITY DETAILS</span>
-            </div>
-
-            {error && <div className="ps-alert error">{error}</div>}
-            {message && <div className="ps-alert success">{message}</div>}
-
-            <form onSubmit={handleProfileUpdate}>
-              <div className="ps-form-group">
-                <label>Full Name</label>
-                <input
-                  type="text"
-                  value={profileData.name}
-                  onChange={(e) =>
-                    setProfileData({ ...profileData, name: e.target.value })
-                  }
-                  className="ps-input"
-                  required
-                />
-              </div>
-
-              <div className="ps-form-group">
-                <label>Phone Number (Optional)</label>
-                <input
-                  type="text"
-                  placeholder="+1 (555) 000-0000"
-                  value={profileData.phone}
-                  onChange={(e) =>
-                    setProfileData({ ...profileData, phone: e.target.value })
-                  }
-                  className="ps-input"
-                />
-              </div>
-
-              <div className="ps-form-group">
-                <label>Profile Avatar (PNG/JPEG, Max 2 MB)</label>
-                {profileData.profileImage?.startsWith("data:image/") && (
-                  <div style={{ marginBottom: 10 }}>
-                    <img
-                      src={profileData.profileImage}
-                      alt="Profile Avatar"
-                      style={{
-                        width: 60,
-                        height: 60,
-                        borderRadius: "50%",
-                        border: "1px solid #292a2e",
-                      }}
-                    />
-                  </div>
-                )}
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg"
-                  onChange={pickPhoto}
-                  disabled={loading}
-                  className="ps-input"
-                  style={{ paddingTop: 8 }}
-                />
-              </div>
-
-              <div style={{ marginTop: 24 }}>
+        <div className="ps-settings-shell">
+          <div
+            className="ps-settings-tabs"
+            role="tablist"
+            aria-label="Account settings sections"
+          >
+            {TABS.map((tab, index) => {
+              const Icon = tab.Icon;
+              const isSelected = activeTab === tab.id;
+              return (
                 <button
-                  type="submit"
-                  disabled={loading}
-                  className="ps-btn-white"
-                  style={{ height: 42 }}
-                >
-                  {loading ? "Saving..." : "Save Profile Details"}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          {/* Card 2: Security & Password */}
-          <div className="ps-card ps-security-card">
-            <div className="ps-card-decor" aria-hidden="true">
-              <div className="ps-card-decor-outer" />
-            </div>
-
-            <div className="ps-card-header-clean" style={{ marginBottom: 20 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <Lock size={18} style={{ color: "#a855f7" }} />
-                <h2 className="ps-card-title">Security &amp; Password</h2>
-              </div>
-              <span className="ps-meta-label">AUTHENTICATION</span>
-            </div>
-
-            {passError && <div className="ps-alert error">{passError}</div>}
-            {passMessage && (
-              <div className="ps-alert success">{passMessage}</div>
-            )}
-
-            <form onSubmit={handleChangePassword}>
-              <div className="ps-form-group">
-                <label>Current Password</label>
-                <input
-                  type="password"
-                  value={passData.oldPassword}
-                  onChange={(e) =>
-                    setPassData({
-                      ...passData,
-                      oldPassword: e.target.value,
-                    })
-                  }
-                  className="ps-input"
-                  required
-                />
-              </div>
-
-              <div className="ps-form-group">
-                <label>New Password (Min 8 Chars)</label>
-                <input
-                  type="password"
-                  value={passData.newPassword}
-                  onChange={(e) =>
-                    setPassData({
-                      ...passData,
-                      newPassword: e.target.value,
-                    })
-                  }
-                  className="ps-input"
-                  required
-                />
-              </div>
-
-              <div className="ps-form-group">
-                <label>Confirm New Password</label>
-                <input
-                  type="password"
-                  value={passData.confirmPassword}
-                  onChange={(e) =>
-                    setPassData({
-                      ...passData,
-                      confirmPassword: e.target.value,
-                    })
-                  }
-                  className="ps-input"
-                  required
-                />
-              </div>
-
-              <div style={{ marginTop: 24 }}>
-                <button
-                  type="submit"
-                  disabled={passLoading}
-                  className="ps-btn-white"
-                  style={{ height: 42 }}
-                >
-                  {passLoading ? "Updating..." : "Change Password"}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          {/* Card 3: Account Role (Full Width) */}
-          {user?.role !== "admin" && (
-            <div className="ps-card ps-role-card">
-              <div className="ps-card-header-clean" style={{ marginBottom: 20 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <Shield size={18} style={{ color: "#f59e0b" }} />
-                  <h2 className="ps-card-title">Account Role &amp; Permissions</h2>
-                </div>
-                <span className="ps-meta-label">CURRENT ROLE: {user?.role}</span>
-              </div>
-
-              <p className="ps-desc-text" style={{ marginBottom: 20 }}>
-                Switching your account role modifies which panels and routes you can
-                access. Ensure in-flight tasks and active node participation sessions are
-                completed before changing roles.
-              </p>
-
-              <form onSubmit={changeRole}>
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
-                    gap: 20,
+                  key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
                   }}
+                  type="button"
+                  role="tab"
+                  id={`ps-settings-tab-${tab.id}`}
+                  aria-selected={isSelected}
+                  aria-controls={`ps-settings-panel-${tab.id}`}
+                  tabIndex={isSelected ? 0 : -1}
+                  className={`ps-settings-tab ${isSelected ? "active" : ""}`}
+                  onClick={() => setActiveTab(tab.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, index)}
                 >
-                  <div className="ps-form-group">
-                    <label>Select Target Role</label>
-                    <select
-                      value={role}
-                      onChange={(e) => setRole(e.target.value)}
-                      className="ps-select"
+                  <Icon size={16} aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeTab === "profile" && (
+            <section
+              id="ps-settings-panel-profile"
+              role="tabpanel"
+              aria-labelledby="ps-settings-tab-profile"
+              className="ps-card ps-settings-panel"
+            >
+              <div className="ps-settings-panel-header">
+                <div className="ps-settings-panel-title-group">
+                  <h2 className="ps-settings-panel-title">Profile Information</h2>
+                  <p className="ps-settings-panel-desc">
+                    Update your display name, contact phone number, and profile avatar.
+                  </p>
+                </div>
+                {profileMeta.status && (
+                  <span className={`ps-badge ${profileMeta.status}`}>
+                    {profileMeta.status}
+                  </span>
+                )}
+              </div>
+
+              {error && (
+                <div className="ps-alert error" role="alert">
+                  {error}
+                </div>
+              )}
+              {message && (
+                <div className="ps-alert success" role="status">
+                  {message}
+                </div>
+              )}
+
+              {profileLoading ? (
+                <div className="ps-loading-state ps-settings-loading">
+                  Loading account profile...
+                </div>
+              ) : (
+                <form onSubmit={handleProfileUpdate} className="ps-settings-form">
+                  <div className="ps-settings-avatar-section">
+                    <div className="ps-settings-avatar-frame">
+                      {avatarSrc ? (
+                        <img
+                          src={avatarSrc}
+                          alt={`${profileData.name || "User"} avatar`}
+                          className="ps-settings-avatar-img"
+                        />
+                      ) : (
+                        <span aria-hidden="true">{avatarInitial}</span>
+                      )}
+                    </div>
+
+                    <div className="ps-settings-avatar-meta">
+                      <div className="ps-settings-avatar-actions">
+                        <input
+                          ref={fileInputRef}
+                          id="ps-settings-avatar-input"
+                          type="file"
+                          accept="image/png,image/jpeg"
+                          onChange={pickPhoto}
+                          disabled={loading}
+                          className="ps-settings-sr-only"
+                        />
+                        <button
+                          type="button"
+                          className="ps-btn-dark"
+                          onClick={() => fileInputRef.current?.click()}
+                          disabled={loading}
+                        >
+                          <Upload size={15} aria-hidden="true" />
+                          <span>{avatarSrc ? "Change Avatar" : "Upload Avatar"}</span>
+                        </button>
+
+                        {selectedFile && (
+                          <div className="ps-settings-file-chip">
+                            <span
+                              className="ps-settings-file-name"
+                              title={selectedFile.name}
+                            >
+                              {selectedFile.name}
+                              {selectedFile.size
+                                ? ` (${formatFileSize(selectedFile.size)})`
+                                : ""}
+                            </span>
+                            <button
+                              type="button"
+                              className="ps-settings-file-clear"
+                              onClick={clearSelectedPhoto}
+                              aria-label="Discard selected avatar"
+                            >
+                              <X size={14} aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <p className="ps-settings-avatar-hint">
+                        PNG or JPEG image, maximum size 2 MB.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="ps-settings-field-grid">
+                    <div className="ps-form-group">
+                      <label htmlFor="ps-settings-name">Full Name</label>
+                      <input
+                        id="ps-settings-name"
+                        type="text"
+                        value={profileData.name}
+                        onChange={(e) =>
+                          setProfileData({ ...profileData, name: e.target.value })
+                        }
+                        maxLength={120}
+                        className="ps-input"
+                        required
+                      />
+                    </div>
+
+                    <div className="ps-form-group">
+                      <label htmlFor="ps-settings-phone">
+                        Phone Number (Optional)
+                      </label>
+                      <input
+                        id="ps-settings-phone"
+                        type="text"
+                        placeholder="+1 (555) 000-0000"
+                        value={profileData.phone}
+                        onChange={(e) =>
+                          setProfileData({ ...profileData, phone: e.target.value })
+                        }
+                        readOnly={smsPhoneLocked}
+                        className="ps-input"
+                      />
+                      {smsPhoneLocked && (
+                        <small className="ps-settings-field-hint">
+                          Verified mobile identity cannot be changed through profile editing.
+                        </small>
+                      )}
+                    </div>
+
+                    {profileMeta.email && (
+                      <div className="ps-form-group ps-settings-field-full">
+                        <label>Email Address</label>
+                        <div className="ps-settings-readonly-value">
+                          <span>{profileMeta.email}</span>
+                          {profileMeta.isVerified !== null && (
+                            <span
+                              className={`ps-badge ${
+                                profileMeta.isVerified ? "completed" : "pending"
+                              }`}
+                            >
+                              {profileMeta.isVerified ? "Verified" : "Unverified"}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="ps-settings-actions">
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="ps-btn-white"
                     >
-                      <option value="platform_client">Platform Client (Task Submitter)</option>
-                      <option value="node_participant">Node Participant (Bandwidth Contributor)</option>
-                      <option value="both">Both (Dual Client &amp; Node)</option>
-                    </select>
+                      {loading ? "Saving..." : "Save Changes"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </section>
+          )}
+
+          {activeTab === "security" && (
+            <section
+              id="ps-settings-panel-security"
+              role="tabpanel"
+              aria-labelledby="ps-settings-tab-security"
+              className="ps-card ps-settings-panel"
+            >
+              <div className="ps-settings-panel-header">
+                <div className="ps-settings-panel-title-group">
+                  <h2 className="ps-settings-panel-title">Security &amp; Password</h2>
+                  <p className="ps-settings-panel-desc">
+                    Update your password to keep your NetShare account protected.
+                  </p>
+                </div>
+              </div>
+
+              {passError && (
+                <div className="ps-alert error" role="alert">
+                  {passError}
+                </div>
+              )}
+              {passMessage && (
+                <div className="ps-alert success" role="status">
+                  {passMessage}
+                </div>
+              )}
+
+              <form onSubmit={handleChangePassword} className="ps-settings-form">
+                <div className="ps-settings-field-grid">
+                  <div className="ps-form-group ps-settings-field-full">
+                    <label htmlFor="ps-settings-old-password">
+                      Current Password
+                    </label>
+                    <div className="ps-settings-password-wrap">
+                      <input
+                        id="ps-settings-old-password"
+                        type={showPassword.old ? "text" : "password"}
+                        value={passData.oldPassword}
+                        onChange={(e) =>
+                          setPassData({
+                            ...passData,
+                            oldPassword: e.target.value,
+                          })
+                        }
+                        autoComplete="current-password"
+                        className="ps-input ps-settings-password-input"
+                        required
+                      />
+                      <button
+                        type="button"
+                        className="ps-settings-eye-btn"
+                        onClick={() =>
+                          setShowPassword((prev) => ({ ...prev, old: !prev.old }))
+                        }
+                        aria-label={
+                          showPassword.old
+                            ? "Hide current password"
+                            : "Show current password"
+                        }
+                        aria-pressed={showPassword.old}
+                      >
+                        {showPassword.old ? (
+                          <EyeOff size={16} aria-hidden="true" />
+                        ) : (
+                          <Eye size={16} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="ps-form-group">
-                    <label>Confirm Current Password</label>
-                    <input
-                      type="password"
-                      required
-                      placeholder="Enter password to authorize role change"
-                      value={rolePassword}
-                      onChange={(e) => setRolePassword(e.target.value)}
-                      className="ps-input"
-                    />
+                    <label htmlFor="ps-settings-new-password">New Password</label>
+                    <div className="ps-settings-password-wrap">
+                      <input
+                        id="ps-settings-new-password"
+                        type={showPassword.next ? "text" : "password"}
+                        value={passData.newPassword}
+                        onChange={(e) =>
+                          setPassData({
+                            ...passData,
+                            newPassword: e.target.value,
+                          })
+                        }
+                        autoComplete="new-password"
+                        className="ps-input ps-settings-password-input"
+                        required
+                      />
+                      <button
+                        type="button"
+                        className="ps-settings-eye-btn"
+                        onClick={() =>
+                          setShowPassword((prev) => ({ ...prev, next: !prev.next }))
+                        }
+                        aria-label={
+                          showPassword.next
+                            ? "Hide new password"
+                            : "Show new password"
+                        }
+                        aria-pressed={showPassword.next}
+                      >
+                        {showPassword.next ? (
+                          <EyeOff size={16} aria-hidden="true" />
+                        ) : (
+                          <Eye size={16} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="ps-form-group">
+                    <label htmlFor="ps-settings-confirm-password">
+                      Confirm New Password
+                    </label>
+                    <div className="ps-settings-password-wrap">
+                      <input
+                        id="ps-settings-confirm-password"
+                        type={showPassword.confirm ? "text" : "password"}
+                        value={passData.confirmPassword}
+                        onChange={(e) =>
+                          setPassData({
+                            ...passData,
+                            confirmPassword: e.target.value,
+                          })
+                        }
+                        autoComplete="new-password"
+                        className="ps-input ps-settings-password-input"
+                        required
+                      />
+                      <button
+                        type="button"
+                        className="ps-settings-eye-btn"
+                        onClick={() =>
+                          setShowPassword((prev) => ({
+                            ...prev,
+                            confirm: !prev.confirm,
+                          }))
+                        }
+                        aria-label={
+                          showPassword.confirm
+                            ? "Hide confirm password"
+                            : "Show confirm password"
+                        }
+                        aria-pressed={showPassword.confirm}
+                      >
+                        {showPassword.confirm ? (
+                          <EyeOff size={16} aria-hidden="true" />
+                        ) : (
+                          <Eye size={16} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                <div style={{ marginTop: 10 }}>
+                <div className="ps-settings-requirements">
+                  <p className="ps-settings-requirements-title">
+                    Password Requirements
+                  </p>
+                  <ul className="ps-settings-requirements-list">
+                    {passwordRules.map((rule) => (
+                      <li
+                        key={rule.label}
+                        className={`ps-settings-requirement-item ${
+                          hasTypedNewPassword && rule.met ? "met" : ""
+                        }`}
+                      >
+                        <span
+                          className="ps-settings-requirement-dot"
+                          aria-hidden="true"
+                        />
+                        <span>{rule.label}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="ps-settings-actions">
                   <button
                     type="submit"
-                    disabled={loading}
-                    className="ps-btn-dark"
-                    style={{ height: 42 }}
+                    disabled={passLoading}
+                    className="ps-btn-white"
                   >
-                    Authorize Role Change
+                    {passLoading ? "Updating..." : "Change Password"}
                   </button>
                 </div>
               </form>
-            </div>
+            </section>
+          )}
+
+          {activeTab === "role" && (
+            <section
+              id="ps-settings-panel-role"
+              role="tabpanel"
+              aria-labelledby="ps-settings-tab-role"
+              className="ps-card ps-settings-panel"
+            >
+              <div className="ps-settings-panel-header">
+                <div className="ps-settings-panel-title-group">
+                  <h2 className="ps-settings-panel-title">
+                    Account Role &amp; Permissions
+                  </h2>
+                  <p className="ps-settings-panel-desc">
+                    Review your assigned permissions and manage how you use NetShare.
+                  </p>
+                </div>
+                {currentRole && (
+                  <span className="ps-badge active">
+                    {ROLE_LABELS[currentRole] || currentRole}
+                  </span>
+                )}
+              </div>
+
+              <div className="ps-settings-form">
+                <div className="ps-settings-role-current">
+                  <div className="ps-settings-role-current-info">
+                    <span className="ps-settings-role-current-label">
+                      Current Role
+                    </span>
+                    <span className="ps-settings-role-current-name">
+                      {ROLE_LABELS[currentRole] || currentRole || "Loading..."}
+                    </span>
+                  </div>
+                  {currentRole && (
+                    <span className="ps-badge completed">Active</span>
+                  )}
+                </div>
+
+                {isAdmin ? (
+                  <p className="ps-settings-panel-desc">
+                    Administrator accounts have platform-wide governance permissions
+                    across users, nodes, tasks, monitors, intelligence pipelines,
+                    payments, and disputes. Role switching is disabled for
+                    administrator accounts.
+                  </p>
+                ) : (
+                  <>
+                    <div className="ps-settings-role-notice" role="note">
+                      <AlertTriangle size={16} aria-hidden="true" />
+                      <span>
+                        Ensure all active tasks (pending, assigned, or running) are
+                        finished and active node participation sessions are stopped
+                        before changing roles. You will be redirected to sign in
+                        again after confirming.
+                      </span>
+                    </div>
+
+                    {roleError && (
+                      <div className="ps-alert error" role="alert">
+                        {roleError}
+                      </div>
+                    )}
+
+                    <form onSubmit={changeRole} className="ps-settings-form">
+                      <div
+                        className="ps-settings-role-list"
+                        role="radiogroup"
+                        aria-label="Select account role"
+                      >
+                        {ROLE_OPTIONS.map((option) => {
+                          const isSelected = targetRole === option.value;
+                          const isCurrent = currentRole === option.value;
+                          return (
+                            <label
+                              key={option.value}
+                              className={`ps-settings-role-option ${
+                                isSelected ? "selected" : ""
+                              }`}
+                            >
+                              <input
+                                type="radio"
+                                name="accountRole"
+                                value={option.value}
+                                checked={isSelected}
+                                onChange={() => {
+                                  setSelectedRole(option.value);
+                                  setRoleError("");
+                                }}
+                                className="ps-settings-sr-only"
+                              />
+                              <span
+                                className="ps-settings-role-radio-indicator"
+                                aria-hidden="true"
+                              >
+                                {isSelected && (
+                                  <span className="ps-settings-role-radio-dot" />
+                                )}
+                              </span>
+                              <span className="ps-settings-role-body">
+                                <span className="ps-settings-role-head">
+                                  <span className="ps-settings-role-title">
+                                    {option.title}
+                                  </span>
+                                  {isCurrent && (
+                                    <span className="ps-badge completed">
+                                      Current
+                                    </span>
+                                  )}
+                                </span>
+                                <p className="ps-settings-role-desc">
+                                  {option.description}
+                                </p>
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+
+                      <div className="ps-settings-role-confirm-row">
+                        <div className="ps-form-group">
+                          <label htmlFor="ps-settings-role-password">
+                            Confirm Current Password
+                          </label>
+                          <div className="ps-settings-password-wrap">
+                            <input
+                              id="ps-settings-role-password"
+                              type={showPassword.role ? "text" : "password"}
+                              required
+                              placeholder="Enter password to confirm role change"
+                              value={rolePassword}
+                              onChange={(e) => setRolePassword(e.target.value)}
+                              autoComplete="current-password"
+                              className="ps-input ps-settings-password-input"
+                            />
+                            <button
+                              type="button"
+                              className="ps-settings-eye-btn"
+                              onClick={() =>
+                                setShowPassword((prev) => ({
+                                  ...prev,
+                                  role: !prev.role,
+                                }))
+                              }
+                              aria-label={
+                                showPassword.role
+                                  ? "Hide password"
+                                  : "Show password"
+                              }
+                              aria-pressed={showPassword.role}
+                            >
+                              {showPassword.role ? (
+                                <EyeOff size={16} aria-hidden="true" />
+                              ) : (
+                                <Eye size={16} aria-hidden="true" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={
+                            roleLoading ||
+                            !targetRole ||
+                            targetRole === currentRole
+                          }
+                          className="ps-btn-dark"
+                        >
+                          {roleLoading ? "Updating..." : "Confirm Role Change"}
+                        </button>
+                      </div>
+                    </form>
+                  </>
+                )}
+              </div>
+            </section>
           )}
         </div>
       </div>

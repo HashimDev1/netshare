@@ -554,13 +554,15 @@ describe('Marketplace Cart, Order Management, Safepay Checkout & Webhooks', () =
       expect(detailsRes.body.order.deliveredItems[1].loginEmail).toBe('member1@example.net');
       expect(detailsRes.body.order.deliveredItems[1].loginPassword).toBe('SecretPass!2026');
 
-      // Receipt includes delivered codes/logins for owner and forbids other clients
+      // Receipt masks delivered secrets for owner and forbids other clients
       const receiptOwner = await request(app)
         .get(`/api/marketplace/orders/${orderId}/receipt`)
         .set('Authorization', `Bearer ${tokenClientA}`);
       expect(receiptOwner.status).toBe(200);
-      expect(receiptOwner.text).toContain('NS-VOUCHER-9988-ABCD');
-      expect(receiptOwner.text).toContain('member1@example.net');
+      expect(receiptOwner.text).toContain('••••••••ABCD');
+      expect(receiptOwner.text).not.toContain('NS-VOUCHER-9988-ABCD');
+      expect(receiptOwner.text).not.toContain('member1@example.net');
+      expect(receiptOwner.text).not.toContain('SecretPass!2026');
       expect(
         (await request(app).get(`/api/marketplace/orders/${orderId}/receipt`).set('Authorization', `Bearer ${tokenClientB}`)).status
       ).toBe(403);

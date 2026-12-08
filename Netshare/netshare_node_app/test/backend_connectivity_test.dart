@@ -226,5 +226,22 @@ void main() {
       );
       expect(calls, 1);
     });
+
+    test('never leaks raw localhost URLs in unreachable API errors', () async {
+      final client = MockClient((_) => throw http.ClientException('Connection refused to http://127.0.0.1:8000'));
+
+      await expectLater(
+        ApiService.get('/wallet', client: client),
+        throwsA(
+          isA<ApiException>()
+              .having((error) => error.kind, 'kind', ApiFailureKind.unreachable)
+              .having(
+                (error) => error.message.contains('127.0.0.1'),
+                'contains loopback host',
+                false,
+              ),
+        ),
+      );
+    });
   });
 }

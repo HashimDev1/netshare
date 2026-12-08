@@ -14,6 +14,7 @@ export const CATEGORY_A_COLLECTION_TOOLS = Object.freeze([
   'CreateMonitoringRequest',
   'RunPageInspection',
   'CheckSslCertificate',
+  'RunServiceAudit',
 ]);
 
 export const REGISTERED_TOOL_NAMES = Object.freeze([
@@ -50,6 +51,10 @@ export const REGISTERED_TOOL_NAMES = Object.freeze([
   'GetContentChangeHistory',
   'GetUptimeIntelligence',
   'CheckRegionalAvailability',
+  'RunServiceAudit',
+  'GetTechnicalServiceResults',
+  'SearchImportedProjects',
+  'CompareProjects',
 ]);
 
 export const CATEGORY_B_INTELLIGENCE_TOOLS = Object.freeze(
@@ -368,6 +373,42 @@ export const TOOL_METADATA = Object.freeze({
     cancellable: false,
     outputSummary: 'totalOnlineNodes, verifiedCountriesCount, regions[]',
   },
+  RunServiceAudit: {
+    category: 'paid_collection',
+    service: 'service_audit',
+    costModel: { type: 'per_task_quote', taskType: 'performance_testing', approvalRequired: true },
+    requiresDistributedNode: true,
+    timeoutMs: 30000,
+    cancellable: true,
+    outputSummary: 'approvalRequired, approval, serviceType',
+  },
+  GetTechnicalServiceResults: {
+    category: 'evidence_read',
+    service: 'technical_audits',
+    costModel: { type: 'free' },
+    requiresDistributedNode: false,
+    timeoutMs: 15000,
+    cancellable: false,
+    outputSummary: 'totalFound, serviceTypesQueried, results[]',
+  },
+  SearchImportedProjects: {
+    category: 'evidence_read',
+    service: 'cross_project_search',
+    costModel: { type: 'free' },
+    requiresDistributedNode: false,
+    timeoutMs: 15000,
+    cancellable: false,
+    outputSummary: 'projectsChecked, matches[]',
+  },
+  CompareProjects: {
+    category: 'comparison',
+    service: 'cross_project_comparison',
+    costModel: { type: 'free' },
+    requiresDistributedNode: false,
+    timeoutMs: 15000,
+    cancellable: false,
+    outputSummary: 'comparable, comparisonTable, extractedProductsSample[], sharedUrlDeltas[]',
+  },
 });
 
 const DECLARATION_BY_NAME = new Map(AGENT_TOOL_DECLARATIONS.map(d => [d.name, d]));
@@ -418,6 +459,8 @@ const TOOL_RANGE_RULES = Object.freeze({
   GetEcommerceIntelligence: { limit: { min: 1, max: 20 } },
   GetContentChangeHistory: { limit: { min: 1, max: 20 } },
   GetUptimeIntelligence: { limit: { min: 1, max: 20 } },
+  GetTechnicalServiceResults: { limit: { min: 1, max: 25 } },
+  SearchImportedProjects: { limit: { min: 1, max: 25 } },
   CreateMonitoringRequest: {
     expectedStatusCode: { min: 100, max: 599 },
     warningDays: { min: 1, max: 90 },

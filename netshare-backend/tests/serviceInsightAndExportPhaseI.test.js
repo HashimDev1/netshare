@@ -572,4 +572,52 @@ describe('Phase I — Client Service AI Insights, 10-Section Exports & Strict Te
       await new Promise(resolve => server.close(resolve));
     }
   });
+
+  test('Returns non-404 pending/unavailable metadata when task exists without result payload', async () => {
+    const assignedTask = await TestingTask.create({
+      clientId: clientA._id,
+      serviceType: 'PUBLIC_DATA_FETCH',
+      targetUrl: 'https://example.com/assigned-pending',
+      targetRegion: 'Pakistan',
+      executionLimit: 1,
+      estimatedCost: 12,
+      status: 'assigned',
+    });
+    createdIds.tasks.push(assignedTask._id);
+
+    const pendingOut = await generateClientServiceInsight({
+      clientId: clientA._id,
+      serviceType: 'PUBLIC_DATA_FETCH',
+      targetId: assignedTask._id,
+    });
+    expect(pendingOut).toEqual({
+      ready: false,
+      pending: true,
+      status: 'assigned',
+      message: 'AI insights will be available after execution completes.',
+    });
+
+    const failedTask = await TestingTask.create({
+      clientId: clientA._id,
+      serviceType: 'SSL_CERTIFICATE_CHECK',
+      targetUrl: 'https://example.com',
+      targetRegion: 'Pakistan',
+      executionLimit: 1,
+      estimatedCost: 2,
+      status: 'failed',
+    });
+    createdIds.tasks.push(failedTask._id);
+
+    const failedOut = await generateClientServiceInsight({
+      clientId: clientA._id,
+      serviceType: 'SSL_CERTIFICATE_CHECK',
+      targetId: failedTask._id,
+    });
+    expect(failedOut).toEqual({
+      ready: false,
+      pending: false,
+      status: 'failed',
+      message: 'AI analysis requires completed execution results.',
+    });
+  });
 });

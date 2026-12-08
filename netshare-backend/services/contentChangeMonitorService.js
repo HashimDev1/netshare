@@ -21,6 +21,7 @@ import { percentile } from './resultEvidenceService.js';
 
 import mongoose from 'mongoose';
 import crypto from 'crypto';
+import * as cheerio from 'cheerio';
 import ContentChangeMonitor from '../models/ContentChangeMonitor.js';
 import ContentChangeRun from '../models/ContentChangeRun.js';
 import TestingTask from '../models/TestingTask.js';
@@ -33,7 +34,9 @@ import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import config from '../config/env.js';
+import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
+import { notifyOnce } from './notificationService.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -67,6 +70,105 @@ const safeError = value =>
 export const hashContent = content =>
   crypto.createHash('sha256').update(String(content ?? ''), 'utf8').digest('hex');
 
+export const CHANGE_CATEGORIES = Object.freeze([
+  'Pricing',
+  'Products',
+  'Availability',
+  'Policies',
+  'Announcements',
+  'Public business information',
+  'Documentation',
+  'Other content',
+]);
+
+/**
+ * Produces normalized readable text from HTML or plain text while stripping scripts,
+ * volatile nonces/csrf meta tags, and whitespace jitter so content classification compares meaningful text.
+ */
+export const normalizeComparableText = (raw = '') => {
+  const input = String(raw || '').trim();
+  if (!input) return '';
+  if (/<[a-z][\s\S]*>/i.test(input)) {
+    try {
+      const $ = cheerio.load(input);
+      $('script, style, noscript, template, svg, meta[name="csrf-token"], input[type="hidden"]').remove();
+      const lines = [];
+      $('h1, h2, h3, h4, p, li, th, td, blockquote, pre, caption, figcaption').each((_, el) => {
+        const text = String($(el).text() || '').replace(/\s+/g, ' ').trim();
+        if (text && !lines.includes(text)) lines.push(text);
+      });
+      if (lines.length > 0) return lines.join('\n').slice(0, 32000);
+      return String($('body').text() || '').replace(/\s+/g, ' ').trim().slice(0, 32000);
+    } catch {
+      // Fall through to plain-text normalization
+    }
+  }
+  return input
+    .split(/\r?\n/)
+    .map(l => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 32000);
+};
+
+export const classifyContentChange = (previousRaw = '', currentRaw = '', objective = '') => {
+  const prevNorm = normalizeComparableText(previousRaw);
+  const currNorm = normalizeComparableText(currentRaw);
+  const prevLines = prevNorm ? prevNorm.split('\n') : [];
+  const currLines = currNorm ? currNorm.split('\n') : [];
+  const prevSet = new Set(prevLines);
+  const currSet = new Set(currLines);
+  const addedLines = currLines.filter(l => !prevSet.has(l));
+  const removedLines = prevLines.filter(l => !currSet.has(l));
+  const combinedChanged = `${addedLines.join(' ')} ${removedLines.join(' ')}`.trim();
+
+  let category = 'Other content';
+  let importance = 'low';
+  if (/(?:price|pricing|rs\.?|pkr|\$|usd|eur|gbp|discount|sale|fee|plan|tier|\d+\s*%)/i.test(combinedChanged)) {
+    category = 'Pricing';
+    importance = 'high';
+  } else if (/(?:out of stock|in stock|available|availability|sold out|preorder|delivery|shipping)/i.test(combinedChanged)) {
+    category = 'Availability';
+    importance = 'high';
+  } else if (/(?:privacy|terms|policy|sla|warranty|refund|compliance|legal)/i.test(combinedChanged)) {
+    category = 'Policies';
+    importance = 'high';
+  } else if (/(?:product|model|sku|feature|specification|release|catalog)/i.test(combinedChanged)) {
+    category = 'Products';
+    importance = 'medium';
+  } else if (/(?:announcement|update|notice|launched|breaking|new\b|alert)/i.test(combinedChanged)) {
+    category = 'Announcements';
+    importance = 'medium';
+  } else if (/(?:contact|email|phone|address|office|company|about|team)/i.test(combinedChanged)) {
+    category = 'Public business information';
+    importance = 'medium';
+  } else if (/(?:doc|documentation|api|endpoint|sdk|guide|changelog|version)/i.test(combinedChanged)) {
+    category = 'Documentation';
+    importance = 'medium';
+  }
+
+  if (objective) {
+    const objWords = String(objective).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4);
+    if (objWords.some(w => combinedChanged.toLowerCase().includes(w))) {
+      importance = importance === 'high' ? 'critical' : 'high';
+    }
+  }
+
+  const meaningfulSummary = addedLines.length === 0 && removedLines.length === 0
+    ? 'Byte-level HTML signature shifted with no visible text changes (likely minor markup or metadata update).'
+    : `${category} change: +${addedLines.length} added line(s), -${removedLines.length} removed line(s).`;
+
+  return {
+    category,
+    importance,
+    addedCount: addedLines.length,
+    removedCount: removedLines.length,
+    addedLines: addedLines.slice(0, 25),
+    removedLines: removedLines.slice(0, 25),
+    meaningfulSummary: meaningfulSummary.slice(0, 480),
+  };
+};
+
 // ─── Feature gate ─────────────────────────────────────────────────────────────
 
 export const ensureContentChangeMonitorEnabled = () => {
@@ -86,7 +188,7 @@ export const isContentChangeMonitorExecutable = () =>
 // ─── Input validation ─────────────────────────────────────────────────────────
 
 const ALLOWED_SUBMISSION_FIELDS = new Set([
-  'targetUrl', 'targetRegion', 'intervalMinutes', 'maxRuns', 'creditBudget',
+  'targetUrl', 'targetRegion', 'intervalMinutes', 'maxRuns', 'creditBudget', 'objective', 'alertOnCategories',
 ]);
 
 export const validateContentChangeMonitorSubmission = input => {
@@ -103,12 +205,15 @@ export const validateContentChangeMonitorSubmission = input => {
   }
   let parsed;
   try { parsed = new URL(targetUrl); } catch { throw fail('Target URL is malformed'); }
-  if (
-    parsed.protocol !== 'https:' ||
-    (parsed.port && parsed.port !== '443') ||
-    parsed.username || parsed.password || parsed.hash
-  ) {
+  if (parsed.username || parsed.password || parsed.hash) {
+    throw fail('Monitor targets must be URLs without credentials or fragments');
+  }
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  if (!devLocalhost && (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443'))) {
     throw fail('Monitor targets must be public HTTPS URLs on port 443 without credentials or fragments');
+  }
+  if (devLocalhost && !['http:', 'https:'].includes(parsed.protocol)) {
+    throw fail('Monitor targets must use http:// or https:// protocol');
   }
 
   if (typeof targetRegion !== 'string' || !targetRegion.trim() || targetRegion.trim().length > 80) {
@@ -135,11 +240,21 @@ export const validateContentChangeMonitorSubmission = input => {
   ) {
     throw fail(`Credit budget must be between 1 and ${CONTENT_CHANGE_MONITOR_LIMITS.maxBudgetCredits}`);
   }
-  return { targetUrl: parsed.toString(), targetRegion: region, intervalMinutes, maxRuns, creditBudget };
+  return {
+    targetUrl: parsed.toString(),
+    targetRegion: region,
+    intervalMinutes,
+    maxRuns,
+    creditBudget,
+    ...(typeof input.objective === 'string' && input.objective.trim() ? { objective: input.objective.trim().slice(0, 500) } : {}),
+    ...(Array.isArray(input.alertOnCategories) ? { alertOnCategories: input.alertOnCategories.map(String).filter(c => CHANGE_CATEGORIES.includes(c)) } : {}),
+  };
 };
 
 export const validateContentChangeMonitorTarget = async targetUrl => {
-  const result = await validateTarget(targetUrl, { allowedPorts: [443] });
+  const parsed = new URL(targetUrl);
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  const result = await validateTarget(targetUrl, devLocalhost ? {} : { allowedPorts: [443] });
   if (!result.valid) throw fail(`Target rejected: ${result.reason}`, 400, 'TARGET_REJECTED');
   return result;
 };
@@ -444,7 +559,16 @@ export const settleContentChangeRun = async ({ task, node, payload, session }) =
     run.httpStatus = Number.isInteger(httpStatus) ? httpStatus : null;
     run.responseLatencyMs = latency;
     run.errorReason = safeError(resultData.error || `Non-2xx or empty response (HTTP ${httpStatus ?? 'none'})`);
-    run.nodeRegion = node.region || null;
+    run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+      ? node.egressCountryName
+      : (node.region || null);
+    run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+      ? node.egressCountryCode
+      : 'UNKNOWN';
+    run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+      ? node.egressConnectionClass
+      : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
+    run.observedExternalVpn = Boolean(node.externalVpnDetected);
     run.completedAt = new Date();
     await run.save({ session });
 
@@ -478,7 +602,16 @@ export const settleContentChangeRun = async ({ task, node, payload, session }) =
   run.contentHash = contentHash;
   run.contentType = contentType;
   run.responseSizeBytes = responseSizeBytes;
-  run.nodeRegion = node.region || null;
+  run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+    ? node.egressCountryName
+    : (node.region || null);
+  run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+    ? node.egressCountryCode
+    : 'UNKNOWN';
+  run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+    ? node.egressConnectionClass
+    : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
+  run.observedExternalVpn = Boolean(node.externalVpnDetected);
   run.completedAt = new Date();
 
   const contentPreview = rawContent.slice(0, 2048);
@@ -495,17 +628,30 @@ export const settleContentChangeRun = async ({ task, node, payload, session }) =
     monitor.lastContentPreview = contentPreview;
     monitor.lastContentType = contentType;
     monitor.changeStatus = 'no_change';
+    monitor.lastMeaningfulSummary = 'Baseline created on first valid observation.';
   } else {
     // Compare against the previous valid observation to prevent duplicate consecutive alerts,
     // while keeping baselineContentHash anchored to the initial observation.
     const previousHash = monitor.lastContentHash || monitor.baselineContentHash;
+    const previousPreview = monitor.lastContentPreview || monitor.baselineContentPreview || '';
     run.comparedAgainstHash = previousHash;
     run.contentPreview = contentPreview;
     if (contentHash === previousHash) {
       run.status = 'no_change';
+      run.meaningfulSummary = 'Content matches previous observation cleanly.';
+      monitor.lastMeaningfulSummary = run.meaningfulSummary;
     } else {
+      const classified = classifyContentChange(previousPreview, rawContent, monitor.objective || '');
       run.status = 'changed';
+      run.changeCategory = classified.category;
+      run.changeImportance = classified.importance;
+      run.meaningfulSummary = classified.meaningfulSummary;
+      run.addedLinesCount = classified.addedCount;
+      run.removedLinesCount = classified.removedCount;
       monitor.totalChanges += 1;
+      monitor.lastChangeCategory = classified.category;
+      monitor.lastChangeImportance = classified.importance;
+      monitor.lastMeaningfulSummary = classified.meaningfulSummary;
     }
     monitor.changeStatus = contentHash === monitor.baselineContentHash ? 'no_change' : 'changed';
     monitor.lastContentPreview = contentPreview;
@@ -520,6 +666,23 @@ export const settleContentChangeRun = async ({ task, node, payload, session }) =
   monitor.spentCredits += run.costCredits;
   monitor.lastRunAt = run.completedAt;
   await maybeFinishMonitor(monitor, session);
+
+  if (run.status === 'changed') {
+    const allowedCats = Array.isArray(monitor.alertOnCategories) && monitor.alertOnCategories.length > 0
+      ? monitor.alertOnCategories
+      : null;
+    if (!allowedCats || allowedCats.includes(run.changeCategory)) {
+      await notifyOnce({
+        userId: monitor.clientId,
+        eventKey: `content_change:${monitor._id}:changed:${run._id}`,
+        type: 'monitor_alert',
+        title: `${run.changeCategory || 'Content'} Change Detected`,
+        relatedType: 'content_change_monitor',
+        relatedId: monitor._id,
+        message: `${monitor.targetUrl}: ${run.meaningfulSummary || 'Page content changed from prior observation.'}`,
+      }, session).catch(() => {});
+    }
+  }
   return run;
 };
 

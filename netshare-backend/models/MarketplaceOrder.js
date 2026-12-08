@@ -44,9 +44,33 @@ const deliveredItemSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    expiryDate: {
+      type: Date,
+      default: null,
+    },
+    licenseTerms: {
+      type: String,
+      default: "",
+    },
+    subscriptionReference: {
+      type: String,
+      default: undefined,
+    },
+    activationTimestamp: {
+      type: Date,
+      default: null,
+    },
+    generatedTokenHash: {
+      type: String,
+      default: undefined,
+    },
+    isDemo: {
+      type: Boolean,
+      default: false,
+    },
     source: {
       type: String,
-      enum: ["inventory_vault", "admin_fulfillment"],
+      enum: ["inventory_vault", "admin_fulfillment", "demo_auto_generator"],
       default: "admin_fulfillment",
     },
     deliveredBy: {
@@ -366,13 +390,23 @@ const marketplaceOrderSchema = new mongoose.Schema(
 
     deliveryStatus: {
       type: String,
-      enum: ["not_applicable", "pending_delivery", "partially_delivered", "delivered"],
+      enum: ["not_applicable", "pending_delivery", "partially_delivered", "delivered", "fulfillment_failed"],
       default: "not_applicable",
     },
 
     deliveredItems: {
       type: [deliveredItemSchema],
       default: [],
+    },
+
+    fulfillmentEmailSentAt: {
+      type: Date,
+      default: null,
+    },
+
+    digitalDeliveredEmailSentAt: {
+      type: Date,
+      default: null,
     },
 
     fulfilledBy: {
@@ -384,6 +418,22 @@ const marketplaceOrderSchema = new mongoose.Schema(
     fulfilledAt: {
       type: Date,
       default: null,
+    },
+
+    checkoutSource: {
+      type: String,
+      enum: ["cart", "direct_buy_now"],
+      default: "cart",
+    },
+
+    purchasedCartItemIds: {
+      type: [String],
+      default: [],
+    },
+
+    isDemoOrder: {
+      type: Boolean,
+      default: false,
     },
 
     refundedAt: {
@@ -420,6 +470,24 @@ marketplaceOrderSchema.index(
     name: "order_user_idempotency_unique_1",
     unique: true,
     partialFilterExpression: { idempotencyKey: { $type: "string" } },
+  }
+);
+
+marketplaceOrderSchema.index(
+  { "deliveredItems.subscriptionReference": 1 },
+  {
+    name: "order_delivered_subref_unique_1",
+    unique: true,
+    partialFilterExpression: { "deliveredItems.subscriptionReference": { $type: "string" } },
+  }
+);
+
+marketplaceOrderSchema.index(
+  { "deliveredItems.generatedTokenHash": 1 },
+  {
+    name: "order_delivered_tokenhash_unique_1",
+    unique: true,
+    partialFilterExpression: { "deliveredItems.generatedTokenHash": { $type: "string" } },
   }
 );
 

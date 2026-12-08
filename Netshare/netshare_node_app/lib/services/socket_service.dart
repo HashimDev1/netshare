@@ -4,6 +4,7 @@ import 'package:socket_io_client/socket_io_client.dart' as socket_io;
 import '../core/config/backend_config.dart';
 import 'api_service.dart';
 import 'android_webrtc_service.dart';
+import 'egress_probe_service.dart';
 import 'vpn_service.dart';
 import 'stun_diagnostics.dart';
 
@@ -248,6 +249,7 @@ class NodeSocketService {
       'status': 'active',
       'cpuUsage': null, // Unavailable on Android without platform channel
       'memoryUsage': null, // Unavailable on Android without platform channel
+      'networkRevision': EgressProbeService.current.networkRevision,
       'networkStatus': {
         'latencyMs': StunDiagnostics.recent?['latencyMs'],
         'uploadSpeedMbps': tun['state'] == 'connected'
@@ -277,12 +279,14 @@ class NodeSocketService {
   static void emitNetworkChanged({
     required String networkType,
     required bool externalVpnActive,
+    bool? vpnRouted,
   }) {
     final socket = _socket;
     if (socket != null && socket.connected) {
       socket.emit('node:network_changed', {
         'networkType': networkType,
         'externalVpnActive': externalVpnActive,
+        'vpnRouted': ?vpnRouted,
         'timestamp': DateTime.now().toIso8601String(),
       });
     }

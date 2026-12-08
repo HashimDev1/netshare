@@ -26,7 +26,7 @@ import { useSocket } from "../../context/socketState";
 import "./NodeDashboard.css";
 
 function NodeDashboard() {
-  const { isConnected: isSocketConnected, liveTelemetry } = useSocket();
+  const { socket, isConnected: isSocketConnected, liveTelemetry } = useSocket();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
@@ -95,6 +95,19 @@ function NodeDashboard() {
     }, 10000);
     return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const handleLiveUpdate = () => {
+      void fetchData();
+    };
+    socket.on("node_status_change", handleLiveUpdate);
+    socket.on("global_node_status", handleLiveUpdate);
+    return () => {
+      socket.off("node_status_change", handleLiveUpdate);
+      socket.off("global_node_status", handleLiveUpdate);
+    };
+  }, [socket]);
 
   const handleToggleParticipation = async () => {
     if (!data) return;
@@ -304,7 +317,13 @@ function NodeDashboard() {
           <div className="hero-banner-info">
             <div className="hero-status-row">
               <StatusBadge status={data?.status || "inactive"} />
-              <span className="hero-region-badge">{data?.device?.region || "Global"}</span>
+              <span className="hero-region-badge">
+                {data?.device?.egressVerified && data?.device?.countryName && data.device.countryName !== "Unknown"
+                  ? `${data.device.flag ? `${data.device.flag} ` : ""}${data.device.countryName} · Verified (${data.device.externalVpnDetected ? "VPN" : "Direct"})`
+                  : data?.device?.verificationStatus === "verifying"
+                    ? "Verifying region..."
+                    : "Region Unverified"}
+              </span>
               <span className="live-heartbeat-badge">10s Heartbeat Active</span>
             </div>
             <h2>

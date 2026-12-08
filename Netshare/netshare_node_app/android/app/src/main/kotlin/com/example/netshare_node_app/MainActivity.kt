@@ -124,6 +124,19 @@ class MainActivity : FlutterActivity() {
                         result.error("PICKER_UNAVAILABLE", "Could not open the document picker", null)
                     }
                 }
+            } else if (call.method == "openExternalUrl") {
+                val url = call.argument<String>("url")?.trim()
+                if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+                    result.error("INVALID_URL", "Only HTTP/HTTPS URLs are supported", null)
+                } else {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (error: Exception) {
+                        result.error("LAUNCH_FAILED", "Could not open browser checkout", null)
+                    }
+                }
             } else result.notImplemented()
         }
 

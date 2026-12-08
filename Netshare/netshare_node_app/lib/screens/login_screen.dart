@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 import '../services/auth_service.dart';
 import '../services/api_service.dart';
 import '../services/backend_connectivity_service.dart';
@@ -10,6 +10,7 @@ import 'node_dashboard_screen.dart';
 import 'onboarding_screen.dart';
 import 'register_screen.dart';
 import 'auth/forgot_password_screen.dart';
+import 'auth/verify_otp_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -55,7 +56,15 @@ class _LoginScreenState extends State<LoginScreen> {
         password: passwordController.text.trim(),
       );
 
-      final role = data['user']?['role']?.toString();
+      final user = data['user'];
+      final role = user?['role']?.toString();
+      final isVerified = user is Map && user['isVerified'] == true;
+
+      if (!isVerified) {
+        await AuthService.logout();
+        showMessage('Email verification is required before logging in.');
+        return;
+      }
 
       if (!AuthService.isAuthorizedNodeRole(role)) {
         showMessage(AuthService.getRoleDeniedMessage(role));
@@ -80,6 +89,35 @@ class _LoginScreenState extends State<LoginScreen> {
         (_) => false,
       );
     } on ApiException catch (error) {
+      if (error.errorCode == 'EMAIL_VERIFICATION_REQUIRED' ||
+          error.responseData?['verificationRequired'] == true) {
+        final targetEmail =
+            error.responseData?['email']?.toString() ??
+            emailController.text.trim().toLowerCase();
+        final token = error.responseData?['verificationToken']?.toString();
+        final cooldown =
+            (error.responseData?['resendCooldownRemaining'] as num?)?.toInt() ?? 0;
+        await AuthService.savePendingVerification(
+          email: targetEmail,
+          verificationToken: token,
+          cooldownSeconds: cooldown,
+        );
+        if (!mounted) return;
+        showMessage('Please verify your email to finish activating your account.');
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => VerifyOtpScreen(
+              email: targetEmail,
+              verificationToken: token,
+              initialCooldownSeconds: cooldown,
+              initialStatusMessage:
+                  'Enter the 6-digit verification code sent to your email, or tap Resend Code.',
+            ),
+          ),
+        );
+        return;
+      }
       if (error.kind == ApiFailureKind.authenticationRequired) {
         BackendConnectivityService.instance.markAuthenticationRequired();
       }
@@ -99,8 +137,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     return Scaffold(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: p.canvas,
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
@@ -120,27 +159,27 @@ class _LoginScreenState extends State<LoginScreen> {
               Text(
                 'NETSHARE  /  AUTHENTICATION',
                 style: TextStyle(
-                  color: AppColors.cyan.withValues(alpha: 0.8),
+                  color: p.cyan.withValues(alpha: 0.8),
                   fontSize: 10,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1.2,
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
+              Text(
                 'Sign In',
                 style: TextStyle(
                   fontSize: 28,
                   fontWeight: FontWeight.w900,
-                  color: AppColors.textPrimary,
+                  color: p.textPrimary,
                   letterSpacing: -0.5,
                 ),
               ),
               const SizedBox(height: 6),
-              const Text(
+              Text(
                 'Access your NetShare node participant agent.',
                 style: TextStyle(
-                  color: AppColors.textSecondary,
+                  color: p.textSecondary,
                   fontSize: 14,
                   fontWeight: FontWeight.w500,
                 ),
@@ -154,10 +193,10 @@ class _LoginScreenState extends State<LoginScreen> {
                   final checking =
                       snapshot.state == BackendConnectionState.checking;
                   final statusColor = connected
-                      ? AppColors.emerald
+                      ? p.emerald
                       : checking
-                          ? AppColors.amber
-                          : AppColors.rose;
+                          ? p.amber
+                          : p.rose;
 
                   return Container(
                     width: double.infinity,
@@ -167,7 +206,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       vertical: 10,
                     ),
                     decoration: BoxDecoration(
-                      color: AppColors.surface,
+                      color: p.surface,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: statusColor.withValues(alpha: 0.3),
@@ -189,7 +228,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             snapshot.message,
                             style: TextStyle(
                               color: connected
-                                  ? AppColors.textSecondary
+                                  ? p.textSecondary
                                   : statusColor,
                               fontWeight: FontWeight.w600,
                               fontSize: 12,
@@ -203,7 +242,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                 : () => BackendConnectivityService.instance
                                       .check(),
                             style: TextButton.styleFrom(
-                              foregroundColor: AppColors.cyan,
+                              foregroundColor: p.cyan,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
                                 vertical: 4,
@@ -251,10 +290,10 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     );
                   },
-                  child: const Text(
+                  child: Text(
                     'Forgot Password?',
                     style: TextStyle(
-                      color: AppColors.cyan,
+                      color: p.cyan,
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                     ),
@@ -272,10 +311,10 @@ class _LoginScreenState extends State<LoginScreen> {
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text(
+                  Text(
                     'New to NetShare? ',
                     style: TextStyle(
-                      color: AppColors.textSecondary,
+                      color: p.textSecondary,
                       fontSize: 13.5,
                     ),
                   ),
@@ -288,10 +327,10 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       );
                     },
-                    child: const Text(
+                    child: Text(
                       'Create Account',
                       style: TextStyle(
-                        color: AppColors.cyan,
+                        color: p.cyan,
                         fontWeight: FontWeight.w800,
                         fontSize: 13.5,
                       ),

@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUp,
+  BarChart2,
   BookOpen,
   Check,
   CheckCircle2,
@@ -19,6 +20,7 @@ import {
   Globe,
   Layers,
   Link2,
+  MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
   Play,
@@ -139,6 +141,7 @@ export default function IntelligenceWorkspace() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const requestedDocId = searchParams.get("docId") || "";
+  const requestedView = searchParams.get("view") || "";
   const { socket, isConnected } = useSocket() || {};
 
   const [data, setData] = useState(null);
@@ -147,9 +150,16 @@ export default function IntelligenceWorkspace() {
   const [notice, setNotice] = useState("");
 
   // Primary workspace layout tabs: overview | assistant | progress | services | reader | findings | alerts | history | historical | report | controls
-  const [mainView, setMainView] = useState(() => (requestedDocId ? "reader" : "assistant"));
+  const [mainView, setMainView] = useState(() => {
+    if (requestedDocId) return "reader";
+    if (["overview", "assistant", "progress", "services", "reader", "findings", "alerts", "history", "historical", "report", "controls"].includes(requestedView)) {
+      return requestedView;
+    }
+    return "assistant";
+  });
   const [sideTab, setSideTab] = useState("results"); // results | sources | exports
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [copiedMsgKey, setCopiedMsgKey] = useState("");
 
   // Conversational AI state
@@ -778,6 +788,27 @@ export default function IntelligenceWorkspace() {
 
   const readerPublicFetch = buildPublicFetchFromDocument(loadedDocDetail || documents.find((d) => d._id === selectedDocId));
 
+  const statusLabel = (() => {
+    const raw = String(project?.status || "").trim();
+    if (!raw) return "Active";
+    return raw.replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+  })();
+
+  const starterCards = (() => {
+    const meta = [
+      { title: "Compare & Extract Prices", desc: "Analyze prices, key facts, and conflicting claims across sources", icon: Sparkles },
+      { title: "Build Metric Breakdown", desc: "Compute price spread and generate visual comparison charts", icon: BarChart2 },
+      { title: "Audit Coverage Gaps", desc: "Check missing evidence and prioritize next links to inspect", icon: CheckCircle2 },
+      { title: "Generate PDF Research Brief", desc: "Compile a structured 12-section executive report from findings", icon: FileText },
+    ];
+    return promptStarters.map((prompt, idx) => ({
+      prompt,
+      title: meta[idx]?.title || `Research Task ${idx + 1}`,
+      desc: meta[idx]?.desc || prompt,
+      icon: meta[idx]?.icon || Sparkles,
+    }));
+  })();
+
   return (
     <ClientLayout pageTitle={project.title || "Research Workspace"} pageSubtitle={project.objective || "Distributed AI Web Intelligence"}>
     <div className="ns-ai-page" style={{ gap: 12 }}>
@@ -790,19 +821,19 @@ export default function IntelligenceWorkspace() {
             </Link>
             <div style={{ minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <h1 style={{ margin: 0, fontSize: "1.05rem", fontWeight: 650, letterSpacing: "-0.015em" }}>
+                <h1 style={{ margin: 0, fontSize: "1.06rem", fontWeight: 650, letterSpacing: "-0.015em", color: "#f8fafc" }}>
                   {project.title}
                 </h1>
-                <span className={`ns-ai-chip ${project.status === "completed" ? "emerald" : project.status === "failed" ? "danger" : "cyan"}`} style={{ padding: "2px 8px", fontSize: "0.7rem" }}>
-                  {project.status}
+                <span className={`ns-ai-chip ${project.status === "completed" ? "emerald" : project.status === "failed" ? "danger" : "cyan"}`} style={{ padding: "2px 9px", fontSize: "0.7rem", fontWeight: 600 }}>
+                  {statusLabel}
                 </span>
               </div>
               <div className="ns-llm-subline">
                 <span><Globe size={11} style={{ verticalAlign: "-1px", marginRight: 3 }} />{project.targetRegion}</span>
                 <span className="ns-llm-dot-sep">·</span>
-                <span>{project.spentCredits ?? 0}/{project.maxCreditBudget} cr (Analysis: 0 cr)</span>
+                <span>{project.spentCredits ?? 0}/{project.maxCreditBudget} cr</span>
                 <span className="ns-llm-dot-sep">·</span>
-                <span>{documents.length} docs</span>
+                <span>{documents.length} {documents.length === 1 ? "doc" : "docs"}</span>
                 {data?.researchState && (
                   <>
                     <span className="ns-llm-dot-sep">·</span>
@@ -813,33 +844,31 @@ export default function IntelligenceWorkspace() {
                 )}
                 <span className="ns-llm-dot-sep">·</span>
                 <span title={aiDisclosure.detail || aiDisclosure.label} style={{ color: aiHealth?.externalConfigured ? "#6ee7b7" : "#fcd34d" }}>
-                  {aiHealth?.externalConfigured ? `${aiHealth.provider} · ${aiHealth.model}` : "Local Engine"}
+                  {aiHealth?.externalConfigured ? (aiHealth.model || aiHealth.provider) : "Local Engine"}
                 </span>
                 <span className="ns-llm-dot-sep">·</span>
-                <span>{isConnected ? "Live Sync" : "Polling"}</span>
+                <span>{isConnected ? "Live" : "Polling"}</span>
+                {verifiedAiStatus && (
+                  <>
+                    <span className="ns-llm-dot-sep">·</span>
+                    <span style={{ color: verifiedAiStatus.ok ? "#6ee7b7" : "#fcd34d" }}>
+                      {verifiedAiStatus.ok ? `Verified (${verifiedAiStatus.latencyMs ?? 0}ms)` : "AI Offline"}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
 
           <div className="ns-ai-pill-row">
-            {verifiedAiStatus && (
-              <span
-                className={`ns-ai-chip ${verifiedAiStatus.ok ? "emerald" : "warn"}`}
-                title={verifiedAiStatus.error?.message || verifiedAiStatus.validation?.errors?.[0] || verifiedAiStatus.status}
-              >
-                {verifiedAiStatus.ok ? `Verified (${verifiedAiStatus.latencyMs ?? 0}ms)` : "AI Offline"}
-              </span>
-            )}
-            <button
-              type="button"
+            <Link
+              to={`/client/agent?importProjectId=${encodeURIComponent(project._id)}`}
               className="ns-ai-btn secondary sm"
-              disabled={verifyingAi}
-              onClick={handleVerifyAi}
-              title="Verify external AI provider connectivity"
+              style={{ textDecoration: "none" }}
+              title="Open this project in the Universal AI Agent alongside any other project"
             >
-              <Cpu size={13} />
-              {verifyingAi ? "Checking..." : "Verify AI"}
-            </button>
+              <Sparkles size={14} /> Universal AI Agent
+            </Link>
             {mainView === "assistant" && (
               <button
                 type="button"
@@ -848,7 +877,10 @@ export default function IntelligenceWorkspace() {
                 title="Toggle live activity, sources, plan & exports panel"
               >
                 {drawerOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-                <span>Context ({evidence.length || documents.length} docs{frontierStats.discovered + frontierStats.selected > 0 ? ` · ${frontierStats.discovered + frontierStats.selected} queued` : ""})</span>
+                <span>
+                  Context ({evidence.length || documents.length} {(evidence.length || documents.length) === 1 ? "doc" : "docs"}
+                  {frontierStats.discovered + frontierStats.selected > 0 ? ` · ${frontierStats.discovered + frontierStats.selected} queued` : ""})
+                </span>
               </button>
             )}
             <button type="button" className="ns-llm-icon-btn" onClick={() => loadWorkspace()} title="Refresh workspace">
@@ -857,34 +889,101 @@ export default function IntelligenceWorkspace() {
           </div>
         </div>
 
-        {/* Minimal Single-Row Navigation Strip */}
-        <nav className="ns-llm-nav" aria-label="Workspace views">
-          {[
-            { id: "assistant", label: "AI Chat", icon: Sparkles },
-            { id: "overview", label: "Overview", icon: Cpu },
-            { id: "reader", label: `Evidence (${documents.length})`, icon: BookOpen },
-            { id: "findings", label: "Findings", icon: CheckCircle2 },
-            { id: "services", label: `Services (${tasks.length})`, icon: Wrench },
-            { id: "progress", label: "Progress", icon: Activity },
-            { id: "alerts", label: `Alerts (${(alertsData?.signals || []).length})`, icon: AlertTriangle },
-            { id: "history", label: `History (${sessionsList.length})`, icon: RotateCcw },
-            { id: "historical", label: "Historical", icon: RefreshCw },
-            { id: "report", label: "Report (12)", icon: FileText },
-            { id: "controls", label: `Controls (${frontier.length})`, icon: Layers },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                className={`ns-llm-nav-tab ${mainView === tab.id ? "active" : ""}`}
-                onClick={() => setMainView(tab.id)}
-              >
-                <Icon size={13} /> {tab.label}
-              </button>
-            );
-          })}
-        </nav>
+        {/* Focused Primary Navigation + More Overflow Menu */}
+        <div className="ns-llm-nav-wrap">
+          <nav className="ns-llm-nav" aria-label="Workspace views">
+            {[
+              { id: "assistant", label: "AI Chat", icon: Sparkles },
+              { id: "overview", label: "Overview", icon: Cpu },
+              { id: "reader", label: `Evidence (${documents.length})`, icon: BookOpen },
+              { id: "report", label: "Report", icon: FileText },
+              { id: "controls", label: `Links (${frontier.length})`, icon: Layers },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`ns-llm-nav-tab ${mainView === tab.id ? "active" : ""}`}
+                  onClick={() => {
+                    setMainView(tab.id);
+                    setMoreMenuOpen(false);
+                  }}
+                >
+                  <Icon size={13} /> {tab.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="ns-llm-more-wrap">
+            {(() => {
+              const secondaryTabs = [
+                { id: "progress", label: "Progress", icon: Activity },
+                { id: "services", label: `Services (${tasks.length})`, icon: Wrench },
+                { id: "findings", label: "Findings", icon: CheckCircle2 },
+                { id: "alerts", label: `Alerts (${(alertsData?.signals || []).length})`, icon: AlertTriangle },
+                { id: "history", label: `History (${sessionsList.length})`, icon: RotateCcw },
+                { id: "historical", label: "Historical Compare", icon: RefreshCw },
+              ];
+              const activeSecondary = secondaryTabs.find((t) => t.id === mainView);
+              return (
+                <>
+                  <button
+                    type="button"
+                    className={`ns-llm-nav-tab ${activeSecondary ? "active" : ""}`}
+                    onClick={() => setMoreMenuOpen((v) => !v)}
+                    aria-expanded={moreMenuOpen}
+                  >
+                    <MoreHorizontal size={14} />
+                    <span>{activeSecondary ? activeSecondary.label : "More"}</span>
+                    <ChevronDown size={12} />
+                  </button>
+                  {moreMenuOpen && (
+                    <div className="ns-llm-more-menu" role="menu">
+                      {secondaryTabs.map((item) => {
+                        const ItemIcon = item.icon;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="menuitem"
+                            className={`ns-llm-more-item ${mainView === item.id ? "active" : ""}`}
+                            onClick={() => {
+                              setMainView(item.id);
+                              setMoreMenuOpen(false);
+                            }}
+                          >
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                              <ItemIcon size={13} />
+                              {item.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      <div className="ns-llm-more-divider" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ns-llm-more-item"
+                        disabled={verifyingAi}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          handleVerifyAi();
+                        }}
+                      >
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                          <Cpu size={13} />
+                          {verifyingAi ? "Checking AI Provider..." : "Verify AI Connection"}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        </div>
       </div>
 
       {/* Notices & Errors */}
@@ -1093,20 +1192,27 @@ export default function IntelligenceWorkspace() {
                     <h2>How can I research &ldquo;{project.title}&rdquo;?</h2>
                     <p>
                       {aiHealth?.externalConfigured
-                        ? `Connected to ${aiHealth.provider} (${aiHealth.model}) · ${documents.length} collected source(s) · ${frontierStats.discovered + frontierStats.selected} link(s) available`
+                        ? `${aiHealth.model || aiHealth.provider} ready · ${documents.length} ${documents.length === 1 ? "source" : "sources"} indexed${frontierStats.discovered + frontierStats.selected > 0 ? ` · ${frontierStats.discovered + frontierStats.selected} queued links` : ""}`
                         : (aiHealth?.capabilities?.limitation || "Local deterministic research synthesis is active over your stored evidence.")}
                     </p>
                     <div className="ns-llm-starters-grid">
-                      {promptStarters.map((starter) => (
-                        <button
-                          key={starter}
-                          type="button"
-                          className="ns-llm-starter-card"
-                          onClick={() => handleSendQuestion(starter)}
-                        >
-                          {starter}
-                        </button>
-                      ))}
+                      {starterCards.map((card) => {
+                        const CardIcon = card.icon;
+                        return (
+                          <button
+                            key={card.prompt}
+                            type="button"
+                            className="ns-llm-starter-card"
+                            onClick={() => handleSendQuestion(card.prompt)}
+                          >
+                            <span className="ns-llm-starter-title">
+                              <CardIcon size={14} color="#10b981" />
+                              {card.title}
+                            </span>
+                            <span className="ns-llm-starter-desc">{card.desc}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

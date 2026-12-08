@@ -2,6 +2,8 @@ import TestingTask from '../models/TestingTask.js';
 import TaskResult from '../models/TaskResult.js';
 import ParticipationSession from '../models/ParticipationSession.js';
 import CreditTransaction from '../models/CreditTransaction.js';
+import ExecutionSettlement from '../models/ExecutionSettlement.js';
+import { fromSubunits, toSubunits } from '../services/creditPrecision.js';
 import { summarizeResult, taskResultService } from '../services/resultEvidenceService.js';
 
 export const getClientResults = async (req, res) => {
@@ -88,16 +90,68 @@ export const getNodeEvidence = async (req, res) => {
     const [results, sessions, rewards, resultCount, sessionCount] = await Promise.all([
       TaskResult.find({ nodeUserId: req.user._id }).sort({ completedAt: -1 }).limit(100).lean(),
       ParticipationSession.find({ userId: req.user._id }).sort({ createdAt: -1 }).limit(25).lean(),
-      CreditTransaction.aggregate([{ $match: { userId: req.user._id, type: 'credit', status: 'completed', idempotencyKey: /^task-reward:/ } },
-        { $group: { _id: null, total: { $sum: '$amount' }, count: { $sum: 1 } } }]),
+      CreditTransaction.find({ userId: req.user._id, type: 'credit', status: 'completed',
+        $or: [{ idempotencyKey: /^task-reward:/ }, { category: { $in: ['node_reward', 'reconciliation_adjustment'] } }] })
+        .select('amount taskId').lean(),
       TaskResult.countDocuments({ nodeUserId: req.user._id, success: true }),
       ParticipationSession.countDocuments({ userId: req.user._id }),
     ]);
+    const taskIds = results.map(r => r.taskId).filter(Boolean);
+    const settlements = taskIds.length > 0
+      ? await ExecutionSettlement.find({ taskId: { $in: taskIds }, nodeUserId: req.user._id }).lean()
+      : [];
+    const settlementByTask = new Map();
+    for (const s of settlements) {
+      const k = String(s.taskId);
+      const prev = settlementByTask.get(k);
+      if (!prev) {
+        settlementByTask.set(k, {
+          eligibleExecutionChargeCredits: s.eligibleExecutionChargeCredits,
+          nodeRewardCredits: s.nodeRewardCredits,
+          platformAllocationCredits: s.platformAllocationCredits,
+          nodeRevenueSharePercent: s.nodeRevenueSharePercent,
+          platformRevenueSharePercent: s.platformRevenueSharePercent,
+          policyVersion: s.policyVersion,
+          settlementStatus: s.settlementStatus,
+          settledAt: s.settledAt,
+        });
+      } else {
+        settlementByTask.set(k, {
+          ...prev,
+          eligibleExecutionChargeCredits: fromSubunits(toSubunits(prev.eligibleExecutionChargeCredits) + toSubunits(s.eligibleExecutionChargeCredits)),
+          nodeRewardCredits: fromSubunits(toSubunits(prev.nodeRewardCredits) + toSubunits(s.nodeRewardCredits)),
+          platformAllocationCredits: fromSubunits(toSubunits(prev.platformAllocationCredits) + toSubunits(s.platformAllocationCredits)),
+        });
+      }
+    }
+    const rewardByTask = new Map();
+    for (const rtx of rewards) {
+      if (rtx.taskId) {
+        const k = String(rtx.taskId);
+        rewardByTask.set(k, fromSubunits(toSubunits(rewardByTask.get(k) || 0) + toSubunits(rtx.amount || 0)));
+      }
+    }
+    const totalEarnedCredits = fromSubunits(rewards.reduce((sum, tx) => sum + toSubunits(tx.amount || 0), 0));
+
     return res.json({ source: 'persisted', completedTasks: resultCount, participationSessions: sessionCount,
-      earnedCredits: rewards[0]?.total ?? 0, rewardTransactions: rewards[0]?.count ?? 0,
+      earnedCredits: totalEarnedCredits, rewardTransactions: rewards.length,
       sessions: sessions.map(({ sessionId, status, startTime, endTime, creditsEarned, bandwidthUsedMB }) => ({ sessionId, status, startTime, endTime, creditsEarned, bandwidthUsedMB })),
-      results: results.map(result => ({ taskId: result.taskId, serviceType: result.serviceType, targetUrl: result.targetUrl,
-        evidence: summarizeResult({ _id: result.taskId }, result, { includeObservedNodeIp: true }) })),
+      results: results.map(result => {
+        const k = String(result.taskId);
+        const s = settlementByTask.get(k) || null;
+        return {
+          taskId: result.taskId,
+          serviceType: result.serviceType,
+          targetUrl: result.targetUrl,
+          success: Boolean(result.success),
+          completedAt: result.completedAt,
+          observedExitCountry: result.observedExitCountry,
+          bandwidthUsedMB: result.bandwidthUsedMB || 0,
+          rewardEarned: s?.nodeRewardCredits ?? rewardByTask.get(k) ?? null,
+          settlement: s,
+          evidence: summarizeResult({ _id: result.taskId }, result, { includeObservedNodeIp: true }),
+        };
+      }),
       historyLimit: 100, tunNote: 'Only stored TUN deltas are shown. Older records may not contain counters. No loss or throughput is inferred.' });
   } catch {
     return res.status(500).json({ message: 'Could not load stored node evidence' });

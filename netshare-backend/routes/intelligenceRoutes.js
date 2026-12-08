@@ -5,15 +5,21 @@ import {
   approveHandler,
   askAgentHandler,
   askAgentStreamHandler,
+  askUniversalAgentHandler,
+  askUniversalAgentStreamHandler,
   cancelAgentHandler,
   cancelApprovalHandler,
+  cancelUniversalAgentHandler,
   compareProjectHandler,
   createAgentSessionHandler,
   createExportHandler,
   createProjectApproval,
   createProjectHandler,
+  createUniversalAgentSessionHandler,
   deleteProjectHandler,
+  deleteUniversalAgentSessionHandler,
   downloadExportHandler,
+  exportUniversalAgentSessionHandler,
   generateServiceInsightHandler,
   getAiProviderHealthHandler,
   getClientAlertsHandler,
@@ -22,17 +28,26 @@ import {
   getProjectDetail,
   getProjectEvidenceHandler,
   getPublicFetchLibraryHandler,
+  getServiceRegistryHandler,
   getToolCatalogHandler,
+  getUniversalAgentSessionHandler,
   invokeAgentToolHandler,
+  invokeUniversalToolHandler,
   listExportsHandler,
   listProjects,
+  listUniversalAgentSessionsHandler,
   planAgentHandler,
+  planUniversalAgentHandler,
   rejectHandler,
   resumeAgentHandler,
+  saveServiceResultToProjectHandler,
   searchCollectionHandler,
+  suggestMatchingProjectsHandler,
   updateAutoApprovePolicy,
   updateLinkSelection,
+  updateProjectHandler,
   updateProjectScheduleHandler,
+  updateUniversalAgentSessionHandler,
   verifyAiProviderHandler,
 } from '../controllers/intelligenceController.js';
 
@@ -45,11 +60,14 @@ router.get('/alerts', getClientAlertsHandler);
 router.get('/ai/health', getAiProviderHealthHandler);
 router.post('/ai/verify', verifyAiProviderHandler);
 router.get('/tools', getToolCatalogHandler);
+router.get('/services', getServiceRegistryHandler);
 router.post('/service-insights', generateServiceInsightHandler);
 router.get('/public-fetch/library', getPublicFetchLibraryHandler);
 router.get('/projects', listProjects);
 router.post('/projects', createProjectHandler);
+router.post('/projects/from-result', saveServiceResultToProjectHandler);
 router.get('/projects/:id', getProjectDetail);
+router.patch('/projects/:id', updateProjectHandler);
 router.get('/projects/:id/evidence', getProjectEvidenceHandler);
 router.get('/projects/:id/data-layer', getProjectEvidenceHandler);
 router.delete('/projects/:id', deleteProjectHandler);
@@ -66,6 +84,19 @@ router.post('/approvals/:approvalId/cancel', cancelApprovalHandler);
 router.get('/projects/:id/documents/:docId', getDocumentDetail);
 router.get('/projects/:id/search', searchCollectionHandler);
 router.get('/projects/:id/compare', compareProjectHandler);
+
+router.get('/agent/sessions', listUniversalAgentSessionsHandler);
+router.post('/agent/sessions', createUniversalAgentSessionHandler);
+router.post('/agent/plan', planUniversalAgentHandler);
+router.get('/agent/sessions/:sessionId', getUniversalAgentSessionHandler);
+router.patch('/agent/sessions/:sessionId', updateUniversalAgentSessionHandler);
+router.delete('/agent/sessions/:sessionId', deleteUniversalAgentSessionHandler);
+router.post('/agent/sessions/:sessionId/exports', exportUniversalAgentSessionHandler);
+router.post('/agent/ask', askUniversalAgentHandler);
+router.post('/agent/ask/stream', askUniversalAgentStreamHandler);
+router.post('/agent/cancel', cancelUniversalAgentHandler);
+router.post('/agent/suggest-projects', suggestMatchingProjectsHandler);
+router.post('/agent/tools/:toolName', invokeUniversalToolHandler);
 
 router.post('/projects/:id/agent/plan', planAgentHandler);
 router.post('/projects/:id/agent/ask', askAgentHandler);

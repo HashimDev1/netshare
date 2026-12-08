@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 
 class CustomButton extends StatelessWidget {
   final String text;
@@ -25,10 +25,13 @@ class CustomButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bgColor = backgroundColor ?? AppColors.cyan;
-    final isCyan = bgColor == AppColors.cyan;
-    final defaultTextColor = isCyan ? const Color(0xFF070809) : Colors.white;
-    final fgColor = textColor ?? (outlined ? bgColor : defaultTextColor);
+    final p = NetSharePalette.of(context);
+    final disabled = onPressed == null;
+    final bgColor = backgroundColor ?? p.buttonPrimaryBg;
+    final defaultFg = backgroundColor != null
+        ? (backgroundColor == p.cyan ? const Color(0xFF070809) : Colors.white)
+        : p.buttonPrimaryFg;
+    final fgColor = textColor ?? (outlined ? p.textPrimary : defaultFg);
 
     return SizedBox(
       width: double.infinity,
@@ -38,29 +41,28 @@ class CustomButton extends StatelessWidget {
               onPressed: isLoading ? null : onPressed,
               style: OutlinedButton.styleFrom(
                 foregroundColor: fgColor,
-                backgroundColor: AppColors.surfaceElevated,
-                side: const BorderSide(
-                  color: AppColors.border,
-                  width: 1,
-                ),
+                backgroundColor: p.surfaceElevated,
+                side: BorderSide(color: p.border, width: 1),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
                 ),
               ),
-              child: _buttonChild(fgColor),
+              child: _buttonChild(disabled ? p.textMuted : fgColor),
             )
           : ElevatedButton(
               onPressed: isLoading ? null : onPressed,
               style: ElevatedButton.styleFrom(
                 backgroundColor: bgColor,
+                disabledBackgroundColor: p.surfaceElevated,
                 foregroundColor: fgColor,
+                disabledForegroundColor: p.textMuted,
                 elevation: 0,
                 shadowColor: Colors.transparent,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
                 ),
               ),
-              child: _buttonChild(fgColor),
+              child: _buttonChild(disabled ? p.textMuted : fgColor),
             ),
     );
   }

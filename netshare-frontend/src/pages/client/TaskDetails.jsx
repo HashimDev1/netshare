@@ -2,7 +2,6 @@ import ReviewDataBanner from "./ReviewDataBanner";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
-  ArrowLeft,
   Download,
   RefreshCcw,
   ExternalLink,
@@ -17,6 +16,9 @@ import BrowserPageInspectResult from "./BrowserPageInspectResult.jsx";
 import { downloadJson } from "./monitorExport.js";
 import { ResultEvidence } from "./ResultEvidence";
 import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
+import ServiceResultActionsBar from "../../components/client/ServiceResultActionsBar";
+import ServiceResultShell from "../../components/client/ServiceResultShell";
+import { useSocket } from "../../context/socketState";
 import "./TaskDetails.css";
 
 const terminalStates = new Set(["completed", "settled", "failed", "cancelled"]);
@@ -29,12 +31,36 @@ const formatService = (service) =>
     .replace(/_/g, " ")
     .replace(/\b\w/g, (character) => character.toUpperCase());
 
+const buildExecutionStages = (task, timeline, result) => {
+  const status = String(task?.status || "pending");
+  const routingStatus = String(timeline?.routingStatus || "");
+  const isFailed = status === "failed" || status === "cancelled";
+  const isDone = ["completed", "settled"].includes(status);
+  const reachedNode = Boolean(task?.assignedNodeId) || status !== "pending";
+  const reachedConnect = ["negotiating", "active", "completed"].includes(routingStatus) || status === "running" || isDone || (isFailed && routingStatus !== "");
+  const reachedExec = status === "running" || routingStatus === "active" || isDone || Boolean(result);
+
+  return [
+    { key: "queued", label: "Task queued", state: "done" },
+    { key: "assigned", label: "Node assigned", state: reachedNode ? "done" : "current" },
+    { key: "connect", label: "Connecting node", state: reachedConnect ? (status === "assigned" && !isDone && !isFailed ? "current" : "done") : (reachedNode && !isFailed ? "current" : "pending") },
+    { key: "execute", label: "Executing request", state: reachedExec ? (isDone || Boolean(result) ? "done" : "current") : "pending" },
+    {
+      key: "terminal",
+      label: isFailed ? "Failed" : "Completed",
+      state: isDone ? "done" : isFailed ? "failed" : "pending",
+    },
+  ];
+};
+
 export default function TaskDetails() {
   const { id } = useParams();
+  const { socket } = useSocket() || {};
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState(false);
+  const [activeTab, setActiveTab] = useState("overview");
 
   const load = useCallback(async () => {
     try {
@@ -59,9 +85,27 @@ export default function TaskDetails() {
 
   useEffect(() => {
     if (terminalStates.has(data?.task?.status)) return undefined;
-    const timer = setInterval(load, 10000);
+    const timer = setInterval(load, 3000);
     return () => clearInterval(timer);
   }, [data?.task?.status, load]);
+
+  useEffect(() => {
+    if (!socket || !id) return undefined;
+    const handleTaskEvent = (event) => {
+      const eventTaskId = String(event?.taskId || event?.task?.taskId || event?.task?._id || "");
+      if (eventTaskId && eventTaskId === String(id)) {
+        void load();
+      }
+    };
+    socket.on("task:status", handleTaskEvent);
+    socket.on("task_assigned_event", handleTaskEvent);
+    socket.on("task_completed_event", handleTaskEvent);
+    return () => {
+      socket.off("task:status", handleTaskEvent);
+      socket.off("task_assigned_event", handleTaskEvent);
+      socket.off("task_completed_event", handleTaskEvent);
+    };
+  }, [id, load, socket]);
 
   const handleCopyId = () => {
     if (navigator.clipboard) {
@@ -97,58 +141,41 @@ export default function TaskDetails() {
   const publicFetch = isPublicFetch
     ? preparePublicFetchResult(rawFetch, detail, result?.success === true)
     : null;
+  const regionAttribution = data?.regionAttribution || {};
+  const requestedRegion = regionAttribution.requestedRegion || task?.targetRegion || null;
+  const assignedNodeRegion =
+    regionAttribution.assignedNodeRegion ||
+    detail?.nodeRegion ||
+    (task?.assignedNodeId?.egressVerified && task?.assignedNodeId?.egressCountryName && task?.assignedNodeId?.egressCountryName !== "Unknown"
+      ? task.assignedNodeId.egressCountryName
+      : task?.assignedNodeId?.deviceObservedCountryName && task?.assignedNodeId?.deviceObservedCountryName !== "Unknown"
+        ? task.assignedNodeId.deviceObservedCountryName
+        : task?.assignedNodeId?.region && task.assignedNodeId.region !== "Unknown"
+          ? task.assignedNodeId.region
+          : null);
+  const verifiedExitRegion =
+    regionAttribution.verifiedExitRegion ||
+    (result?.observedExitCountry && result.observedExitCountry !== "Unknown"
+      ? result.observedExitCountry
+      : null);
+  const isTerminal = terminalStates.has(task?.status);
+  const hasCompletedResult = ["completed", "settled"].includes(task?.status) && Boolean(result);
+  const executedTimestamp = result?.executedAt || result?.completedAt || null;
+  const executionSourceLabel =
+    detail?.dataSource ||
+    (result?.observedExitCountry && result?.observedExitCountry !== "Unknown"
+      ? `Android Node (${task?.assignedNodeId?.deviceName || "Device"})`
+      : task?.assignedNodeId
+        ? `Android Node (${task.assignedNodeId.deviceName || "Assigned"})`
+        : "Pending assignment");
+  const executionStages = buildExecutionStages(task, data?.timeline, result);
+  const insightDisabledMessage = !isTerminal
+    ? "AI insights will be available after execution completes."
+    : "AI analysis requires completed execution results. This task failed before returning a payload.";
 
   return (
-    <ClientLayout pageTitle="Task Details" pageSubtitle="">
+    <ClientLayout pageTitle="Service Result" pageSubtitle="">
       <div className="ps-details-page"><ReviewDataBanner />
-        {/* Top Header Row */}
-        <div className="ps-page-header">
-          <div>
-            <h1 className="ps-page-title">Task Details &amp; Telemetry</h1>
-            <p className="ps-page-subtitle">
-              Verified execution measurements, HTTP evidence, and node telemetry.
-            </p>
-          </div>
-
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-            <Link to="/client/tasks" className="ps-btn-dark">
-              <ArrowLeft size={15} />
-              <span>Back to Tasks</span>
-            </Link>
-            <button type="button" onClick={load} className="ps-btn-dark">
-              <RefreshCcw size={14} />
-              <span>Refresh</span>
-            </button>
-            {["completed", "settled", "failed"].includes(task?.status) && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="ps-btn-dark ps-no-print"
-                >
-                  <span>Print / PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
-                  className="ps-btn-dark ps-no-print"
-                >
-                  <Download size={15} />
-                  <span>JSON</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={downloadReport}
-                  className="ps-btn-accent ps-no-print"
-                >
-                  <Download size={15} />
-                  <span>Export CSV</span>
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
         {error && <div className="ps-alert error">{error}</div>}
         {loading && <div className="ps-loading-state">Loading task data...</div>}
         {!loading && !error && !task && (
@@ -159,278 +186,267 @@ export default function TaskDetails() {
         )}
 
         {task && (
-          <div className="ps-details-content">
-            {/* Row 1: Task Overview Card */}
-            <div className="ps-card ps-details-overview-card">
-              <div className="ps-card-decor" aria-hidden="true">
-                <div className="ps-card-decor-outer" />
-              </div>
-
-              <div className="ps-card-header-clean" style={{ marginBottom: 20 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                  <h2 className="ps-card-title">Task Specification</h2>
-                  <span className={`ps-badge ${task.status || ""}`}>
-                    {task.status}
-                  </span>
-                </div>
-                <span className="ps-meta-label">DISPATCH CONFIGURATION</span>
-              </div>
-
-              <div className="ps-meta-grid">
-                <div className="ps-meta-item ps-meta-item-id">
-                  <span className="ps-meta-label">TASK ID</span>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 6,
-                      marginTop: 4,
-                    }}
-                  >
-                    <code
-                      style={{
-                        fontSize: 12.5,
-                        color: "#a2a6ab",
-                        background: "#16181b",
-                        padding: "3px 8px",
-                        borderRadius: 6,
-                        border: "1px solid #292a2e",
-                      }}
-                    >
-                      {task._id}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={handleCopyId}
-                      title="Copy Task ID"
-                      style={{
-                        background: "none",
-                        border: "none",
-                        color: "#777d84",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {copiedId ? (
-                        <Check size={14} style={{ color: "#10b981" }} />
-                      ) : (
-                        <Copy size={14} />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="ps-meta-item ps-meta-item-url">
-                  <span className="ps-meta-label">TARGET URL</span>
-                  <div
-                    className="ps-meta-url-wrap"
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 6,
-                      marginTop: 4,
-                    }}
-                  >
-                    <ExternalLink size={14} style={{ color: "#06b6d4" }} />
-                    <a
-                      className="ps-meta-url-value"
-                      href={task.targetUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {task.targetUrl}
-                    </a>
-                  </div>
-                </div>
-
-                <div className="ps-meta-item">
-                  <span className="ps-meta-label">SERVICE TYPE</span>
-                  <strong className="ps-meta-value">
-                    {formatService(task.serviceType)}
-                  </strong>
-                </div>
-
-                <div className="ps-meta-item">
-                  <span className="ps-meta-label">TARGET REGION</span>
-                  <strong className="ps-meta-value">
-                    {task.targetRegion}
-                  </strong>
-                </div>
-
-                <div className="ps-meta-item">
-                  <span className="ps-meta-label">OBSERVED EXIT COUNTRY</span>
-                  <span className="ps-meta-value">
-                    {val(result?.observedExitCountry || 'Unknown')}
-                    {result?.observedExitCountryCode && result.observedExitCountryCode !== 'UNKNOWN' ? ` (${result.observedExitCountryCode})` : ''}
-                  </span>
-                </div>
-
-                <div className="ps-meta-item">
-                  <span className="ps-meta-label">ASSIGNED NODE REGION</span>
-                  <span className="ps-meta-value is-muted">
-                    {val(detail.nodeRegion || task.assignedNodeId?.egressCountryName || task.assignedNodeId?.region)}
-                  </span>
-                </div>
-
-                <div className="ps-meta-item ps-meta-item-cost">
-                  <span className="ps-meta-label">COST / LIMIT</span>
-                  <strong className="ps-meta-value">
-                    {task.estimatedCost} credits ({task.executionLimit} runs)
-                  </strong>
-                </div>
-              </div>
-            </div>
-
-            <div className="ps-details-context-links">
-              {task.regionalUptimeMonitorId && <Link className="ps-btn-dark" to={`/client/uptime-monitors/${task.regionalUptimeMonitorId}`}>View parent uptime monitor</Link>}
-              {task.contentChangeMonitorId && <Link className="ps-btn-dark" to={`/client/content-monitors/${task.contentChangeMonitorId}`}>View parent content monitor</Link>}
-              {task.ecommerceMonitorId && <Link className="ps-btn-dark" to={`/client/ecommerce-monitors/${task.ecommerceMonitorId}`}>View parent e-commerce monitor</Link>}
-              {task.sslCertificateMonitorId && <Link className="ps-btn-dark" to={`/client/ssl-monitors/${task.sslCertificateMonitorId}`}>View parent SSL monitor</Link>}
-              {task.intelligenceProjectId && <Link className="ps-btn-accent" to={`/client/intelligence/projects/${task.intelligenceProjectId}`}>Open research workspace</Link>}
-              {!task.intelligenceProjectId && task.targetUrl && (
-                <Link className="ps-btn-accent" to={`/client/intelligence/new?startUrl=${encodeURIComponent(task.targetUrl)}`}>
-                  Open in AI Research
-                </Link>
-              )}
-            </div>
-
-            {isPublicFetch && result && (
-              <PublicFetchViewer
-                task={task}
-                taskId={id}
-                detail={detail}
-                publicFetch={publicFetch}
-                onError={setError}
-              />
-            )}
-
-            {isBrowserInspect && result && (
-              <BrowserPageInspectResult
-                taskId={id}
-                result={result.browserPageInspect}
-                success={result.success === true}
-                detail={detail}
-                task={task}
-              />
-            )}
-
-            {["SSL_CERTIFICATE_CHECK", "performance_testing", "accessibility_testing", "localization_testing"].includes(task.serviceType) && (
+          <ServiceResultShell
+            backTo="/client/tasks"
+            backLabel="Tasks"
+            serviceTitle={formatService(task.serviceType)}
+            targetTitle={task.targetUrl}
+            statusLabel={task.status}
+            statusTone={["completed", "settled"].includes(task.status) ? "good" : task.status === "failed" ? "bad" : "warn"}
+            lastExecutedLabel={executedTimestamp ? "Last executed" : "Submitted"}
+            lastExecutedAt={executedTimestamp ? new Date(executedTimestamp).toLocaleString() : new Date(task.createdAt).toLocaleString()}
+            region={verifiedExitRegion || null}
+            regionLabel="Verified exit region"
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
+            headerActions={
               <>
-                <ServiceAiInsightCard
-                  serviceType={task.serviceType.toUpperCase()}
-                  targetId={id}
-                  title={task.serviceType === "SSL_CERTIFICATE_CHECK"
-                    ? "AI SSL Check Analysis & Warnings"
-                    : `AI ${formatService(task.serviceType)} Analysis & Recommendations`}
-                  placeholder={task.serviceType === "SSL_CERTIFICATE_CHECK"
-                    ? "Ask about certificate validity, domain matching, or trust errors..."
-                    : "Ask about findings, bottlenecks, remediation steps, or limitations..."}
-                />
-                <ResultEvidence task={task} evidence={data.evidence} />
+                <button type="button" onClick={load} className="ps-btn-dark">
+                  <RefreshCcw size={14} /> Refresh
+                </button>
+                {["completed", "settled", "failed"].includes(task?.status) && (
+                  <button
+                    type="button"
+                    onClick={downloadReport}
+                    className="ps-btn-dark ps-no-print"
+                  >
+                    <Download size={14} /> CSV
+                  </button>
+                )}
               </>
+            }
+            metrics={[
+              { label: "HTTP Status", value: val(result?.statusCode || publicFetch?.httpStatus || detail?.httpStatus) },
+              { label: "Latency", value: result?.latencyMs != null ? `${result.latencyMs} ms` : "Not measured" },
+              {
+                label: "Execution Region",
+                value: verifiedExitRegion || (!isTerminal ? "Pending verification" : "Not measured"),
+              },
+              { label: "Cost", value: `${task.estimatedCost ?? 0} credits` },
+            ]}
+            actionsBar={
+              hasCompletedResult ? (
+                <ServiceResultActionsBar
+                  serviceType={String(task.serviceType || "").toUpperCase()}
+                  targetId={id}
+                  title={`${formatService(task.serviceType)}: ${task.targetUrl}`}
+                  objective={`Analyze ${formatService(task.serviceType)} findings for ${task.targetUrl} from ${verifiedExitRegion || requestedRegion || "Unknown"}.`}
+                  askAiPrompt={`Explain the ${formatService(task.serviceType)} result for ${task.targetUrl} (${verifiedExitRegion || requestedRegion || "Unknown"}) and highlight key findings and limitations.`}
+                  executedAt={executedTimestamp}
+                  region={verifiedExitRegion || assignedNodeRegion || requestedRegion}
+                  nodeEvidence={executionSourceLabel}
+                  existingProjectId={task.intelligenceProjectId || null}
+                  onExport={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
+                  exportLabel="Export JSON"
+                  limitations={
+                    task.serviceType === "SSL_CERTIFICATE_CHECK"
+                      ? ["A valid TLS certificate secures transport encryption and domain identity only—it does not establish overall site security."]
+                      : []
+                  }
+                />
+              ) : null
+            }
+          >
+            {activeTab === "overview" && (
+              <div style={{ display: "grid", gap: 16 }}>
+                <div
+                  className="ps-card"
+                  style={{
+                    padding: "14px 18px",
+                    display: "grid",
+                    gap: 10,
+                  }}
+                  aria-label="Execution progress"
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ps-text-secondary, #cbd5e1)" }}>
+                      Execution Stage
+                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      {executionStages.map((stage) => {
+                        const color =
+                          stage.state === "done"
+                            ? "var(--ps-emerald, #10b981)"
+                            : stage.state === "failed"
+                              ? "var(--ps-accent-rose, #f43f5e)"
+                              : stage.state === "current"
+                                ? "var(--ps-cyan, #06b6d4)"
+                                : "var(--ps-text-muted, #64748b)";
+                        return (
+                          <span
+                            key={stage.key}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 6,
+                              fontSize: 12,
+                              padding: "4px 10px",
+                              borderRadius: 6,
+                              border: `1px solid ${stage.state === "pending" ? "var(--ps-border-subtle)" : color}`,
+                              color,
+                            }}
+                          >
+                            {stage.label}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {task.status === "failed" && (task.resultSummary?.message || data?.timeline?.failureDetail) && (
+                    <div style={{ fontSize: 12.5, color: "#fda4af" }}>
+                      {task.resultSummary?.message || data?.timeline?.failureDetail}
+                    </div>
+                  )}
+                </div>
+
+                <ServiceAiInsightCard
+                  serviceType={String(task.serviceType || "").toUpperCase()}
+                  targetId={id}
+                  targetLabel={task.targetUrl}
+                  enabled={hasCompletedResult}
+                  disabledMessage={insightDisabledMessage}
+                />
+
+                <div className="ps-card" style={{ padding: 18 }}>
+                  <div className="ps-meta-grid">
+                    <div className="ps-meta-item">
+                      <span className="ps-meta-label">TARGET URL</span>
+                      <div className="ps-meta-url-wrap" style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
+                        <ExternalLink size={14} style={{ color: "#06b6d4" }} />
+                        <a className="ps-meta-url-value" href={task.targetUrl} target="_blank" rel="noreferrer">{task.targetUrl}</a>
+                      </div>
+                    </div>
+                    <div className="ps-meta-item">
+                      <span className="ps-meta-label">REQUESTED REGION</span>
+                      <span className="ps-meta-value">{val(requestedRegion)}</span>
+                    </div>
+                    <div className="ps-meta-item">
+                      <span className="ps-meta-label">ASSIGNED NODE REGION</span>
+                      <span className="ps-meta-value">
+                        {assignedNodeRegion || (task.assignedNodeId ? "Unverified" : "Unassigned")}
+                      </span>
+                    </div>
+                    <div className="ps-meta-item">
+                      <span className="ps-meta-label">VERIFIED EXIT REGION</span>
+                      <span className="ps-meta-value">
+                        {verifiedExitRegion || (!isTerminal ? "Pending verification" : "Not measured")}
+                      </span>
+                    </div>
+                    <div className="ps-meta-item">
+                      <span className="ps-meta-label">EXECUTION SOURCE</span>
+                      <span className="ps-meta-value">{executionSourceLabel}</span>
+                    </div>
+                    <div className="ps-meta-item ps-meta-item-id">
+                      <span className="ps-meta-label">TASK ID</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
+                        <code style={{ fontSize: 12, color: "#a2a6ab" }}>{task._id}</code>
+                        <button type="button" onClick={handleCopyId} title="Copy Task ID" style={{ background: "none", border: "none", color: "#777d84", cursor: "pointer" }}>
+                          {copiedId ? <Check size={14} style={{ color: "#10b981" }} /> : <Copy size={14} />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="ps-details-context-links" style={{ marginTop: 14 }}>
+                    {task.regionalUptimeMonitorId && <Link className="ps-btn-dark" to={`/client/uptime-monitors/${task.regionalUptimeMonitorId}`}>View uptime monitor</Link>}
+                    {task.contentChangeMonitorId && <Link className="ps-btn-dark" to={`/client/content-monitors/${task.contentChangeMonitorId}`}>View content monitor</Link>}
+                    {task.ecommerceMonitorId && <Link className="ps-btn-dark" to={`/client/ecommerce-monitors/${task.ecommerceMonitorId}`}>View e-commerce monitor</Link>}
+                    {task.sslCertificateMonitorId && <Link className="ps-btn-dark" to={`/client/ssl-monitors/${task.sslCertificateMonitorId}`}>View SSL monitor</Link>}
+                    {task.intelligenceProjectId && <Link className="ps-btn-white" to={`/client/intelligence/projects/${task.intelligenceProjectId}`}>Open project</Link>}
+                  </div>
+                </div>
+              </div>
             )}
 
-            {(isBrowserInspect || isPublicFetch) ? (
-              <details className="ps-card" style={{ padding: 18 }}>
-                <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: 14, color: "#94a3b8" }}>
-                  Advanced Details — Probe Execution Evidence &amp; Interface Telemetry
-                </summary>
-                <div style={{ marginTop: 14 }}>
-                  <ResultEvidence task={task} evidence={data.evidence} />
-                </div>
-              </details>
-            ) : (
-              !["SSL_CERTIFICATE_CHECK", "performance_testing", "accessibility_testing", "localization_testing"].includes(task.serviceType) && <ResultEvidence task={task} evidence={data.evidence} />
+            {activeTab === "details" && (
+              <div style={{ display: "grid", gap: 16 }}>
+                {isPublicFetch && result && (
+                  <PublicFetchViewer
+                    task={task}
+                    taskId={id}
+                    detail={detail}
+                    publicFetch={publicFetch}
+                    onError={setError}
+                  />
+                )}
+                {isBrowserInspect && result && (
+                  <BrowserPageInspectResult
+                    taskId={id}
+                    result={result.browserPageInspect}
+                    success={result.success === true}
+                    detail={detail}
+                    task={task}
+                  />
+                )}
+                {!isPublicFetch && !isBrowserInspect && (
+                  <ResultEvidence task={task} evidence={data?.evidence} />
+                )}
+              </div>
             )}
 
-            {/* Execution Timeline & Billing Metadata */}
-            <div className="ps-top-cards-row">
-              <section className="ps-card" style={{ padding: 22 }} aria-label="Execution timeline">
-                <div className="ps-card-header-clean" style={{ marginBottom: 14 }}>
-                  <h2 className="ps-card-title">Execution Timeline</h2>
-                  <span className="ps-meta-label">LIFECYCLE LOGS</span>
-                </div>
-                <div style={{ display: "grid", gap: 8, fontSize: 13 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                    <span style={{ color: "#94a3b8" }}>Submitted</span>
-                    <strong>{new Date(task.createdAt).toLocaleString()}</strong>
+            {activeTab === "history" && (
+              <div className="ps-top-cards-row">
+                <section className="ps-card" style={{ padding: 20 }} aria-label="Execution timeline">
+                  <h2 className="ps-card-title" style={{ marginBottom: 12 }}>Execution Timeline</h2>
+                  <div style={{ display: "grid", gap: 8, fontSize: 13 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span style={{ color: "#94a3b8" }}>Submitted</span>
+                      <strong>{new Date(task.createdAt).toLocaleString()}</strong>
+                    </div>
+                    {data?.timeline?.routingStartedAt && (
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                        <span style={{ color: "#94a3b8" }}>Routing started</span>
+                        <strong>{new Date(data.timeline.routingStartedAt).toLocaleString()}</strong>
+                      </div>
+                    )}
+                    {result?.completedAt && (
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                        <span style={{ color: "#94a3b8" }}>Completed</span>
+                        <strong>{new Date(result.completedAt).toLocaleString()}</strong>
+                      </div>
+                    )}
+                    {Array.isArray(data?.timeline?.stateHistory) && data.timeline.stateHistory.length > 0 && (
+                      <div style={{ borderTop: "1px solid var(--ps-border-subtle)", paddingTop: 10, marginTop: 4, display: "grid", gap: 6 }}>
+                        {data.timeline.stateHistory.map((step, idx) => (
+                          <div key={idx} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
+                            <span style={{ color: "var(--ps-text-secondary)" }}>{step.from} → <strong>{step.to}</strong> {step.reason ? `(${step.reason})` : ""}</span>
+                            <span style={{ color: "var(--ps-text-muted)", whiteSpace: "nowrap" }}>{step.timestamp ? new Date(step.timestamp).toLocaleTimeString() : ""}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  {data.timeline?.routingStartedAt && (
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                      <span style={{ color: "#94a3b8" }}>Routing started</span>
-                      <strong>{new Date(data.timeline.routingStartedAt).toLocaleString()}</strong>
-                    </div>
-                  )}
-                  {result?.completedAt && (
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                      <span style={{ color: "#94a3b8" }}>Completed</span>
-                      <strong>{new Date(result.completedAt).toLocaleString()}</strong>
-                    </div>
-                  )}
-                  {data.timeline?.closeReason && (
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                      <span style={{ color: "#94a3b8" }}>Route close reason</span>
-                      <code>{data.timeline.closeReason}</code>
-                    </div>
-                  )}
-                  {Array.isArray(data.timeline?.stateHistory) && data.timeline.stateHistory.length > 0 && (
-                    <div style={{ borderTop: "1px solid #1f2937", paddingTop: 10, marginTop: 4, display: "grid", gap: 6 }}>
-                      {data.timeline.stateHistory.map((step, idx) => (
-                        <div key={idx} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
-                          <span style={{ color: "#cbd5e1" }}>{step.from} → <strong>{step.to}</strong> {step.reason ? `(${step.reason})` : ""}</span>
-                          <span style={{ color: "#64748b", whiteSpace: "nowrap" }}>{step.timestamp ? new Date(step.timestamp).toLocaleTimeString() : ""}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {Array.isArray(data.timeline?.sessionLogs) && data.timeline.sessionLogs.length > 0 && (
-                    <div style={{ borderTop: "1px solid #1f2937", paddingTop: 10, marginTop: 4, display: "grid", gap: 4 }}>
-                      {data.timeline.sessionLogs.map((entry, idx) => (
-                        <div key={idx} style={{ fontSize: 12, color: "#9ca3af" }}>
-                          {entry.message}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </section>
+                </section>
 
-              <section className="ps-card" style={{ padding: 22 }} aria-label="Task billing information">
-                <div className="ps-card-header-clean" style={{ marginBottom: 14 }}>
-                  <h2 className="ps-card-title">Billing &amp; Ledger</h2>
-                  <Link to="/client/wallet" className="ps-meta-label" style={{ color: "#5eead4" }}>VIEW WALLET</Link>
-                </div>
-                <div style={{ display: "grid", gap: 8, fontSize: 13 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span style={{ color: "#94a3b8" }}>Authoritative task cost</span>
-                    <strong>{data.billing?.estimatedCost ?? task.estimatedCost} credits</strong>
+                <section className="ps-card" style={{ padding: 20 }} aria-label="Billing information">
+                  <div className="ps-card-header-clean" style={{ marginBottom: 12 }}>
+                    <h2 className="ps-card-title">Billing &amp; Ledger</h2>
+                    <Link to="/client/wallet" className="ps-meta-label" style={{ color: "var(--ps-emerald)" }}>VIEW WALLET</Link>
                   </div>
-                  {data.billing?.pricingSnapshot?.version && (
+                  <div style={{ display: "grid", gap: 8, fontSize: 13 }}>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span style={{ color: "#94a3b8" }}>Pricing engine</span>
-                      <code>{data.billing.pricingSnapshot.version}</code>
+                      <span style={{ color: "var(--ps-text-secondary)" }}>Task Cost</span>
+                      <strong>{data?.billing?.estimatedCost ?? task.estimatedCost} credits</strong>
                     </div>
-                  )}
-                  {(data.billing?.transactions || []).length === 0 ? (
-                    <p style={{ color: "#92979d", fontSize: 12.5, margin: "6px 0 0" }}>
-                      No linked credit ledger entries found for this task.
-                    </p>
-                  ) : (
-                    <div style={{ borderTop: "1px solid #1f2937", paddingTop: 10, marginTop: 4, display: "grid", gap: 8 }}>
-                      {data.billing.transactions.map((tx) => (
-                        <div key={tx._id} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 12.5 }}>
-                          <span style={{ color: "#d1d5db" }}>{tx.description}</span>
-                          <strong style={{ color: tx.type === "credit" ? "#10b981" : "#f43f5e", whiteSpace: "nowrap" }}>
-                            {tx.type === "credit" ? "+" : "-"}{tx.amount} credits
-                          </strong>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </section>
-            </div>
+                    {(data?.billing?.transactions || []).map((tx) => (
+                      <div key={tx._id} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 12.5 }}>
+                        <span style={{ color: "#d1d5db" }}>{tx.description}</span>
+                        <strong style={{ color: tx.type === "credit" ? "#10b981" : "#f43f5e", whiteSpace: "nowrap" }}>
+                          {tx.type === "credit" ? "+" : "-"}{tx.amount} credits
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            )}
 
-          </div>
+            {activeTab === "evidence" && (
+              <div style={{ display: "grid", gap: 16 }}>
+                <ResultEvidence task={task} evidence={data?.evidence} />
+              </div>
+            )}
+          </ServiceResultShell>
         )}
       </div>
     </ClientLayout>

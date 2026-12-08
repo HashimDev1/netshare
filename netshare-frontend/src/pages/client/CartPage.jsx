@@ -14,7 +14,36 @@ import NodeLayout from "../../layouts/NodeLayout";
 import { useAuth } from "../../context/authState";
 import { useCart } from "../../context/cartState";
 import { canAdjustQuantity, formatPkr } from "./marketplaceCartView";
-import "./Marketplace.css";
+import "./CartPage.css";
+
+function getItemDetails(item) {
+  const details = [];
+  const cfg = item?.configSnapshot;
+
+  if (cfg?.targetUrl) {
+    details.push({ label: "Target", value: cfg.targetUrl });
+  }
+  if (cfg?.targetRegion) {
+    details.push({ label: "Region", value: cfg.targetRegion });
+  }
+  if (cfg?.executionLimit !== undefined && cfg?.executionLimit !== null) {
+    details.push({ label: "Executions", value: String(cfg.executionLimit) });
+  }
+  if (cfg?.notes) {
+    details.push({ label: "Notes", value: cfg.notes });
+  }
+  if (item?.serviceType) {
+    details.push({
+      label: "Service",
+      value: String(item.serviceType).replaceAll("_", " "),
+    });
+  }
+  if (item?.variant) {
+    details.push({ label: "Variant", value: String(item.variant) });
+  }
+
+  return details;
+}
 
 function CartPage() {
   const location = useLocation();
@@ -30,8 +59,30 @@ function CartPage() {
 
   const [busyId, setBusyId] = useState("");
   const [actionError, setActionError] = useState("");
+  const [deselectedIds, setDeselectedIds] = useState(() => new Set());
 
   const items = cart?.items || [];
+  const selectedItems = items.filter((item) => !deselectedIds.has(String(item.itemId)));
+  const selectedItemIds = selectedItems.map((item) => item.itemId);
+  const selectedCount = selectedItems.reduce((sum, item) => sum + Number(item.quantity || 1), 0);
+  const selectedSubtotalPkr = selectedItems.reduce((sum, item) => sum + Number(item.subtotalPkr || 0), 0);
+  const hasSelectedUnavailable = selectedItems.some((item) => !item.available);
+
+  const toggleItemSelection = (itemId) => {
+    setDeselectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(String(itemId))) {
+        next.delete(String(itemId));
+      } else {
+        next.add(String(itemId));
+      }
+      return next;
+    });
+  };
+  const itemCount = Number(cart?.itemCount || 0);
+  const discountPkr = Number(cart?.discountPkr || 0);
+  const totalPkr = Number(cart?.totalPkr || 0);
+  const currency = cart?.currency || "PKR";
 
   const handleQty = async (item, nextQty) => {
     try {
@@ -71,27 +122,27 @@ function CartPage() {
 
   return (
     <Layout pageTitle="Shopping Cart" pageSubtitle="">
-      <div className="ps-cart-page">
+      <div className="ps-cartx-page">
         <div className="ps-page-header">
           <div>
             <h1 className="ps-page-title">Shopping Cart</h1>
             <p className="ps-page-subtitle">
-              Review selected NetShare services and quantities in PKR before Safepay checkout.
+              Review selected NetShare services and quantities in {currency} before Safepay checkout.
             </p>
           </div>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <div className="ps-cartx-header-actions">
             <Link to={marketplacePath} className="ps-btn-dark">
-              <ArrowLeft size={14} />
+              <ArrowLeft size={14} aria-hidden="true" />
               <span>Continue Shopping</span>
             </Link>
             {items.length > 0 && (
               <button
                 type="button"
-                className="ps-btn-dark"
+                className="ps-btn-dark ps-cartx-clear-btn"
                 disabled={busyId === "clear"}
                 onClick={handleClear}
               >
-                <Trash2 size={14} />
+                <Trash2 size={14} aria-hidden="true" />
                 <span>{busyId === "clear" ? "Clearing..." : "Clear Cart"}</span>
               </button>
             )}
@@ -103,8 +154,7 @@ function CartPage() {
             <span>{actionError || error}</span>
             <button
               type="button"
-              className="ps-btn-dark"
-              style={{ height: 30, padding: "0 12px" }}
+              className="ps-btn-dark ps-cartx-retry-btn"
               onClick={() => {
                 setActionError("");
                 void refreshCart();
@@ -118,10 +168,10 @@ function CartPage() {
         {loading && !cart ? (
           <div className="ps-loading-state">Restoring your shopping cart...</div>
         ) : items.length === 0 ? (
-          <div className="ps-card ps-empty-market-card">
-            <ShoppingCart size={40} style={{ color: "#06b6d4", marginBottom: 12 }} />
-            <h3 className="ps-card-title">Your Cart Is Empty</h3>
-            <p className="ps-desc-text" style={{ maxWidth: 420, margin: "8px auto 18px" }}>
+          <div className="ps-card ps-empty-state ps-cartx-empty">
+            <ShoppingCart size={38} className="ps-cartx-empty-icon" aria-hidden="true" />
+            <h2 className="ps-card-title">Your Cart Is Empty</h2>
+            <p className="ps-desc-text ps-cartx-empty-copy">
               Browse testing services, monitoring plans, or credit packages in the marketplace to begin checkout.
             </p>
             <Link to={marketplacePath} className="ps-btn-white">
@@ -129,142 +179,180 @@ function CartPage() {
             </Link>
           </div>
         ) : (
-          <div className="ps-cart-grid">
-            <div className="ps-cart-items-list">
-              {items.map((item) => (
-                <div className="ps-card ps-cart-item-card" key={item.itemId}>
-                  <div style={{ flex: 1, minWidth: 220 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <span className="ps-meta-label">
-                        {item.category?.replaceAll("_", " ") || "SERVICE"}
-                      </span>
-                      {!item.available && (
-                        <span className="ps-badge failed">
-                          {item.unavailableReason || "Unavailable"}
-                        </span>
-                      )}
-                    </div>
+          <div className="ps-cartx-grid">
+            <section className="ps-card ps-cartx-items-panel" aria-label="Cart items">
+              <div className="ps-cartx-items-header">
+                <h2 className="ps-card-title">Cart Items</h2>
+                <span className="ps-cartx-items-count">
+                  {items.length} {items.length === 1 ? "item" : "items"} ({itemCount}{" "}
+                  {itemCount === 1 ? "unit" : "units"})
+                </span>
+              </div>
 
-                    <h3 className="ps-card-title" style={{ marginTop: 6 }}>
-                      {item.name}
-                    </h3>
-                    <p className="ps-desc-text" style={{ margin: "6px 0 8px" }}>
-                      {item.description}
-                    </p>
+              <div className="ps-cartx-items-list">
+                {items.map((item) => {
+                  const details = getItemDetails(item);
+                  const isBusy = busyId === item.itemId || busyId === "clear";
+                  const categoryLabel = item.category?.replaceAll("_", " ") || "SERVICE";
 
-                    {item.configSnapshot && (
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: "#94a3b8",
-                          background: "rgba(255,255,255,0.03)",
-                          border: "1px solid var(--ps-card-border)",
-                          borderRadius: 8,
-                          padding: "8px 10px",
-                          marginTop: 6,
-                        }}
-                      >
-                        {item.configSnapshot.targetUrl && (
-                          <div>Target: {item.configSnapshot.targetUrl}</div>
-                        )}
-                        {item.configSnapshot.targetRegion && (
-                          <div>Region: {item.configSnapshot.targetRegion}</div>
-                        )}
-                        {item.configSnapshot.executionLimit && (
-                          <div>Executions: {item.configSnapshot.executionLimit}</div>
-                        )}
-                      </div>
-                    )}
-
-                    <div style={{ marginTop: 10, fontSize: 13, color: "#cbd5e1" }}>
-                      Unit price: <strong>{formatPkr(item.unitPricePkr)}</strong>
-                    </div>
-                  </div>
-
-                  <div className="ps-cart-item-controls">
-                    {canAdjustQuantity(item) ? (
-                      <div className="ps-qty-stepper" aria-label={`Quantity for ${item.name}`}>
-                        <button
-                          type="button"
-                          disabled={busyId === item.itemId || item.quantity <= 1}
-                          onClick={() => handleQty(item, item.quantity - 1)}
-                          aria-label="Decrease quantity"
-                        >
-                          <Minus size={13} />
-                        </button>
-                        <span>{item.quantity}</span>
-                        <button
-                          type="button"
-                          disabled={busyId === item.itemId || item.quantity >= item.maxQuantity}
-                          onClick={() => handleQty(item, item.quantity + 1)}
-                          aria-label="Increase quantity"
-                        >
-                          <Plus size={13} />
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="ps-stock-tag">Qty: 1</span>
-                    )}
-
-                    <div style={{ minWidth: 110, textAlign: "right" }}>
-                      <div style={{ fontSize: 15, fontWeight: 700, color: "#ffffff" }}>
-                        {formatPkr(item.subtotalPkr)}
-                      </div>
-                      <div style={{ fontSize: 11, color: "#92979d" }}>Subtotal</div>
-                    </div>
-
-                    <button
-                      type="button"
-                      className="ps-btn-dark"
-                      style={{ height: 34, padding: "0 10px", color: "#fb7185" }}
-                      disabled={busyId === item.itemId}
-                      onClick={() => handleRemove(item.itemId)}
-                      aria-label={`Remove ${item.name}`}
+                  return (
+                    <article
+                      className={`ps-cartx-item-row${!item.available ? " is-unavailable" : ""}`}
+                      key={item.itemId}
                     >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+                      <div className="ps-cartx-item-main">
+                        <div className="ps-cartx-item-meta">
+                          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 12, color: "var(--ps-text-secondary)" }}>
+                            <input
+                              type="checkbox"
+                              checked={!deselectedIds.has(String(item.itemId))}
+                              onChange={() => toggleItemSelection(item.itemId)}
+                            />
+                            <span>Select</span>
+                          </label>
+                          <span className="ps-meta-label ps-cartx-category">
+                            {categoryLabel}
+                          </span>
+                          {item.fulfillmentType === "credit_topup" && Number(item.creditGrant || 0) > 0 && (
+                            <span className="ps-badge running">
+                              +{item.creditGrant} credits
+                            </span>
+                          )}
+                          {!item.available && (
+                            <span className="ps-badge failed">
+                              {item.unavailableReason || "Unavailable"}
+                            </span>
+                          )}
+                        </div>
 
-            <div className="ps-card ps-summary-card">
+                        <h3 className="ps-cartx-item-title">{item.name}</h3>
+
+                        {item.description && (
+                          <p className="ps-cartx-item-desc" title={item.description}>
+                            {item.description}
+                          </p>
+                        )}
+
+                        {details.length > 0 && (
+                          <div className="ps-cartx-config-list">
+                            {details.map((detail) => (
+                              <span className="ps-cartx-config-chip" key={`${item.itemId}-${detail.label}`}>
+                                <span>{detail.label}:</span>
+                                <strong>{detail.value}</strong>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="ps-cartx-unit-price">
+                          Unit price: <strong>{formatPkr(item.unitPricePkr)}</strong>
+                        </div>
+                      </div>
+
+                      <div className="ps-cartx-item-actions">
+                        {canAdjustQuantity(item) ? (
+                          <div
+                            className="ps-cartx-qty-stepper"
+                            role="group"
+                            aria-label={`Quantity for ${item.name}`}
+                          >
+                            <button
+                              type="button"
+                              disabled={isBusy || item.quantity <= 1}
+                              onClick={() => handleQty(item, item.quantity - 1)}
+                              aria-label="Decrease quantity"
+                            >
+                              <Minus size={13} aria-hidden="true" />
+                            </button>
+                            <span>{item.quantity}</span>
+                            <button
+                              type="button"
+                              disabled={isBusy || item.quantity >= item.maxQuantity}
+                              onClick={() => handleQty(item, item.quantity + 1)}
+                              aria-label="Increase quantity"
+                            >
+                              <Plus size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="ps-cartx-fixed-qty">Qty: {item.quantity || 1}</span>
+                        )}
+
+                        <div className="ps-cartx-item-subtotal">
+                          <div className="ps-cartx-subtotal-value">
+                            {formatPkr(item.subtotalPkr)}
+                          </div>
+                          <div className="ps-cartx-subtotal-label">Subtotal</div>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="ps-btn-danger ps-cartx-remove-btn"
+                          disabled={isBusy}
+                          onClick={() => handleRemove(item.itemId)}
+                          aria-label={`Remove ${item.name}`}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          <span>{busyId === item.itemId ? "Removing..." : "Remove"}</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+
+            <aside className="ps-card ps-cartx-summary-card" aria-label="Order summary">
               <h2 className="ps-card-title">Order Summary</h2>
-              <div className="ps-summary-row">
-                <span>Items ({cart?.itemCount || 0})</span>
-                <strong>{formatPkr(cart?.subtotalPkr || 0)}</strong>
-              </div>
-              <div className="ps-summary-row">
-                <span>Discounts</span>
-                <strong>{formatPkr(cart?.discountPkr || 0)}</strong>
-              </div>
-              <div className="ps-summary-row">
-                <span>Currency</span>
-                <strong>PKR</strong>
-              </div>
-              <div className="ps-summary-total">
-                <span>Total</span>
-                <span>{formatPkr(cart?.totalPkr || 0)}</span>
+
+              <div className="ps-cartx-summary-rows">
+                <div className="ps-cartx-summary-row">
+                  <span>Selected Items ({selectedCount} / {itemCount})</span>
+                  <strong>{formatPkr(selectedSubtotalPkr)}</strong>
+                </div>
+
+                {discountPkr > 0 && selectedItems.length === items.length && (
+                  <div className="ps-cartx-summary-row ps-cartx-summary-discount">
+                    <span>Discounts</span>
+                    <strong>-{formatPkr(discountPkr)}</strong>
+                  </div>
+                )}
+
+                <div className="ps-cartx-summary-row">
+                  <span>Currency</span>
+                  <strong>{currency}</strong>
+                </div>
               </div>
 
-              {cart?.hasUnavailableItems && (
-                <div className="ps-alert error" style={{ fontSize: 12 }}>
-                  <AlertTriangle size={15} />
-                  <span>Remove or adjust unavailable items before checkout.</span>
+              <div className="ps-cartx-summary-total">
+                <span>Selected Total</span>
+                <span>{formatPkr(selectedItems.length === items.length ? totalPkr : selectedSubtotalPkr)}</span>
+              </div>
+
+              {hasSelectedUnavailable && (
+                <div className="ps-alert error ps-cartx-summary-alert" role="status">
+                  <AlertTriangle size={15} className="ps-cartx-alert-icon" aria-hidden="true" />
+                  <span>Remove or uncheck unavailable items before checkout.</span>
                 </div>
               )}
 
               <button
                 type="button"
-                className="ps-btn-white"
-                style={{ width: "100%", height: 44 }}
-                disabled={cart?.hasUnavailableItems || items.length === 0}
-                onClick={() => navigate(checkoutPath)}
+                className="ps-btn-white ps-cartx-checkout-btn"
+                disabled={hasSelectedUnavailable || selectedItems.length === 0}
+                onClick={() =>
+                  navigate(checkoutPath, {
+                    state:
+                      selectedItems.length > 0 && selectedItems.length < items.length
+                        ? { selectedItemIds }
+                        : undefined,
+                  })
+                }
               >
                 <span>Proceed to Checkout</span>
-                <ArrowRight size={15} />
+                <ArrowRight size={15} aria-hidden="true" />
               </button>
-            </div>
+            </aside>
           </div>
         )}
       </div>

@@ -18,7 +18,7 @@
    Header
    --------------------------------------------------------------------- */
 
-.ps-header {
+.ps-login-page .ps-header{
   width: 100%;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   background: #000;
@@ -28,7 +28,7 @@
   z-index: 10;
 }
 
-.ps-header-inner {
+.ps-login-page .ps-header-inner{
   max-width: 1180px;
   margin: 0 auto;
   padding: 18px 32px;
@@ -37,7 +37,7 @@
   justify-content: space-between;
 }
 
-.ps-brand {
+.ps-login-page .ps-brand{
   display: inline-flex;
   align-items: center;
   gap: 11px;
@@ -46,17 +46,17 @@
   transition: opacity 0.15s ease;
 }
 
-.ps-brand:hover {
+.ps-login-page .ps-brand:hover{
   opacity: 0.9;
 }
 
-.ps-brand-mark {
+.ps-login-page .ps-brand-mark{
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.ps-brand-name {
+.ps-login-page .ps-brand-name{
   color: #ffffff;
   font-weight: 700;
   font-size: 18.5px;
@@ -64,7 +64,7 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-nav-link {
+.ps-login-page .ps-nav-link{
   color: #92979d;
   font-size: 13px;
   font-weight: 450;
@@ -77,26 +77,26 @@
   border-radius: 8px;
 }
 
-.ps-nav-link:hover {
+.ps-login-page .ps-nav-link:hover{
   color: #ffffff;
 }
 
-.ps-nav-sun {
+.ps-login-page .ps-nav-sun{
   color: #92979d;
   transition: color 0.15s ease;
 }
 
-.ps-nav-link:hover .ps-nav-sun {
+.ps-login-page .ps-nav-link:hover .ps-nav-sun{
   color: #facc15;
 }
 
-.ps-nav-arrow {
+.ps-login-page .ps-nav-arrow{
   color: #92979d;
   opacity: 0.8;
   transition: transform 0.15s ease, color 0.15s ease;
 }
 
-.ps-nav-link:hover .ps-nav-arrow {
+.ps-login-page .ps-nav-link:hover .ps-nav-arrow{
   transform: translate(1px, -1px);
   color: #ffffff;
 }
@@ -105,7 +105,7 @@
    Main Layout & Two-Column Grid
    --------------------------------------------------------------------- */
 
-.ps-main-container {
+.ps-login-page .ps-main-container{
   flex: 1;
   display: flex;
   align-items: center;
@@ -115,7 +115,7 @@
   min-height: calc(100vh - 130px);
 }
 
-.ps-content-grid {
+.ps-login-page .ps-content-grid{
   max-width: 1140px;
   width: 100%;
   display: grid;
@@ -128,14 +128,14 @@
    Left Hero Section
    --------------------------------------------------------------------- */
 
-.ps-hero-section {
+.ps-login-page .ps-hero-section{
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   max-width: 530px;
 }
 
-.ps-eyebrow {
+.ps-login-page .ps-eyebrow{
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -148,7 +148,7 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-eyebrow-dot {
+.ps-login-page .ps-eyebrow-dot{
   width: 5.5px;
   height: 5.5px;
   border-radius: 50%;
@@ -156,7 +156,7 @@
   box-shadow: 0 0 8px rgba(0, 229, 255, 0.8);
 }
 
-.ps-hero-headline {
+.ps-login-page .ps-hero-headline{
   font-family: "Newsreader", "Playfair Display", Georgia, serif;
   font-size: 66px;
   font-weight: 500;
@@ -166,14 +166,14 @@
   margin: 0 0 22px 0;
 }
 
-.ps-hero-headline .ps-hero-italic {
+.ps-login-page .ps-hero-headline .ps-hero-italic{
   font-style: italic;
   font-weight: 400;
   font-family: inherit;
   color: #ffffff;
 }
 
-.ps-hero-description {
+.ps-login-page .ps-hero-description{
   font-size: 15px;
   line-height: 1.62;
   color: #8c9aa8;
@@ -182,11 +182,11 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-desc-break {
+.ps-login-page .ps-desc-break{
   display: block;
 }
 
-.ps-feature-list {
+.ps-login-page .ps-feature-list{
   list-style: none;
   padding: 0;
   margin: 0;
@@ -195,7 +195,7 @@
   gap: 14px;
 }
 
-.ps-feature-item {
+.ps-login-page .ps-feature-item{
   display: flex;
   align-items: center;
   gap: 12px;
@@ -205,24 +205,24 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-feature-dot {
+.ps-login-page .ps-feature-dot{
   width: 6px;
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
-.ps-dot-cyan {
+.ps-login-page .ps-dot-cyan{
   background-color: #00e5ff;
   box-shadow: 0 0 8px rgba(0, 229, 255, 0.75);
 }
 
-.ps-dot-purple {
+.ps-login-page .ps-dot-purple{
   background-color: #c084fc;
   box-shadow: 0 0 8px rgba(192, 132, 252, 0.75);
 }
 
-.ps-dot-green {
+.ps-login-page .ps-dot-green{
   background-color: #4ade80;
   box-shadow: 0 0 8px rgba(74, 222, 128, 0.75);
 }
@@ -231,13 +231,13 @@
    Right Login Card
    --------------------------------------------------------------------- */
 
-.ps-card-section {
+.ps-login-page .ps-card-section{
   display: flex;
   justify-content: flex-end;
   width: 100%;
 }
 
-.ps-card {
+.ps-login-page .ps-card{
   width: 100%;
   max-width: 440px;
   background: #000;
@@ -246,7 +246,7 @@
   padding: 40px 38px 34px;
 }
 
-.ps-card-title {
+.ps-login-page .ps-card-title{
   font-family: "Newsreader", "Playfair Display", Georgia, serif;
   font-size: 33px;
   font-weight: 450;
@@ -256,7 +256,7 @@
   line-height: 1.15;
 }
 
-.ps-card-subtitle {
+.ps-login-page .ps-card-subtitle{
   font-size: 13.5px;
   color: #7e8c9b;
   margin: 0 0 26px 0;
@@ -264,7 +264,7 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-alert-error {
+.ps-login-page .ps-alert-error{
   background: rgba(239, 68, 68, 0.12);
   border: 1px solid rgba(239, 68, 68, 0.28);
   color: #fca5a5;
@@ -275,16 +275,16 @@
   line-height: 1.45;
 }
 
-.ps-form {
+.ps-login-page .ps-form{
   display: flex;
   flex-direction: column;
 }
 
-.ps-form-group {
+.ps-login-page .ps-form-group{
   margin-bottom: 18px;
 }
 
-.ps-form-group label {
+.ps-login-page .ps-form-group label{
   display: block;
   font-size: 13px;
   font-weight: 500;
@@ -293,7 +293,7 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-form-group input {
+.ps-login-page .ps-form-group input{
   width: 100%;
   height: 48px;
   background: #0a0a0a;
@@ -310,28 +310,28 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-form-group input::placeholder {
+.ps-login-page .ps-form-group input::placeholder{
   color: #718096;
 }
 
-.ps-form-group input:focus {
+.ps-login-page .ps-form-group input:focus{
   border-color: rgba(255, 255, 255, 0.25);
   background: #111;
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.04);
 }
 
-.ps-password-input-wrapper {
+.ps-login-page .ps-password-input-wrapper{
   position: relative;
   width: 100%;
   display: flex;
   align-items: center;
 }
 
-.ps-password-input-wrapper input {
+.ps-login-page .ps-password-input-wrapper input{
   padding-right: 44px;
 }
 
-.ps-password-toggle {
+.ps-login-page .ps-password-toggle{
   position: absolute;
   right: 10px;
   top: 50%;
@@ -348,11 +348,11 @@
   transition: color 0.15s ease;
 }
 
-.ps-password-toggle:hover {
+.ps-login-page .ps-password-toggle:hover{
   color: #cbd5e1;
 }
 
-.ps-submit-btn {
+.ps-login-page .ps-submit-btn{
   width: 100%;
   height: 48px;
   border: none;
@@ -371,22 +371,22 @@
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 
-.ps-submit-btn:hover:not(:disabled) {
+.ps-login-page .ps-submit-btn:hover:not(:disabled){
   background: #f1f5f9;
   box-shadow: 0 6px 20px rgba(255, 255, 255, 0.16);
   transform: translateY(-1px);
 }
 
-.ps-submit-btn:active:not(:disabled) {
+.ps-login-page .ps-submit-btn:active:not(:disabled){
   transform: translateY(0);
 }
 
-.ps-submit-btn:disabled {
+.ps-login-page .ps-submit-btn:disabled{
   opacity: 0.65;
   cursor: not-allowed;
 }
 
-.ps-card-footer-links {
+.ps-login-page .ps-card-footer-links{
   margin-top: 22px;
   text-align: center;
   display: flex;
@@ -395,17 +395,17 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-link-line {
+.ps-login-page .ps-link-line{
   font-size: 13px;
   line-height: 1.5;
   margin: 0;
 }
 
-.ps-link-muted {
+.ps-login-page .ps-link-muted{
   color: #7e8c9b;
 }
 
-.ps-link-action {
+.ps-login-page .ps-link-action{
   color: #ffffff;
   font-weight: 600;
   text-decoration: none;
@@ -413,7 +413,7 @@
   transition: color 0.15s ease;
 }
 
-.ps-link-action:hover {
+.ps-login-page .ps-link-action:hover{
   color: #28c3d4;
   text-decoration: underline;
 }
@@ -422,7 +422,7 @@
    Footer
    --------------------------------------------------------------------- */
 
-.ps-footer {
+.ps-login-page .ps-footer{
   width: 100%;
   border-top: 1px solid rgba(255, 255, 255, 0.07);
   background: #000;
@@ -432,7 +432,7 @@
   z-index: 10;
 }
 
-.ps-footer-inner {
+.ps-login-page .ps-footer-inner{
   max-width: 1180px;
   margin: 0 auto;
   padding: 20px 32px;
@@ -441,19 +441,19 @@
   justify-content: space-between;
 }
 
-.ps-footer-copy {
+.ps-login-page .ps-footer-copy{
   color: #556170;
   font-size: 12.5px;
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-footer-nav {
+.ps-login-page .ps-footer-nav{
   display: flex;
   align-items: center;
   gap: 24px;
 }
 
-.ps-footer-nav a {
+.ps-login-page .ps-footer-nav a{
   color: #556170;
   font-size: 12.5px;
   text-decoration: none;
@@ -461,7 +461,7 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
-.ps-footer-nav a:hover {
+.ps-login-page .ps-footer-nav a:hover{
   color: #a2a6ab;
 }
 
@@ -470,78 +470,78 @@
    --------------------------------------------------------------------- */
 
 @media (max-width: 1080px) {
-  .ps-content-grid {
+  .ps-login-page .ps-content-grid{
     gap: 48px;
   }
 
-  .ps-hero-headline {
+  .ps-login-page .ps-hero-headline{
     font-size: 54px;
   }
 }
 
 @media (max-width: 900px) {
-  .ps-main-container {
+  .ps-login-page .ps-main-container{
     padding: 48px 24px;
     min-height: auto;
   }
 
-  .ps-content-grid {
+  .ps-login-page .ps-content-grid{
     grid-template-columns: 1fr;
     gap: 44px;
     max-width: 480px;
   }
 
-  .ps-card-section {
+  .ps-login-page .ps-card-section{
     justify-content: center;
   }
 
-  .ps-hero-section {
+  .ps-login-page .ps-hero-section{
     max-width: 100%;
   }
 
-  .ps-hero-headline {
+  .ps-login-page .ps-hero-headline{
     font-size: 46px;
   }
 
-  .ps-desc-break {
+  .ps-login-page .ps-desc-break{
     display: inline;
   }
 }
 
 @media (max-width: 600px) {
-  .ps-header-inner,
-  .ps-footer-inner {
+  .ps-login-page .ps-header-inner,
+  .ps-login-page .ps-footer-inner{
     padding: 16px 20px;
   }
 
-  .ps-main-container {
+  .ps-login-page .ps-main-container{
     padding: 32px 20px;
   }
 
-  .ps-hero-headline {
+  .ps-login-page .ps-hero-headline{
     font-size: 36px;
     margin-bottom: 16px;
   }
 
-  .ps-hero-description {
+  .ps-login-page .ps-hero-description{
     font-size: 14px;
     margin-bottom: 26px;
   }
 
-  .ps-card {
+  .ps-login-page .ps-card{
     padding: 28px 20px 24px;
     border-radius: 16px;
   }
 
-  .ps-card-title {
+  .ps-login-page .ps-card-title{
     font-size: 27px;
   }
 
-  .ps-card-subtitle {
+  .ps-login-page .ps-card-subtitle{
     margin-bottom: 22px;
   }
 
-  .ps-footer-inner {
+  .ps-login-page .ps-footer-inner{
     flex-direction: column;
     gap: 12px;
     align-items: center;

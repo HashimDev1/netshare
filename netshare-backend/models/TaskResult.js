@@ -105,6 +105,27 @@ const taskResultSchema = new mongoose.Schema(
       default: '',
     },
 
+    observedNetworkType: {
+      type: String,
+      default: 'unknown',
+    },
+
+    observedConnectionClass: {
+      type: String,
+      enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'],
+      default: 'unknown',
+    },
+
+    observedExternalVpn: {
+      type: Boolean,
+      default: false,
+    },
+
+    egressUncertaintyReason: {
+      type: String,
+      default: null,
+    },
+
     publicFetch: {
       contractVersion: { type: Number },
       content: { type: String, validate: {

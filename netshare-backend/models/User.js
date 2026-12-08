@@ -19,6 +19,9 @@ const userSchema = new mongoose.Schema(
       default: "",
     },
     verificationMethod: { type: String, enum: ['email', 'sms'], default: 'email' },
+    notificationPreferences: {
+      emailAlerts: { type: Boolean, default: true },
+    },
 
     password: {
       type: String,
@@ -79,6 +82,33 @@ const userSchema = new mongoose.Schema(
     },
 
     lastOtpSentAt: {
+      type: Date,
+      default: null,
+    },
+
+    resetAuthorizationJti: {
+      type: String,
+      default: null,
+    },
+
+    resetAuthorizationExpires: {
+      type: Date,
+      default: null,
+    },
+
+    pendingEmail: {
+      type: String,
+      lowercase: true,
+      trim: true,
+      default: null,
+    },
+
+    pendingEmailOtpHash: {
+      type: String,
+      default: null,
+    },
+
+    pendingEmailOtpExpires: {
       type: Date,
       default: null,
     },

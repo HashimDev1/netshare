@@ -1,13 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { RefreshCcw, Plus, X } from "lucide-react";
-import axiosInstance from "../../api/axiosInstance";
+import { Download, Plus, RefreshCcw } from "lucide-react";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useSocket } from "../../context/socketState";
+import AddFundsModal from "../../components/wallet/AddFundsModal";
+import {
+  downloadTopUpReceipt,
+  getMyTopUps,
+  getWalletSummary,
+  getWalletTransactions,
+  verifyMyTopUp,
+} from "../../api/walletApi";
+import {
+  formatCreditsValue,
+  formatPkrValue,
+  formatTopUpStatusLabel,
+  formatTransactionCategoryLabel,
+} from "./walletViewHelpers";
 import "./ClientWallet.css";
 
 function ClientWallet() {
   const { socket } = useSocket();
+  const [walletSummary, setWalletSummary] = useState(null);
   const [wallet, setWallet] = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [topUps, setTopUps] = useState([]);
@@ -15,14 +29,8 @@ function ClientWallet() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [txPage, setTxPage] = useState(1);
   const [loadError, setLoadError] = useState("");
-  const [topUpForm, setTopUpForm] = useState({
-    amount: "",
-    paymentMethod: "bank_transfer",
-    referenceNumber: "",
-  });
-  const [proof, setProof] = useState(null);
   const [paymentMessage, setPaymentMessage] = useState("");
-  const [paymentBusy, setPaymentBusy] = useState(false);
+  const [verifyingId, setVerifyingId] = useState("");
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -32,19 +40,20 @@ function ClientWallet() {
       setLoadError("");
 
       const [walletRes, txRes, topUpRes] = await Promise.allSettled([
-        axiosInstance.get("/wallet"),
-        axiosInstance.get("/wallet/transactions"),
-        axiosInstance.get("/wallet/top-ups"),
+        getWalletSummary(),
+        getWalletTransactions(),
+        getMyTopUps(),
       ]);
 
       if (walletRes.status === "fulfilled") {
-        setWallet(walletRes.value.data?.wallet || null);
+        setWalletSummary(walletRes.value || null);
+        setWallet(walletRes.value?.wallet || null);
       }
       if (txRes.status === "fulfilled") {
-        setTransactions(txRes.value.data?.transactions || []);
+        setTransactions(txRes.value?.transactions || []);
       }
       if (topUpRes.status === "fulfilled") {
-        setTopUps(topUpRes.value.data?.requests || []);
+        setTopUps(topUpRes.value?.requests || []);
       }
 
       const firstErr = [walletRes, txRes, topUpRes].find((r) => r.status === "rejected");
@@ -112,74 +121,36 @@ function ClientWallet() {
     return filteredTransactions.slice(start, start + txPageSize);
   }, [filteredTransactions, txPage]);
 
-  useEffect(() => {
-    if (!topUpOpen) return undefined;
-    const onKeyDown = (event) => {
-      if (event.key === "Escape" && !paymentBusy) setTopUpOpen(false);
-    };
-    document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.body.style.overflow = "";
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [topUpOpen, paymentBusy]);
-
-  const submitTopUp = async (event) => {
-    event.preventDefault();
+  const handleVerifyTopUp = async (item) => {
+    setVerifyingId(item._id);
     setPaymentMessage("");
-    const parsedAmount = Number(topUpForm.amount);
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 1000000) {
-      setPaymentMessage("Enter a valid positive top-up amount.");
-      return;
-    }
-    if (!String(topUpForm.referenceNumber || "").trim()) {
-      setPaymentMessage("Payment reference number is required.");
-      return;
-    }
-    if (
-      !proof ||
-      proof.size > 2 * 1024 * 1024 ||
-      !["image/png", "image/jpeg", "application/pdf"].includes(proof.type)
-    ) {
-      setPaymentMessage("Choose a PNG, JPEG, or PDF proof no larger than 2 MB.");
-      return;
-    }
-    setPaymentBusy(true);
     try {
-      const proofBase64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",")[1]);
-        reader.onerror = () => reject(new Error("Could not read payment proof"));
-        reader.readAsDataURL(proof);
-      });
-      await axiosInstance.post("/wallet/top-ups", {
-        amount: Number(topUpForm.amount),
-        paymentMethod: topUpForm.paymentMethod,
-        referenceNumber: topUpForm.referenceNumber,
-        proofMime: proof.type,
-        proofBase64,
-      });
-      setPaymentMessage(
-        "Top-up submitted for manual verification. Your wallet is not credited yet."
-      );
-      setTopUpForm({
-        amount: "",
-        paymentMethod: "bank_transfer",
-        referenceNumber: "",
-      });
-      setProof(null);
-      setTopUpOpen(false);
+      const res = await verifyMyTopUp(item._id);
+      setPaymentMessage(res?.verified ? "Payment verified and credits added to your wallet." : `Current payment state: ${res?.state || "pending"}`);
       await fetchWalletData();
-    } catch (error) {
-      setPaymentMessage(error.response?.data?.message || error.message);
+    } catch (err) {
+      setLoadError(err?.response?.data?.message || "Could not verify top-up payment status.");
     } finally {
-      setPaymentBusy(false);
+      setVerifyingId("");
+    }
+  };
+
+  const handleDownloadReceipt = async (item) => {
+    try {
+      const blob = await downloadTopUpReceipt(item._id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `topup-receipt-${item.topUpReference || item._id}.txt`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setLoadError(err?.response?.data?.message || "Could not download receipt.");
     }
   };
 
   const pendingTopUpsCount = topUps.filter(
-    (t) => t.status === "pending"
+    (t) => ["pending", "pending_verification", "pending_payment", "processing"].includes(t.status)
   ).length;
 
   return (
@@ -190,8 +161,7 @@ function ClientWallet() {
           <div>
             <h1 className="ps-page-title">Wallet &amp; Billing</h1>
             <p className="ps-page-subtitle">
-              Manage your NetShare credits, manual top-up requests, and ledger
-              audit history.
+              Manage purchased credits, Safepay and bank top-ups, and full financial history.
             </p>
           </div>
 
@@ -223,27 +193,23 @@ function ClientWallet() {
            ------------------------------------------------------------- */}
         <div className="ps-wallet-cards-row">
           {/* Available Credits Card */}
-          <div className="ps-card ps-card-teal ps-hero-stat-card ps-wallet-balance-card">
-            <div className="ps-card-decor" aria-hidden="true">
-              <div className="ps-card-decor-outer" />
-              <div className="ps-card-decor-inner" />
-            </div>
-
+          <div className="ps-card ps-hero-stat-card ps-wallet-balance-card">
             <div className="ps-card-header-clean">
               <h2 className="ps-card-title">Available Balance</h2>
               <span className="ps-meta-label">READY TO SPEND</span>
             </div>
 
             <div className="ps-numeral">
-              {loading ? "--" : loadError && !wallet ? "Unavailable" : `${wallet?.balance ?? 0} credits`}
+              {loading ? "--" : loadError && !wallet ? "Unavailable" : `${formatCreditsValue(wallet?.balance)} credits`}
             </div>
 
             <span className="ps-desc-text">
-              1 credit = 1 standard regional execution
+              Purchased: {formatCreditsValue(wallet?.purchasedCredits ?? 0)} · Bonus: {formatCreditsValue(wallet?.promotionalCredits ?? 0)} · Earned: {formatCreditsValue(wallet?.earnedCredits ?? 0)}
             </span>
             <button
               type="button"
-              className="ps-wallet-add-funds-button"
+              className="ps-btn-white"
+              style={{ marginTop: "auto" }}
               onClick={() => setTopUpOpen(true)}
             >
               <Plus size={16} />
@@ -252,161 +218,50 @@ function ClientWallet() {
           </div>
 
           {/* Credits Consumed Card */}
-          <div className="ps-card ps-card-violet ps-hero-stat-card">
-            <div className="ps-card-decor" aria-hidden="true">
-              <div className="ps-card-decor-outer" />
-              <div className="ps-card-decor-inner" />
-            </div>
-
+          <div className="ps-card ps-hero-stat-card">
             <div className="ps-card-header-clean">
               <h2 className="ps-card-title">Credits Consumed</h2>
               <span className="ps-meta-label">LIFETIME USAGE</span>
             </div>
 
             <div className="ps-numeral">
-              {loading ? "--" : loadError && !wallet ? "Unavailable" : `${wallet?.spentCredits ?? 0} credits`}
+              {loading ? "--" : loadError && !wallet ? "Unavailable" : `${formatCreditsValue(wallet?.spentCredits)} credits`}
             </div>
 
             <span className="ps-desc-text">
               {transactions.length > 0
-                ? `Debited: ${billingSummary.debited} · Refunded: ${billingSummary.refunded} · Credited: ${billingSummary.topUpCredited}`
-                : "Deducted on task submission"}
+                ? `Debited: ${formatCreditsValue(billingSummary.debited)} · Refunded: ${formatCreditsValue(billingSummary.refunded)} · Added: ${formatCreditsValue(billingSummary.topUpCredited)}`
+                : "Deducted on task and order settlement"}
             </span>
           </div>
 
           {/* Pending Top-ups Card */}
-          <div className="ps-card ps-card-amber ps-hero-stat-card">
-            <div className="ps-card-decor" aria-hidden="true">
-              <div className="ps-card-decor-outer" />
-            </div>
-
+          <div className="ps-card ps-hero-stat-card">
             <div className="ps-card-header-clean">
               <h2 className="ps-card-title">Pending Top-Ups</h2>
-              <span className="ps-meta-label">AWAITING REVIEW</span>
+              <span className="ps-meta-label">AWAITING COMPLETION</span>
             </div>
 
             <div className="ps-numeral">
               {loading ? "--" : `${pendingTopUpsCount} requests`}
             </div>
 
-            <span className="ps-desc-text">Manual verification in progress</span>
+            <span className="ps-desc-text">
+              Purchase rate: {walletSummary?.topUpConfig?.conversionRatePkrPerCredit ?? 1} PKR / credit
+            </span>
           </div>
         </div>
 
-        {topUpOpen && (
-          <div
-            className="ps-topup-modal-backdrop"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget && !paymentBusy) {
-                setTopUpOpen(false);
-              }
-            }}
-          >
-            <section
-              className="ps-card ps-topup-modal"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="topup-modal-title"
-            >
-              <div className="ps-topup-modal-header">
-                <div>
-                  <span className="ps-meta-label">MANUAL VERIFICATION</span>
-                  <h2 id="topup-modal-title">Add funds</h2>
-                  <p>Enter payment details and attach your receipt.</p>
-                </div>
-                <button
-                  type="button"
-                  className="ps-topup-modal-close"
-                  aria-label="Close add funds dialog"
-                  onClick={() => setTopUpOpen(false)}
-                  disabled={paymentBusy}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <form className="ps-topup-form" onSubmit={submitTopUp}>
-                <div className="ps-form-group">
-                  <label>Credits Requested</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="1000000"
-                    step="1"
-                    placeholder="e.g. 500"
-                    value={topUpForm.amount}
-                    onChange={(e) =>
-                      setTopUpForm({ ...topUpForm, amount: e.target.value })
-                    }
-                    className="ps-input"
-                    required
-                  />
-                </div>
-
-                <div className="ps-form-group">
-                  <label>Payment Method</label>
-                  <select
-                    value={topUpForm.paymentMethod}
-                    onChange={(e) =>
-                      setTopUpForm({ ...topUpForm, paymentMethod: e.target.value })
-                    }
-                    className="ps-select"
-                  >
-                    <option value="bank_transfer">Bank Transfer (IBAN)</option>
-                    <option value="easypaisa">Easypaisa Wallet</option>
-                    <option value="jazzcash">JazzCash Wallet</option>
-                  </select>
-                </div>
-
-                <div className="ps-form-group ps-topup-reference">
-                  <label>Transaction Reference ID</label>
-                  <input
-                    type="text"
-                    required
-                    minLength={6}
-                    maxLength={64}
-                    placeholder="e.g. TRX-98234-871"
-                    value={topUpForm.referenceNumber}
-                    onChange={(e) =>
-                      setTopUpForm({ ...topUpForm, referenceNumber: e.target.value })
-                    }
-                    className="ps-input"
-                  />
-                </div>
-
-                <div className="ps-form-group ps-topup-proof">
-                  <label>Payment Receipt (PNG, JPEG or PDF ? max 2 MB)</label>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,application/pdf"
-                    required
-                    onChange={(e) => setProof(e.target.files?.[0] || null)}
-                    className="ps-input"
-                  />
-                </div>
-
-                <div className="ps-topup-modal-actions">
-                  <button
-                    type="button"
-                    className="ps-btn-dark"
-                    onClick={() => setTopUpOpen(false)}
-                    disabled={paymentBusy}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={paymentBusy}
-                    className="ps-wallet-add-funds-button"
-                  >
-                    <Plus size={16} />
-                    <span>{paymentBusy ? "Submitting..." : "Submit Request"}</span>
-                  </button>
-                </div>
-              </form>
-            </section>
-          </div>
-        )}
+        <AddFundsModal
+          open={topUpOpen}
+          onClose={() => setTopUpOpen(false)}
+          currentBalance={wallet?.balance ?? 0}
+          resultBasePath="/client/wallet/topup/result"
+          onManualSubmitted={() => {
+            setPaymentMessage("Your payment request has been submitted for verification.");
+            void fetchWalletData();
+          }}
+        />
 
         {/* -------------------------------------------------------------
             ROW 3: RECENT TOP-UP AUDIT TRAIL
@@ -414,8 +269,8 @@ function ClientWallet() {
         {topUps.length > 0 && (
           <div className="ps-card ps-table-panel-card">
             <div className="ps-card-header-clean" style={{ marginBottom: 18 }}>
-              <h3 className="ps-card-title">Top-Up Request History</h3>
-              <span className="ps-meta-label">MANUAL VERIFICATION AUDIT</span>
+              <h3 className="ps-card-title">Credit Purchase &amp; Top-Up History</h3>
+              <span className="ps-meta-label">SAFEPAY &amp; MANUAL VERIFICATION</span>
             </div>
 
             <div className="ps-table-wrapper">
@@ -423,34 +278,83 @@ function ClientWallet() {
                 <thead>
                   <tr>
                     <th>Credits</th>
-                    <th>Payment Method</th>
+                    <th>Payable (PKR)</th>
+                    <th>Method</th>
                     <th>Reference</th>
                     <th>Status</th>
-                    <th>Admin Note</th>
+                    <th>Actions / Note</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {topUps.map((item) => (
-                    <tr key={item._id}>
-                      <td style={{ fontWeight: 600, color: "#ffffff" }}>
-                        +{item.amount} credits
-                      </td>
-                      <td style={{ textTransform: "capitalize" }}>
-                        {item.paymentMethod?.replace(/_/g, " ")}
-                      </td>
-                      <td>
-                        <code>{item.referenceNumber}</code>
-                      </td>
-                      <td>
-                        <span className={`ps-badge ${item.status}`}>
-                          {item.status}
-                        </span>
-                      </td>
-                      <td style={{ color: "#92979d", fontSize: 12 }}>
-                        {item.adminNote || "—"}
-                      </td>
-                    </tr>
-                  ))}
+                  {topUps.map((item) => {
+                    const cStatus = item.canonicalStatus || item.status;
+                    return (
+                      <tr key={item._id}>
+                        <td style={{ fontWeight: 600, color: "var(--ps-text-primary)" }}>
+                          +{formatCreditsValue(item.totalCreditsToReceive ?? item.amount)} credits
+                          {Number(item.bonusCredits || 0) > 0 && (
+                            <div style={{ fontSize: 11, color: "var(--ps-emerald)" }}>Includes +{item.bonusCredits} bonus</div>
+                          )}
+                        </td>
+                        <td>
+                          {item.verifiedAmountPkr != null
+                            ? formatPkrValue(item.verifiedAmountPkr)
+                            : item.expectedAmountPkr != null
+                              ? formatPkrValue(item.expectedAmountPkr)
+                              : "—"}
+                        </td>
+                        <td style={{ textTransform: "capitalize" }}>
+                          {item.paymentMethod?.replace(/_/g, " ")}
+                          {item.isSandbox ? " (Sandbox)" : ""}
+                        </td>
+                        <td>
+                          <code>{item.topUpReference || item.referenceNumber}</code>
+                        </td>
+                        <td>
+                          <span className={`ps-badge ${cStatus}`}>
+                            {formatTopUpStatusLabel(cStatus)}
+                          </span>
+                        </td>
+                        <td style={{ fontSize: 12 }}>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                            {item.paymentProvider === "safepay" && ["pending_payment", "processing", "failed"].includes(cStatus) && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="ps-btn-dark"
+                                  style={{ padding: "4px 8px", fontSize: 11 }}
+                                  disabled={verifyingId === item._id}
+                                  onClick={() => handleVerifyTopUp(item)}
+                                >
+                                  {verifyingId === item._id ? "Checking..." : "Verify status"}
+                                </button>
+                                {item.safepayCheckoutUrl && (
+                                  <a
+                                    href={item.safepayCheckoutUrl}
+                                    className="ps-btn-dark"
+                                    style={{ padding: "4px 8px", fontSize: 11, textDecoration: "none" }}
+                                  >
+                                    Pay now
+                                  </a>
+                                )}
+                              </>
+                            )}
+                            {cStatus === "completed" && (
+                              <button
+                                type="button"
+                                className="ps-btn-dark"
+                                style={{ padding: "4px 8px", fontSize: 11 }}
+                                onClick={() => handleDownloadReceipt(item)}
+                              >
+                                <Download size={12} /> Receipt
+                              </button>
+                            )}
+                            {item.adminNote && <span style={{ color: "var(--ps-text-muted)" }}>{item.adminNote}</span>}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -465,7 +369,7 @@ function ClientWallet() {
             <div className="ps-card-header-clean" style={{ marginBottom: 18, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
               <div>
                 <h3 className="ps-card-title">Transaction Ledger</h3>
-                <span className="ps-meta-label">FULL DEBIT, REFUND &amp; CREDIT LOG (MANUAL TOP-UPS ONLY)</span>
+                <span className="ps-meta-label">FULL FINANCIAL LEDGER</span>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <div className="ps-filter-pills">
@@ -535,13 +439,14 @@ function ClientWallet() {
                               tx.type === "credit" ? "completed" : "active"
                             }`}
                           >
-                            {tx.type === "credit" && /refund/i.test(tx.description || "") ? "refund" : tx.type}
+                            {formatTransactionCategoryLabel(tx)}
                           </span>
                         </td>
                         <td style={{ color: "#ffffff", fontWeight: 500 }}>
                           <div>{tx.description}</div>
                           <div style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace" }}>
                             {tx._id}
+                            {tx.metadata?.verifiedAmountPkr != null && ` · Paid ${formatPkrValue(tx.metadata.verifiedAmountPkr)}`}
                           </div>
                         </td>
                         <td>
@@ -567,6 +472,11 @@ function ClientWallet() {
                             {tx.type === "credit" ? "+" : "-"}
                             {tx.amount} {tx.currency === "PKR" ? "PKR" : "credits"}
                           </strong>
+                          {tx.balanceBefore != null && tx.balanceAfter != null && (
+                            <div style={{ fontSize: 11, color: "#94a3b8" }}>
+                              {tx.balanceBefore} → {tx.balanceAfter}
+                            </div>
+                          )}
                         </td>
                         <td>
                           <span className={`ps-badge ${tx.status}`}>

@@ -801,17 +801,17 @@ export default function PublicFetchViewer({
           )}
 
           {relatedPages.length > 0 && (
-            <div style={{ marginTop: 18, padding: 14, borderRadius: 12, background: "rgba(15, 23, 42, 0.55)", border: "1px solid rgba(148, 163, 184, 0.2)" }}>
-              <strong style={{ display: "block", fontSize: 13.5, color: "#f8fafc", marginBottom: 8 }}>
-                Related Collected Pages in Your Workspace ({relatedPages.length})
+            <div style={{ marginTop: 18, padding: 14, borderRadius: 10, background: "var(--ps-card-bg)", border: "1px solid var(--ps-card-border)" }}>
+              <strong style={{ display: "block", fontSize: 13.5, color: "var(--ps-text-primary)", marginBottom: 8 }}>
+                Related Collected Pages ({relatedPages.length})
               </strong>
               <div style={{ display: "grid", gap: 8 }}>
                 {relatedPages.map((rp) => {
                   const inner = (
                     <>
                       <div style={{ minWidth: 0 }}>
-                        <strong style={{ color: "#e2e8f0" }}>{rp.title}</strong>
-                        <div style={{ color: "#94a3b8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rp.url}</div>
+                        <strong style={{ color: "var(--ps-text-primary)" }}>{rp.title}</strong>
+                        <div style={{ color: "var(--ps-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rp.url}</div>
                       </div>
                       <span className="ps-badge completed">{rp.sameDomain ? "Same Domain" : rp.serviceType}</span>
                     </>
@@ -822,7 +822,7 @@ export default function PublicFetchViewer({
                     alignItems: "center",
                     gap: 10,
                     fontSize: 12.5,
-                    borderBottom: "1px solid rgba(148,163,184,0.12)",
+                    borderBottom: "1px solid var(--ps-border-subtle)",
                     paddingBottom: 6,
                     textDecoration: "none",
                   };

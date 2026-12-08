@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 import '../services/vpn_service.dart';
 import '../widgets/custom_button.dart';
 
@@ -96,13 +96,14 @@ class _BatteryOptimizationScreenState extends State<BatteryOptimizationScreen>
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     final statusColor = !_status.verified
-        ? AppColors.textSecondary
+        ? p.textSecondary
         : (_status.backgroundRestricted || !_status.dozeExempt
-            ? AppColors.amber
+            ? p.amber
             : (_status.requiresOemManualCheck
-                ? AppColors.cyan
-                : AppColors.emerald));
+                ? p.cyan
+                : p.emerald));
 
     final deviceSummary = [
       if (_status.manufacturer.isNotEmpty) _status.manufacturer.toUpperCase(),
@@ -111,29 +112,30 @@ class _BatteryOptimizationScreenState extends State<BatteryOptimizationScreen>
     ].join(' · ');
 
     return Scaffold(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: p.canvas,
       appBar: AppBar(
         title: const Text('Background & Battery Guide'),
-        backgroundColor: AppColors.surface,
+        backgroundColor: p.canvas,
+        foregroundColor: p.textPrimary,
         elevation: 0,
         actions: [
           IconButton(
             tooltip: 'Refresh status',
             onPressed: _refreshStatus,
-            icon: const Icon(Icons.refresh_rounded, color: AppColors.cyan),
+            icon: Icon(Icons.refresh_rounded, color: p.cyan),
           ),
         ],
       ),
       body: RefreshIndicator(
         onRefresh: _refreshStatus,
-        color: AppColors.cyan,
+        color: p.cyan,
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: AppColors.surface,
+                color: p.surface,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: statusColor.withValues(alpha: 0.45)),
               ),
@@ -166,38 +168,40 @@ class _BatteryOptimizationScreenState extends State<BatteryOptimizationScreen>
                     const SizedBox(height: 6),
                     Text(
                       deviceSummary,
-                      style: const TextStyle(
-                        color: AppColors.textMuted,
+                      style: TextStyle(
+                        color: p.textMuted,
                         fontSize: 12,
                       ),
                     ),
                   ],
                   const SizedBox(height: 10),
                   _statusRow(
+                    p,
                     'Android Doze Exemption',
                     !_status.verified
                         ? 'Unverified'
                         : (_status.dozeExempt ? 'Granted' : 'Restricted (Not Exempt)'),
                     !_status.verified
-                        ? AppColors.textSecondary
-                        : (_status.dozeExempt ? AppColors.emerald : AppColors.amber),
+                        ? p.textSecondary
+                        : (_status.dozeExempt ? p.emerald : p.amber),
                   ),
                   const SizedBox(height: 6),
                   _statusRow(
+                    p,
                     'Background Restriction Bucket',
                     !_status.verified
                         ? 'Unverified'
                         : (_status.backgroundRestricted ? 'Restricted by OS' : 'Not Restricted'),
                     !_status.verified
-                        ? AppColors.textSecondary
-                        : (_status.backgroundRestricted ? AppColors.rose : AppColors.emerald),
+                        ? p.textSecondary
+                        : (_status.backgroundRestricted ? p.rose : p.emerald),
                   ),
                   if (_status.verified && _status.dozeExempt && _status.requiresOemManualCheck) ...[
                     const SizedBox(height: 10),
-                    const Text(
+                    Text(
                       'Note: Standard Android Doze exemption is enabled, but ColorOS / OEM battery controls cannot be verified programmatically. Confirm "Allow background activity" in App Info -> Battery usage.',
                       style: TextStyle(
-                        color: AppColors.textSecondary,
+                        color: p.textSecondary,
                         fontSize: 12,
                         height: 1.4,
                       ),
@@ -210,29 +214,29 @@ class _BatteryOptimizationScreenState extends State<BatteryOptimizationScreen>
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: AppColors.surface,
+                color: p.surface,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.hairlineBorder),
+                border: Border.all(color: p.border),
               ),
-              child: const Column(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     'Why Unrestricted Background Usage Is Needed',
                     style: TextStyle(
-                      color: AppColors.textPrimary,
+                      color: p.textPrimary,
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  SizedBox(height: 8),
+                  const SizedBox(height: 8),
                   Text(
                     '• Keeps your 10-second Socket.IO heartbeats active when minimized or locked.\n'
                     '• Prevents Android Doze from disconnecting signaling before the 35-second timeout.\n'
                     '• Allows network switches (Wi-Fi <-> Mobile Data) to re-verify your public exit country automatically.\n'
                     '• Android 15 still enforces platform foreground-service quotas (such as 6-hour rolling limits for dataSync services) even when battery optimization is ignored.',
                     style: TextStyle(
-                      color: AppColors.textSecondary,
+                      color: p.textSecondary,
                       fontSize: 12.5,
                       height: 1.45,
                     ),
@@ -245,13 +249,13 @@ class _BatteryOptimizationScreenState extends State<BatteryOptimizationScreen>
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: AppColors.amber.withValues(alpha: 0.1),
+                  color: p.amber.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.amber.withValues(alpha: 0.35)),
+                  border: Border.all(color: p.amber.withValues(alpha: 0.35)),
                 ),
                 child: Text(
                   _actionFeedback!,
-                  style: const TextStyle(color: AppColors.amber, fontSize: 12.5),
+                  style: TextStyle(color: p.amber, fontSize: 12.5),
                 ),
               ),
               const SizedBox(height: 12),
@@ -272,32 +276,32 @@ class _BatteryOptimizationScreenState extends State<BatteryOptimizationScreen>
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: AppColors.surface,
+                color: p.surface,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.hairlineBorder),
+                border: Border.all(color: p.border),
               ),
-              child: const Column(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     'Manual Configuration Steps',
                     style: TextStyle(
-                      color: AppColors.textPrimary,
+                      color: p.textPrimary,
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  SizedBox(height: 8),
+                  const SizedBox(height: 8),
                   Text(
                     'OPPO / ColorOS (Android 15):\n'
-                    '1. Open Settings -> Apps -> App management -> netshare_node_app.\n'
+                    '1. Open Settings -> Apps -> App management -> NetShare.\n'
                     '2. Tap Battery usage -> enable "Allow background activity" (or select Unrestricted).\n'
                     '3. Ensure "Pause app activity if unused" is disabled if testing long idle sessions.\n\n'
                     'Generic Android:\n'
-                    '1. Open Settings -> Apps -> netshare_node_app -> App battery usage.\n'
+                    '1. Open Settings -> Apps -> NetShare -> App battery usage.\n'
                     '2. Enable "Allow background usage" and select "Unrestricted".',
                     style: TextStyle(
-                      color: AppColors.textSecondary,
+                      color: p.textSecondary,
                       fontSize: 12.5,
                       height: 1.45,
                     ),
@@ -311,13 +315,13 @@ class _BatteryOptimizationScreenState extends State<BatteryOptimizationScreen>
     );
   }
 
-  Widget _statusRow(String label, String value, Color valueColor) {
+  Widget _statusRow(NetSharePalette p, String label, String value, Color valueColor) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(
           label,
-          style: const TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
+          style: TextStyle(color: p.textSecondary, fontSize: 12.5),
         ),
         Text(
           value,

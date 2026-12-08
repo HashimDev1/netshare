@@ -1,21 +1,38 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import axiosInstance from '../../api/axiosInstance';
-import ClientLayout from '../../layouts/ClientLayout';
-import { useSocket } from '../../context/socketState';
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Download, Eye, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import axiosInstance from "../../api/axiosInstance";
+import ClientLayout from "../../layouts/ClientLayout";
+import { useSocket } from "../../context/socketState";
 import {
-  ECOMMERCE_SERVICE_TAGLINE,
+  CompactMetricsRow,
+  MonitorEmptyState,
+  MonitorPageHeader,
+  MonitorToolbar,
+  RowActionMenu,
+} from "../../components/client/MonitorPagePrimitives";
+import { downloadJson } from "./monitorExport";
+import {
   displayTimestamp,
   formatMinorUnits,
   formatPriceDelta,
   isEcommerceCreationEnabled,
   summarizeMonitors,
-} from './ecommerceMonitorView';
-import './EcommerceMonitors.css';
+} from "./ecommerceMonitorView";
 
-const metrics = [
-  ['total', 'Products monitored'], ['active', 'Active monitors'], ['inStock', 'In stock'],
-  ['outOfStock', 'Out of stock'], ['changes', 'Products with price movement'], ['checks', 'Completed checks'], ['credits', 'Credits consumed'],
+const HELP_SECTIONS = [
+  {
+    heading: "E-commerce Monitoring",
+    body: "Track public product prices, currency, stock availability, and competitor price shifts over time.",
+  },
+  {
+    heading: "How observations work",
+    bullets: [
+      "Only validated prices and availability observed from public product pages or feeds are shown.",
+      "Click any tracked product to inspect historical price charts, cross-store benchmarks, and AI insights.",
+      "Unused reserved credits refund cleanly if a monitor is paused or cancelled.",
+    ],
+  },
 ];
 
 export default function EcommerceMonitors() {
@@ -24,204 +41,436 @@ export default function EcommerceMonitors() {
   const [monitors, setMonitors] = useState([]);
   const [capabilities, setCapabilities] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [busyId, setBusyId] = useState("");
+  const [confirmCancel, setConfirmCancel] = useState(null);
   const [revision, setRevision] = useState(0);
-  const load = useCallback(async signal => {
-    setLoading(true); setError('');
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [stockFilter, setStockFilter] = useState("all");
+  const [regionFilter, setRegionFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("newest");
+
+  const load = useCallback(async (signal) => {
+    setLoading(true);
+    setError("");
     try {
-      const capRes = await axiosInstance.get('/tasks/capabilities', { signal });
+      const capRes = await axiosInstance.get("/tasks/capabilities", { signal });
       setCapabilities(capRes.data);
-      let listRes;
-      try { listRes = await axiosInstance.get('/ecommerce-monitors?limit=100', { signal }); }
-      catch (err) {
-        if (err.response?.status === 404 && err.response?.data?.code === 'SERVICE_UNAVAILABLE' && capRes.data?.ecommerceMonitorEnabled !== true) {
-          setMonitors([]);
-          setError('Historical monitor reads are unavailable while the e-commerce backend capability is disabled.');
-          return;
-        }
-        throw err;
+      const listRes = await axiosInstance.get("/ecommerce-monitors?limit=100", { signal });
+      if (
+        listRes.data?.serviceType !== "ECOMMERCE_MONITOR" ||
+        !Array.isArray(listRes.data?.monitors)
+      ) {
+        throw new Error("Unable to read stored e-commerce monitors.");
       }
-      if (listRes.data?.serviceType !== 'ECOMMERCE_MONITOR' || !Array.isArray(listRes.data?.monitors)) throw new Error('The monitor history response is incomplete.');
-      setCapabilities(capRes.data); setMonitors(listRes.data.monitors);
+      setMonitors(listRes.data.monitors);
     } catch (err) {
-      if (err.code !== 'ERR_CANCELED') setError(err.response?.data?.message || err.message || 'Could not load stored product monitors.');
-    } finally { setLoading(false); }
+      if (err.code !== "ERR_CANCELED") {
+        setError(
+          err.response?.data?.message ||
+            err.message ||
+            "Could not load product monitors."
+        );
+      }
+    } finally {
+      setLoading(false);
+    }
   }, []);
-  useEffect(() => { const controller = new AbortController(); void Promise.resolve().then(() => { if (!controller.signal.aborted) return load(controller.signal); }); return () => controller.abort(); }, [load, revision]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) return load(controller.signal);
+    });
+    return () => controller.abort();
+  }, [load, revision]);
+
   useEffect(() => {
     if (!socket) return undefined;
-    const onMonitorUpdated = () => setRevision(v => v + 1);
-    socket.on('monitor:updated', onMonitorUpdated);
-    return () => socket.off('monitor:updated', onMonitorUpdated);
+    const onMonitorUpdated = () => setRevision((v) => v + 1);
+    socket.on("monitor:updated", onMonitorUpdated);
+    return () => socket.off("monitor:updated", onMonitorUpdated);
   }, [socket]);
+
   const summary = useMemo(() => summarizeMonitors(monitors), [monitors]);
   const canCreate = isEcommerceCreationEnabled(capabilities);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [stockFilter, setStockFilter] = useState('all');
-  const [viewMode, setViewMode] = useState('cards');
+
+  const regionOptions = useMemo(() => {
+    const regions = [...new Set(monitors.map((m) => m.targetRegion).filter(Boolean))].sort();
+    return [
+      { value: "all", label: "All regions" },
+      ...regions.map((r) => ({ value: r, label: r })),
+    ];
+  }, [monitors]);
 
   const filteredMonitors = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return monitors.filter(m => {
-      if (stockFilter === 'in' && m.stockAvailable !== true) return false;
-      if (stockFilter === 'out' && m.stockAvailable !== false) return false;
+    const rows = monitors.filter((m) => {
+      if (stockFilter === "in" && m.stockAvailable !== true) return false;
+      if (stockFilter === "out" && m.stockAvailable !== false) return false;
+      if (stockFilter === "active" && m.status !== "active") return false;
+      if (regionFilter !== "all" && m.targetRegion !== regionFilter) return false;
       if (q) {
-        const hay = `${m.productName || ''} ${m.extractedTitle || ''} ${m.websiteDomain || ''} ${m.productUrl || ''}`.toLowerCase();
+        const hay = `${m.productName || ""} ${m.extractedTitle || ""} ${m.websiteDomain || ""} ${m.productUrl || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [monitors, searchQuery, stockFilter]);
 
-  const comparisonGroups = useMemo(() => {
-    const byCurrency = new Map();
-    for (const m of monitors) {
-      if (m.currentPriceMinorUnits == null) continue;
-      const cur = String(m.currency || 'USD').toUpperCase();
-      if (!byCurrency.has(cur)) byCurrency.set(cur, []);
-      byCurrency.get(cur).push(m);
+    if (sortBy === "name") {
+      return [...rows].sort((a, b) =>
+        String(a.extractedTitle || a.productName || "").localeCompare(
+          String(b.extractedTitle || b.productName || "")
+        )
+      );
     }
-    return [...byCurrency.entries()]
-      .filter(([, rows]) => rows.length >= 2)
-      .map(([currency, rows]) => ({
-        currency,
-        rows: [...rows].sort((a, b) => (a.currentPriceMinorUnits ?? 0) - (b.currentPriceMinorUnits ?? 0)),
-      }));
-  }, [monitors]);
+    if (sortBy === "changes") {
+      return [...rows].sort(
+        (a, b) =>
+          Math.abs(Number(b.priceChangePercent || 0)) -
+          Math.abs(Number(a.priceChangePercent || 0))
+      );
+    }
+    return rows;
+  }, [monitors, searchQuery, stockFilter, regionFilter, sortBy]);
 
-  const mixedCurrencyCount = useMemo(() => {
-    const distinct = new Set(monitors.filter(m => m.currentPriceMinorUnits != null).map(m => String(m.currency || 'USD').toUpperCase()));
-    return distinct.size;
-  }, [monitors]);
+  const handleTogglePause = async (monitor) => {
+    const action = monitor.status === "paused" ? "resume" : "pause";
+    try {
+      setBusyId(monitor._id);
+      setActionError("");
+      await axiosInstance.put(`/ecommerce-monitors/${encodeURIComponent(monitor._id)}/${action}`);
+      setRevision((v) => v + 1);
+    } catch (err) {
+      setActionError(err.response?.data?.message || `Could not ${action} monitor.`);
+    } finally {
+      setBusyId("");
+    }
+  };
 
-  return <ClientLayout pageTitle="E-commerce Monitoring" pageSubtitle="">
-    <main className="ec-page">
-      <header className="ps-page-header ec-header"><div><p className="ec-kicker">NETSHARE / PRODUCT INTELLIGENCE</p><h1 className="ps-page-title">E-commerce monitoring</h1><p className="ps-page-subtitle">{ECOMMERCE_SERVICE_TAGLINE}</p></div><div className="ec-actions"><button className="ps-btn-dark" disabled={loading} onClick={() => setRevision(value => value + 1)}>Refresh</button>{canCreate && <Link className="ps-btn-white" to="/client/ecommerce-monitors/new">Create monitor</Link>}</div></header>
-      {capabilities && !canCreate && <div className="ec-notice" role="status"><strong>Monitor creation is disabled</strong><span>Both ECOMMERCE_MONITOR and PUBLIC_DATA_FETCH capabilities must be enabled. Previously persisted history remains available when the backend allows reads.</span></div>}
-      {error && <div className="ps-alert error" role="alert"><span>{error}</span><button className="ps-btn-dark" onClick={() => setRevision(value => value + 1)}>Retry</button></div>}
-      <section className="ec-metrics" aria-label="Persisted product monitoring summary">{metrics.map(([key, label]) => <article className="ec-metric" key={key}><span>{label}</span><strong>{loading && !monitors.length ? 'Loading' : error && !monitors.length ? 'Unavailable' : summary[key]}</strong><small>From stored monitor records</small></article>)}</section>
-      <section className="ec-guide-grid" aria-label="How e-commerce monitoring works">
-        <article className="ec-guide-card">
-          <h3>Track what matters</h3>
-          <p>Spot competitor price drops, promotional discounts, stock-outs, restocks, and product description edits automatically without manual checking.</p>
-        </article>
-        <article className="ec-guide-card">
-          <h3>How monitoring works</h3>
-          <ul>
-            <li>1. Paste a public HTTPS product page URL or JSON feed and pick a region.</li>
-            <li>2. Residential Android nodes periodically extract structured price, discount, image, description, and stock metadata.</li>
-            <li>3. Alerts notify you on price drops, restocks, or blocked/unsupported pages.</li>
-          </ul>
-        </article>
-        <article className="ec-guide-card">
-          <h3>Use cases &amp; credit pricing</h3>
-          <p>Ideal for competitor pricing, flash-sale tracking, and distributor MAP audits. Checks bill per run with automatic unused budget refunds (<Link className="ec-inline-link" to="/client/marketplace">view credit packs</Link>).</p>
-        </article>
-      </section>
-      <section className="ec-panel">
-        <div className="ec-panel-heading" style={{ flexWrap: 'wrap', gap: 12 }}>
-          <div><p className="ec-kicker">MONITOR INVENTORY</p><h2>Tracked products</h2></div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <input
-              type="search"
-              placeholder="Search products or domains..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              style={{ background: 'rgba(2,6,23,0.65)', border: '1px solid rgba(148,163,184,0.25)', borderRadius: 8, padding: '6px 10px', color: '#f8fafc', fontSize: 13 }}
-            />
-            {[['all', 'All'], ['in', 'In Stock'], ['out', 'Out of Stock']].map(([val, lbl]) => (
-              <button key={val} type="button" className={stockFilter === val ? 'ps-btn-white' : 'ps-btn-dark'} onClick={() => setStockFilter(val)} style={{ fontSize: 12, padding: '6px 10px' }}>{lbl}</button>
-            ))}
-            <button type="button" className="ps-btn-dark" onClick={() => setViewMode(v => (v === 'cards' ? 'table' : 'cards'))} style={{ fontSize: 12, padding: '6px 10px' }}>
-              {viewMode === 'cards' ? 'Table View' : 'Card View'}
+  const handleConfirmCancel = async () => {
+    if (!confirmCancel) return;
+    try {
+      setBusyId(confirmCancel._id);
+      setActionError("");
+      await axiosInstance.delete(`/ecommerce-monitors/${encodeURIComponent(confirmCancel._id)}`);
+      setConfirmCancel(null);
+      setRevision((v) => v + 1);
+    } catch (err) {
+      setActionError(err.response?.data?.message || "Could not cancel monitor.");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const hasFilters = Boolean(searchQuery.trim() || stockFilter !== "all" || regionFilter !== "all");
+
+  return (
+    <ClientLayout pageTitle="E-commerce Monitoring" pageSubtitle="">
+      <div className="ps-monitor-page">
+        <MonitorPageHeader
+          title="E-commerce Monitoring"
+          subtitle="Track public product prices, currency values, and stock availability across sellers."
+          createTo="/client/ecommerce-monitors/new"
+          createLabel="New Monitor"
+          canCreate={canCreate}
+          onRefresh={() => setRevision((v) => v + 1)}
+          refreshing={loading}
+          helpTitle="E-commerce Monitoring Guide"
+          helpSections={HELP_SECTIONS}
+        />
+
+        {capabilities && !canCreate && (
+          <div className="ps-alert error" role="status">
+            <span>New e-commerce monitor creation is currently unavailable. Stored monitors remain readable below.</span>
+          </div>
+        )}
+
+        {(error || actionError) && (
+          <div className="ps-alert error" role="alert">
+            <span>{error || actionError}</span>
+            <button type="button" className="ps-btn-dark" style={{ height: 32 }} onClick={() => setRevision((v) => v + 1)}>
+              Retry
             </button>
           </div>
-        </div>
-        {loading && !monitors.length ? <div className="ec-empty">Loading saved product monitors…</div> : !error && !filteredMonitors.length ? <div className="ec-empty"><strong>{monitors.length ? 'No products match current filters' : 'No product monitors yet'}</strong><p>{monitors.length ? 'Clear your search or stock filter to view tracked products.' : 'When a monitor is created and its first real observation is stored, its price and availability history will appear here.'}</p>{canCreate && !monitors.length && <Link className="ps-btn-white" to="/client/ecommerce-monitors/new">Set up a monitor</Link>}</div> : viewMode === 'cards' ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 16 }}>
-            {filteredMonitors.map(monitor => {
-              const delta = formatPriceDelta(monitor.currentPriceMinorUnits, monitor.previousPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits);
-              return (
-                <article
-                  key={monitor._id}
-                  onClick={() => navigate(`/client/ecommerce-monitors/${monitor._id}`)}
-                  tabIndex={0}
-                  onKeyDown={event => { if (event.key === 'Enter') navigate(`/client/ecommerce-monitors/${monitor._id}`); }}
-                  style={{ cursor: 'pointer', background: 'rgba(15, 23, 42, 0.72)', border: '1px solid rgba(148, 163, 184, 0.2)', borderRadius: 14, padding: 16, display: 'grid', gap: 10 }}
-                >
-                  <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                    {monitor.productImageUrl ? (
-                      <img src={monitor.productImageUrl} alt={monitor.extractedTitle || monitor.productName} style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10, border: '1px solid rgba(148,163,184,0.2)', flexShrink: 0 }} loading="lazy" referrerPolicy="no-referrer" />
-                    ) : (
-                      <div style={{ width: 64, height: 64, borderRadius: 10, background: 'rgba(30,41,59,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, color: '#64748b', flexShrink: 0 }}>No Image</div>
-                    )}
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <strong style={{ display: 'block', color: '#f8fafc', fontSize: 15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{monitor.extractedTitle || monitor.productName}</strong>
-                      <small style={{ color: '#94a3b8', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{monitor.websiteDomain || monitor.productUrl}</small>
-                      <span className={`ec-stock ${monitor.stockAvailable === true ? 'in' : monitor.stockAvailable === false ? 'out' : 'unknown'}`} style={{ marginTop: 6, display: 'inline-block' }}>
-                        {monitor.stockAvailable === true ? 'In stock' : monitor.stockAvailable === false ? 'Out of stock' : 'Stock unknown'}
-                      </span>
-                    </div>
-                  </div>
-                  {monitor.productDescription && <p style={{ margin: 0, fontSize: 12.5, color: '#cbd5e1', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{monitor.productDescription}</p>}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: 8, borderTop: '1px solid rgba(148,163,184,0.12)', paddingTop: 10 }}>
-                    <div>
-                      <strong style={{ fontSize: 18, color: '#38bdf8' }}>{monitor.currentPrice == null ? 'Pending' : formatMinorUnits(monitor.currentPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}</strong>
-                      {monitor.originalPriceMinorUnits != null && <span className="ec-compare-price" style={{ marginLeft: 8 }}>{formatMinorUnits(monitor.originalPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}</span>}
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                      {monitor.discountPercent != null && <span className="ec-discount-badge">-{monitor.discountPercent}% OFF</span>}
-                      <span className={`ec-direction ${monitor.priceDirection || 'unknown'}`}>{monitor.priceDirection === 'increase' ? '↑ Up' : monitor.priceDirection === 'decrease' ? '↓ Drop' : monitor.priceDirection || '—'}</span>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#94a3b8' }}>
-                    <span>{delta && monitor.priceDirection !== 'initial' ? delta : `${Number(monitor.completedRuns || 0)} checks · ${monitor.targetRegion}`}</span>
-                    <span>{displayTimestamp(monitor.lastObservedAt)}</span>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        ) : <div className="ec-table-wrap"><table className="ec-table"><thead><tr><th>Product</th><th>Latest price</th><th>Change</th><th>Stock</th><th>Region</th><th>Checks</th><th>Last observation</th><th>Status</th></tr></thead><tbody>{filteredMonitors.map(monitor => {
-          const delta = formatPriceDelta(monitor.currentPriceMinorUnits, monitor.previousPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits);
-          return <tr key={monitor._id} onClick={() => navigate(`/client/ecommerce-monitors/${monitor._id}`)} tabIndex="0" onKeyDown={event => { if (event.key === 'Enter') navigate(`/client/ecommerce-monitors/${monitor._id}`); }}><td><div className="ec-product-row-flex">{monitor.productImageUrl && <img className="ec-product-thumb-sm" src={monitor.productImageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />}<div><strong>{monitor.productName}</strong><small>{monitor.websiteDomain ? `${monitor.websiteDomain} · ` : ''}{monitor.productUrl}</small></div></div></td><td>{monitor.currentPrice == null ? 'Not recorded' : formatMinorUnits(monitor.currentPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}{monitor.discountPercent != null && <small><span className="ec-discount-badge">-{monitor.discountPercent}% OFF</span></small>}</td><td><span className={`ec-direction ${monitor.priceDirection || 'unknown'}`}>{monitor.priceDirection === 'increase' ? '↑ Increase' : monitor.priceDirection === 'decrease' ? '↓ Decrease' : monitor.priceDirection === 'unchanged' ? 'Unchanged' : monitor.priceDirection === 'initial' ? 'Initial' : '—'}{monitor.priceChangePercent != null && monitor.priceDirection !== 'initial' ? ` · ${monitor.priceDirection === 'decrease' ? String(monitor.priceChangePercent).replace(/^-/, '') : monitor.priceChangePercent}%` : ''}</span>{delta && monitor.priceDirection !== 'initial' && delta !== 'No change' && <small>{delta}</small>}</td><td><span className={`ec-stock ${monitor.stockAvailable === true ? 'in' : monitor.stockAvailable === false ? 'out' : 'unknown'}`}>{monitor.stockAvailable === true ? 'In stock' : monitor.stockAvailable === false ? 'Out of stock' : 'Unknown'}</span></td><td>{monitor.targetRegion}</td><td>{Number(monitor.completedRuns || 0)} complete <span className="ec-muted">/ {Number(monitor.failedRuns || 0)} failed</span>{monitor.lastFailureCategory && <small style={{ color: '#fbbf24' }}>{monitor.lastFailureCategory.replaceAll('_', ' ')}</small>}</td><td>{displayTimestamp(monitor.lastObservedAt)}</td><td><span className={`ec-status ${monitor.status}`}>{monitor.status?.replaceAll('_', ' ') || 'Unknown'}</span></td></tr>;
-        })}</tbody></table></div>}
-      </section>
+        )}
 
-      {mixedCurrencyCount > 1 && (
-        <div className="ec-notice" role="status">
-          <strong>Multiple currencies tracked</strong>
-          <span>Products with different currencies ({mixedCurrencyCount} currencies) are grouped separately below and never ranked together without exchange conversion.</span>
-        </div>
-      )}
+        <CompactMetricsRow
+          loading={loading && !monitors.length}
+          error={Boolean(error && !monitors.length)}
+          metrics={[
+            { key: "total", label: "Products monitored", value: summary.total },
+            { key: "active", label: "Active monitors", value: summary.active },
+            { key: "inStock", label: "In stock", value: summary.inStock, tone: "good" },
+            {
+              key: "changes",
+              label: "Price changes",
+              value: summary.changes,
+              tone: summary.changes > 0 ? "warn" : "",
+            },
+          ]}
+        />
 
-      {comparisonGroups.map((group) => (
-        <section key={group.currency} className="ec-panel">
-          <div className="ec-panel-heading">
-            <div><p className="ec-kicker">CROSS-STORE BENCHMARK ({group.currency})</p><h2>Competitor &amp; Tracked Product Comparison ({group.currency})</h2></div>
-            <span>Sorted lowest to highest in {group.currency}</span>
-          </div>
-          <div className="ec-table-wrap">
-            <table className="ec-table">
-              <thead><tr><th>Rank</th><th>Product</th><th>Store / Domain</th><th>Current Price</th><th>Discount</th><th>Availability</th><th>Last Checked</th></tr></thead>
-              <tbody>
-                {group.rows.map((m, idx) => (
-                  <tr key={m._id} onClick={() => navigate(`/client/ecommerce-monitors/${m._id}`)} style={{ cursor: 'pointer' }}>
-                    <td><strong>#{idx + 1}</strong></td>
-                    <td><strong>{m.extractedTitle || m.productName}</strong></td>
-                    <td>{m.websiteDomain || '—'}</td>
-                    <td><strong>{formatMinorUnits(m.currentPriceMinorUnits, m.currency, m.currencyFractionDigits)}</strong></td>
-                    <td>{m.discountPercent != null ? <span className="ec-discount-badge">-{m.discountPercent}% OFF</span> : '—'}</td>
-                    <td><span className={`ec-stock ${m.stockAvailable === true ? 'in' : m.stockAvailable === false ? 'out' : 'unknown'}`}>{m.stockAvailable === true ? 'In stock' : m.stockAvailable === false ? 'Out of stock' : 'Unknown'}</span></td>
-                    <td>{displayTimestamp(m.lastObservedAt)}</td>
+        <section className="ps-monitor-panel" aria-label="Product monitoring list">
+          <MonitorToolbar
+            search={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchPlaceholder="Search product name or seller..."
+            filters={[
+              {
+                label: "Filter by stock or status",
+                value: stockFilter,
+                onChange: setStockFilter,
+                options: [
+                  { value: "all", label: "All products" },
+                  { value: "in", label: "In stock" },
+                  { value: "out", label: "Out of stock" },
+                  { value: "active", label: "Active monitors" },
+                ],
+              },
+              {
+                label: "Region",
+                value: regionFilter,
+                onChange: setRegionFilter,
+                options: regionOptions,
+              },
+            ]}
+            sortValue={sortBy}
+            onSortChange={setSortBy}
+            sortOptions={[
+              { value: "newest", label: "Sort: Newest" },
+              { value: "changes", label: "Sort: Price movement" },
+              { value: "name", label: "Sort: Product A–Z" },
+            ]}
+          />
+
+          {loading && !monitors.length ? (
+            <div className="ps-loading-state">Loading product monitors...</div>
+          ) : !error && !filteredMonitors.length ? (
+            <MonitorEmptyState
+              hasFilters={hasFilters}
+              onClearFilters={() => {
+                setSearchQuery("");
+                setStockFilter("all");
+                setRegionFilter("all");
+              }}
+              emptyTitle="No monitors yet."
+              emptyDescription="Track a public HTTPS product page to record live prices and stock changes."
+              createTo="/client/ecommerce-monitors/new"
+              createLabel="New Monitor"
+              canCreate={canCreate}
+            />
+          ) : (
+            <div className="ps-table-wrapper">
+              <table className="ps-monitor-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Seller / website</th>
+                    <th>Latest price</th>
+                    <th>Price change</th>
+                    <th>Stock</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: "right" }}>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {filteredMonitors.map((monitor) => {
+                    const delta = formatPriceDelta(
+                      monitor.currentPriceMinorUnits,
+                      monitor.previousPriceMinorUnits,
+                      monitor.currency,
+                      monitor.currencyFractionDigits
+                    );
+                    const isPaused = monitor.status === "paused";
+                    const title = monitor.extractedTitle || monitor.productName || "Monitored Product";
+                    const seller = monitor.websiteDomain || monitor.productUrl || "—";
+
+                    const rowActions = [
+                      {
+                        label: "View details",
+                        icon: <Eye size={14} />,
+                        onClick: () => navigate(`/client/ecommerce-monitors/${monitor._id}`),
+                      },
+                      {
+                        label: "Check again",
+                        icon: <RefreshCw size={14} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/submit-task?serviceType=PUBLIC_DATA_FETCH&targetUrl=${encodeURIComponent(
+                              monitor.productUrl || ""
+                            )}&targetRegion=${encodeURIComponent(monitor.targetRegion || "")}`
+                          ),
+                      },
+                      ...(["active", "paused"].includes(monitor.status)
+                        ? [
+                            {
+                              label: isPaused ? "Resume monitor" : "Pause monitor",
+                              icon: isPaused ? <Play size={14} /> : <Pause size={14} />,
+                              disabled: busyId === monitor._id,
+                              onClick: () => handleTogglePause(monitor),
+                            },
+                          ]
+                        : []),
+                      {
+                        label: "Ask AI",
+                        icon: <Sparkles size={14} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/agent?serviceType=ECOMMERCE_MONITOR&targetId=${encodeURIComponent(
+                              monitor._id
+                            )}`
+                          ),
+                      },
+                      {
+                        label: "Export JSON",
+                        icon: <Download size={14} />,
+                        onClick: () => downloadJson(`ecommerce-monitor-${monitor._id}.json`, monitor),
+                      },
+                      ...(["active", "paused"].includes(monitor.status)
+                        ? [
+                            {
+                              label: "Cancel monitor",
+                              icon: <Trash2 size={14} />,
+                              danger: true,
+                              disabled: busyId === monitor._id,
+                              onClick: () => setConfirmCancel(monitor),
+                            },
+                          ]
+                        : []),
+                    ];
+
+                    return (
+                      <tr
+                        key={monitor._id}
+                        tabIndex={0}
+                        onClick={() => navigate(`/client/ecommerce-monitors/${monitor._id}`)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") navigate(`/client/ecommerce-monitors/${monitor._id}`);
+                        }}
+                      >
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                            {monitor.productImageUrl && (
+                              <img
+                                src={monitor.productImageUrl}
+                                alt=""
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  e.currentTarget.style.display = "none";
+                                }}
+                                style={{
+                                  width: 34,
+                                  height: 34,
+                                  borderRadius: 6,
+                                  objectFit: "cover",
+                                  border: "1px solid var(--ps-card-border)",
+                                  flexShrink: 0,
+                                }}
+                              />
+                            )}
+                            <div style={{ minWidth: 0 }}>
+                              <span className="ps-cell-primary" title={title}>
+                                {title}
+                              </span>
+                              <span className="ps-cell-secondary">
+                                {monitor.targetRegion || "Global"} · {displayTimestamp(monitor.lastObservedAt)}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <span className="ps-cell-primary" style={{ fontWeight: 400, maxWidth: 200 }} title={monitor.productUrl}>
+                            {seller}
+                          </span>
+                        </td>
+                        <td style={{ whiteSpace: "nowrap", fontWeight: 600 }}>
+                          {monitor.currentPrice == null
+                            ? "Not recorded"
+                            : formatMinorUnits(
+                                monitor.currentPriceMinorUnits,
+                                monitor.currency,
+                                monitor.currencyFractionDigits
+                              )}
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          <span
+                            style={{
+                              color:
+                                monitor.priceDirection === "decrease"
+                                  ? "#34d399"
+                                  : monitor.priceDirection === "increase"
+                                    ? "#fb7185"
+                                    : "var(--ps-text-muted)",
+                              fontWeight:
+                                monitor.priceDirection === "decrease" || monitor.priceDirection === "increase"
+                                  ? 600
+                                  : 400,
+                            }}
+                          >
+                            {delta && monitor.priceDirection !== "initial"
+                              ? delta
+                              : monitor.priceDirection === "initial"
+                                ? "Baseline"
+                                : "—"}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`ps-badge ${
+                              monitor.stockAvailable === true
+                                ? "completed"
+                                : monitor.stockAvailable === false
+                                  ? "failed"
+                                  : ""
+                            }`}
+                          >
+                            {monitor.stockAvailable === true
+                              ? "In stock"
+                              : monitor.stockAvailable === false
+                                ? "Out of stock"
+                                : "Unknown"}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`ps-badge ${monitor.status}`}>
+                            {monitor.status?.replaceAll("_", " ") || "Unknown"}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          <RowActionMenu actions={rowActions} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
-      ))}
-      <p className="ec-footnote">Prices and stock are shown only when validated observations have been persisted. Failed and incomplete checks do not update product state.</p>
-    </main>
-  </ClientLayout>;
+
+        {confirmCancel && (
+          <div className="ps-help-backdrop" role="dialog" aria-modal="true" onClick={() => setConfirmCancel(null)}>
+            <div className="ps-help-dialog" onClick={(e) => e.stopPropagation()}>
+              <h2 style={{ margin: 0, fontSize: 17, color: "#ffffff" }}>Cancel product monitor?</h2>
+              <p style={{ margin: 0, fontSize: 13, color: "var(--ps-text-muted)" }}>
+                Stop tracking <strong>{confirmCancel.productName || confirmCancel.productUrl}</strong> and refund unused reserved credits.
+              </p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="ps-btn-dark" onClick={() => setConfirmCancel(null)}>
+                  Keep running
+                </button>
+                <button type="button" className="ps-btn-danger" disabled={busyId === confirmCancel._id} onClick={handleConfirmCancel}>
+                  {busyId === confirmCancel._id ? "Cancelling..." : "Confirm cancel"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </ClientLayout>
+  );
 }

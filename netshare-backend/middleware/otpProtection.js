@@ -18,13 +18,15 @@ export const checkOtpAttempts = async (req, res, next) => {
     const user = await findIdentity(email);
     if (!user) return next(); // Don't reveal user existence
     
-    // Check lockout
     if (user.otpLockedUntil && new Date() < user.otpLockedUntil) {
       const remainingMs = new Date(user.otpLockedUntil).getTime() - Date.now();
       const remainingMin = Math.ceil(remainingMs / 60000);
-      logger.warn({ email, remainingMin }, 'OTP verification blocked — account locked');
+      logger.warn({ userId: user._id, remainingMin }, 'OTP verification blocked — account locked');
       return res.status(429).json({
         success: false,
+        code: 'OTP_LOCKED',
+        message: `Too many failed attempts. Please try again in ${remainingMin} minute(s).`,
+        retryAfterSeconds: Math.ceil(remainingMs / 1000),
         error: {
           code: 'OTP_LOCKED',
           message: `Too many failed attempts. Please try again in ${remainingMin} minute(s).`,
@@ -80,9 +82,13 @@ export const checkResendCooldown = async (req, res, next) => {
         const waitSec = Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000);
         return res.status(429).json({
           success: false,
+          code: 'RESEND_COOLDOWN',
+          message: `Please wait ${waitSec} seconds before requesting a new OTP.`,
+          retryAfterSeconds: waitSec,
           error: {
             code: 'RESEND_COOLDOWN',
             message: `Please wait ${waitSec} seconds before requesting a new OTP.`,
+            retryAfterSeconds: waitSec,
             requestId: req.requestId,
           },
         });

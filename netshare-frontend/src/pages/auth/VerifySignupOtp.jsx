@@ -3,9 +3,16 @@ import { Link, useNavigate, useLocation } from "react-router-dom";
 import { Sun, ArrowUpRight, CheckCircle2, RotateCw } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import { useAuth } from "../../context/authState";
+import OtpCodeInput, { OTP_LENGTH } from "../../components/auth/OtpCodeInput";
+import {
+  clearPendingVerification,
+  getAuthorizedHomeRoute,
+  getRemainingCooldownSeconds,
+  loadPendingVerification,
+  savePendingVerification,
+} from "../../context/authSessionHelpers";
 import "./Register.css";
 
-const OTP_LENGTH = 6;
 const RESEND_COOLDOWN_SECONDS = 60;
 
 function VerifySignupOtp() {
@@ -13,153 +20,173 @@ function VerifySignupOtp() {
   const location = useLocation();
   const { login } = useAuth();
 
-  const [digits, setDigits] = useState(["", "", "", "", "", ""]);
+  const initialPending = loadPendingVerification("signup");
+  const email = location.state?.email || initialPending?.email || "";
+  const [verificationToken] = useState(
+    () => location.state?.verificationToken || initialPending?.verificationToken || null
+  );
+
+  const [otp, setOtp] = useState("");
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
-  const [error, setError] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
+  const [error, setError] = useState(() => initialPending?.deliveryError || "");
+  const [successMessage, setSuccessMessage] = useState(
+    () => initialPending?.deliveryError ? "" : (initialPending?.deliveryMessage || "")
+  );
   const [isVerified, setIsVerified] = useState(false);
-  const [cooldown, setCooldown] = useState(0);
+  const [cooldown, setCooldown] = useState(() => getRemainingCooldownSeconds(initialPending));
+  const submittingRef = useRef(false);
 
-  // In development mode, devOtp might be provided by backend for testing
-  const [devOtp, setDevOtp] = useState(() => (import.meta.env.DEV ? location.state?.devOtp : undefined));
+  // Persist navigation state into sessionStorage so browser refresh preserves verification context
+  useEffect(() => {
+    if (location.state?.email) {
+      savePendingVerification("signup", {
+        email: location.state.email,
+        verificationToken: location.state.verificationToken || null,
+      });
+    }
+  }, [location.state]);
 
-  const inputRefs = useRef([]);
-  const email = location.state?.email || "";
-
-  // Guard: if no email in state, redirect back to register
+  // Guard: if no email context exists at all, redirect to register
   useEffect(() => {
     if (!email) {
       navigate("/register", { replace: true });
     }
   }, [email, navigate]);
 
-  // Focus the first input on load
+  // Authoritative verification status sync on mount / refresh if verificationToken exists
   useEffect(() => {
-    inputRefs.current[0]?.focus();
-  }, []);
+    if (!verificationToken || isVerified) return;
+    let active = true;
+    axiosInstance
+      .post("/auth/verification-status", { verificationToken })
+      .then((res) => {
+        if (!active) return;
+        const remaining = Number(res.data?.resendCooldownRemaining || 0);
+        if (remaining > 0) {
+          setCooldown(remaining);
+          savePendingVerification("signup", { cooldownSeconds: remaining });
+        }
+        if (res.data?.isVerified) {
+          clearPendingVerification("signup");
+          setSuccessMessage("This email is already verified. Please sign in to continue.");
+          setTimeout(() => navigate("/login", { replace: true }), 1200);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [verificationToken, isVerified, navigate]);
 
   // Cooldown countdown
   useEffect(() => {
-    if (cooldown <= 0) return;
+    if (cooldown <= 0) return undefined;
     const timer = setInterval(() => {
       setCooldown((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => clearInterval(timer);
   }, [cooldown]);
 
-  const handleDigitChange = (index, value) => {
-    const char = value.replace(/\D/g, "").slice(-1);
-    const newDigits = [...digits];
-    newDigits[index] = char;
-    setDigits(newDigits);
-    setError("");
-
-    if (char && index < OTP_LENGTH - 1) {
-      inputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handleKeyDown = (index, e) => {
-    if (e.key === "Backspace") {
-      if (digits[index] === "" && index > 0) {
-        inputRefs.current[index - 1]?.focus();
-      }
-    } else if (e.key === "ArrowLeft" && index > 0) {
-      inputRefs.current[index - 1]?.focus();
-    } else if (e.key === "ArrowRight" && index < OTP_LENGTH - 1) {
-      inputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handlePaste = (e) => {
-    e.preventDefault();
-    const pastedText = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, OTP_LENGTH);
-    if (!pastedText) return;
-
-    const newDigits = [...digits];
-    for (let i = 0; i < OTP_LENGTH; i++) {
-      newDigits[i] = pastedText[i] || "";
-    }
-    setDigits(newDigits);
-    setError("");
-
-    const nextIndex = Math.min(pastedText.length, OTP_LENGTH - 1);
-    inputRefs.current[nextIndex]?.focus();
-  };
-
-  const fullOtp = digits.join("");
-
   const submitVerification = useCallback(
     async (codeToVerify) => {
-      const otpCode = codeToVerify || fullOtp;
-      if (otpCode.length < OTP_LENGTH) {
-        setError("Please enter the complete 6-digit verification code.");
+      const otpCode = String(codeToVerify || otp).replace(/\D/g, "");
+      if (otpCode.length < OTP_LENGTH || submittingRef.current || isVerified) {
+        if (otpCode.length < OTP_LENGTH) {
+          setError("Please enter the complete 6-digit verification code.");
+        }
         return;
       }
 
+      submittingRef.current = true;
       setError("");
+      setSuccessMessage("");
       setLoading(true);
 
       try {
         const res = await axiosInstance.post("/auth/verify-signup-otp", {
           email,
           otp: otpCode,
+          ...(verificationToken ? { verificationToken } : {}),
         });
 
+        clearPendingVerification("signup");
         setIsVerified(true);
-        setSuccessMessage("Email verified successfully! Redirecting...");
+        setSuccessMessage("Email verified successfully! Signing you in...");
 
-        login(res.data.token, res.data.user);
-
-        setTimeout(() => {
-          if (res.data.user.role === "admin") {
-            navigate("/admin/dashboard");
-          } else if (res.data.user.role === "node_participant") {
-            navigate("/node/dashboard");
-          } else {
-            navigate("/client/dashboard");
-          }
-        }, 1000);
+        if (res.data?.token && res.data?.user && login(res.data.token, res.data.user)) {
+          setTimeout(() => {
+            navigate(getAuthorizedHomeRoute(res.data.user.role), { replace: true });
+          }, 700);
+        } else {
+          setTimeout(() => {
+            navigate("/login", { replace: true });
+          }, 900);
+        }
       } catch (err) {
-        setError(err.response?.data?.message || "Invalid or expired verification code.");
+        const data = err.response?.data;
+        setError(data?.message || "Invalid or expired verification code.");
       } finally {
+        submittingRef.current = false;
         setLoading(false);
       }
     },
-    [email, fullOtp, login, navigate]
+    [email, otp, verificationToken, isVerified, login, navigate]
   );
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    submitVerification();
+    void submitVerification();
   };
 
   const handleResend = async () => {
-    if (cooldown > 0 || resending) return;
+    if (cooldown > 0 || resending || loading || isVerified) return;
     setError("");
     setSuccessMessage("");
     setResending(true);
 
     try {
-      const res = await axiosInstance.post("/auth/resend-signup-otp", { email });
-      setCooldown(RESEND_COOLDOWN_SECONDS);
-
-      if (import.meta.env.DEV && res.data.devOtp) {
-        setDevOtp(res.data.devOtp);
-      }
-
-      setSuccessMessage("A fresh verification code has been sent.");
+      const res = await axiosInstance.post("/auth/resend-signup-otp", {
+        email,
+        ...(verificationToken ? { verificationToken } : {}),
+      });
+      const nextCooldown = Number(res.data?.resendCooldownSeconds || RESEND_COOLDOWN_SECONDS);
+      setCooldown(nextCooldown);
+      savePendingVerification("signup", {
+        email,
+        verificationToken,
+        cooldownSeconds: nextCooldown,
+        deliveryError: "",
+        deliveryMessage: res.data?.message || "Check your email for your verification code, including your Spam folder.",
+      });
+      setSuccessMessage(
+        res.data?.message || "Check your email for your verification code, including your Spam folder."
+      );
     } catch (err) {
-      setError(err.response?.data?.message || "Failed to resend code. Please try again shortly.");
+      const data = err.response?.data;
+      const retrySec = Number(data?.retryAfterSeconds || data?.error?.retryAfterSeconds || 0);
+      if (retrySec > 0) {
+        setCooldown(retrySec);
+        savePendingVerification("signup", { email, verificationToken, cooldownSeconds: retrySec });
+      }
+      setError(data?.message || "We couldn't send your verification code. Please try again.");
     } finally {
       setResending(false);
     }
   };
 
+  const handleChangeEmail = () => {
+    clearPendingVerification("signup");
+    navigate("/register");
+  };
+
+  const handleBackToLogin = () => {
+    clearPendingVerification("signup");
+    navigate("/login");
+  };
+
   return (
     <div className="ps-auth-page">
-      {/* Top Header */}
       <header className="ps-header">
         <div className="ps-header-inner">
           <Link to="/" className="ps-brand">
@@ -189,26 +216,25 @@ function VerifySignupOtp() {
             <span className="ps-brand-name">NetShare</span>
           </Link>
 
-          <Link to="/login" className="ps-nav-link">
+          <button type="button" onClick={handleBackToLogin} className="ps-nav-link">
             <Sun size={14} className="ps-nav-sun" />
             <span>Back to Login</span>
             <ArrowUpRight size={13} className="ps-nav-arrow" />
-          </Link>
+          </button>
         </div>
       </header>
 
-      {/* Main View */}
       <main className="ps-main-container">
         <div className="ps-otp-wrapper">
           <div className="ps-card ps-otp-card">
             <div className="ps-eyebrow">
               <span className="ps-eyebrow-dot" />
-              <span>ACCOUNT VERIFICATION</span>
+              <span>EMAIL VERIFICATION</span>
             </div>
 
             <h1 className="ps-card-title">Verify your email.</h1>
             <p className="ps-card-subtitle">
-              We sent a 6-digit confirmation code to{" "}
+              Enter the 6-digit verification code sent to{" "}
               <strong className="ps-target-email">{email}</strong>
             </p>
 
@@ -225,84 +251,63 @@ function VerifySignupOtp() {
               </div>
             )}
 
-            {/* Development OTP Banner (Local Dev Only) */}
-            {import.meta.env.DEV && devOtp && (
-              <div className="ps-alert-dev" role="note">
-                <span className="ps-dev-badge">DEV ONLY</span>
-                <span>OTP Code: <strong>{devOtp}</strong></span>
-                <button
-                  type="button"
-                  className="ps-dev-fill-btn"
-                  onClick={() => {
-                    const chars = String(devOtp).split("").slice(0, OTP_LENGTH);
-                    setDigits(chars);
-                    submitVerification(String(devOtp));
-                  }}
-                >
-                  Auto-fill
-                </button>
-              </div>
-            )}
-
             <form className="ps-form" onSubmit={handleSubmit}>
-              <div className="ps-otp-inputs" onPaste={handlePaste}>
-                {digits.map((digit, index) => (
-                  <input
-                    key={index}
-                    ref={(el) => (inputRefs.current[index] = el)}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={1}
-                    value={digit}
-                    onChange={(e) => handleDigitChange(index, e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(index, e)}
-                    className={`ps-otp-digit ${digit ? "has-value" : ""}`}
-                    aria-label={`Digit ${index + 1}`}
-                    disabled={loading || isVerified}
-                  />
-                ))}
-              </div>
+              <OtpCodeInput
+                value={otp}
+                onChange={(nextOtp) => {
+                  setOtp(nextOtp);
+                  if (error) setError("");
+                }}
+                disabled={loading || isVerified}
+              />
 
               <button
                 className="ps-submit-btn"
                 type="submit"
-                disabled={loading || fullOtp.length < OTP_LENGTH || isVerified}
+                disabled={loading || otp.length < OTP_LENGTH || isVerified}
               >
                 {loading ? "Verifying..." : isVerified ? "Verified!" : "Verify Email"}
               </button>
 
               <div className="ps-otp-resend-row">
-                <span className="ps-link-muted">Didn't receive the code?</span>
+                <span className="ps-link-muted">Didn&apos;t receive the code?</span>
                 <button
                   type="button"
                   className="ps-resend-btn"
                   onClick={handleResend}
-                  disabled={cooldown > 0 || resending || loading}
+                  disabled={cooldown > 0 || resending || loading || isVerified}
                 >
                   {resending ? (
                     <>
                       <RotateCw size={13} className="ps-spin" />
-                      <span>Resending...</span>
+                      <span>Sending...</span>
                     </>
                   ) : cooldown > 0 ? (
                     <span>Resend in {cooldown}s</span>
                   ) : (
-                    <span>Resend code</span>
+                    <span>Resend Code</span>
                   )}
                 </button>
               </div>
 
               <div className="ps-card-footer-links">
                 <p className="ps-link-line">
-                  <Link to="/login" className="ps-link-action">
-                    Back to Login &raquo;
-                  </Link>
+                  <button
+                    type="button"
+                    onClick={handleChangeEmail}
+                    className="ps-resend-btn"
+                  >
+                    Change email
+                  </button>
                 </p>
                 <p className="ps-link-line">
-                  <Link to="/register" className="ps-link-muted">
-                    Register with another email
-                  </Link>
+                  <button
+                    type="button"
+                    onClick={handleBackToLogin}
+                    className="ps-resend-btn"
+                  >
+                    Back to Login &raquo;
+                  </button>
                 </p>
               </div>
             </form>
@@ -310,7 +315,6 @@ function VerifySignupOtp() {
         </div>
       </main>
 
-      {/* Footer */}
       <footer className="ps-footer">
         <div className="ps-footer-inner">
           <span className="ps-footer-copy">© 2026 NetShare Inc.</span>

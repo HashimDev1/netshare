@@ -1,25 +1,59 @@
-import { useEffect, useState, useMemo } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import {
-  Activity,
-  Plus,
-  Search,
-  RefreshCw,
-  Globe,
-  Clock,
-  ExternalLink,
-  ShieldAlert,
-  Radio,
-  CheckCircle,
-} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Download, Eye, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useSocket } from "../../context/socketState";
 import {
-  isRegionalUptimeMonitorEnabled,
+  CompactMetricsRow,
+  MonitorEmptyState,
+  MonitorPageHeader,
+  MonitorToolbar,
+  RowActionMenu,
+} from "../../components/client/MonitorPagePrimitives";
+import { downloadJson } from "./monitorExport";
+import {
+  formatLatency,
   getMonitorStatusMeta,
+  isRegionalUptimeMonitorEnabled,
 } from "./regionalUptimeView";
-import "./UptimeMonitors.css";
+
+const HELP_SECTIONS = [
+  {
+    heading: "Regional Uptime Monitoring",
+    body: "Measures real HTTPS endpoint reachability and response latency from residential nodes inside your selected country.",
+  },
+  {
+    heading: "Availability & routing",
+    bullets: [
+      "Distinguishes website HTTP errors/timeouts from temporary node availability.",
+      "Direct and VPN execution classifications are recorded transparently per check.",
+      "Detailed latency timelines and run logs open inside each monitor's detail view.",
+    ],
+  },
+];
+
+const classifyEndpointAvailability = (monitor) => {
+  const completed = Number(monitor.completedRuns || 0);
+  const failed = Number(monitor.failedRuns || 0);
+  if (completed === 0 && failed === 0) {
+    return { label: "Not yet checked", tone: "", isHealthy: null };
+  }
+  const errLower = String(monitor.lastErrorReason || "").toLowerCase();
+  if (errLower.includes("no eligible") || errLower.includes("node")) {
+    return { label: "No regional node available", tone: "pending", isHealthy: null };
+  }
+  if (monitor.lastStatusCode != null) {
+    const matches = Number(monitor.lastStatusCode) === Number(monitor.expectedStatusCode || 200);
+    return matches
+      ? { label: `Reachable (HTTP ${monitor.lastStatusCode})`, tone: "completed", isHealthy: true }
+      : { label: `Target issue (HTTP ${monitor.lastStatusCode})`, tone: "failed", isHealthy: false };
+  }
+  if (failed > 0 && completed === 0) {
+    return { label: "Target unreachable", tone: "failed", isHealthy: false };
+  }
+  return { label: "Available", tone: "completed", isHealthy: true };
+};
 
 function UptimeMonitors() {
   const navigate = useNavigate();
@@ -27,26 +61,31 @@ function UptimeMonitors() {
   const [monitors, setMonitors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [busyId, setBusyId] = useState("");
+  const [confirmCancel, setConfirmCancel] = useState(null);
   const [featureEnabled, setFeatureEnabled] = useState(false);
+
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [regionFilter, setRegionFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("newest");
 
   const loadData = async () => {
     try {
       setLoading(true);
       setError("");
-
-      const capRes = await axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} }));
-      const enabled = isRegionalUptimeMonitorEnabled(capRes.data);
-      setFeatureEnabled(enabled);
-
-      const res = await axiosInstance.get("/uptime-monitors");
+      const [capRes, res] = await Promise.all([
+        axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} })),
+        axiosInstance.get("/uptime-monitors"),
+      ]);
+      setFeatureEnabled(isRegionalUptimeMonitorEnabled(capRes.data));
       setMonitors(res.data?.monitors || []);
     } catch (err) {
       setError(
         err.response?.data?.message ||
-        err.message ||
-        "Failed to load uptime monitors."
+          err.message ||
+          "Failed to load uptime monitors."
       );
     } finally {
       setLoading(false);
@@ -56,7 +95,8 @@ function UptimeMonitors() {
   useEffect(() => {
     let active = true;
     void Promise.resolve().then(() => {
-      if (active) loadData();
+      if (active) return loadData();
+      return undefined;
     });
     return () => {
       active = false;
@@ -65,376 +105,319 @@ function UptimeMonitors() {
 
   useEffect(() => {
     if (!socket) return undefined;
-    const onMonitorUpdated = () => {
-      void loadData();
-    };
+    const onMonitorUpdated = () => void loadData();
     socket.on("monitor:updated", onMonitorUpdated);
     return () => socket.off("monitor:updated", onMonitorUpdated);
   }, [socket]);
 
-  const filteredMonitors = useMemo(() => {
-    return monitors.filter((monitor) => {
-      const matchesSearch =
-        search === "" ||
-        monitor.targetUrl?.toLowerCase().includes(search.toLowerCase()) ||
-        monitor.targetRegion?.toLowerCase().includes(search.toLowerCase());
-
-      const matchesStatus =
-        statusFilter === "all" || monitor.status === statusFilter;
-
-      return matchesSearch && matchesStatus;
-    });
-  }, [monitors, search, statusFilter]);
-
-  const stats = useMemo(() => {
-    const total = monitors.length;
-    const active = monitors.filter((m) => m.status === "active").length;
-    const completed = monitors.filter((m) => m.status === "completed").length;
-    const totalRuns = monitors.reduce((sum, m) => sum + (m.completedRuns || 0) + (m.failedRuns || 0), 0);
-    return { total, active, completed, totalRuns };
+  const regionOptions = useMemo(() => {
+    const regions = [...new Set(monitors.map((m) => m.targetRegion).filter(Boolean))].sort();
+    return [
+      { value: "all", label: "All regions" },
+      ...regions.map((r) => ({ value: r, label: r })),
+    ];
   }, [monitors]);
 
+  const filteredMonitors = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const rows = monitors.filter((m) => {
+      if (statusFilter !== "all" && m.status !== statusFilter) return false;
+      if (regionFilter !== "all" && m.targetRegion !== regionFilter) return false;
+      if (q) {
+        const hay = `${m.targetUrl || ""} ${m.targetRegion || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (sortBy === "latency") {
+      return [...rows].sort(
+        (a, b) =>
+          Number(a.lastLatencyMs ?? 999999) - Number(b.lastLatencyMs ?? 999999)
+      );
+    }
+    if (sortBy === "url") {
+      return [...rows].sort((a, b) =>
+        String(a.targetUrl || "").localeCompare(String(b.targetUrl || ""))
+      );
+    }
+    return rows;
+  }, [monitors, search, statusFilter, regionFilter, sortBy]);
+
+  const stats = useMemo(() => {
+    let availableEndpoints = 0;
+    let attention = 0;
+    for (const m of monitors) {
+      const avail = classifyEndpointAvailability(m);
+      if (avail.isHealthy === true) availableEndpoints += 1;
+      else if (avail.isHealthy === false) attention += 1;
+    }
+    return {
+      total: monitors.length,
+      active: monitors.filter((m) => m.status === "active").length,
+      availableEndpoints,
+      attention,
+    };
+  }, [monitors]);
+
+  const handleTogglePause = async (monitor) => {
+    const action = monitor.status === "paused" ? "resume" : "pause";
+    try {
+      setBusyId(monitor._id);
+      setActionError("");
+      await axiosInstance.put(`/uptime-monitors/${encodeURIComponent(monitor._id)}/${action}`);
+      await loadData();
+    } catch (err) {
+      setActionError(err.response?.data?.message || `Could not ${action} monitor.`);
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!confirmCancel) return;
+    try {
+      setBusyId(confirmCancel._id);
+      setActionError("");
+      await axiosInstance.delete(`/uptime-monitors/${encodeURIComponent(confirmCancel._id)}`);
+      setConfirmCancel(null);
+      await loadData();
+    } catch (err) {
+      setActionError(err.response?.data?.message || "Could not cancel monitor.");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const hasFilters = Boolean(search.trim() || statusFilter !== "all" || regionFilter !== "all");
+
   return (
-    <ClientLayout
-      pageTitle="Regional Uptime Monitoring"
-      pageSubtitle=""
-    >
-      <div className="ps-overview-page uptime-monitors-page">
-        {/* Top Header Row matching NetShare style */}
-        <div className="ps-page-header">
-          <div>
-            <h1 className="ps-page-title">Regional Uptime Monitoring</h1>
-            <p className="ps-page-subtitle">
-              Decentralized synthetic uptime checks from geographic edge nodes.
-            </p>
-          </div>
+    <ClientLayout pageTitle="Regional Uptime Monitoring" pageSubtitle="">
+      <div className="ps-monitor-page">
+        <MonitorPageHeader
+          title="Regional Uptime Monitoring"
+          subtitle="Verify endpoint availability and response latency from regional residential nodes."
+          createTo="/client/uptime-monitors/new"
+          createLabel="New Monitor"
+          canCreate={featureEnabled}
+          onRefresh={loadData}
+          refreshing={loading}
+          helpTitle="Regional Uptime Monitoring Guide"
+          helpSections={HELP_SECTIONS}
+        />
 
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <button
-              type="button"
-              className="ps-btn-dark"
-              onClick={loadData}
-              disabled={loading}
-              title="Refresh monitors"
-            >
-              <RefreshCw size={14} className={loading ? "spin" : ""} />
-              <span>Refresh</span>
-            </button>
-
-            <Link
-              to="/client/uptime-monitors/new"
-              className={`ps-btn-white ${!featureEnabled ? "disabled" : ""}`}
-              aria-disabled={!featureEnabled}
-              style={!featureEnabled ? { opacity: 0.45, pointerEvents: "none" } : undefined}
-              onClick={(e) => {
-                if (!featureEnabled) e.preventDefault();
-              }}
-            >
-              <Plus size={15} />
-              <span>Create Monitor</span>
-            </Link>
-          </div>
-        </div>
-
-        {/* Feature Gating Alert */}
         {!loading && !featureEnabled && (
-          <div className="ps-alert error" role="alert">
-            <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
-              <ShieldAlert size={20} style={{ flexShrink: 0, marginTop: 2 }} />
-              <div>
-                <strong>Regional Uptime Monitoring is Currently Disabled</strong>
-                <p style={{ margin: "4px 0 0", fontSize: 12.5, opacity: 0.9 }}>
-                  This service is governed by backend feature gating (<code>REGIONAL_UPTIME_MONITOR_ENABLED</code>).
-                  Synthetic regional polling and automated health check dispatch are currently unavailable.
-                </p>
-              </div>
-            </div>
+          <div className="ps-alert error" role="status">
+            <span>New regional uptime monitor creation is currently paused by platform settings. Stored monitors remain readable below.</span>
           </div>
         )}
 
-        {/* Error Alert */}
-        {error && (
+        {(error || actionError) && (
           <div className="ps-alert error" role="alert">
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={loadData}
-              className="ps-btn-dark"
-              style={{ height: 30, padding: "0 12px", fontSize: 12 }}
-            >
-              <RefreshCw size={12} /> Retry
+            <span>{error || actionError}</span>
+            <button type="button" onClick={loadData} className="ps-btn-dark" style={{ height: 32 }}>
+              Retry
             </button>
           </div>
         )}
 
-        {/* Summary Metric Counters */}
-        {featureEnabled && (
-          <section className="uptime-metrics-grid" aria-label="Uptime Monitor Metrics">
-            <div className="ps-card ps-card-teal uptime-metric-card">
-              <div className="ps-card-decor" aria-hidden="true">
-                <div className="ps-card-decor-outer" />
-                <div className="ps-card-decor-inner" />
-              </div>
-              <div className="ps-card-header-clean">
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <h2 className="ps-card-title">Total Monitors</h2>
-                  <Activity size={17} style={{ color: "var(--ps-accent-teal)" }} />
-                </div>
-                <span className="ps-meta-label">CONFIGURED TARGETS</span>
-              </div>
-              <div className="ps-numeral">{loading ? "--" : stats.total}</div>
-              <span className="ps-desc-text">Registered health checks</span>
-            </div>
+        <CompactMetricsRow
+          loading={loading && !monitors.length}
+          error={Boolean(error && !monitors.length)}
+          metrics={[
+            { key: "total", label: "Total monitors", value: stats.total },
+            { key: "active", label: "Active monitors", value: stats.active },
+            { key: "avail", label: "Available endpoints", value: stats.availableEndpoints, tone: "good" },
+            {
+              key: "attention",
+              label: "Requiring attention",
+              value: stats.attention,
+              tone: stats.attention > 0 ? "bad" : "",
+            },
+          ]}
+        />
 
-            <div className="ps-card ps-card-emerald uptime-metric-card">
-              <div className="ps-card-decor" aria-hidden="true">
-                <div className="ps-card-decor-outer" />
-                <div className="ps-card-decor-inner" />
-              </div>
-              <div className="ps-card-header-clean">
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <h2 className="ps-card-title">Active Monitoring</h2>
-                  <Radio size={17} style={{ color: "var(--ps-accent-emerald)" }} />
-                </div>
-                <span className="ps-meta-label">CURRENTLY EXECUTING</span>
-              </div>
-              <div className="ps-numeral">{loading ? "--" : stats.active}</div>
-              <span className="ps-desc-text">Continuous polling active</span>
-            </div>
+        <section className="ps-monitor-panel" aria-label="Regional uptime monitors">
+          <MonitorToolbar
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Search website or region..."
+            filters={[
+              {
+                label: "Monitor status",
+                value: statusFilter,
+                onChange: setStatusFilter,
+                options: [
+                  { value: "all", label: "All statuses" },
+                  { value: "active", label: "Active" },
+                  { value: "paused", label: "Paused" },
+                  { value: "completed", label: "Completed" },
+                  { value: "budget_exhausted", label: "Budget reached" },
+                  { value: "cancelled", label: "Cancelled" },
+                ],
+              },
+              {
+                label: "Region",
+                value: regionFilter,
+                onChange: setRegionFilter,
+                options: regionOptions,
+              },
+            ]}
+            sortValue={sortBy}
+            onSortChange={setSortBy}
+            sortOptions={[
+              { value: "newest", label: "Sort: Newest" },
+              { value: "latency", label: "Sort: Fastest latency" },
+              { value: "url", label: "Sort: Website A–Z" },
+            ]}
+          />
 
-            <div className="ps-card ps-card-amber uptime-metric-card">
-              <div className="ps-card-decor" aria-hidden="true">
-                <div className="ps-card-decor-outer" />
-                <div className="ps-card-decor-inner" />
-              </div>
-              <div className="ps-card-header-clean">
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <h2 className="ps-card-title">Completed</h2>
-                  <CheckCircle size={17} style={{ color: "var(--ps-accent-amber)" }} />
-                </div>
-                <span className="ps-meta-label">BUDGETS FULFILLED</span>
-              </div>
-              <div className="ps-numeral">{loading ? "--" : stats.completed}</div>
-              <span className="ps-desc-text">Finished all run cycles</span>
-            </div>
+          {loading && !monitors.length ? (
+            <div className="ps-loading-state">Loading uptime monitors...</div>
+          ) : !error && !filteredMonitors.length ? (
+            <MonitorEmptyState
+              hasFilters={hasFilters}
+              onClearFilters={() => {
+                setSearch("");
+                setStatusFilter("all");
+                setRegionFilter("all");
+              }}
+              emptyTitle="No monitors yet."
+              emptyDescription="Set up a regional uptime monitor to verify website availability and latency."
+              createTo="/client/uptime-monitors/new"
+              createLabel="New Monitor"
+              canCreate={featureEnabled}
+            />
+          ) : (
+            <div className="ps-table-wrapper">
+              <table className="ps-monitor-table">
+                <thead>
+                  <tr>
+                    <th>Website</th>
+                    <th>Region</th>
+                    <th>Last observed availability</th>
+                    <th>Response latency</th>
+                    <th>Last checked</th>
+                    <th style={{ textAlign: "right" }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredMonitors.map((monitor) => {
+                    const avail = classifyEndpointAvailability(monitor);
+                    const statusMeta = getMonitorStatusMeta(monitor.status);
+                    const isPaused = monitor.status === "paused";
+                    const routeMode = monitor.lastExecutionMode || monitor.executionClass || "";
 
-            <div className="ps-card ps-card-violet uptime-metric-card">
-              <div className="ps-card-decor" aria-hidden="true">
-                <div className="ps-card-decor-outer" />
-                <div className="ps-card-decor-inner" />
-              </div>
-              <div className="ps-card-header-clean">
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <h2 className="ps-card-title">Checks Dispatched</h2>
-                  <Globe size={17} style={{ color: "var(--ps-accent-violet)" }} />
-                </div>
-                <span className="ps-meta-label">EDGE EXECUTIONS</span>
-              </div>
-              <div className="ps-numeral">{loading ? "--" : stats.totalRuns}</div>
-              <span className="ps-desc-text">Synthetic runs across nodes</span>
-            </div>
-          </section>
-        )}
+                    const rowActions = [
+                      {
+                        label: "View details",
+                        icon: <Eye size={14} />,
+                        onClick: () => navigate(`/client/uptime-monitors/${monitor._id}`),
+                      },
+                      {
+                        label: "Check again",
+                        icon: <RefreshCw size={14} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/submit-task?serviceType=performance_testing&targetUrl=${encodeURIComponent(
+                              monitor.targetUrl || ""
+                            )}&targetRegion=${encodeURIComponent(monitor.targetRegion || "")}`
+                          ),
+                      },
+                      ...(["active", "paused"].includes(monitor.status)
+                        ? [
+                            {
+                              label: isPaused ? "Resume monitor" : "Pause monitor",
+                              icon: isPaused ? <Play size={14} /> : <Pause size={14} />,
+                              disabled: busyId === monitor._id,
+                              onClick: () => handleTogglePause(monitor),
+                            },
+                          ]
+                        : []),
+                      {
+                        label: "Ask AI",
+                        icon: <Sparkles size={14} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/agent?serviceType=REGIONAL_UPTIME_MONITOR&targetId=${encodeURIComponent(
+                              monitor._id
+                            )}`
+                          ),
+                      },
+                      {
+                        label: "Export JSON",
+                        icon: <Download size={14} />,
+                        onClick: () => downloadJson(`uptime-monitor-${monitor._id}.json`, monitor),
+                      },
+                      ...(["active", "paused"].includes(monitor.status)
+                        ? [
+                            {
+                              label: "Cancel monitor",
+                              icon: <Trash2 size={14} />,
+                              danger: true,
+                              disabled: busyId === monitor._id,
+                              onClick: () => setConfirmCancel(monitor),
+                            },
+                          ]
+                        : []),
+                    ];
 
-        {/* Controls Toolbar: Search & Filter */}
-        {featureEnabled && (
-          <div className="ps-table-filter-bar">
-            <div className="ps-search-input-wrap">
-              <Search size={14} />
-              <input
-                type="text"
-                placeholder="Search by URL or region..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="ps-search-field"
-              />
-              {search && (
-                <button
-                  type="button"
-                  className="ccm-search-clear"
-                  onClick={() => setSearch("")}
-                  title="Clear search"
-                >
-                  ×
-                </button>
-              )}
-            </div>
-
-            <div className="ps-filter-pills">
-              {["all", "active", "paused", "completed", "budget_exhausted", "cancelled"].map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  className={`ps-filter-pill-btn ${statusFilter === st ? "active" : ""}`}
-                  onClick={() => setStatusFilter(st)}
-                >
-                  {st === "all" ? `All (${monitors.length})` : st.replace("_", " ")}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Loading State */}
-        {loading && (
-          <div className="ps-loading-state">
-            <RefreshCw size={20} className="spin" />
-            <span>Loading regional uptime monitors...</span>
-          </div>
-        )}
-
-        {/* Empty State */}
-        {!loading && !error && featureEnabled && filteredMonitors.length === 0 && (
-          <div className="ps-card ps-empty-state">
-            <Activity size={42} style={{ margin: "0 auto 14px", opacity: 0.35, color: "var(--ps-accent-teal)" }} />
-            <h3 style={{ color: "#ffffff", fontSize: 16, fontWeight: 650, margin: "0 0 6px" }}>
-              No Uptime Monitors Found
-            </h3>
-            <p style={{ margin: "0 auto 18px", color: "var(--ps-text-dim)", fontSize: 13, maxWidth: 440 }}>
-              {search || statusFilter !== "all"
-                ? "No monitors match your current filter criteria."
-                : "Continuous synthetic monitoring has not been scheduled yet. Create your first monitor to start measuring availability from regional nodes."}
-            </p>
-            {search || statusFilter !== "all" ? (
-              <button
-                type="button"
-                className="ps-btn-dark"
-                onClick={() => {
-                  setSearch("");
-                  setStatusFilter("all");
-                }}
-              >
-                Clear Filters
-              </button>
-            ) : (
-              <Link to="/client/uptime-monitors/new" className="ps-btn-white">
-                <Plus size={15} />
-                <span>Create Monitor</span>
-              </Link>
-            )}
-          </div>
-        )}
-
-        {/* Monitors Cards Grid */}
-        {!loading && !error && featureEnabled && filteredMonitors.length > 0 && (
-          <div className="uptime-cards-grid">
-            {filteredMonitors.map((monitor) => {
-              const meta = getMonitorStatusMeta(monitor.status);
-              const progressPct = monitor.maxRuns > 0
-                ? Math.min(100, Math.round(((monitor.completedRuns + monitor.failedRuns) / monitor.maxRuns) * 100))
-                : 0;
-
-              return (
-                <div
-                  key={monitor._id}
-                  className="ps-card uptime-card"
-                  onClick={() => navigate(`/client/uptime-monitors/${monitor._id}`)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      navigate(`/client/uptime-monitors/${monitor._id}`);
-                    }
-                  }}
-                >
-                  <div className="ps-card-decor" aria-hidden="true">
-                    <div className="ps-card-decor-outer" />
-                  </div>
-
-                  {/* Card Header */}
-                  <div className="uptime-card-header">
-                    <div className="uptime-card-title-group">
-                      <Globe size={16} className="uptime-url-icon" />
-                      <span className="uptime-url-text" title={monitor.targetUrl}>
-                        {monitor.targetUrl}
-                      </span>
-                      <a
-                        href={monitor.targetUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="uptime-external-link"
-                        title="Open URL in new tab"
+                    return (
+                      <tr
+                        key={monitor._id}
+                        tabIndex={0}
+                        onClick={() => navigate(`/client/uptime-monitors/${monitor._id}`)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") navigate(`/client/uptime-monitors/${monitor._id}`);
+                        }}
                       >
-                        <ExternalLink size={13} />
-                      </a>
-                    </div>
+                        <td>
+                          <span className="ps-cell-primary" title={monitor.targetUrl}>
+                            {monitor.targetUrl}
+                          </span>
+                          <span className="ps-cell-secondary">
+                            {statusMeta.label} · Every {monitor.intervalMinutes}m
+                            {routeMode ? ` · ${routeMode}` : ""}
+                          </span>
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>{monitor.targetRegion || "—"}</td>
+                        <td>
+                          <span className={`ps-badge ${avail.tone}`}>{avail.label}</span>
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          {monitor.lastLatencyMs != null ? formatLatency(monitor.lastLatencyMs) : "—"}
+                        </td>
+                        <td style={{ whiteSpace: "nowrap", color: "var(--ps-text-muted)" }}>
+                          {monitor.lastRunAt ? new Date(monitor.lastRunAt).toLocaleString() : "Not yet checked"}
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          <RowActionMenu actions={rowActions} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
 
-                    <span className={`ps-badge ${monitor.status}`}>
-                      {meta.label}
-                    </span>
-                  </div>
-
-                  {/* Badges Bar */}
-                  <div className="uptime-card-badges">
-                    <span className="uptime-badge-region">{monitor.targetRegion}</span>
-                    <span className="uptime-badge-interval">
-                      <Clock size={11} />
-                      Every {monitor.intervalMinutes}m
-                    </span>
-                    <span className="uptime-badge-status-code">
-                      Expect HTTP {monitor.expectedStatusCode}
-                    </span>
-                  </div>
-
-                  {/* Progress section */}
-                  <div className="uptime-progress-container">
-                    <div className="uptime-progress-labels">
-                      <span>Executions</span>
-                      <span>
-                        {monitor.completedRuns + monitor.failedRuns} / {monitor.maxRuns} runs ({progressPct}%)
-                      </span>
-                    </div>
-                    <div className="uptime-progress-track">
-                      <div
-                        className="uptime-progress-fill"
-                        style={{ width: `${progressPct}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Stats Grid */}
-                  <div className="uptime-stats-grid">
-                    <div className="uptime-stat-item">
-                      <span className="uptime-stat-label">Budget</span>
-                      <span className="uptime-stat-val">
-                        {monitor.spentCredits} / {monitor.creditBudget} credits
-                      </span>
-                    </div>
-                    <div className="uptime-stat-item">
-                      <span className="uptime-stat-label">Price / Run</span>
-                      <span className="uptime-stat-val">{monitor.perRunCredits} credits</span>
-                    </div>
-                    <div className="uptime-stat-item">
-                      <span className="uptime-stat-label">Next Run</span>
-                      <span className="uptime-stat-val">
-                        {monitor.nextRunAt
-                          ? new Date(monitor.nextRunAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                          : "--"}
-                      </span>
-                    </div>
-                    <div className="uptime-stat-item">
-                      <span className="uptime-stat-label">Last Checked</span>
-                      <span className="uptime-stat-val">
-                        {monitor.lastRunAt
-                          ? new Date(monitor.lastRunAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                          : "Never"}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Footer */}
-                  <div className="uptime-card-footer">
-                    <span className="uptime-id-text">
-                      ID: {monitor._id.slice(-8)}
-                    </span>
-                    <span className="uptime-details-link">
-                      Telemetry &amp; History →
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
+        {confirmCancel && (
+          <div className="ps-help-backdrop" role="dialog" aria-modal="true" onClick={() => setConfirmCancel(null)}>
+            <div className="ps-help-dialog" onClick={(e) => e.stopPropagation()}>
+              <h2 style={{ margin: 0, fontSize: 17, color: "#ffffff" }}>Cancel uptime monitor?</h2>
+              <p style={{ margin: 0, fontSize: 13, color: "var(--ps-text-muted)" }}>
+                Stop scheduled uptime checks on <strong>{confirmCancel.targetUrl}</strong> and refund unused reserved credits.
+              </p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="ps-btn-dark" onClick={() => setConfirmCancel(null)}>
+                  Keep running
+                </button>
+                <button type="button" className="ps-btn-danger" disabled={busyId === confirmCancel._id} onClick={handleConfirmCancel}>
+                  {busyId === confirmCancel._id ? "Cancelling..." : "Confirm cancel"}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

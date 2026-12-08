@@ -1,3 +1,5 @@
+import { isAllowedDevLocalhostUrl } from "../../utils/devUrlValidation.js";
+
 export const CONTENT_CHANGE_MONITOR = "CONTENT_CHANGE_MONITOR";
 
 export const CONTENT_CHANGE_MONITOR_LIMITS = Object.freeze({
@@ -34,17 +36,20 @@ export function validateContentChangeUrl(url) {
   } catch {
     return { valid: false, error: "Target URL is malformed." };
   }
-  if (parsed.protocol !== "https:") {
-    return { valid: false, error: "Target URL must use https:// protocol." };
-  }
-  if (parsed.port && parsed.port !== "443") {
-    return { valid: false, error: "Target URL must use default HTTPS port 443." };
-  }
   if (parsed.username || parsed.password) {
     return { valid: false, error: "Target URL must not contain credentials." };
   }
   if (parsed.hash) {
     return { valid: false, error: "Target URL must not contain URL fragments (#)." };
+  }
+  if (isAllowedDevLocalhostUrl(parsed)) {
+    return { valid: true, url: parsed.toString() };
+  }
+  if (parsed.protocol !== "https:") {
+    return { valid: false, error: "Target URL must use https:// protocol." };
+  }
+  if (parsed.port && parsed.port !== "443") {
+    return { valid: false, error: "Target URL must use default HTTPS port 443." };
   }
   return { valid: true, url: parsed.toString() };
 }
@@ -182,12 +187,19 @@ export function getMonitorStatusMeta(status) {
   }
 }
 
-export function getChangeStatusMeta(changeStatus, totalChanges = 0) {
-  if (!changeStatus) {
+export function getChangeStatusMeta(changeStatus, totalChanges = 0, { completedRuns = null, baselineContentHash = null } = {}) {
+  if (!changeStatus && !baselineContentHash) {
     return {
       label: "Awaiting Baseline",
       className: "change-pending",
       detail: "No valid observations yet",
+    };
+  }
+  if ((baselineContentHash && (completedRuns === 1 || (!changeStatus && completedRuns === 0))) || (changeStatus === "no_change" && completedRuns === 1 && totalChanges === 0)) {
+    return {
+      label: "Baseline Created",
+      className: "change-intact",
+      detail: "Initial baseline snapshot captured; waiting for next comparison check",
     };
   }
   if (changeStatus === "no_change") {
@@ -205,7 +217,7 @@ export function getChangeStatusMeta(changeStatus, totalChanges = 0) {
     };
   }
   return {
-    label: changeStatus,
+    label: changeStatus || "Awaiting Baseline",
     className: "change-default",
     detail: "",
   };

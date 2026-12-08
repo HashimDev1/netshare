@@ -1,15 +1,50 @@
-import { useEffect, useState, useMemo } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Download, Eye, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useSocket } from "../../context/socketState";
 import {
-  isContentChangeMonitorCreationEnabled,
+  CompactMetricsRow,
+  MonitorEmptyState,
+  MonitorPageHeader,
+  MonitorToolbar,
+  RowActionMenu,
+} from "../../components/client/MonitorPagePrimitives";
+import { downloadJson } from "./monitorExport";
+import {
   getMonitorStatusMeta,
-  getChangeStatusMeta,
-  formatHash,
+  isContentChangeMonitorCreationEnabled,
 } from "./contentChangeMonitorView";
-import "./ContentChangeMonitors.css";
+
+const HELP_SECTIONS = [
+  {
+    heading: "Content Change Monitoring",
+    body: "Automatically detects meaningful text, pricing, policy, and page structure updates on monitored HTTPS URLs.",
+  },
+  {
+    heading: "How checks work",
+    bullets: [
+      "The first check captures an initial page snapshot.",
+      "Scheduled regional checks compare new page content against that snapshot and flag differences.",
+      "Credit usage and raw diff snapshots remain available inside each monitor's detail view.",
+    ],
+  },
+];
+
+const formatLatestFinding = (m) => {
+  if (!m.baselineContentHash && (m.completedRuns || 0) === 0) {
+    return "Waiting for first check";
+  }
+  if (m.lastChangeStatus === "changed" || Number(m.totalChanges || 0) > 0) {
+    if (m.lastChangeSummary && typeof m.lastChangeSummary === "string") {
+      return m.lastChangeSummary;
+    }
+    const count = Number(m.totalChanges || 0);
+    return count > 1 ? `New content detected (${count} updates)` : "New content detected";
+  }
+  return "No changes detected";
+};
 
 function ContentChangeMonitors() {
   const navigate = useNavigate();
@@ -17,26 +52,31 @@ function ContentChangeMonitors() {
   const [monitors, setMonitors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [busyId, setBusyId] = useState("");
+  const [confirmCancel, setConfirmCancel] = useState(null);
   const [creationEnabled, setCreationEnabled] = useState(false);
+
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [regionFilter, setRegionFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("newest");
 
   const loadData = async () => {
     try {
       setLoading(true);
       setError("");
-      // Check capabilities
-      const capRes = await axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} }));
-      const enabled = isContentChangeMonitorCreationEnabled(capRes.data);
-      setCreationEnabled(enabled);
-
-      const res = await axiosInstance.get("/content-change-monitors?limit=100");
+      const [capRes, res] = await Promise.all([
+        axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} })),
+        axiosInstance.get("/content-change-monitors?limit=100"),
+      ]);
+      setCreationEnabled(isContentChangeMonitorCreationEnabled(capRes.data));
       setMonitors(res.data?.monitors || []);
     } catch (err) {
       setError(
         err.response?.data?.message ||
-        err.message ||
-        "Failed to load content change monitors."
+          err.message ||
+          "Failed to load content change monitors."
       );
     } finally {
       setLoading(false);
@@ -46,7 +86,8 @@ function ContentChangeMonitors() {
   useEffect(() => {
     let active = true;
     void Promise.resolve().then(() => {
-      if (active) loadData();
+      if (active) return loadData();
+      return undefined;
     });
     return () => {
       active = false;
@@ -55,313 +96,314 @@ function ContentChangeMonitors() {
 
   useEffect(() => {
     if (!socket) return undefined;
-    const onMonitorUpdated = () => {
-      void loadData();
-    };
+    const onMonitorUpdated = () => void loadData();
     socket.on("monitor:updated", onMonitorUpdated);
     return () => socket.off("monitor:updated", onMonitorUpdated);
   }, [socket]);
 
-  const filteredMonitors = useMemo(() => {
-    return monitors.filter((m) => {
-      const matchesSearch =
-        search === "" ||
-        m.targetUrl?.toLowerCase().includes(search.toLowerCase()) ||
-        m.targetRegion?.toLowerCase().includes(search.toLowerCase());
-      const matchesStatus = statusFilter === "all" || m.status === statusFilter;
-      return matchesSearch && matchesStatus;
-    });
-  }, [monitors, search, statusFilter]);
-
-  const stats = useMemo(() => {
-    const total = monitors.length;
-    const active = monitors.filter((m) => m.status === "active").length;
-    const totalChanges = monitors.reduce((sum, m) => sum + (m.totalChanges || 0), 0);
-    const completedChecks = monitors.reduce((sum, m) => sum + (m.completedRuns || 0), 0);
-    const spentCredits = monitors.reduce((sum, m) => sum + (m.spentCredits || 0), 0);
-    return { total, active, totalChanges, completedChecks, spentCredits };
+  const regionOptions = useMemo(() => {
+    const regions = [...new Set(monitors.map((m) => m.targetRegion).filter(Boolean))].sort();
+    return [
+      { value: "all", label: "All regions" },
+      ...regions.map((r) => ({ value: r, label: r })),
+    ];
   }, [monitors]);
 
+  const filteredMonitors = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const rows = monitors.filter((m) => {
+      if (statusFilter !== "all" && m.status !== statusFilter) return false;
+      if (regionFilter !== "all" && m.targetRegion !== regionFilter) return false;
+      if (q) {
+        const hay = `${m.targetUrl || ""} ${m.targetRegion || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (sortBy === "changes") {
+      return [...rows].sort((a, b) => Number(b.totalChanges || 0) - Number(a.totalChanges || 0));
+    }
+    if (sortBy === "url") {
+      return [...rows].sort((a, b) =>
+        String(a.targetUrl || "").localeCompare(String(b.targetUrl || ""))
+      );
+    }
+    return rows;
+  }, [monitors, search, statusFilter, regionFilter, sortBy]);
+
+  const stats = useMemo(() => {
+    return {
+      total: monitors.length,
+      active: monitors.filter((m) => m.status === "active").length,
+      totalChanges: monitors.reduce((sum, m) => sum + Number(m.totalChanges || 0), 0),
+      completedChecks: monitors.reduce((sum, m) => sum + Number(m.completedRuns || 0), 0),
+    };
+  }, [monitors]);
+
+  const handleTogglePause = async (monitor) => {
+    const action = monitor.status === "paused" ? "resume" : "pause";
+    try {
+      setBusyId(monitor._id);
+      setActionError("");
+      await axiosInstance.put(`/content-change-monitors/${encodeURIComponent(monitor._id)}/${action}`);
+      await loadData();
+    } catch (err) {
+      setActionError(err.response?.data?.message || `Could not ${action} monitor.`);
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!confirmCancel) return;
+    try {
+      setBusyId(confirmCancel._id);
+      setActionError("");
+      await axiosInstance.delete(`/content-change-monitors/${encodeURIComponent(confirmCancel._id)}`);
+      setConfirmCancel(null);
+      await loadData();
+    } catch (err) {
+      setActionError(err.response?.data?.message || "Could not cancel monitor.");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const hasFilters = Boolean(search.trim() || statusFilter !== "all" || regionFilter !== "all");
+
   return (
-    <ClientLayout
-      pageTitle="Content Change Monitoring"
-      pageSubtitle=""
-    >
-      <div className="ps-overview-page ccm-monitors-page">
-        {/* Top Header Row matching NetShare design system */}
-        <div className="ps-page-header">
-          <div>
-            <h1 className="ps-page-title">Content Change Monitoring</h1>
-            <p className="ps-page-subtitle">
-              Automated cryptographic SHA-256 change detection for public web resources.
-            </p>
-          </div>
+    <ClientLayout pageTitle="Content Change Monitoring" pageSubtitle="">
+      <div className="ps-monitor-page">
+        <MonitorPageHeader
+          title="Content Change Monitoring"
+          subtitle="Monitor public web pages and get alerted when meaningful content changes."
+          createTo="/client/content-monitors/new"
+          createLabel="New Monitor"
+          canCreate={creationEnabled}
+          onRefresh={loadData}
+          refreshing={loading}
+          helpTitle="Content Change Monitoring Guide"
+          helpSections={HELP_SECTIONS}
+        />
 
-          <div className="ccm-header-actions">
-            <button
-              type="button"
-              className="ps-btn-dark"
-              onClick={loadData}
-              disabled={loading}
-              title="Refresh monitors"
-            >
-              <span>{loading ? "Refreshing…" : "Refresh"}</span>
-            </button>
-
-            <Link
-              to="/client/content-monitors/new"
-              className={`ps-btn-white ${!creationEnabled ? "disabled" : ""}`}
-              aria-disabled={!creationEnabled}
-              style={!creationEnabled ? { opacity: 0.45, pointerEvents: "none" } : undefined}
-              onClick={(e) => {
-                if (!creationEnabled) e.preventDefault();
-              }}
-            >
-              <span>Create Monitor</span>
-            </Link>
-          </div>
-        </div>
-
-        {/* Capability Feature Gating Alert */}
         {!loading && !creationEnabled && (
-          <div className="ccm-disabled-notice" role="status">
-            <span className="ccm-notice-label">Service unavailable</span>
-            <div>
-              <strong>Content change monitoring is turned off</strong>
-              <p>
-                Scheduled checks and monitor creation are paused. Enable <code>CONTENT_CHANGE_MONITOR_ENABLED</code> and{" "}
-                <code>PUBLIC_DATA_FETCH_ENABLED</code> in platform capabilities to restore the service.
-              </p>
-            </div>
+          <div className="ps-alert error" role="status">
+            <span>New content monitor creation is currently paused by platform settings. Existing monitors remain readable below.</span>
           </div>
         )}
 
-        {/* Error Alert */}
-        {error && (
+        {(error || actionError) && (
           <div className="ps-alert error" role="alert">
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={loadData}
-              className="ps-btn-dark"
-              style={{ height: 30, padding: "0 12px", fontSize: 12 }}
-            >
+            <span>{error || actionError}</span>
+            <button type="button" onClick={loadData} className="ps-btn-dark" style={{ height: 32 }}>
               Retry
             </button>
           </div>
         )}
 
-        {/* Dashboard 5-Card Metrics Grid */}
-        <section className="ccm-stats-grid" aria-label="Content Change Monitor Metrics">
-          <div className="ps-card ccm-stat-card">
-            <div className="ps-card-header-clean">
-              <h2 className="ps-card-title">Total monitors</h2>
-              <span className="ps-meta-label">CONFIGURED TARGETS</span>
-            </div>
-            <div className="ps-numeral">{loading ? "--" : stats.total}</div>
-            <span className="ps-desc-text">Registered monitoring jobs</span>
-          </div>
+        <CompactMetricsRow
+          loading={loading && !monitors.length}
+          error={Boolean(error && !monitors.length)}
+          metrics={[
+            { key: "total", label: "Total monitors", value: stats.total },
+            { key: "active", label: "Active monitors", value: stats.active },
+            {
+              key: "changes",
+              label: "Changes detected",
+              value: stats.totalChanges,
+              tone: stats.totalChanges > 0 ? "warn" : "",
+            },
+            { key: "checks", label: "Completed checks", value: stats.completedChecks },
+          ]}
+        />
 
-          <div className="ps-card ccm-stat-card">
-            <div className="ps-card-header-clean">
-              <h2 className="ps-card-title">Active monitors</h2>
-              <span className="ps-meta-label">ACTIVELY SCHEDULED</span>
-            </div>
-            <div className="ps-numeral">{loading ? "--" : stats.active}</div>
-            <span className="ps-desc-text">Polling nodes in edge regions</span>
-          </div>
+        <section className="ps-monitor-panel" aria-label="Content change monitor list">
+          <MonitorToolbar
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Search website or region..."
+            filters={[
+              {
+                label: "Monitoring status",
+                value: statusFilter,
+                onChange: setStatusFilter,
+                options: [
+                  { value: "all", label: "All statuses" },
+                  { value: "active", label: "Active" },
+                  { value: "paused", label: "Paused" },
+                  { value: "completed", label: "Completed" },
+                  { value: "budget_exhausted", label: "Budget reached" },
+                  { value: "cancelled", label: "Cancelled" },
+                ],
+              },
+              {
+                label: "Region",
+                value: regionFilter,
+                onChange: setRegionFilter,
+                options: regionOptions,
+              },
+            ]}
+            sortValue={sortBy}
+            onSortChange={setSortBy}
+            sortOptions={[
+              { value: "newest", label: "Sort: Newest" },
+              { value: "changes", label: "Sort: Most changes" },
+              { value: "url", label: "Sort: Website A–Z" },
+            ]}
+          />
 
-          <div className="ps-card ccm-stat-card">
-            <div className="ps-card-header-clean">
-              <h2 className="ps-card-title">Changes detected</h2>
-              <span className="ps-meta-label">SHA-256 DIFF EVENTS</span>
-            </div>
-            <div className="ps-numeral">{loading ? "--" : stats.totalChanges}</div>
-            <span className="ps-desc-text">Cryptographic content updates</span>
-          </div>
+          {loading && !monitors.length ? (
+            <div className="ps-loading-state">Loading content change monitors...</div>
+          ) : !error && !filteredMonitors.length ? (
+            <MonitorEmptyState
+              hasFilters={hasFilters}
+              onClearFilters={() => {
+                setSearch("");
+                setStatusFilter("all");
+                setRegionFilter("all");
+              }}
+              emptyTitle="No monitors yet."
+              emptyDescription="Track any public HTTPS page to receive notifications when content updates."
+              createTo="/client/content-monitors/new"
+              createLabel="New Monitor"
+              canCreate={creationEnabled}
+            />
+          ) : (
+            <div className="ps-table-wrapper">
+              <table className="ps-monitor-table">
+                <thead>
+                  <tr>
+                    <th>Website</th>
+                    <th>Monitoring status</th>
+                    <th>Latest change</th>
+                    <th>Last checked</th>
+                    <th>Next check</th>
+                    <th style={{ textAlign: "right" }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredMonitors.map((m) => {
+                    const statusMeta = getMonitorStatusMeta(m.status);
+                    const finding = formatLatestFinding(m);
+                    const hasChange = m.lastChangeStatus === "changed" || Number(m.totalChanges || 0) > 0;
+                    const isPaused = m.status === "paused";
 
-          <div className="ps-card ccm-stat-card">
-            <div className="ps-card-header-clean">
-              <h2 className="ps-card-title">Completed checks</h2>
-              <span className="ps-meta-label">BASELINE RUNS</span>
-            </div>
-            <div className="ps-numeral">{loading ? "--" : stats.completedChecks}</div>
-            <span className="ps-desc-text">Successful edge executions</span>
-          </div>
+                    const rowActions = [
+                      {
+                        label: "View details",
+                        icon: <Eye size={14} />,
+                        onClick: () => navigate(`/client/content-monitors/${m._id}`),
+                      },
+                      {
+                        label: "Check again",
+                        icon: <RefreshCw size={14} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/submit-task?serviceType=PUBLIC_DATA_FETCH&targetUrl=${encodeURIComponent(
+                              m.targetUrl || ""
+                            )}&targetRegion=${encodeURIComponent(m.targetRegion || "")}`
+                          ),
+                      },
+                      ...(["active", "paused"].includes(m.status)
+                        ? [
+                            {
+                              label: isPaused ? "Resume monitor" : "Pause monitor",
+                              icon: isPaused ? <Play size={14} /> : <Pause size={14} />,
+                              disabled: busyId === m._id,
+                              onClick: () => handleTogglePause(m),
+                            },
+                          ]
+                        : []),
+                      {
+                        label: "Ask AI",
+                        icon: <Sparkles size={14} />,
+                        onClick: () =>
+                          navigate(
+                            `/client/agent?serviceType=CONTENT_CHANGE_MONITOR&targetId=${encodeURIComponent(
+                              m._id
+                            )}`
+                          ),
+                      },
+                      {
+                        label: "Export JSON",
+                        icon: <Download size={14} />,
+                        onClick: () => downloadJson(`content-monitor-${m._id}.json`, m),
+                      },
+                      ...(["active", "paused"].includes(m.status)
+                        ? [
+                            {
+                              label: "Cancel monitor",
+                              icon: <Trash2 size={14} />,
+                              danger: true,
+                              disabled: busyId === m._id,
+                              onClick: () => setConfirmCancel(m),
+                            },
+                          ]
+                        : []),
+                    ];
 
-          <div className="ps-card ccm-stat-card">
-            <div className="ps-card-header-clean">
-              <h2 className="ps-card-title">Credit usage</h2>
-              <span className="ps-meta-label">SPENT RUN CREDITS</span>
+                    return (
+                      <tr
+                        key={m._id}
+                        tabIndex={0}
+                        onClick={() => navigate(`/client/content-monitors/${m._id}`)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") navigate(`/client/content-monitors/${m._id}`);
+                        }}
+                      >
+                        <td>
+                          <span className="ps-cell-primary" title={m.targetUrl}>
+                            {m.targetUrl}
+                          </span>
+                          <span className="ps-cell-secondary">
+                            {m.targetRegion || "Global"} · Every {m.intervalMinutes}m
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`ps-badge ${m.status}`}>{statusMeta.label}</span>
+                        </td>
+                        <td>
+                          <span style={{ color: hasChange ? "#fbbf24" : "var(--ps-text-secondary)", fontWeight: hasChange ? 600 : 400 }}>
+                            {finding}
+                          </span>
+                        </td>
+                        <td style={{ whiteSpace: "nowrap", color: "var(--ps-text-muted)" }}>
+                          {m.lastRunAt ? new Date(m.lastRunAt).toLocaleString() : "Not yet checked"}
+                        </td>
+                        <td style={{ whiteSpace: "nowrap", color: "var(--ps-text-muted)" }}>
+                          {m.nextRunAt && m.status === "active"
+                            ? new Date(m.nextRunAt).toLocaleString()
+                            : "—"}
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          <RowActionMenu actions={rowActions} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <div className="ps-numeral">{loading ? "--" : `${stats.spentCredits} credits`}</div>
-            <span className="ps-desc-text">Total settlement across checks</span>
-          </div>
+          )}
         </section>
 
-        {/* Filter and Search Bar using NetShare ps-table-filter-bar */}
-        <div className="ps-table-filter-bar">
-          <div className="ps-search-input-wrap">
-            <input
-              type="text"
-              placeholder="Search by URL or region..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="ps-search-field"
-            />
-            {search && (
-              <button
-                type="button"
-                className="ccm-search-clear"
-                onClick={() => setSearch("")}
-                title="Clear search"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-
-          <div className="ps-filter-pills">
-            {["all", "active", "paused", "completed", "budget_exhausted", "cancelled"].map(
-              (st) => (
-                <button
-                  key={st}
-                  type="button"
-                  className={`ps-filter-pill-btn ${statusFilter === st ? "active" : ""}`}
-                  onClick={() => setStatusFilter(st)}
-                >
-                  {st === "all" ? `All (${monitors.length})` : st.replace("_", " ")}
+        {confirmCancel && (
+          <div className="ps-help-backdrop" role="dialog" aria-modal="true" onClick={() => setConfirmCancel(null)}>
+            <div className="ps-help-dialog" onClick={(e) => e.stopPropagation()}>
+              <h2 style={{ margin: 0, fontSize: 17, color: "#ffffff" }}>Cancel content monitor?</h2>
+              <p style={{ margin: 0, fontSize: 13, color: "var(--ps-text-muted)" }}>
+                Stop scheduled change checks on <strong>{confirmCancel.targetUrl}</strong> and refund unused reserved credits to your wallet.
+              </p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="ps-btn-dark" onClick={() => setConfirmCancel(null)}>
+                  Keep running
                 </button>
-              )
-            )}
-          </div>
-        </div>
-
-        {/* Loading State */}
-        {loading && (
-          <div className="ps-loading-state">
-            <span>Loading content change monitors…</span>
-          </div>
-        )}
-
-        {/* Empty State */}
-        {!loading && !error && filteredMonitors.length === 0 && (
-          <div className="ps-card ps-empty-state ccm-empty-state">
-            <span className="ccm-empty-kicker">MONITOR LIST</span>
-            <h3>
-              {search || statusFilter !== "all" ? "No matching monitors" : "No monitors yet"}
-            </h3>
-            <p>
-              {search || statusFilter !== "all"
-                ? "No monitors match your current search query or filter criteria."
-                : "Schedule automated cryptographic change detection on any public HTTPS resource."}
-            </p>
-            {creationEnabled && (
-              <Link to="/client/content-monitors/new" className="ps-btn-white">
-                <span>Create your first monitor</span>
-              </Link>
-            )}
-          </div>
-        )}
-
-        {/* Monitors Cards Grid */}
-        {!loading && !error && filteredMonitors.length > 0 && (
-          <div className="ccm-cards-grid">
-            {filteredMonitors.map((m) => {
-              const statusMeta = getMonitorStatusMeta(m.status);
-              const changeMeta = getChangeStatusMeta(m.changeStatus, m.totalChanges);
-              const progressPct =
-                m.maxRuns > 0
-                  ? Math.min(100, Math.round((((m.completedRuns || 0) + (m.failedRuns || 0)) / m.maxRuns) * 100))
-                  : 0;
-
-              return (
-                <div
-                  key={m._id}
-                  className="ps-card ccm-card"
-                  onClick={() => navigate(`/client/content-monitors/${m._id}`)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      navigate(`/client/content-monitors/${m._id}`);
-                    }
-                  }}
-                >
-                  {/* Card Header */}
-                  <div className="ccm-card-header">
-                    <div className="ccm-card-title-group">
-                      <span className="ccm-url-text" title={m.targetUrl}>
-                        {m.targetUrl}
-                      </span>
-                    </div>
-                    <span className={`ps-badge ${m.status}`}>
-                      {statusMeta.label}
-                    </span>
-                  </div>
-
-                  {/* Badges Bar */}
-                  <div className="ccm-card-badges">
-                    <span className="ccm-badge-region">{m.targetRegion}</span>
-                    <span className="ccm-badge-interval">
-                      Every {m.intervalMinutes}m
-                    </span>
-                    <span className={`ccm-badge-change ${changeMeta.className}`}>
-                      {changeMeta.label}
-                    </span>
-                  </div>
-
-                  {/* Baseline Hash preview */}
-                  <div className="ccm-card-hash-row">
-                    <span className="ccm-hash-label">Baseline SHA-256:</span>
-                    <code className="ccm-hash-code">
-                      {m.baselineContentHash
-                        ? formatHash(m.baselineContentHash, 14)
-                        : "Awaiting baseline run"}
-                    </code>
-                  </div>
-
-                  {/* Progress Bar */}
-                  <div className="ccm-progress-container">
-                    <div className="ccm-progress-labels">
-                      <span>Executions</span>
-                      <span>
-                        {m.completedRuns} / {m.maxRuns} runs ({progressPct}%)
-                      </span>
-                    </div>
-                    <div className="ccm-progress-track">
-                      <div
-                        className="ccm-progress-fill"
-                        style={{ width: `${progressPct}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Card Footer */}
-                  <div className="ccm-card-footer">
-                    <div className="ccm-footer-item">
-                      <span className="ccm-footer-label">Budget</span>
-                      <span className="ccm-footer-val">
-                        {m.spentCredits} / {m.creditBudget} credits
-                      </span>
-                    </div>
-
-                    <div className="ccm-footer-item">
-                      <span className="ccm-footer-label">Changes</span>
-                      <span className="ccm-footer-val change-count">
-                        {m.totalChanges || 0}
-                      </span>
-                    </div>
-
-                    <div className="ccm-footer-item text-right">
-                      <span className="ccm-details-link">
-                        View details
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+                <button type="button" className="ps-btn-danger" disabled={busyId === confirmCancel._id} onClick={handleConfirmCancel}>
+                  {busyId === confirmCancel._id ? "Cancelling..." : "Confirm cancel"}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

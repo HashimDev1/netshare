@@ -4,7 +4,87 @@ import TopUpRequest from '../models/TopUpRequest.js';
 import WithdrawalRequest from '../models/WithdrawalRequest.js';
 import MarketplaceOrder from '../models/MarketplaceOrder.js';
 import NodeDevice from '../models/NodeDevice.js';
+import User from '../models/User.js';
 import { getIO } from './socketService.js';
+import { getEffectiveSmtpSettings, sendNotificationEmail } from './emailService.js';
+
+const EMAIL_ELIGIBLE_TYPES = new Set([
+  'withdrawal',
+  'topup',
+  'order',
+  'uptime_monitor',
+  'content_monitor',
+  'ecommerce_monitor',
+  'ssl_monitor',
+  'intelligence',
+  'intelligence_project',
+  'admin_alert',
+  'node_warning',
+  'dispute',
+  'security',
+]);
+
+const shouldSendNotificationEmail = (doc) => {
+  if (!doc) return false;
+  if (EMAIL_ELIGIBLE_TYPES.has(doc.relatedType)) return true;
+  if (doc.relatedType === 'task' && [':completed', ':failed'].some((suffix) => String(doc.eventKey || '').endsWith(suffix))) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Dispatches at most one notification email per persisted Notification eventKey.
+ * Uses an atomic findOneAndUpdate claim so retries never send duplicates.
+ */
+export const dispatchNotificationEmailOnce = async (doc) => {
+  try {
+    if (!doc?._id || !shouldSendNotificationEmail(doc)) return null;
+    const smtp = getEffectiveSmtpSettings();
+    if (!smtp.configured) return null;
+
+    const claimed = await Notification.findOneAndUpdate(
+      { _id: doc._id, emailStatus: null },
+      { $set: { emailStatus: 'pending' } },
+      { new: true }
+    );
+    if (!claimed) return null;
+
+    const user = await User.findById(doc.userId).select('email status notificationPreferences').lean();
+    if (!user?.email || user.status === 'blocked') {
+      await Notification.updateOne({ _id: doc._id }, { $set: { emailStatus: 'skipped' } });
+      return null;
+    }
+
+    const isCriticalFinancialOrSecurity = ['withdrawal', 'topup', 'order', 'security'].includes(doc.relatedType);
+    if (!isCriticalFinancialOrSecurity && user.notificationPreferences?.emailAlerts === false) {
+      await Notification.updateOne({ _id: doc._id }, { $set: { emailStatus: 'skipped' } });
+      return null;
+    }
+
+    const result = await sendNotificationEmail(user.email, claimed);
+    await Notification.updateOne(
+      { _id: doc._id },
+      {
+        $set: {
+          emailStatus: result.acceptedBySmtp ? 'accepted' : 'failed',
+          emailMessageId: result.messageId || null,
+          emailSentAt: new Date(),
+          emailError: result.acceptedBySmtp ? null : 'Recipient rejected by SMTP',
+        },
+      }
+    );
+    return result;
+  } catch (err) {
+    if (doc?._id) {
+      await Notification.updateOne(
+        { _id: doc._id },
+        { $set: { emailStatus: 'failed', emailError: String(err.message || 'SMTP failure').slice(0, 300) } }
+      ).catch(() => {});
+    }
+    return null;
+  }
+};
 
 export const buildNotificationLink = (relatedType, relatedId) => {
   const id = relatedId ? String(relatedId) : '';
@@ -27,6 +107,13 @@ export const buildNotificationLink = (relatedType, relatedId) => {
       return '/disputes';
     case 'order':
       return '/client/orders';
+    case 'intelligence_project':
+    case 'intelligence':
+      return '/client/agent';
+    case 'admin_alert':
+      return '/admin';
+    case 'node_warning':
+      return '/node';
     default:
       return '/client/notifications';
   }
@@ -45,6 +132,36 @@ export const emitUserEvent = (userId, eventName, payload = {}) => {
   }
 };
 
+export const emitNodeAvailabilityUpdate = (node) => {
+  try {
+    const io = getIO();
+    if (!io || !node) return false;
+    const nodeId = String(node._id || node.nodeId || '');
+    if (!nodeId) return false;
+    const maxConcurrent = Number(node.maxConcurrentTasks) || 1;
+    const activeTasks = Math.max(0, Number(node.currentActiveTasks) || 0);
+    const payload = {
+      nodeId,
+      status: node.status,
+      currentActiveTasks: activeTasks,
+      maxConcurrentTasks: maxConcurrent,
+      availableSlots: Math.max(0, maxConcurrent - activeTasks),
+      timestamp: new Date().toISOString(),
+    };
+    if (typeof io.to === 'function') {
+      io.to('admin_room')?.emit?.('node_status_change', payload);
+      io.to(`node_${nodeId}`)?.emit?.('node_status_change', payload);
+    }
+    if (typeof io.emit === 'function') {
+      io.emit('global_node_status', payload);
+      io.emit('availability_updated', payload);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export const notifyOnce = async (event, session = null) => {
   const resolvedLink = event.link || buildNotificationLink(event.relatedType, event.relatedId);
   const insert = {
@@ -54,14 +171,29 @@ export const notifyOnce = async (event, session = null) => {
     updatedAt: new Date(),
   };
   try {
-    return await Notification.findOneAndUpdate(
+    const doc = await Notification.findOneAndUpdate(
       { userId: event.userId, eventKey: event.eventKey },
       { $setOnInsert: insert },
       { upsert: true, new: true, session, setDefaultsOnInsert: true, timestamps: false }
     );
+    if (doc && !session) {
+      void dispatchNotificationEmailOnce(doc);
+    }
+    return doc;
   } catch (error) {
     if (error.code !== 11000 || session) throw error;
     return Notification.findOne({ userId: event.userId, eventKey: event.eventKey });
+  }
+};
+
+export const dispatchNotificationByEventKey = async (userId, eventKey) => {
+  try {
+    if (!userId || !eventKey) return null;
+    const doc = await Notification.findOne({ userId, eventKey });
+    if (!doc) return null;
+    return await dispatchNotificationEmailOnce(doc);
+  } catch {
+    return null;
   }
 };
 
@@ -117,11 +249,17 @@ export const reconcileNotifications = async () => {
   ]) {
     for await (const record of model.find({ status: { $in: statuses } }).lean().cursor()) {
       if (type === 'task' && record.status === 'settled') record.status = 'completed';
-      await statusNotification(type, record);
+      const note = await statusNotification(type, record);
+      if (note && note.emailStatus == null) {
+        await dispatchNotificationEmailOnce(note);
+      }
       if (type === 'task' && record.assignedNodeId) {
         const node = await NodeDevice.findById(record.assignedNodeId).select('userId').lean();
         if (node && String(node.userId) !== String(record.clientId)) {
-          await statusNotification(type, { ...record, userId: node.userId });
+          const nodeNote = await statusNotification(type, { ...record, userId: node.userId });
+          if (nodeNote && nodeNote.emailStatus == null) {
+            await dispatchNotificationEmailOnce(nodeNote);
+          }
         }
       }
     }

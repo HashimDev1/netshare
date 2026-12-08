@@ -1,36 +1,30 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:netshare_node_app/screens/auth/verify_otp_screen.dart';
 import 'package:netshare_node_app/screens/register_screen.dart';
+import 'package:netshare_node_app/widgets/otp_code_input.dart';
 
 void main() {
-  testWidgets('development OTP is visible and prefilled for verification', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: VerifyOtpScreen(
-          email: 'account@example.test',
-          developmentOtp: '654321',
-        ),
-      ),
-    );
-
-    expect(find.text('Development OTP (latest): 654321'), findsOneWidget);
-    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
-        '654321');
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
   });
-
-  testWidgets('production verification does not show a development OTP', (
+  testWidgets('verification screen shows 6-digit OTP inputs without exposing devOtp', (
     tester,
   ) async {
     await tester.pumpWidget(
       const MaterialApp(home: VerifyOtpScreen(email: 'account@example.test')),
     );
 
+    expect(find.text('Verify your email'), findsOneWidget);
     expect(find.textContaining('Development OTP'), findsNothing);
-    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
-        isEmpty);
+    expect(
+      find.descendant(
+        of: find.byType(OtpCodeInput),
+        matching: find.byType(TextField),
+      ),
+      findsNWidgets(6),
+    );
   });
 
   testWidgets('an existing unverified account can reopen verification', (
@@ -46,7 +40,7 @@ void main() {
     await tester.tap(recovery);
     await tester.pumpAndSettle();
 
-    expect(find.text('Verify Account'), findsOneWidget);
+    expect(find.text('Verify your email'), findsOneWidget);
     expect(find.textContaining('account@example.test'), findsOneWidget);
   });
 
@@ -54,9 +48,11 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(home: VerifyOtpScreen(email: 'account@example.test')),
     );
-    final signIn = find.text('Sign in with password instead');
+    final signIn = find.text('Back to Login');
     await tester.ensureVisible(signIn);
     await tester.tap(signIn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     expect(find.text('Sign In'), findsOneWidget);
   });

@@ -1,27 +1,609 @@
 /* =====================================================================
-   Profile & Settings — PacketStream Style
+   Account Settings — NetShare Dark Design System
    ===================================================================== */
 
-.ps-profile-page {
+.ps-settings-page {
   width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
 }
 
-.ps-profile-grid {
+.ps-settings-page .ps-page-header {
+  margin-bottom: 4px;
+}
+
+.ps-settings-shell {
+  width: 100%;
+  max-width: 920px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* ---------------------------------------------------------------------
+   Accessible Underline Tabs
+   --------------------------------------------------------------------- */
+
+.ps-settings-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08));
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+}
+
+.ps-settings-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.ps-settings-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  margin-bottom: -1px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--ps-text-secondary, #92979d);
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.ps-settings-tab:hover {
+  color: var(--ps-text-light, #f1f5f9);
+}
+
+.ps-settings-tab.active {
+  color: var(--ps-text-primary, #f8fafc);
+  font-weight: 600;
+  border-bottom-color: var(--ps-accent-teal, #06b6d4);
+}
+
+.ps-settings-tab:focus-visible {
+  outline: 2px solid var(--ps-accent-teal, #06b6d4);
+  outline-offset: -2px;
+}
+
+.ps-settings-tab svg {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.ps-settings-tab.active svg {
+  color: var(--ps-accent-teal, #06b6d4);
+  opacity: 1;
+}
+
+/* ---------------------------------------------------------------------
+   Panel Card & Section Structure
+   --------------------------------------------------------------------- */
+
+.ps-settings-panel {
+  width: 100%;
+  min-width: 0;
+  padding: 28px;
+}
+
+.ps-settings-panel-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 20px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.ps-settings-panel-title-group {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ps-settings-panel-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ps-text-primary, #f8fafc);
+  letter-spacing: -0.015em;
+}
+
+.ps-settings-page .ps-settings-panel-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ps-text-secondary, #92979d);
+}
+
+.ps-settings-loading {
+  padding: 28px 0;
+}
+
+/* ---------------------------------------------------------------------
+   Avatar Row
+   --------------------------------------------------------------------- */
+
+.ps-settings-avatar-section {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding-bottom: 24px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08));
+  min-width: 0;
+}
+
+.ps-settings-avatar-frame {
+  width: 72px;
+  height: 72px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--ps-surface-card, #101217);
+  border: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.1));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--ps-accent-teal, #06b6d4);
+  font-size: 24px;
+  font-weight: 700;
+  user-select: none;
+}
+
+.ps-settings-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ps-settings-avatar-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ps-settings-avatar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ps-settings-avatar-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ps-text-secondary, #92979d);
+}
+
+.ps-settings-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--ps-surface-card, #101217);
+  border: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.1));
+  color: var(--ps-text-light, #f1f5f9);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.ps-settings-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+
+.ps-settings-file-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: var(--ps-text-secondary, #92979d);
+  cursor: pointer;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.ps-settings-file-clear:hover {
+  color: var(--ps-text-primary, #f8fafc);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ps-settings-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------------------------------------------------------------------
+   Forms & Two-Column Grid
+   --------------------------------------------------------------------- */
+
+.ps-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.ps-settings-field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
+  gap: 18px 20px;
   width: 100%;
+  min-width: 0;
 }
 
-.ps-role-card {
+.ps-settings-field-full {
   grid-column: 1 / -1;
 }
 
-@media (max-width: 1024px) {
-  .ps-profile-grid {
+.ps-settings-page .ps-form-group {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.ps-settings-page .ps-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: var(--ps-input-radius, 12px);
+  background: #16181c;
+  border: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.1));
+  color: var(--ps-text-primary, #f8fafc);
+  font-size: 13.5px;
+}
+
+.ps-settings-page .ps-input:focus {
+  border-color: var(--ps-accent-teal, #06b6d4);
+  box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.15);
+}
+
+.ps-settings-page .ps-input[readonly],
+.ps-settings-page .ps-input:disabled {
+  background: var(--ps-card-bg-elevated, #0d0d0d);
+  color: var(--ps-text-secondary, #92979d);
+  cursor: default;
+}
+
+.ps-settings-readonly-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: var(--ps-input-radius, 12px);
+  background: var(--ps-card-bg-elevated, #0d0d0d);
+  border: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08));
+  color: var(--ps-text-light, #f1f5f9);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.ps-settings-field-hint {
+  font-size: 12px;
+  color: var(--ps-text-secondary, #92979d);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ps-settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+/* ---------------------------------------------------------------------
+   Password Input with Visibility Toggle & Requirements
+   --------------------------------------------------------------------- */
+
+.ps-settings-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.ps-settings-page .ps-settings-password-input {
+  padding-right: 44px;
+}
+
+.ps-settings-eye-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ps-text-secondary, #92979d);
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.ps-settings-eye-btn:hover {
+  color: var(--ps-text-primary, #f8fafc);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.ps-settings-eye-btn:focus-visible {
+  outline: 2px solid var(--ps-accent-teal, #06b6d4);
+  outline-offset: 1px;
+}
+
+.ps-settings-requirements {
+  padding: 14px 16px;
+  border-radius: var(--ps-input-radius, 12px);
+  background: var(--ps-card-bg-elevated, #0d0d0d);
+  border: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.ps-settings-requirements-title {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ps-text-light, #f1f5f9);
+}
+
+.ps-settings-requirements-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+.ps-settings-requirement-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ps-text-secondary, #92979d);
+  line-height: 1.4;
+}
+
+.ps-settings-requirement-item.met {
+  color: var(--ps-emerald, #10b981);
+}
+
+.ps-settings-requirement-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* ---------------------------------------------------------------------
+   Account Role Selector & Notice
+   --------------------------------------------------------------------- */
+
+.ps-settings-role-current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--ps-input-radius, 12px);
+  background: var(--ps-card-bg-elevated, #0d0d0d);
+  border: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.ps-settings-role-current-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ps-settings-role-current-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ps-text-muted, #777d84);
+}
+
+.ps-settings-role-current-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ps-text-primary, #f8fafc);
+}
+
+.ps-settings-role-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--ps-input-radius, 12px);
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.24);
+  color: #fcd34d;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ps-settings-role-notice svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.ps-settings-role-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ps-settings-role-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--ps-input-radius, 12px);
+  background: var(--ps-surface-card, #101217);
+  border: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.1));
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+  min-width: 0;
+}
+
+.ps-settings-role-option:hover {
+  background: var(--ps-surface-card-hover, #151820);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.ps-settings-role-option.selected {
+  background: var(--ps-surface-card-hover, #151820);
+  border-color: var(--ps-accent-teal, #06b6d4);
+}
+
+.ps-settings-role-option:focus-within {
+  outline: 2px solid var(--ps-accent-teal, #06b6d4);
+  outline-offset: 2px;
+}
+
+.ps-settings-role-radio-indicator {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 2px solid var(--ps-text-muted, #777d84);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease;
+}
+
+.ps-settings-role-option.selected .ps-settings-role-radio-indicator {
+  border-color: var(--ps-accent-teal, #06b6d4);
+}
+
+.ps-settings-role-radio-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ps-accent-teal, #06b6d4);
+}
+
+.ps-settings-role-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ps-settings-role-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ps-settings-role-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ps-text-primary, #f8fafc);
+}
+
+.ps-settings-page .ps-settings-role-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ps-text-secondary, #92979d);
+}
+
+.ps-settings-role-confirm-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 16px;
+  padding-top: 6px;
+}
+
+/* ---------------------------------------------------------------------
+   Responsive Breakpoints (1920 -> 390px)
+   --------------------------------------------------------------------- */
+
+@media (max-width: 768px) {
+  .ps-settings-panel {
+    padding: 20px;
+  }
+
+  .ps-settings-field-grid,
+  .ps-settings-requirements-list,
+  .ps-settings-role-confirm-row {
     grid-template-columns: 1fr;
+  }
+
+  .ps-settings-avatar-section {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .ps-settings-role-confirm-row .ps-btn-white,
+  .ps-settings-role-confirm-row .ps-btn-dark {
+    width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .ps-settings-panel {
+    padding: 16px;
+  }
+
+  .ps-settings-tab {
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+
+  .ps-settings-file-name {
+    max-width: 180px;
   }
 }

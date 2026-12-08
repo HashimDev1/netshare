@@ -49,6 +49,12 @@ const testingTaskSchema = new mongoose.Schema(
       trim: true,
     },
 
+    connectionRequirement: {
+      type: String,
+      enum: ["any", "direct_only", "vpn_allowed"],
+      default: "any",
+    },
+
     browserPageInspect: {
       contractVersion: { type: Number, default: 1 },
       viewport: {
@@ -121,6 +127,18 @@ const testingTaskSchema = new mongoose.Schema(
 
     pricingSnapshot: {
       type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
+    executionGroupId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+      index: true,
+    },
+
+    settlementStatus: {
+      type: String,
+      enum: ["pending", "settled", "partial", "refunded", null],
       default: null,
     },
 

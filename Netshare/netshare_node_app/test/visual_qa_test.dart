@@ -90,7 +90,7 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      expect(find.text('Participant Node'), findsOneWidget);
+      expect(find.text('NetShare'), findsOneWidget);
       expect(find.text('Start Participation'), findsOneWidget);
     });
 
@@ -134,7 +134,7 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      expect(find.text('Task Activity'), findsOneWidget);
+      expect(find.text('Activity'), findsOneWidget);
     });
 
     testWidgets('Responsive render Earnings screen at ${width.toInt()}dp', (tester) async {
@@ -185,7 +185,7 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      expect(find.text('Earnings & Wallet'), findsOneWidget);
+      expect(find.text('Wallet'), findsOneWidget);
     });
 
     testWidgets('Responsive render Profile screen at ${width.toInt()}dp', (tester) async {
@@ -226,7 +226,7 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      expect(find.text('Profile & Settings'), findsOneWidget);
+      expect(find.text('Profile'), findsOneWidget);
     });
 
     testWidgets('Responsive render Login screen at ${width.toInt()}dp', (tester) async {

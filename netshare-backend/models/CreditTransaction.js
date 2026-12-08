@@ -20,6 +20,12 @@ const creditTransactionSchema = new mongoose.Schema(
       default: null,
     },
 
+    topUpId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "TopUpRequest",
+      default: null,
+    },
+
     category: {
       type: String,
       enum: [
@@ -28,6 +34,8 @@ const creditTransactionSchema = new mongoose.Schema(
         "task_charge",
         "node_reward",
         "platform_commission",
+        "reconciliation_adjustment",
+        "promotional_bonus",
         "refund",
         "withdrawal",
         "topup",
@@ -60,6 +68,36 @@ const creditTransactionSchema = new mongoose.Schema(
     amount: {
       type: Number,
       required: true,
+    },
+
+    amountSubunits: {
+      type: Number,
+      default: null,
+    },
+
+    balanceBefore: {
+      type: Number,
+      default: null,
+    },
+
+    balanceBeforeSubunits: {
+      type: Number,
+      default: null,
+    },
+
+    balanceAfter: {
+      type: Number,
+      default: null,
+    },
+
+    balanceAfterSubunits: {
+      type: Number,
+      default: null,
+    },
+
+    metadata: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
     },
 
     description: {

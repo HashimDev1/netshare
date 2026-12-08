@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import mongoose from 'mongoose';
 import TestingTask from '../models/TestingTask.js';
 import TaskResult from '../models/TaskResult.js';
 import CollectedDocument from '../models/CollectedDocument.js';
@@ -18,9 +20,177 @@ import {
 } from './aiProviderService.js';
 import { maskNodeRef } from './clientResearchDataService.js';
 import { summarizeResult } from './resultEvidenceService.js';
+import { canonicalizeUrl, validatePublicCollectionUrl } from './intelligenceUrlService.js';
+import { extractCollectedDocument, extractObjectiveIntelligence } from './intelligenceExtractionService.js';
+import { classifyContentChange } from './contentChangeMonitorService.js';
 
 const fail = (message, status = 400, code = 'INVALID_SERVICE_INSIGHT_REQUEST') =>
   Object.assign(new Error(message), { status, statusCode: status, code, isOperational: true });
+
+const buildContextualActions = ({
+  serviceType,
+  targetId,
+  targetUrl = '',
+  targetRegion = '',
+  projectId = null,
+  productName = '',
+  currency = 'USD',
+  title = '',
+  relatedUrls = [],
+}) => {
+  const safeUrl = targetUrl ? encodeURIComponent(targetUrl) : '';
+  const safeRegion = targetRegion ? encodeURIComponent(targetRegion) : '';
+  const actions = [
+    {
+      id: 'ask_ai',
+      label: 'Ask AI',
+      kind: 'navigate',
+      path: `/client/agent?serviceType=${encodeURIComponent(serviceType)}&targetId=${encodeURIComponent(targetId)}${title ? `&targetLabel=${encodeURIComponent(String(title).slice(0, 100))}` : ''}`,
+    },
+    {
+      id: 'save_to_project',
+      label: 'Save to Project',
+      kind: 'api',
+      endpoint: '/intelligence/projects/from-result',
+      payload: { serviceType, targetId, title: title || undefined },
+    },
+  ];
+  if (projectId) {
+    actions.push({
+      id: 'generate_report',
+      label: 'Generate Report',
+      kind: 'navigate',
+      path: `/client/intelligence/projects/${encodeURIComponent(projectId)}`,
+    });
+  }
+  if (targetUrl) {
+    if (serviceType === 'PUBLIC_DATA_FETCH' || serviceType === 'BROWSER_PAGE_INSPECT') {
+      actions.push({
+        id: 'start_monitoring',
+        label: 'Start Content Monitoring',
+        kind: 'navigate',
+        path: `/client/content-monitors/new?url=${safeUrl}${safeRegion ? `&region=${safeRegion}` : ''}`,
+      });
+      actions.push({
+        id: 'repeat_check',
+        label: 'Repeat Check',
+        kind: 'navigate',
+        path: `/client/submit-task?serviceType=${encodeURIComponent(serviceType)}&url=${safeUrl}${safeRegion ? `&region=${safeRegion}` : ''}`,
+      });
+      if (relatedUrls.length > 0) {
+        actions.push({
+          id: 'continue_research',
+          label: 'Continue Research on Discovered Links',
+          kind: 'navigate',
+          path: `/client/agent?serviceType=${encodeURIComponent(serviceType)}&targetId=${encodeURIComponent(targetId)}&prompt=${encodeURIComponent(`Continue objective-based research on the top related links discovered from ${targetUrl}.`)}`,
+        });
+      }
+    } else if (serviceType === 'REGIONAL_UPTIME_MONITOR') {
+      actions.push({
+        id: 'compare_results',
+        label: 'Compare Another Region',
+        kind: 'navigate',
+        path: `/client/uptime-monitors/new?url=${safeUrl}`,
+      });
+      actions.push({
+        id: 'investigate_finding',
+        label: 'Run SSL Health Audit',
+        kind: 'navigate',
+        path: `/client/ssl-monitors/new?url=${safeUrl}${safeRegion ? `&region=${safeRegion}` : ''}`,
+      });
+    } else if (serviceType === 'ECOMMERCE_MONITOR') {
+      actions.push({
+        id: 'compare_results',
+        label: 'Track Competitor Store',
+        kind: 'navigate',
+        path: `/client/ecommerce-monitors/new?productName=${encodeURIComponent(productName || title || 'Competitor Product')}&currency=${encodeURIComponent(currency || 'USD')}`,
+      });
+      actions.push({
+        id: 'investigate_finding',
+        label: 'Compare Comparable Products with AI',
+        kind: 'navigate',
+        path: `/client/agent?serviceType=${encodeURIComponent(serviceType)}&targetId=${encodeURIComponent(targetId)}&prompt=${encodeURIComponent(`Compare comparable products, savings, and stock status for ${productName || targetUrl}.`)}`,
+      });
+    } else if (serviceType === 'CONTENT_CHANGE_MONITOR') {
+      actions.push({
+        id: 'investigate_finding',
+        label: 'Explain Business Impact with AI',
+        kind: 'navigate',
+        path: `/client/agent?serviceType=${encodeURIComponent(serviceType)}&targetId=${encodeURIComponent(targetId)}&prompt=${encodeURIComponent(`Explain what changed on ${targetUrl} and its potential business impact without inventing unsupported motives.`)}`,
+      });
+    } else if (serviceType === 'SSL_CERTIFICATE_MONITOR' || serviceType === 'SSL_CERTIFICATE_CHECK') {
+      actions.push({
+        id: 'start_monitoring',
+        label: serviceType === 'SSL_CERTIFICATE_CHECK' ? 'Start SSL Monitoring' : 'Repeat / Multi-Region SSL Check',
+        kind: 'navigate',
+        path: `/client/ssl-monitors/new?url=${safeUrl}${safeRegion ? `&region=${safeRegion}` : ''}`,
+      });
+    }
+  }
+  return actions;
+};
+
+const finalizeStructuredBaseline = (baseline, extras = {}) => {
+  const refs = Array.isArray(baseline.evidenceRefs) ? baseline.evidenceRefs : [];
+  const timestamps = refs.map(r => r?.capturedAt).filter(Boolean).map(t => new Date(t).toISOString());
+  const sortedTs = [...timestamps].sort();
+  const warnings = [...new Set([...(baseline.warnings || []), ...(extras.knownLimitations || [])].filter(Boolean))];
+  const missingElements = [...new Set((baseline.missingElements || []).filter(Boolean))];
+  const knownLimitations = [...new Set([...warnings, ...missingElements])];
+
+  const findings = [
+    ...(baseline.observedFacts || []).slice(0, 6).map((fact, idx) => ({
+      id: `obs-${idx + 1}`,
+      kind: 'measured',
+      statement: fact,
+      evidenceRefs: refs.slice(0, 3),
+    })),
+    ...(baseline.interpretations || []).slice(0, 4).map((interp, idx) => ({
+      id: `int-${idx + 1}`,
+      kind: 'interpretation',
+      statement: interp,
+      evidenceRefs: refs.slice(0, 2),
+    })),
+  ];
+
+  const availableFields = Object.entries(extras.measuredMetrics || {})
+    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .map(([k]) => k);
+  const missingFields = missingElements;
+  const totalParts = availableFields.length + missingFields.length;
+  const scorePct = totalParts > 0 ? Math.max(10, Math.min(100, Math.round((availableFields.length / totalParts) * 100))) : 50;
+  const completenessStatus = availableFields.length === 0 ? 'minimal' : (missingFields.length > 0 ? 'partial' : 'complete');
+
+  return {
+    ...baseline,
+    warnings,
+    missingElements,
+    measuredMetrics: extras.measuredMetrics || {},
+    structuredData: extras.structuredData || {},
+    comparisons: extras.comparisons || [],
+    findings,
+    collectionTimestamps: extras.collectionTimestamps || {
+      firstCapturedAt: sortedTs[0] || null,
+      latestCapturedAt: sortedTs[sortedTs.length - 1] || null,
+      totalObservations: refs.length,
+    },
+    executionContext: extras.executionContext || {
+      requestedRegion: extras.requestedRegion || null,
+      verifiedRegions: extras.verifiedRegions || [],
+      connectionClasses: extras.connectionClasses || [],
+      externalVpnObserved: Boolean(extras.externalVpnObserved),
+      isSequentialMultiRegion: Boolean(extras.isSequentialMultiRegion),
+    },
+    dataCompleteness: {
+      status: completenessStatus,
+      scorePct,
+      availableFields,
+      missingFields,
+    },
+    knownLimitations,
+    contextualActions: extras.contextualActions || [],
+  };
+};
 
 export const SUPPORTED_INSIGHT_SERVICES = Object.freeze([
   'BROWSER_PAGE_INSPECT',
@@ -43,10 +213,13 @@ const extractDomainSafe = (rawUrl) => {
   }
 };
 
+const finiteNum = (v) => (v != null && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+
 const formatMinorPrice = (minorUnits, fractionDigits = 2, currency = 'USD') => {
-  if (!Number.isFinite(Number(minorUnits))) return null;
+  const num = finiteNum(minorUnits);
+  if (num === null) return null;
   const frac = Math.max(0, Math.min(4, Number.isInteger(fractionDigits) ? fractionDigits : 2));
-  const val = Number(minorUnits) / (10 ** frac);
+  const val = num / (10 ** frac);
   return `${currency || 'USD'} ${val.toLocaleString('en-US', {
     minimumFractionDigits: frac,
     maximumFractionDigits: frac,
@@ -293,7 +466,16 @@ export const generateClientServiceInsight = async ({
     if (!task) throw fail('Page inspection task not found for this client.', 404, 'TASK_NOT_FOUND');
     const result = await TaskResult.findOne({ taskId: task._id, clientId }).lean();
     const bpi = result?.browserPageInspect;
-    if (!bpi) throw fail('Page inspection result payload is not available yet.', 404, 'RESULT_NOT_AVAILABLE');
+    if (!bpi) {
+      return {
+        ready: false,
+        pending: ['pending', 'assigned', 'running'].includes(task.status),
+        status: task.status,
+        message: ['pending', 'assigned', 'running'].includes(task.status)
+          ? 'AI insights will be available after execution completes.'
+          : 'AI analysis requires completed execution results.',
+      };
+    }
 
     const pi = bpi.pageInspection || {};
     const headings = Array.isArray(pi.content?.headings) ? pi.content.headings : [];
@@ -358,88 +540,372 @@ export const generateClientServiceInsight = async ({
     const upRuns = completed.filter(r => r.availabilitySuccess === true);
     const downRuns = completed.filter(r => r.availabilitySuccess === false);
     const failedExec = runs.filter(r => r.status === 'failed');
-    const latencies = completed.map(r => r.responseLatencyMs).filter(n => Number.isFinite(Number(n)));
-    const avgMs = latencies.length ? Math.round(latencies.reduce((s, n) => s + Number(n), 0) / latencies.length) : null;
+    const latencies = completed.map(r => finiteNum(r.responseLatencyMs)).filter(n => n !== null);
+    const avgMs = latencies.length ? Math.round(latencies.reduce((s, n) => s + n, 0) / latencies.length) : null;
+    const minMs = latencies.length ? Math.min(...latencies) : null;
+    const maxMs = latencies.length ? Math.max(...latencies) : null;
     const uptimePct = completed.length ? Number(((upRuns.length / completed.length) * 100).toFixed(2)) : null;
 
+    // Group recorded runs + peer monitors for the same target domain/URL so sequential
+    // observations from Pakistan Direct / USA VPN / UK VPN produce an honest comparison.
+    const targetDomain = extractDomainSafe(monitor.targetUrl);
+    const peerMonitors = targetDomain
+      ? await RegionalUptimeMonitor.find({ clientId }).select('_id targetUrl targetRegion latencyThresholdMs').lean()
+      : [];
+    const sameTargetMonitors = peerMonitors.filter(pm => extractDomainSafe(pm.targetUrl) === targetDomain);
+    const peerIds = sameTargetMonitors.map(pm => pm._id);
+    const peerRuns = peerIds.length > 1
+      ? await RegionalUptimeRun.find({ monitorId: { $in: peerIds }, status: { $in: ['completed', 'failed'] } })
+          .sort({ completedAt: -1, scheduledAt: -1 })
+          .limit(200)
+          .lean()
+      : runs.filter(r => ['completed', 'failed'].includes(r.status));
+
+    const byRegionConn = new Map();
+    for (const r of peerRuns) {
+      const reg = r.nodeRegion || r.region || monitor.targetRegion;
+      const conn = r.observedConnectionClass && r.observedConnectionClass !== 'unknown'
+        ? r.observedConnectionClass
+        : (r.observedExternalVpn ? 'vpn' : 'direct');
+      const key = `${reg}::${conn}`;
+      if (!byRegionConn.has(key)) {
+        byRegionConn.set(key, {
+          region: reg,
+          countryCode: r.observedExitCountryCode || 'UNKNOWN',
+          connectionClass: conn,
+          externalVpn: Boolean(r.observedExternalVpn),
+          checks: 0,
+          healthy: 0,
+          latencies: [],
+          dnsSamples: [],
+          tlsSamples: [],
+          ttfbSamples: [],
+          latestStatus: r.httpStatus ?? null,
+          latestCapturedAt: r.completedAt || r.scheduledAt || null,
+        });
+      }
+      const g = byRegionConn.get(key);
+      g.checks += 1;
+      if (r.availabilitySuccess === true) g.healthy += 1;
+      const latVal = finiteNum(r.responseLatencyMs);
+      const dnsVal = finiteNum(r.dnsLookupMs);
+      const tlsVal = finiteNum(r.tlsHandshakeMs);
+      const ttfbVal = finiteNum(r.ttfbMs);
+      if (latVal !== null) g.latencies.push(latVal);
+      if (dnsVal !== null) g.dnsSamples.push(dnsVal);
+      if (tlsVal !== null) g.tlsSamples.push(tlsVal);
+      if (ttfbVal !== null) g.ttfbSamples.push(ttfbVal);
+      if (!g.latestCapturedAt || (r.completedAt && new Date(r.completedAt) > new Date(g.latestCapturedAt))) {
+        g.latestCapturedAt = r.completedAt;
+        g.latestStatus = r.httpStatus ?? g.latestStatus;
+      }
+    }
+
+    const avgOrNull = arr => arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null;
+    const rawComparisons = [...byRegionConn.values()].map(g => ({
+      region: g.region,
+      countryCode: g.countryCode,
+      connectionClass: g.connectionClass,
+      externalVpn: g.externalVpn,
+      checks: g.checks,
+      uptimePercent: g.checks ? Number(((g.healthy / g.checks) * 100).toFixed(2)) : null,
+      avgLatencyMs: avgOrNull(g.latencies),
+      minLatencyMs: g.latencies.length ? Math.min(...g.latencies) : null,
+      maxLatencyMs: g.latencies.length ? Math.max(...g.latencies) : null,
+      avgDnsMs: avgOrNull(g.dnsSamples),
+      avgTlsMs: avgOrNull(g.tlsSamples),
+      avgTtfbMs: avgOrNull(g.ttfbSamples),
+      latestHttpStatus: g.latestStatus,
+      latestCapturedAt: g.latestCapturedAt,
+    }));
+    const latSorted = rawComparisons.filter(c => c.avgLatencyMs != null).sort((a, b) => a.avgLatencyMs - b.avgLatencyMs);
+    const fastestRegion = latSorted[0] || null;
+    const slowestRegion = latSorted.length > 1 ? latSorted[latSorted.length - 1] : null;
+    const latencySpreadMs = fastestRegion && slowestRegion ? slowestRegion.avgLatencyMs - fastestRegion.avgLatencyMs : null;
+    const regionalComparisons = rawComparisons.map(c => ({
+      ...c,
+      deltaFromFastestMs: (fastestRegion && c.avgLatencyMs != null) ? c.avgLatencyMs - fastestRegion.avgLatencyMs : null,
+      isFastest: Boolean(fastestRegion && c.region === fastestRegion.region && c.connectionClass === fastestRegion.connectionClass),
+      isSlowest: Boolean(slowestRegion && c.region === slowestRegion.region && c.connectionClass === slowestRegion.connectionClass),
+    }));
+
+    const failureTaxonomy = {
+      node_unavailable: 0,
+      target_unreachable: 0,
+      dns_failure: 0,
+      tls_failure: 0,
+      timeout: 0,
+      http_error: 0,
+      unverified_region: 0,
+    };
     const reasonCounts = new Map();
+    let nodeFailureCount = 0;
+    let targetFailureCount = 0;
     for (const r of [...downRuns, ...failedExec]) {
       const msg = String(r.errorReason || (r.httpStatus ? `HTTP ${r.httpStatus}` : 'Timeout / Connection failure'));
+      const cat = r.failureCategory || (
+        r.status === 'failed'
+          ? (/\b(?:dns|nxdomain|enotfound)\b/i.test(msg) ? 'dns_failure'
+            : /\b(?:tls|ssl|cert|handshake)\b/i.test(msg) ? 'tls_failure'
+            : /\b(?:timeout|timed out)\b/i.test(msg) ? 'timeout'
+            : /\b(?:unverified|region)\b/i.test(msg) ? 'unverified_region'
+            : /\b(?:node|webrtc|ice|offline|route_expired|no\s+eligible)\b/i.test(msg) ? 'node_unavailable'
+            : 'target_unreachable')
+          : 'http_error'
+      );
+      if (Object.hasOwn(failureTaxonomy, cat)) failureTaxonomy[cat] += 1;
+      if (cat === 'node_unavailable' || cat === 'unverified_region') nodeFailureCount += 1;
+      else targetFailureCount += 1;
       reasonCounts.set(msg, (reasonCounts.get(msg) || 0) + 1);
     }
     const topReasons = [...reasonCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const thresholdBreaches = monitor.latencyThresholdMs
+      ? completed.filter(r => r.responseLatencyMs != null && r.responseLatencyMs > monitor.latencyThresholdMs).length
+      : 0;
 
     const observedFacts = [
       `Target ${monitor.targetUrl} monitored from ${monitor.targetRegion} (expecting HTTP ${monitor.expectedStatusCode}).`,
       completed.length > 0
         ? `Measured ${completed.length} check(s): ${upRuns.length} healthy, ${downRuns.length} unavailable (${uptimePct}% availability).`
         : 'No completed availability measurements have arrived yet.',
-      avgMs !== null ? `Average measured response latency: ${avgMs} ms across completed checks.` : 'Latency metrics unavailable until checks complete.',
+      avgMs !== null ? `Average response latency: ${avgMs} ms (min ${minMs} ms, max ${maxMs} ms).` : 'Latency metrics unavailable until checks complete.',
+      ...(fastestRegion && slowestRegion
+        ? [`Multi-region comparison (sequential timestamps): fastest ${fastestRegion.region} (${fastestRegion.connectionClass}, ${fastestRegion.avgLatencyMs} ms) vs slowest ${slowestRegion.region} (${slowestRegion.connectionClass}, ${slowestRegion.avgLatencyMs} ms, +${latencySpreadMs} ms difference).`]
+        : []),
+      ...(thresholdBreaches > 0 ? [`Latency threshold (${monitor.latencyThresholdMs} ms) exceeded on ${thresholdBreaches} run(s).`] : []),
+      ...(nodeFailureCount > 0 ? [`Node / transport connection failures: ${nodeFailureCount} (distinct from target website downtime).`] : []),
+      ...(targetFailureCount > 0 ? [`Target website availability failures: ${targetFailureCount}.`] : []),
       ...topReasons.map(([reason, count]) => `Recorded outage/error cause (${count}x): ${reason}.`),
     ];
     const interpretations = [
       downRuns.length > 0
-        ? `Outage events detected in ${monitor.targetRegion}: ${topReasons[0]?.[0] || 'HTTP/connection failures'}. Investigate whether regional routing or origin rate limits triggered failures.`
+        ? `Outage events detected in ${monitor.targetRegion}: ${topReasons[0]?.[0] || 'HTTP/connection failures'}. Failures are separated into node/transport vs target HTTP/DNS/TLS errors.`
         : completed.length > 0
-          ? `Service availability has remained stable at 100% from ${monitor.targetRegion} across measured intervals.`
+          ? `Service availability remained 100% from ${monitor.targetRegion} across ${completed.length} measured interval(s).`
           : 'Insufficient check history yet to assess reliability trends.',
+      ...(regionalComparisons.some(r => r.externalVpn)
+        ? ['Observations executed over an external VPN include VPN tunnel overhead and should not be treated as raw residential baseline latency.']
+        : []),
     ];
     const recommendations = [
-      downRuns.length > 0 ? 'Cross-check failed timestamps against origin server logs and run a Page Inspection to verify firewall or anti-bot challenges.' : 'Continue scheduled checks or add a second region to verify multi-region consistency.',
-      failedExec.length > 0 ? 'Some scheduled checks failed on execution nodes before reaching the target; monitor node availability in this region.' : 'Keep budget thresholds sized for the configured check interval.',
-    ];
+      failureTaxonomy.dns_failure > 0 ? 'Verify public DNS A/AAAA propagation and resolver latency in the affected region.' : null,
+      failureTaxonomy.tls_failure > 0 ? 'Run SSL Certificate Intelligence to inspect chain/trust or expired certificates on this endpoint.' : null,
+      failureTaxonomy.http_error > 0 ? 'Cross-check failed timestamps against origin logs and inspect firewall/WAF or rate-limiting responses.' : null,
+      regionalComparisons.length <= 1 ? 'Execute a check from another verified region (e.g., Pakistan Direct vs USA VPN) to compare cross-region performance.' : null,
+      failedExec.length > 0 ? 'Some checks failed before reaching the target due to node availability; ensure a verified node is online in this region.' : null,
+    ].filter(Boolean);
+    if (!recommendations.length) {
+      recommendations.push('Maintain current check interval and threshold alerts to detect latency spikes early.');
+    }
 
-    baseline = {
+    const verifiedRegions = [...new Set(regionalComparisons.map(r => r.region))];
+    const connectionClasses = [...new Set(regionalComparisons.map(r => r.connectionClass))];
+    const sequentialNote = regionalComparisons.length > 1
+      ? ['Multi-region comparisons reflect sequential measurements at distinct collection timestamps and connection types rather than a controlled simultaneous test.']
+      : [];
+
+    baseline = finalizeStructuredBaseline({
       ...baseline,
       summary: completed.length > 0
-        ? `${monitor.targetRegion} uptime for ${monitor.targetUrl} is ${uptimePct}% across ${completed.length} check(s) (avg latency ${avgMs ?? 'N/A'} ms), with ${downRuns.length} downtime event(s).`
+        ? `${monitor.targetRegion} uptime for ${monitor.targetUrl} is ${uptimePct}% across ${completed.length} check(s) (avg latency ${avgMs ?? 'N/A'} ms), with ${downRuns.length} downtime event(s)${latencySpreadMs != null ? ` and ${latencySpreadMs} ms cross-region spread` : ''}.`
         : `Monitor created for ${monitor.targetUrl} in ${monitor.targetRegion}; awaiting first node check execution.`,
       observedFacts,
       interpretations,
       recommendations,
-      warnings: failedExec.length ? [`${failedExec.length} probe attempt(s) could not be completed due to node/execution failures.`] : [],
-      missingElements: completed.length === 0 ? ['No completed regional probe runs stored yet.'] : [],
-      evidenceRefs: runs.slice(0, 5).map(r => ({ type: 'RegionalUptimeRun', id: String(r._id), sequence: r.sequence, status: r.status, capturedAt: r.completedAt || r.scheduledAt })),
-    };
-    evidenceBlobForLlm = JSON.stringify({ url: monitor.targetUrl, region: monitor.targetRegion, uptimePct, avgMs, downCount: downRuns.length, topReasons, latestStatus: runs[0]?.status });
+      warnings: [
+        ...(failedExec.length ? [`${failedExec.length} probe attempt(s) could not be completed due to node/execution failures.`] : []),
+        ...sequentialNote,
+      ],
+      missingElements: [
+        ...(completed.length === 0 ? ['No completed regional probe runs stored yet.'] : []),
+        ...(regionalComparisons.every(r => r.avgDnsMs == null && r.avgTlsMs == null) ? ['Granular DNS/TCP/TLS phase split timings were not emitted by the transport layer for these HTTP checks; total response latency is measured accurately.'] : []),
+      ],
+      evidenceRefs: runs.slice(0, 8).map(r => ({
+        type: 'RegionalUptimeRun',
+        id: String(r._id),
+        sequence: r.sequence,
+        status: r.status,
+        region: r.nodeRegion || r.region,
+        connectionClass: r.observedConnectionClass || 'unknown',
+        capturedAt: r.completedAt || r.scheduledAt,
+      })),
+    }, {
+      measuredMetrics: {
+        uptimePercent: uptimePct,
+        completedChecks: completed.length,
+        healthyChecks: upRuns.length,
+        unavailableChecks: downRuns.length,
+        avgLatencyMs: avgMs,
+        minLatencyMs: minMs,
+        maxLatencyMs: maxMs,
+        fastestRegion: fastestRegion?.region || null,
+        slowestRegion: slowestRegion?.region || null,
+        regionalLatencyDiffMs: latencySpreadMs,
+        thresholdBreaches,
+      },
+      structuredData: {
+        targetUrl: monitor.targetUrl,
+        requestedRegion: monitor.targetRegion,
+        expectedStatusCode: monitor.expectedStatusCode,
+        latencyThresholdMs: monitor.latencyThresholdMs ?? null,
+        failureTaxonomy,
+        fastestRegion,
+        slowestRegion,
+      },
+      comparisons: regionalComparisons,
+      requestedRegion: monitor.targetRegion,
+      verifiedRegions,
+      connectionClasses,
+      externalVpnObserved: regionalComparisons.some(r => r.externalVpn),
+      isSequentialMultiRegion: regionalComparisons.length > 1,
+      contextualActions: buildContextualActions({
+        serviceType: 'REGIONAL_UPTIME_MONITOR',
+        targetId: String(monitor._id),
+        targetUrl: monitor.targetUrl,
+        targetRegion: monitor.targetRegion,
+        title: monitor.targetUrl,
+      }),
+    });
+    evidenceBlobForLlm = JSON.stringify({ url: monitor.targetUrl, region: monitor.targetRegion, uptimePct, avgMs, downCount: downRuns.length, topReasons, regionalComparisons, failureTaxonomy });
   } else if (normalizedType === 'CONTENT_CHANGE_MONITOR') {
     const monitor = await ContentChangeMonitor.findOne({ _id: targetId, clientId }).lean();
     if (!monitor) throw fail('Content change monitor not found for this client.', 404, 'MONITOR_NOT_FOUND');
     const runs = await ContentChangeRun.find({ monitorId: monitor._id }).sort({ sequence: -1 }).limit(50).lean();
 
-    const diffSummary = buildLineChangeSummary(monitor.baselineContentPreview || '', monitor.lastContentPreview || '');
+    const prevText = monitor.baselineContentPreview || '';
+    const currText = monitor.lastContentPreview || '';
+    const diffSummary = buildLineChangeSummary(prevText, currText);
+    const classified = (prevText && currText && (monitor.changeStatus === 'changed' || diffSummary.addedCount > 0 || diffSummary.removedCount > 0))
+      ? classifyContentChange(prevText, currText, monitor.objective || '')
+      : {
+          category: monitor.lastChangeCategory || 'Other content',
+          importance: monitor.lastChangeImportance || 'low',
+          addedCount: diffSummary.addedCount,
+          removedCount: diffSummary.removedCount,
+          addedLines: diffSummary.addedLines,
+          removedLines: diffSummary.removedLines,
+          meaningfulSummary: monitor.lastMeaningfulSummary || '',
+        };
     const changedRuns = runs.filter(r => r.status === 'changed');
+    const hasAnySnapshot = Boolean(
+      monitor.baselineContentHash ||
+      monitor.baselineContentPreview ||
+      monitor.lastContentPreview ||
+      monitor.changeStatus ||
+      (monitor.completedRuns || 0) > 0
+    );
+    const noBaselineYet = !hasAnySnapshot;
+    const isBaselineOnly =
+      hasAnySnapshot &&
+      (monitor.completedRuns || 0) <= 1 &&
+      (monitor.totalChanges || 0) === 0 &&
+      monitor.changeStatus !== 'changed' &&
+      diffSummary.addedCount === 0 &&
+      diffSummary.removedCount === 0;
+
     const observedFacts = [
       `Monitored page ${monitor.targetUrl} in ${monitor.targetRegion}: ${monitor.totalChanges || 0} change(s) detected across ${monitor.completedRuns || 0} completed check(s).`,
-      `Compared baseline vs latest snapshot preview: ${diffSummary.addedCount} added line(s), ${diffSummary.removedCount} removed line(s).`,
+      isBaselineOnly
+        ? `Baseline Created at ${monitor.baselineObservedAt ? new Date(monitor.baselineObservedAt).toISOString() : 'initial check'}.`
+        : `Normalized comparison (${classified.category}, importance: ${classified.importance}): ${classified.addedCount} added, ${classified.removedCount} removed line(s).`,
       ...(diffSummary.importantChanges.slice(0, 4).map(c => `Notable ${c.changeType} content: "${c.snippet}"`)),
     ];
     const interpretations = [
-      monitor.changeStatus === 'changed' || diffSummary.addedCount > 0 || diffSummary.removedCount > 0
-        ? diffSummary.importantChanges.length > 0
-          ? 'Detected modifications include commercial or policy keywords (prices, discounts, availability, or dates) that warrant immediate review.'
-          : 'Text changes detected inside the captured 2 KiB comparison window; review added and removed highlights below.'
-        : 'Current observed page signature matches the stored baseline with no visible text changes.',
+      noBaselineYet
+        ? 'No baseline snapshot has been captured yet; the first successful fetch will establish the baseline.'
+        : isBaselineOnly
+          ? 'Baseline Created. Future scheduled checks will compare normalized text and hashes against this initial snapshot.'
+          : monitor.changeStatus === 'changed' || diffSummary.addedCount > 0 || diffSummary.removedCount > 0
+            ? `${classified.category} updates detected (${classified.importance} importance)${diffSummary.importantChanges.length > 0 ? ' involving key signals such as prices, discounts, availability, policies, or dates' : ''}. Review before/after evidence to verify business impact without assuming unstated motives.`
+            : 'Current normalized signature matches the stored baseline with no meaningful text changes.',
     ];
     const recommendations = [
-      'Inspect highlighted red (removed) and green (added) lines side-by-side to verify whether the shift affects pricing, terms, or product availability.',
-      monitor.baselineContentPreview && monitor.lastContentPreview ? 'Compare timestamps across historical runs to isolate exact publish windows.' : 'Wait for at least two completed runs to build a baseline vs current comparison.',
+      'Inspect highlighted added and removed lines side-by-side in Before vs After evidence.',
+      monitor.completedRuns > 1 ? 'Configure alert category filters or pause/adjust frequency as needed.' : 'Wait for or trigger a second scheduled check to detect changes against the baseline.',
     ];
 
-    baseline = {
+    const latestRun = runs[0] || null;
+    baseline = finalizeStructuredBaseline({
       ...baseline,
-      summary: monitor.changeStatus === 'changed'
-        ? `Changes detected on ${monitor.targetUrl}: +${diffSummary.addedCount} added / -${diffSummary.removedCount} removed lines in captured snapshot preview (${monitor.totalChanges || changedRuns.length} change events total).`
-        : `No changes currently detected against baseline for ${monitor.targetUrl} (${monitor.completedRuns || 0} completed checks).`,
+      summary: noBaselineYet
+        ? `Awaiting initial baseline snapshot for ${monitor.targetUrl}.`
+        : isBaselineOnly
+          ? `Baseline Created for ${monitor.targetUrl}. No subsequent comparison run has executed yet.`
+          : monitor.changeStatus === 'changed'
+            ? `${classified.category} change detected on ${monitor.targetUrl} (importance: ${classified.importance}): +${classified.addedCount} added / -${classified.removedCount} removed lines (${monitor.totalChanges || changedRuns.length} change events total).`
+            : `No changes currently detected against baseline for ${monitor.targetUrl} (${monitor.completedRuns || 0} completed checks).`,
       observedFacts,
       interpretations,
       recommendations,
       warnings: (!monitor.baselineContentPreview || !monitor.lastContentPreview) ? ['Snapshot preview not yet available for both baseline and latest state.'] : [],
-      missingElements: ['Snapshot text comparison covers the stored 2 KiB content preview extracted per run.'],
-      diffSummary,
-      evidenceRefs: runs.slice(0, 5).map(r => ({ type: 'ContentChangeRun', id: String(r._id), sequence: r.sequence, status: r.status, capturedAt: r.completedAt || r.scheduledAt })),
-    };
-    evidenceBlobForLlm = JSON.stringify({ url: monitor.targetUrl, changeStatus: monitor.changeStatus, totalChanges: monitor.totalChanges, diffSummary });
+      missingElements: ['Snapshot text comparison covers normalized text extracted from the stored 2 KiB content preview window per run.'],
+      diffSummary: {
+        ...diffSummary,
+        category: classified.category,
+        importance: classified.importance,
+        meaningfulSummary: classified.meaningfulSummary,
+        normalizedAddedLines: classified.addedLines,
+        normalizedRemovedLines: classified.removedLines,
+      },
+      evidenceRefs: runs.slice(0, 8).map(r => ({
+        type: 'ContentChangeRun',
+        id: String(r._id),
+        sequence: r.sequence,
+        status: r.status,
+        region: r.nodeRegion || r.region,
+        connectionClass: r.observedConnectionClass || 'unknown',
+        capturedAt: r.completedAt || r.scheduledAt,
+      })),
+    }, {
+      measuredMetrics: {
+        completedRuns: monitor.completedRuns || 0,
+        totalChanges: monitor.totalChanges || 0,
+        addedLines: classified.addedCount,
+        removedLines: classified.removedCount,
+        changeCategory: classified.category,
+        changeImportance: classified.importance,
+        state: noBaselineYet ? 'pending_baseline' : (isBaselineOnly ? 'baseline_created' : (monitor.changeStatus || 'no_change')),
+      },
+      structuredData: {
+        targetUrl: monitor.targetUrl,
+        objective: monitor.objective || null,
+        alertOnCategories: monitor.alertOnCategories || [],
+        changeCategory: classified.category,
+        changeImportance: classified.importance,
+        baselineHash: monitor.baselineContentHash || null,
+        latestHash: monitor.lastContentHash || null,
+        historySnapshots: runs.slice(0, 15).map(r => ({
+          sequence: r.sequence,
+          status: r.status,
+          category: r.changeCategory || null,
+          importance: r.changeImportance || null,
+          summary: r.meaningfulSummary || null,
+          region: r.nodeRegion || r.region,
+          connectionClass: r.observedConnectionClass || 'unknown',
+          capturedAt: r.completedAt || r.scheduledAt,
+        })),
+      },
+      comparisons: runs.filter(r => r.contentHash).slice(0, 10).map(r => ({
+        sequence: r.sequence,
+        status: r.status,
+        category: r.changeCategory || 'Other content',
+        importance: r.changeImportance || 'low',
+        contentHash: r.contentHash,
+        capturedAt: r.completedAt || r.scheduledAt,
+      })),
+      requestedRegion: monitor.targetRegion,
+      verifiedRegions: [...new Set(runs.map(r => r.nodeRegion || r.region).filter(Boolean))],
+      connectionClasses: [...new Set(runs.map(r => r.observedConnectionClass).filter(c => c && c !== 'unknown'))],
+      externalVpnObserved: Boolean(latestRun?.observedExternalVpn),
+      contextualActions: buildContextualActions({
+        serviceType: 'CONTENT_CHANGE_MONITOR',
+        targetId: String(monitor._id),
+        targetUrl: monitor.targetUrl,
+        targetRegion: monitor.targetRegion,
+        title: monitor.targetUrl,
+      }),
+    });
+    evidenceBlobForLlm = JSON.stringify({ url: monitor.targetUrl, changeStatus: monitor.changeStatus, totalChanges: monitor.totalChanges, classified, diffSummary });
   } else if (normalizedType === 'ECOMMERCE_MONITOR') {
     const monitor = await EcommerceMonitor.findOne({ _id: targetId, clientId }).lean();
     if (!monitor) throw fail('E-commerce monitor not found for this client.', 404, 'MONITOR_NOT_FOUND');
@@ -453,17 +919,29 @@ export const generateClientServiceInsight = async ({
     const prevFormatted = formatMinorPrice(monitor.previousPriceMinorUnits, frac, monitor.currency);
     const origFormatted = formatMinorPrice(monitor.originalPriceMinorUnits, frac, monitor.currency);
 
+    const targetTokens = new Set(String(monitor.extractedTitle || monitor.productName || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3));
     const targetCurrency = String(monitor.currency || 'USD').toUpperCase();
     const competitorComparison = peerMonitors.map(pm => {
       const peerCur = String(pm.currency || 'USD').toUpperCase();
+      const peerTokens = String(pm.extractedTitle || pm.productName || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3);
+      const sharedTokens = peerTokens.filter(t => targetTokens.has(t));
+      const sameModel = Boolean(monitor.model && pm.model && monitor.model.toLowerCase() === pm.model.toLowerCase());
+      const matchConfidence = String(pm._id) === String(monitor._id)
+        ? 'exact_target'
+        : (sameModel || (targetTokens.size > 0 && sharedTokens.length >= Math.min(2, targetTokens.size)) ? 'comparable' : 'uncertain_match');
       return {
         monitorId: String(pm._id),
         isCurrentTarget: String(pm._id) === String(monitor._id),
         productName: pm.extractedTitle || pm.productName,
+        brand: pm.brand || null,
+        model: pm.model || null,
+        variant: pm.variant || null,
+        seller: pm.seller || extractDomainSafe(pm.productUrl),
         domain: extractDomainSafe(pm.productUrl),
         productUrl: pm.productUrl,
         currency: peerCur,
         currencyCompatible: peerCur === targetCurrency,
+        matchConfidence,
         currentPriceMinorUnits: pm.currentPriceMinorUnits ?? null,
         currentPriceFormatted: formatMinorPrice(pm.currentPriceMinorUnits, pm.currencyFractionDigits ?? 2, peerCur),
         originalPriceFormatted: formatMinorPrice(pm.originalPriceMinorUnits, pm.currencyFractionDigits ?? 2, peerCur),
@@ -474,17 +952,28 @@ export const generateClientServiceInsight = async ({
       };
     });
 
-    const sameCurrencyPeers = competitorComparison.filter(p => p.currencyCompatible && Number.isFinite(Number(p.currentPriceMinorUnits)));
+    const sameCurrencyPeers = competitorComparison.filter(p => p.currencyCompatible && finiteNum(p.currentPriceMinorUnits) !== null);
+    const sortedPrices = [...sameCurrencyPeers].sort((a, b) => a.currentPriceMinorUnits - b.currentPriceMinorUnits);
     const incompatiblePeers = competitorComparison.filter(p => !p.currencyCompatible);
-    const cheapestPeer = sameCurrencyPeers.length > 1
-      ? [...sameCurrencyPeers].sort((a, b) => a.currentPriceMinorUnits - b.currentPriceMinorUnits)[0]
+    const cheapestPeer = sortedPrices.length > 1 ? sortedPrices[0] : null;
+    const highestPeer = sortedPrices.length > 1 ? sortedPrices[sortedPrices.length - 1] : null;
+    const priceSpreadMinor = (cheapestPeer && highestPeer) ? highestPeer.currentPriceMinorUnits - cheapestPeer.currentPriceMinorUnits : null;
+    const currentMinor = finiteNum(monitor.currentPriceMinorUnits);
+    const potentialSavingsMinor = (cheapestPeer && currentMinor !== null && cheapestPeer.currentPriceMinorUnits < currentMinor)
+      ? currentMinor - cheapestPeer.currentPriceMinorUnits
       : null;
+    const priceSpreadFormatted = priceSpreadMinor != null ? formatMinorPrice(priceSpreadMinor, frac, targetCurrency) : null;
+    const potentialSavingsFormatted = potentialSavingsMinor != null ? formatMinorPrice(potentialSavingsMinor, frac, targetCurrency) : null;
+    const uncertainMatchCount = sameCurrencyPeers.filter(p => p.matchConfidence === 'uncertain_match').length;
 
     const observedFacts = [
       `Product "${monitor.extractedTitle || monitor.productName}" (${extractDomainSafe(monitor.productUrl)}): current price ${currentFormatted || 'unavailable'}, stock ${monitor.stockAvailable === true ? 'In Stock' : monitor.stockAvailable === false ? 'Out of Stock' : 'Unknown'}.`,
+      ...(monitor.brand || monitor.model || monitor.variant ? [`Metadata: ${[monitor.brand ? `Brand: ${monitor.brand}` : '', monitor.model ? `Model: ${monitor.model}` : '', monitor.variant ? `Variant: ${monitor.variant}` : ''].filter(Boolean).join(' · ')}.`] : []),
+      ...(monitor.warrantyInfo || monitor.deliveryInfo ? [`Terms: ${[monitor.deliveryInfo, monitor.warrantyInfo].filter(Boolean).join(' | ')}.`] : []),
       origFormatted ? `Compare-at / original price: ${origFormatted}${monitor.discountPercent ? ` (${monitor.discountPercent}% discount)` : ''}.` : 'No compare-at original price observed.',
       prevFormatted ? `Previous observed price was ${prevFormatted} (direction: ${monitor.priceDirection || 'unchanged'}).` : 'No prior price baseline change recorded yet.',
-      cheapestPeer ? `Across ${sameCurrencyPeers.length} tracked ${monitor.currency} monitor(s), lowest price is "${cheapestPeer.productName}" at ${cheapestPeer.currentPriceFormatted} (${cheapestPeer.domain}).` : '',
+      cheapestPeer ? `Across ${sameCurrencyPeers.length} tracked ${monitor.currency} monitor(s), lowest price is "${cheapestPeer.productName}" at ${cheapestPeer.currentPriceFormatted} (${cheapestPeer.domain}); highest is ${highestPeer.currentPriceFormatted} (spread: ${priceSpreadFormatted}).` : '',
+      potentialSavingsFormatted ? `Potential savings vs lowest tracked peer: ${potentialSavingsFormatted}.` : '',
     ].filter(Boolean);
 
     const interpretations = [
@@ -494,8 +983,9 @@ export const generateClientServiceInsight = async ({
           ? 'Price increased since the prior verified observation.'
           : 'Observed product price has remained stable.',
       cheapestPeer && !cheapestPeer.isCurrentTarget
-        ? `Competitor monitor "${cheapestPeer.productName}" (${cheapestPeer.domain}) currently offers a lower tracked ${monitor.currency} price.`
+        ? `Competitor monitor "${cheapestPeer.productName}" (${cheapestPeer.domain}) currently offers a lower tracked ${monitor.currency} price (potential savings: ${potentialSavingsFormatted || 'N/A'}).`
         : '',
+      uncertainMatchCount > 0 ? `${uncertainMatchCount} peer monitor(s) have different names/models — verify product equivalence before comparing directly.` : '',
     ].filter(Boolean);
 
     const recommendations = [
@@ -508,20 +998,70 @@ export const generateClientServiceInsight = async ({
       monitor.lastErrorReason ? `Address extraction/collection notice: ${monitor.lastErrorReason}.` : 'Review price chart checkpoints and stock status alerts regularly.',
     ].filter(Boolean);
 
-    baseline = {
+    const latestObs = observations[0] || null;
+    baseline = finalizeStructuredBaseline({
       ...baseline,
-      summary: `${monitor.extractedTitle || monitor.productName}: ${currentFormatted || 'price pending'} (${monitor.stockAvailable === true ? 'In Stock' : monitor.stockAvailable === false ? 'Out of Stock' : 'stock pending'})${monitor.discountPercent ? `, ${monitor.discountPercent}% discount` : ''}. Compared alongside ${Math.max(0, sameCurrencyPeers.length - 1)} comparable ${targetCurrency} monitor(s)${incompatiblePeers.length > 0 ? ` (${incompatiblePeers.length} other-currency monitor(s) excluded from price ranking)` : ''}.`,
+      summary: `${monitor.extractedTitle || monitor.productName}: ${currentFormatted || 'price pending'} (${monitor.stockAvailable === true ? 'In Stock' : monitor.stockAvailable === false ? 'Out of Stock' : 'stock pending'})${monitor.discountPercent ? `, ${monitor.discountPercent}% discount` : ''}. Compared alongside ${Math.max(0, sameCurrencyPeers.length - 1)} comparable ${targetCurrency} monitor(s)${potentialSavingsFormatted ? ` · potential savings ${potentialSavingsFormatted}` : ''}${incompatiblePeers.length > 0 ? ` (${incompatiblePeers.length} other-currency monitor(s) excluded)` : ''}.`,
       observedFacts,
       interpretations,
       recommendations,
       warnings: [
         ...(monitor.lastErrorReason ? [`Latest observation warning (${monitor.lastFailureCategory || 'warning'}): ${monitor.lastErrorReason}`] : []),
         ...(incompatiblePeers.length > 0 ? [`Cross-currency guard active: ${incompatiblePeers.length} peer monitor(s) use currencies other than ${targetCurrency} and were excluded from price ranking.`] : []),
+        ...(uncertainMatchCount > 0 ? [`${uncertainMatchCount} tracked product(s) differ in brand/model/title and are flagged as uncertain match.`] : []),
       ],
       missingElements: currentFormatted ? [] : ['Current price not yet extracted; verify selector/JSON-LD configuration or run first check.'],
       competitorComparison,
-      evidenceRefs: observations.slice(0, 5).map(o => ({ type: 'EcommerceObservation', id: String(o._id), completedAt: o.completedAt, priceMinorUnits: o.priceMinorUnits })),
-    };
+      evidenceRefs: observations.slice(0, 8).map(o => ({
+        type: 'EcommerceObservation',
+        id: String(o._id),
+        completedAt: o.completedAt,
+        capturedAt: o.completedAt || o.scheduledAt,
+        priceMinorUnits: o.priceMinorUnits,
+        region: o.nodeRegion || o.region,
+        connectionClass: o.observedConnectionClass || 'unknown',
+      })),
+    }, {
+      measuredMetrics: {
+        currentPriceMinorUnits: monitor.currentPriceMinorUnits ?? null,
+        currentPriceFormatted: currentFormatted,
+        originalPriceFormatted: origFormatted,
+        discountPercent: monitor.discountPercent ?? null,
+        stockAvailable: monitor.stockAvailable ?? null,
+        lowestComparablePrice: cheapestPeer?.currentPriceFormatted || currentFormatted || null,
+        highestComparablePrice: highestPeer?.currentPriceFormatted || currentFormatted || null,
+        priceSpread: priceSpreadFormatted,
+        potentialSavings: potentialSavingsFormatted,
+        currency: targetCurrency,
+        observationsCount: observations.length,
+      },
+      structuredData: {
+        productName: monitor.extractedTitle || monitor.productName,
+        brand: monitor.brand || null,
+        model: monitor.model || null,
+        variant: monitor.variant || null,
+        seller: monitor.seller || extractDomainSafe(monitor.productUrl),
+        warrantyInfo: monitor.warrantyInfo || null,
+        deliveryInfo: monitor.deliveryInfo || null,
+        specifications: monitor.specifications || null,
+        promotionText: monitor.promotionText || null,
+        priceTrendCount: observations.filter(o => o.status === 'observed').length,
+      },
+      comparisons: competitorComparison,
+      requestedRegion: monitor.targetRegion,
+      verifiedRegions: [...new Set(observations.map(o => o.nodeRegion || o.region).filter(Boolean))],
+      connectionClasses: [...new Set(observations.map(o => o.observedConnectionClass).filter(c => c && c !== 'unknown'))],
+      externalVpnObserved: Boolean(latestObs?.observedExternalVpn),
+      contextualActions: buildContextualActions({
+        serviceType: 'ECOMMERCE_MONITOR',
+        targetId: String(monitor._id),
+        targetUrl: monitor.productUrl,
+        targetRegion: monitor.targetRegion,
+        productName: monitor.extractedTitle || monitor.productName,
+        currency: targetCurrency,
+        title: monitor.extractedTitle || monitor.productName,
+      }),
+    });
     evidenceBlobForLlm = JSON.stringify({ target: competitorComparison.find(c => c.isCurrentTarget), competitorComparison: competitorComparison.slice(0, 8), observationsCount: observations.length });
   } else if (normalizedType === 'SSL_CERTIFICATE_MONITOR' || normalizedType === 'SSL_CERTIFICATE_CHECK') {
     let certData = null;
@@ -535,6 +1075,7 @@ export const generateClientServiceInsight = async ({
         hostname: monitor.hostname,
         region: monitor.targetRegion,
         status: monitor.lastCertificateStatus,
+        monitorScheduleStatus: monitor.status,
         trusted: monitor.lastTrusted,
         issuer: monitor.lastIssuer,
         subject: monitor.lastSubject,
@@ -544,6 +1085,7 @@ export const generateClientServiceInsight = async ({
         tlsProtocol: monitor.lastTlsProtocol,
         tlsHandshakeMs: monitor.lastTlsHandshakeMs,
         certificateChanged: monitor.certificateChanged,
+        fingerprintSha256: monitor.lastFingerprintSha256 || null,
         error: monitor.lastErrorReason,
       };
     } else {
@@ -551,12 +1093,22 @@ export const generateClientServiceInsight = async ({
       if (!task) throw fail('SSL check task not found for this client.', 404, 'TASK_NOT_FOUND');
       const result = await TaskResult.findOne({ taskId: task._id, clientId }).lean();
       const s = result?.sslCheck;
-      if (!s) throw fail('SSL check result not yet available.', 404, 'RESULT_NOT_AVAILABLE');
+      if (!s) {
+        return {
+          ready: false,
+          pending: ['pending', 'assigned', 'running'].includes(task.status),
+          status: task.status,
+          message: ['pending', 'assigned', 'running'].includes(task.status)
+            ? 'AI insights will be available after execution completes.'
+            : 'AI analysis requires completed execution results.',
+        };
+      }
       certData = {
         target: s.finalUrl || s.hostname || task.targetUrl,
         hostname: s.hostname,
         region: task.targetRegion,
-        status: s.trusted ? (Number(s.daysRemaining) <= 14 ? 'expiring_soon' : 'valid') : 'untrusted',
+        status: s.trusted ? (Number(s.daysRemaining) <= 14 ? 'expiring_soon' : 'valid') : (/expired/i.test(s.trustError || '') || Number(s.daysRemaining) <= 0 ? 'expired' : 'untrusted'),
+        monitorScheduleStatus: 'one_time_check',
         trusted: s.trusted,
         issuer: s.issuer,
         subject: s.subject,
@@ -566,87 +1118,233 @@ export const generateClientServiceInsight = async ({
         tlsProtocol: s.tlsProtocol,
         tlsHandshakeMs: s.tlsHandshakeMs,
         certificateChanged: false,
+        fingerprintSha256: s.fingerprintSha256 || null,
         error: s.trustError || s.error,
       };
     }
 
+    const daysNum = finiteNum(certData.daysRemaining);
+    const errStr = String(certData.error || '');
+    const isExpired = certData.status === 'expired' || (daysNum !== null && daysNum <= 0);
+    const isHostnameMismatch = /hostname|san|subject\s*alt|does not match/i.test(errStr);
+    const isExpiringSoon = certData.status === 'expiring_soon' || (certData.trusted === true && daysNum !== null && daysNum <= 14 && daysNum > 0);
+    const isHandshakeFail = certData.status === 'failed' || /handshake|timeout|connect/i.test(errStr);
+
     const observedFacts = [
-      `Endpoint ${certData.hostname || certData.target} status: ${certData.status || 'pending'}, trusted: ${certData.trusted === true ? 'Yes' : certData.trusted === false ? 'No' : 'Unknown'}.`,
-      certData.issuer ? `Certificate issuer: ${certData.issuer}.` : 'Certificate issuer could not be extracted.',
-      Number.isFinite(Number(certData.daysRemaining)) ? `Remaining validity: ${certData.daysRemaining} day(s) (expires ${certData.validTo ? new Date(certData.validTo).toISOString().slice(0, 10) : 'unknown'}).` : 'Expiration countdown unavailable.',
+      `Endpoint ${certData.hostname || certData.target} last observed certificate status: ${certData.status || 'pending'}, trusted: ${certData.trusted === true ? 'Yes' : certData.trusted === false ? 'No' : 'Unknown'} (monitor state: ${certData.monitorScheduleStatus}).`,
+      certData.issuer ? `Certificate issuer: ${certData.issuer}${certData.subject ? ` · Subject: ${certData.subject}` : ''}.` : 'Certificate issuer could not be extracted.',
+      daysNum !== null ? `Remaining validity: ${daysNum} day(s) (expires ${certData.validTo ? new Date(certData.validTo).toISOString().slice(0, 10) : 'unknown'}).` : 'Expiration countdown unavailable.',
       certData.tlsProtocol ? `Negotiated protocol: ${certData.tlsProtocol} (${certData.tlsHandshakeMs ?? 'N/A'} ms handshake).` : '',
     ].filter(Boolean);
 
     const interpretations = [
-      certData.trusted === false
-        ? `TLS trust validation failed (${certData.error || 'untrusted chain or hostname mismatch'}). Browsers will warn visitors.`
-        : Number(certData.daysRemaining) <= 14
-          ? `Certificate expires in ${certData.daysRemaining} day(s); immediate renewal recommended to prevent outage.`
-          : 'Certificate chain, hostname trust, and validity window currently look healthy.',
+      isExpired
+        ? 'The leaf TLS certificate has passed its validTo date and browsers will actively block or warn users until renewed.'
+        : isHostnameMismatch
+          ? 'The certificate Subject/SAN list does not match the requested hostname, triggering browser hostname mismatch errors.'
+          : certData.trusted === false
+            ? `TLS trust validation failed (${certData.error || 'untrusted CA chain or invalid dates'}). Browsers will warn visitors.`
+            : isExpiringSoon
+              ? `Certificate expires in ${certData.daysRemaining} day(s); immediate renewal recommended to prevent outage.`
+              : isHandshakeFail
+                ? `TLS handshake did not complete (${certData.error || 'connection failure'}), so certificate validity could not be verified.`
+                : 'Certificate chain, hostname trust, and validity window currently look healthy. IMPORTANT: a valid certificate confirms transport encryption and domain identity only—it does not mean the website is completely secure.',
       certData.certificateChanged ? 'Certificate fingerprint changed relative to the stored baseline (rotation or proxy interception).' : '',
     ].filter(Boolean);
 
     const recommendations = [
-      certData.trusted === false ? 'Verify full intermediate CA bundle installation and SAN hostname matching on the web server.' : 'Ensure automated ACME/CA renewal completes well ahead of expiration.',
-      certData.certificateChanged ? 'Confirm the recent certificate fingerprint rotation was authorized by your infrastructure team.' : 'Keep monitoring fingerprint changes to detect unexpected certificate replacements.',
-    ];
+      isExpired ? 'Renew and deploy a valid certificate immediately (e.g. Let’s Encrypt / ACME or commercial CA) and reload the TLS terminator.' : null,
+      isHostnameMismatch ? `Re-issue the certificate with "${certData.hostname}" included in the Subject Alternative Name (SAN) extension.` : null,
+      certData.trusted === false && !isExpired && !isHostnameMismatch ? 'Install the complete intermediate CA bundle on the server and re-run verification.' : null,
+      isExpiringSoon ? 'Trigger automated certificate renewal now and verify cron/systemd certbot timers.' : null,
+      isHandshakeFail ? 'Confirm port 443 reachability, SNI configuration, and firewall rules, then repeat the SSL check.' : null,
+      certData.certificateChanged ? 'Verify that the recent SHA-256 certificate fingerprint rotation was authorized.' : null,
+      (!isExpired && certData.trusted === true && !isExpiringSoon) ? 'Keep recurring monitoring active ahead of expiry and pair SSL checks with Regional Uptime & Content Change checks.' : null,
+    ].filter(Boolean);
 
-    baseline = {
+    baseline = finalizeStructuredBaseline({
       ...baseline,
-      summary: `${certData.hostname || certData.target} TLS certificate is ${certData.status || 'checked'}${Number.isFinite(Number(certData.daysRemaining)) ? ` with ${certData.daysRemaining} day(s) remaining` : ''}. Issuer: ${certData.issuer || 'N/A'}.`,
+      summary: `${certData.hostname || certData.target} TLS certificate is ${certData.status || 'checked'}${daysNum !== null ? ` with ${daysNum} day(s) remaining` : ''}. Issuer: ${certData.issuer || 'N/A'}.`,
       observedFacts,
       interpretations,
       recommendations,
       warnings: certData.error ? [certData.error] : [],
       missingElements: ['Intermediate certificate chain list and SAN extension array are not individually persisted beyond leaf issuer/subject/trust flags.'],
-      evidenceRefs: historyRuns.slice(0, 5).map(r => ({ type: 'SslCertificateRun', id: String(r._id), sequence: r.sequence, status: r.certificateStatus, capturedAt: r.completedAt })),
-    };
+      evidenceRefs: historyRuns.slice(0, 8).map(r => ({
+        type: 'SslCertificateRun',
+        id: String(r._id),
+        sequence: r.sequence,
+        status: r.certificateStatus,
+        region: r.nodeRegion,
+        connectionClass: r.observedConnectionClass || 'unknown',
+        capturedAt: r.completedAt,
+      })),
+    }, {
+      measuredMetrics: {
+        certificateStatus: certData.status || 'pending',
+        trusted: certData.trusted ?? null,
+        daysRemaining: certData.daysRemaining ?? null,
+        tlsHandshakeMs: certData.tlsHandshakeMs ?? null,
+        tlsProtocol: certData.tlsProtocol || null,
+        certificateChanged: Boolean(certData.certificateChanged),
+      },
+      structuredData: certData,
+      comparisons: historyRuns.slice(0, 10).map(r => ({
+        sequence: r.sequence,
+        status: r.certificateStatus,
+        daysRemaining: r.daysRemaining,
+        issuer: r.issuer,
+        fingerprintChanged: Boolean(r.fingerprintChanged),
+        capturedAt: r.completedAt,
+      })),
+      requestedRegion: certData.region,
+      verifiedRegions: [...new Set([certData.region, ...historyRuns.map(r => r.nodeRegion)].filter(Boolean))],
+      connectionClasses: [...new Set(historyRuns.map(r => r.observedConnectionClass).filter(c => c && c !== 'unknown'))],
+      externalVpnObserved: historyRuns.some(r => r.observedExternalVpn),
+      contextualActions: buildContextualActions({
+        serviceType: normalizedType,
+        targetId: String(targetId),
+        targetUrl: certData.target,
+        targetRegion: certData.region,
+        title: certData.hostname || certData.target,
+      }),
+    });
     evidenceBlobForLlm = JSON.stringify(certData);
   } else if (normalizedType === 'PUBLIC_DATA_FETCH') {
     const task = await TestingTask.findOne({ _id: targetId, clientId, serviceType: 'PUBLIC_DATA_FETCH' }).lean();
     if (!task) throw fail('Public Data Fetch task not found for this client.', 404, 'TASK_NOT_FOUND');
     const result = await TaskResult.findOne({ taskId: task._id, clientId }).lean();
     const pf = result?.publicFetch;
-    if (!pf) throw fail('Public Data Fetch result payload is not available yet.', 404, 'RESULT_NOT_AVAILABLE');
+    if (!pf) {
+      return {
+        ready: false,
+        pending: ['pending', 'assigned', 'running'].includes(task.status),
+        status: task.status,
+        message: ['pending', 'assigned', 'running'].includes(task.status)
+          ? 'AI insights will be available after execution completes.'
+          : 'AI analysis requires completed execution results.',
+      };
+    }
 
     const relatedPages = await findRelatedClientPages({
       clientId,
       sourceUrl: pf.finalUrl || task.targetUrl,
       excludeTaskId: task._id,
     });
-    const rawSnippet = String(pf.content || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const rawBody = String(pf.content || '');
+    const contentType = pf.contentType || 'text/html';
+    const docUrl = pf.finalUrl || task.targetUrl;
+    const extracted = await extractCollectedDocument({
+      rawText: rawBody,
+      contentType,
+      finalUrl: docUrl,
+      domain: extractDomainSafe(docUrl),
+      allowExternalLinks: true,
+    }).catch(() => null);
+    const objIntel = extractObjectiveIntelligence({
+      html: /html/i.test(contentType) ? rawBody : '',
+      plainText: extracted?.plainText || rawBody,
+      title: extracted?.title || task.title || docUrl,
+      description: extracted?.description || '',
+      siteName: extracted?.siteName || extractDomainSafe(docUrl),
+      headings: extracted?.headings || [],
+      tables: extracted?.tables || [],
+      links: extracted?.links || [],
+      extractedRecords: extracted?.extractedRecords || [],
+      finalUrl: docUrl,
+      objective: question || task.title || '',
+    });
+
+    const rawSnippet = (extracted?.plainText || rawBody.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
     const observedFacts = [
-      `Fetched ${pf.finalUrl || task.targetUrl} (${pf.contentType || 'unknown type'}) returning HTTP ${pf.httpStatus ?? 'N/A'}, size ${pf.responseSizeBytes ?? 0} bytes.`,
-      `Found ${relatedPages.length} related collected document(s) in your client workspace${relatedPages.some(r => r.sameDomain) ? ' including same-domain pages' : ''}.`,
-    ];
+      `Fetched ${docUrl} (${contentType}) returning HTTP ${pf.httpStatus ?? 'N/A'}, size ${pf.responseSizeBytes ?? 0} bytes.`,
+      objIntel.organizationNames.length ? `Identified organization/brand: ${objIntel.organizationNames.slice(0, 3).join(', ')}.` : null,
+      `Structured extraction: ${extracted?.headings?.length || 0} heading(s), ${extracted?.tables?.length || 0} table(s), ${objIntel.productsAndServices.length} product/service item(s), ${objIntel.publishedPricing.length} price mention(s).`,
+      ...(objIntel.contactInfo.emails.length || objIntel.contactInfo.phones.length
+        ? [`Public contact details: ${[...objIntel.contactInfo.emails, ...objIntel.contactInfo.phones].slice(0, 4).join(', ')}.`]
+        : []),
+      `Linked discovery: ${objIntel.prioritizedLinks.length} prioritized link(s) on/from page and ${relatedPages.length} related client document(s) in workspace.`,
+    ].filter(Boolean);
+
     const interpretations = [
       rawSnippet.length < 150
-        ? 'Response body contains very little visible text; it may be a minimal JSON payload, redirect, or JS-rendered shell.'
-        : `Captured substantial readable payload (${rawSnippet.length} visible characters extracted).`,
+        ? 'Response body contains minimal visible text; it may be a compact JSON response, redirect, or client-rendered JavaScript shell.'
+        : `Captured ${extracted?.wordCount || rawSnippet.split(/\s+/).length} readable words suitable for business/competitor synthesis.`,
+      objIntel.publishedPricing.length > 0
+        ? `${objIntel.publishedPricing.length} published price point(s) were extracted directly from page records or pricing copy.`
+        : 'No published pricing amounts appeared directly on this URL; check discovered pricing/product links below.',
     ];
     const recommendations = [
-      'Use Reader View and keyword search to review headings, tables, and extracted links without inspecting raw markup.',
-      'Promote key URLs into a NetShare AI Research Project to run multi-page synthesis and 10-section PDF reports.',
+      objIntel.prioritizedLinks.length > 0
+        ? `Continue authorized research on high-value linked pages (${objIntel.prioritizedLinks.slice(0, 3).map(l => l.label || l.url).join(', ')}).`
+        : 'Use Reader View and tables to review structured output cleanly.',
+      'Promote this result to a Research Project or start a Content Change Monitor to track future updates.',
     ];
 
-    baseline = {
+    baseline = finalizeStructuredBaseline({
       ...baseline,
-      summary: `Collected ${pf.finalUrl || task.targetUrl} (HTTP ${pf.httpStatus ?? 'N/A'}, ${pf.responseSizeBytes ?? 0} bytes). ${relatedPages.length} related client document(s) linked below.`,
+      summary: `Collected ${docUrl} (HTTP ${pf.httpStatus ?? 'N/A'}, ${pf.responseSizeBytes ?? 0} bytes): ${objIntel.productsAndServices.length} product/service item(s), ${objIntel.publishedPricing.length} pricing figure(s), ${extracted?.tables?.length || 0} table(s), and ${objIntel.prioritizedLinks.length} prioritized link(s).`,
       observedFacts,
       interpretations,
       recommendations,
       warnings: Number(pf.httpStatus) >= 400 ? [`Target responded with HTTP ${pf.httpStatus}.`] : [],
-      missingElements: rawSnippet.length ? [] : ['No readable plain-text paragraphs extracted from response body.'],
+      missingElements: objIntel.missingInformation,
       relatedPages,
-      evidenceRefs: [{ type: 'TaskResult', id: String(result._id), taskId: String(task._id), capturedAt: pf.executedAt || result.createdAt }],
-    };
-    evidenceBlobForLlm = JSON.stringify({ url: pf.finalUrl, httpStatus: pf.httpStatus, contentType: pf.contentType, textPreview: rawSnippet.slice(0, 2000), relatedCount: relatedPages.length });
+      evidenceRefs: [{
+        type: 'TaskResult',
+        id: String(result._id),
+        taskId: String(task._id),
+        region: result.observedExitCountry || task.targetRegion,
+        connectionClass: result.observedConnectionClass || 'unknown',
+        capturedAt: pf.executedAt || result.createdAt,
+      }],
+    }, {
+      measuredMetrics: {
+        httpStatus: pf.httpStatus ?? null,
+        responseSizeBytes: pf.responseSizeBytes ?? 0,
+        wordCount: extracted?.wordCount ?? 0,
+        headingsCount: extracted?.headings?.length ?? 0,
+        tablesCount: extracted?.tables?.length ?? 0,
+        productsCount: objIntel.productsAndServices.length,
+        pricingMentionsCount: objIntel.publishedPricing.length,
+        prioritizedLinksCount: objIntel.prioritizedLinks.length,
+      },
+      structuredData: {
+        title: extracted?.title || task.title || docUrl,
+        ...objIntel,
+        tables: (extracted?.tables || []).slice(0, 6),
+        headings: (extracted?.headings || []).slice(0, 20),
+      },
+      requestedRegion: task.targetRegion,
+      verifiedRegions: [result.observedExitCountry || task.targetRegion].filter(Boolean),
+      connectionClasses: [result.observedConnectionClass].filter(c => c && c !== 'unknown'),
+      externalVpnObserved: Boolean(result.observedExternalVpn),
+      contextualActions: buildContextualActions({
+        serviceType: 'PUBLIC_DATA_FETCH',
+        targetId: String(task._id),
+        targetUrl: docUrl,
+        targetRegion: task.targetRegion,
+        projectId: task.intelligenceProjectId ? String(task.intelligenceProjectId) : null,
+        title: extracted?.title || docUrl,
+        relatedUrls: objIntel.prioritizedLinks.map(l => l.url),
+      }),
+    });
+    evidenceBlobForLlm = JSON.stringify({ url: docUrl, httpStatus: pf.httpStatus, contentType, structured: { ...objIntel, prioritizedLinks: objIntel.prioritizedLinks.slice(0, 8) }, textPreview: rawSnippet.slice(0, 1800) });
   } else if (['PERFORMANCE_TESTING', 'ACCESSIBILITY_TESTING', 'LOCALIZATION_TESTING'].includes(normalizedType)) {
     const rawServiceType = normalizedType.toLowerCase();
     const task = await TestingTask.findOne({ _id: targetId, clientId, serviceType: rawServiceType }).lean();
     if (!task) throw fail(`${normalizedType} task not found for this client.`, 404, 'TASK_NOT_FOUND');
     const result = await TaskResult.findOne({ taskId: task._id, clientId }).lean();
-    if (!result) throw fail(`${normalizedType} result payload is not available yet.`, 404, 'RESULT_NOT_AVAILABLE');
+    if (!result) {
+      return {
+        ready: false,
+        pending: ['pending', 'assigned', 'running'].includes(task.status),
+        status: task.status,
+        message: ['pending', 'assigned', 'running'].includes(task.status)
+          ? 'AI insights will be available after execution completes.'
+          : 'AI analysis requires completed execution results.',
+      };
+    }
 
     const summaryEvidence = summarizeResult(task, result);
     const contract = summaryEvidence.standardContract || {};
@@ -731,6 +1429,15 @@ export const generateClientServiceInsight = async ({
     });
   }
 
+  if (!baseline.dataCompleteness) {
+    baseline = finalizeStructuredBaseline(baseline, {
+      contextualActions: buildContextualActions({
+        serviceType: normalizedType,
+        targetId: String(targetId),
+      }),
+    });
+  }
+
   return maybeEnhanceWithExternalAi({
     serviceType: normalizedType,
     question,
@@ -787,7 +1494,10 @@ export const getClientPublicFetchLibrary = async ({
       contentType: pf.contentType || 'text/html',
       httpStatus: pf.httpStatus ?? null,
       sizeBytes: pf.responseSizeBytes ?? 0,
-      region: t.targetRegion || tr?.observedExitCountry || 'Unknown',
+      region: tr?.observedExitCountry && tr.observedExitCountry !== 'Unknown' ? tr.observedExitCountry : (t.targetRegion || 'Unknown'),
+      requestedRegion: t.targetRegion || null,
+      connectionClass: tr?.observedConnectionClass || 'unknown',
+      externalVpn: Boolean(tr?.observedExternalVpn),
       capturedAt: pf.executedAt || t.updatedAt || t.createdAt,
       openPath: `/client/tasks/${t._id}`,
     });
@@ -808,6 +1518,8 @@ export const getClientPublicFetchLibrary = async ({
       headingsCount: Array.isArray(d.headings) ? d.headings.length : 0,
       tablesCount: Array.isArray(d.tables) ? d.tables.length : 0,
       region: d.observedExitCountry || 'Unknown',
+      connectionClass: d.observedConnectionClass || 'unknown',
+      externalVpn: Boolean(d.observedExternalVpn),
       capturedAt: d.executedAt || d.createdAt,
       openPath: `/client/intelligence/projects/${d.projectId}?docId=${d._id}`,
     });
@@ -839,5 +1551,160 @@ export const getClientPublicFetchLibrary = async ({
       .sort((a, b) => b[1] - a[1])
       .map(([name, count]) => ({ domain: name, count })),
     items: filtered.sort((a, b) => new Date(b.capturedAt || 0) - new Date(a.capturedAt || 0)).slice(0, maxLimit),
+  };
+};
+
+export const saveServiceResultToProject = async ({
+  clientId,
+  serviceType,
+  targetId,
+  title = null,
+  objective = null,
+}) => {
+  if (!clientId) throw fail('Authentication required.', 401, 'UNAUTHORIZED');
+  const normalizedType = String(serviceType || '').trim().toUpperCase();
+  if (!SUPPORTED_INSIGHT_SERVICES.includes(normalizedType)) {
+    throw fail(`Unsupported service type: ${normalizedType}`, 400, 'UNSUPPORTED_SERVICE');
+  }
+  if (!targetId || !mongoose.isValidObjectId(String(targetId))) {
+    throw fail('A valid targetId is required.', 400, 'INVALID_ID');
+  }
+
+  let targetUrl = '';
+  let targetRegion = 'Pakistan';
+  let defaultTitle = '';
+  let defaultObjective = '';
+  let category = 'general';
+  let sourceTask = null;
+  let sourceResult = null;
+
+  if (normalizedType === 'REGIONAL_UPTIME_MONITOR') {
+    const mon = await RegionalUptimeMonitor.findOne({ _id: targetId, clientId }).lean();
+    if (!mon) throw fail('Uptime monitor not found.', 404, 'MONITOR_NOT_FOUND');
+    targetUrl = mon.targetUrl;
+    targetRegion = mon.targetRegion || 'Pakistan';
+    defaultTitle = `Regional Uptime: ${extractDomainSafe(targetUrl) || targetUrl}`;
+    defaultObjective = `Analyze regional availability, latency, and incidents for ${targetUrl} from ${targetRegion}.`;
+    category = 'technical_diagnostics';
+  } else if (normalizedType === 'CONTENT_CHANGE_MONITOR') {
+    const mon = await ContentChangeMonitor.findOne({ _id: targetId, clientId }).lean();
+    if (!mon) throw fail('Content change monitor not found.', 404, 'MONITOR_NOT_FOUND');
+    targetUrl = mon.targetUrl;
+    targetRegion = mon.targetRegion || 'Pakistan';
+    defaultTitle = `Content Changes: ${extractDomainSafe(targetUrl) || targetUrl}`;
+    defaultObjective = `Review baseline snapshots and content changes on ${targetUrl}.`;
+    category = 'content_monitoring';
+  } else if (normalizedType === 'ECOMMERCE_MONITOR') {
+    const mon = await EcommerceMonitor.findOne({ _id: targetId, clientId }).lean();
+    if (!mon) throw fail('E-commerce monitor not found.', 404, 'MONITOR_NOT_FOUND');
+    targetUrl = mon.productUrl;
+    targetRegion = mon.targetRegion || 'Pakistan';
+    defaultTitle = `Product Intelligence: ${mon.productName || extractDomainSafe(targetUrl)}`;
+    defaultObjective = `Analyze price history, stock availability, and competitor pricing for ${mon.productName || targetUrl}.`;
+    category = 'market_pricing';
+  } else if (normalizedType === 'SSL_CERTIFICATE_MONITOR') {
+    const mon = await SslCertificateMonitor.findOne({ _id: targetId, clientId }).lean();
+    if (!mon) throw fail('SSL monitor not found.', 404, 'MONITOR_NOT_FOUND');
+    targetUrl = mon.targetUrl || `https://${mon.hostname}`;
+    targetRegion = mon.targetRegion || 'Pakistan';
+    defaultTitle = `SSL Security: ${mon.hostname || extractDomainSafe(targetUrl)}`;
+    defaultObjective = `Evaluate SSL/TLS certificate chain, expiry countdown, and security posture for ${mon.hostname || targetUrl}.`;
+    category = 'security_audit';
+  } else {
+    sourceTask = await TestingTask.findOne({ _id: targetId, clientId }).lean();
+    if (!sourceTask) throw fail('Service task not found for this client.', 404, 'TASK_NOT_FOUND');
+    sourceResult = await TaskResult.findOne({ taskId: sourceTask._id, clientId }).lean();
+    targetUrl = sourceTask.targetUrl;
+    targetRegion = sourceTask.targetRegion || 'Pakistan';
+    const niceLabel = normalizedType.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+    defaultTitle = `${niceLabel}: ${extractDomainSafe(targetUrl) || targetUrl}`;
+    defaultObjective = `Analyze ${niceLabel} evidence and findings for ${targetUrl}.`;
+    category = normalizedType === 'SSL_CERTIFICATE_CHECK' ? 'security_audit' : 'technical_diagnostics';
+  }
+
+  const urlCheck = await validatePublicCollectionUrl(targetUrl, { allowHttp: true });
+  const safeStartUrl = urlCheck.valid ? urlCheck.url : targetUrl;
+  const canonical = urlCheck.valid ? urlCheck.canonicalUrl : canonicalizeUrl(targetUrl);
+  const seedDomain = urlCheck.valid ? urlCheck.domain : extractDomainSafe(targetUrl);
+
+  const project = await ResearchProject.create({
+    clientId,
+    title: String(title || defaultTitle).trim().slice(0, 180) || 'Saved Service Intelligence',
+    objective: String(objective || defaultObjective).trim().slice(0, 2500) || 'Analyze saved NetShare service evidence.',
+    startUrl: safeStartUrl,
+    canonicalStartUrl: canonical || safeStartUrl,
+    seedDomain: seedDomain || 'unknown',
+    allowedDomains: seedDomain ? [seedDomain] : [],
+    targetRegion,
+    collectionMode: 'controlled',
+    maxPages: 10,
+    crawlDepth: 1,
+    maxCreditBudget: 100,
+    category,
+    status: 'completed',
+    lastActivityAt: new Date(),
+  });
+
+  if (sourceTask) {
+    if (!sourceTask.intelligenceProjectId) {
+      await TestingTask.updateOne(
+        { _id: sourceTask._id, clientId },
+        { $set: { intelligenceProjectId: project._id } }
+      );
+    }
+    const pf = sourceResult?.publicFetch || sourceResult?.intelligenceFetch || null;
+    const bpi = sourceResult?.browserPageInspect || null;
+    const rawBody = pf?.content || bpi?.textContent || '';
+    if (rawBody) {
+      const contentType = pf?.contentType || (bpi ? 'text/plain; charset=utf-8' : 'text/html');
+      const extracted = await extractCollectedDocument({
+        rawText: String(rawBody),
+        contentType,
+        url: pf?.finalUrl || bpi?.finalUrl || safeStartUrl,
+        title: bpi?.pageTitle || '',
+      }).catch(() => null);
+
+      const contentSha256 = crypto.createHash('sha256').update(String(rawBody)).digest('hex');
+      await CollectedDocument.create({
+        projectId: project._id,
+        clientId,
+        taskId: sourceTask._id,
+        assignedNodeId: sourceTask.assignedNodeId || null,
+        observedExitCountry: sourceResult?.observedExitCountry || targetRegion,
+        observedExitCountryCode: sourceResult?.observedExitCountryCode || 'UNKNOWN',
+        observedConnectionClass: sourceResult?.observedConnectionClass || 'unknown',
+        observedExternalVpn: Boolean(sourceResult?.observedExternalVpn),
+        sourceUrl: safeStartUrl,
+        finalUrl: pf?.finalUrl || bpi?.finalUrl || safeStartUrl,
+        canonicalUrl: canonical || safeStartUrl,
+        domain: seedDomain || 'unknown',
+        documentType: /json/i.test(contentType) ? 'json' : (/html/i.test(contentType) ? 'html' : 'text'),
+        contentType,
+        httpStatus: pf?.httpStatus ?? bpi?.httpStatus ?? sourceResult?.statusCode ?? 200,
+        responseSizeBytes: pf?.responseSizeBytes ?? bpi?.textSizeBytes ?? Buffer.byteLength(String(rawBody)),
+        contentSha256,
+        title: extracted?.title || bpi?.pageTitle || safeStartUrl,
+        description: extracted?.description || '',
+        headings: extracted?.headings || [],
+        paragraphs: extracted?.paragraphs || [],
+        tables: extracted?.tables || [],
+        extractedRecords: extracted?.extractedRecords || [],
+        plainText: extracted?.plainText || String(rawBody).slice(0, 60000),
+        wordCount: extracted?.wordCount || String(rawBody).split(/\s+/).filter(Boolean).length,
+        extractionStatus: extracted?.extractionStatus || 'extracted',
+        collectionSource: normalizedType === 'BROWSER_PAGE_INSPECT' ? 'BROWSER_PAGE_INSPECT' : 'PUBLIC_DATA_FETCH',
+        executedAt: sourceResult?.executedAt || sourceTask.updatedAt || new Date(),
+      }).catch(() => {});
+
+      await ResearchProject.updateOne(
+        { _id: project._id },
+        { $set: { 'stats.collectedPages': 1, lastCollectionAt: new Date() } }
+      );
+    }
+  }
+
+  return {
+    project,
+    agentImportUrl: `/client/agent?importProjectId=${encodeURIComponent(String(project._id))}`,
   };
 };

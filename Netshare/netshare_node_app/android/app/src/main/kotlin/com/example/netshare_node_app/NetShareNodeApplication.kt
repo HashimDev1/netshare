@@ -187,6 +187,14 @@ class NetShareNodeApplication : FlutterApplication() {
                             result.success(VpnService.prepare(appContext) == null)
                         }
                         "requestPermission" -> {
+                            if (NetShareNodeService.hasActiveExternalVpn(appContext)) {
+                                android.util.Log.i(
+                                    "NetShareVpnBridge",
+                                    "[EXTERNAL_VPN_PRESERVED] Blocked VpnService.prepare() permission prompt while external VPN is active"
+                                )
+                                result.success(false)
+                                return@setMethodCallHandler
+                            }
                             val prepareIntent = VpnService.prepare(appContext)
                             if (prepareIntent == null) {
                                 result.success(true)
@@ -200,6 +208,18 @@ class NetShareNodeApplication : FlutterApplication() {
                             }
                         }
                         "startService" -> {
+                            if (NetShareNodeService.hasActiveExternalVpn(appContext)) {
+                                android.util.Log.w(
+                                    "NetShareVpnBridge",
+                                    "[EXTERNAL_VPN_PRESERVED] Blocked NetShareVpnService startService while external VPN is active"
+                                )
+                                result.error(
+                                    "EXTERNAL_VPN_ACTIVE",
+                                    "External VPN is active; NetShare continues in compatible passthrough mode",
+                                    null
+                                )
+                                return@setMethodCallHandler
+                            }
                             if (VpnService.prepare(appContext) != null) {
                                 result.error("PERMISSION_REQUIRED", "VPN permission must be granted before starting the service", null)
                                 return@setMethodCallHandler

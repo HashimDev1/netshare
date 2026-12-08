@@ -639,6 +639,7 @@ export const AGENT_TOOL_DECLARATIONS = Object.freeze([
       properties: {
         values: { type: 'array', items: { type: 'number' }, description: 'Numeric values to compute metrics on' },
         labels: { type: 'array', items: { type: 'string' }, description: 'Optional label for each number' },
+        currencies: { type: 'array', items: { type: 'string' }, description: 'Optional ISO currency code per value' },
         operation: { type: 'string', description: 'compare | delta_pct | average | min_max | sum | stats' },
       },
       required: ['values'],
@@ -769,11 +770,12 @@ export const AGENT_TOOL_DECLARATIONS = Object.freeze([
   },
   {
     name: 'CheckRegionalAvailability',
-    description: 'Inspect live verified residential Android node capacity by country (online nodes, eligible nodes, available slots, average latency, reliability).',
+    description: 'Inspect live verified Android node capacity by country (online nodes, eligible nodes, direct vs VPN breakdown, available slots, average latency, reliability, supported services).',
     parameters: {
       type: 'object',
       properties: {
         region: { type: 'string', description: 'Optional specific country name or ISO code' },
+        regions: { type: 'array', items: { type: 'string' }, description: 'Optional list of countries/regions to check live node availability for' },
       },
     },
   },
@@ -820,6 +822,55 @@ export const AGENT_TOOL_DECLARATIONS = Object.freeze([
         maxRuns: { type: 'integer', description: 'Maximum scheduled runs (default 10)' },
         maxBudgetCredits: { type: 'integer', description: 'Maximum credit ceiling (default 50)' },
         monitorConfig: { type: 'object', description: 'Optional nested monitorConfig object for legacy compatibility' },
+      },
+    },
+  },
+  {
+    name: 'RunServiceAudit',
+    description: 'Request 3-minute client approval to dispatch a distributed Android technical audit for performance timing, accessibility checks, or regional localization checks on a public URL.',
+    parameters: {
+      type: 'object',
+      properties: {
+        serviceType: { type: 'string', enum: ['performance_testing', 'accessibility_testing', 'localization_testing'], description: 'Technical audit service to execute on Android network' },
+        targetUrl: { type: 'string', description: 'Public http:// or https:// target URL' },
+        targetRegion: { type: 'string', description: 'Target country name (defaults to project region)' },
+        reason: { type: 'string', description: 'Why this service audit is needed for the research objective' },
+      },
+      required: ['serviceType', 'targetUrl'],
+    },
+  },
+  {
+    name: 'GetTechnicalServiceResults',
+    description: 'Retrieve stored performance_testing, accessibility_testing, and localization_testing execution results owned by this client (both project-linked and standalone runs) with ZERO node credits.',
+    parameters: {
+      type: 'object',
+      properties: {
+        serviceTypes: { type: 'array', items: { type: 'string', enum: ['performance_testing', 'accessibility_testing', 'localization_testing'] }, description: 'Optional subset of technical service types to retrieve' },
+        targetUrl: { type: 'string', description: 'Optional URL or domain filter' },
+        limit: { type: 'integer', description: 'Max tasks to inspect (1-25, default 12)' },
+      },
+    },
+  },
+  {
+    name: 'SearchImportedProjects',
+    description: 'Search and retrieve bounded document chunks, extracted specs, and saved findings across all imported research projects without dispatching Android nodes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keywords, product name, competitor domain, or topic to search across imported projects' },
+        projectIds: { type: 'array', items: { type: 'string' }, description: 'Optional subset of imported ResearchProject IDs' },
+        limit: { type: 'integer', description: 'Max matching records (1-25, default 12)' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'CompareProjects',
+    description: 'Compare 2 or more imported or owned projects side-by-side across products, pricing, collected evidence coverage, content changes, and technical findings. Zero node credits.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectIds: { type: 'array', items: { type: 'string' }, description: 'Optional explicit array of ResearchProject IDs (defaults to session imported projects)' },
       },
     },
   },

@@ -9,11 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 
@@ -21,8 +24,64 @@ import android.util.Log
  * Pure Kotlin state/classification helper for unit tests and service decisions.
  */
 object NodeAgentStatePolicy {
-    fun buildNetworkSignature(networkType: String, externalVpnActive: Boolean, isValidated: Boolean): String {
-        return "${networkType.lowercase()}|vpn=$externalVpnActive|valid=$isValidated"
+    enum class VpnOwnership(val wireName: String) {
+        NONE("none"),
+        EXTERNAL_VPN("external_vpn"),
+        NETSHARE_TUN("netshare_tun")
+    }
+
+    enum class ExecutionMode(val wireName: String) {
+        DIRECT("direct"),
+        EXTERNAL_VPN_PASSTHROUGH("external_vpn_passthrough"),
+        NETSHARE_MANAGED_VPN("netshare_managed_vpn"),
+        VERIFYING("verifying"),
+        UNAVAILABLE("unavailable")
+    }
+
+    fun detectVpnOwnership(
+        ownTunActive: Boolean,
+        vpnNetworkCount: Int,
+        activeNetworkHasVpnTransport: Boolean,
+        activeLinkIsOwnTun: Boolean
+    ): VpnOwnership {
+        if (vpnNetworkCount <= 0 && !activeNetworkHasVpnTransport) {
+            return if (ownTunActive) VpnOwnership.NETSHARE_TUN else VpnOwnership.NONE
+        }
+        if (!ownTunActive) {
+            return VpnOwnership.EXTERNAL_VPN
+        }
+        // NetShare TUN routes only 10.254.1.0/24; any extra VPN interface or unknown active VPN belongs to an external VPN.
+        if (vpnNetworkCount > 1 || (activeNetworkHasVpnTransport && !activeLinkIsOwnTun)) {
+            return VpnOwnership.EXTERNAL_VPN
+        }
+        return VpnOwnership.NETSHARE_TUN
+    }
+
+    fun resolveExecutionMode(
+        isConnected: Boolean,
+        externalVpnActive: Boolean,
+        ownTunActive: Boolean,
+        isValidated: Boolean
+    ): ExecutionMode {
+        if (!isConnected) return ExecutionMode.UNAVAILABLE
+        if (externalVpnActive) return ExecutionMode.EXTERNAL_VPN_PASSTHROUGH
+        if (ownTunActive) return ExecutionMode.NETSHARE_MANAGED_VPN
+        if (!isValidated) return ExecutionMode.VERIFYING
+        return ExecutionMode.DIRECT
+    }
+
+    fun canAcquireInternalVpn(externalVpnActive: Boolean, isConnected: Boolean): Boolean {
+        return !externalVpnActive && isConnected
+    }
+
+    fun buildNetworkSignature(
+        networkType: String,
+        externalVpnActive: Boolean,
+        isValidated: Boolean,
+        linkFingerprint: String = "",
+    ): String {
+        val base = "${networkType.lowercase()}|vpn=$externalVpnActive|valid=$isValidated"
+        return if (linkFingerprint.isBlank()) base else "$base|link=$linkFingerprint"
     }
 
     fun shouldNotifyNetworkTransition(previousSignature: String?, nextSignature: String): Boolean {
@@ -125,14 +184,26 @@ class NetShareNodeService : Service() {
             }
         }
 
+        fun hasActiveExternalVpn(context: Context): Boolean {
+            return inspectNetwork(context)["externalVpnActive"] == true
+        }
+
         fun inspectNetwork(context: Context): Map<String, Any?> {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return mapOf(
                     "networkType" to "unknown",
                     "externalVpnActive" to false,
+                    "vpnRouted" to false,
                     "ownTunActive" to NetShareVpnService.isTunnelRunning(),
+                    "vpnOwnership" to if (NetShareVpnService.isTunnelRunning()) {
+                        NodeAgentStatePolicy.VpnOwnership.NETSHARE_TUN.wireName
+                    } else {
+                        NodeAgentStatePolicy.VpnOwnership.NONE.wireName
+                    },
+                    "executionMode" to NodeAgentStatePolicy.ExecutionMode.UNAVAILABLE.wireName,
                     "isConnected" to false,
-                    "isValidated" to false
+                    "isValidated" to false,
+                    "linkFingerprint" to ""
                 )
 
             val ownTunActive = NetShareVpnService.isTunnelRunning()
@@ -140,26 +211,54 @@ class NetShareNodeService : Service() {
             var hasCellular = false
             var hasEthernet = false
             var hasExternalVpn = false
+            var vpnNetworkCount = 0
             var isConnected = false
             var isValidated = false
+
+            val activeNetwork = cm.activeNetwork
+            val activeCaps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val activeLinkIf = activeNetwork?.let { cm.getLinkProperties(it)?.interfaceName }
+            val activeNetworkHasVpn = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            val activeIsOwnTun = ownTunActive && activeLinkIf == "tun0"
+            val vpnRouted = !activeIsOwnTun && activeNetworkHasVpn
+
+            val fpParts = ArrayList<String>()
+            if (activeNetwork != null) {
+                val activeLp = cm.getLinkProperties(activeNetwork)
+                val activeAddrs = activeLp?.linkAddresses?.mapNotNull { it.address?.hostAddress }?.sorted()?.joinToString(",") ?: ""
+                val activeDns = activeLp?.dnsServers?.mapNotNull { it.hostAddress }?.sorted()?.joinToString(",") ?: ""
+                fpParts.add("act=${activeNetwork}:${activeLinkIf ?: ""}:$activeAddrs:$activeDns")
+                if (activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true || activeNetworkHasVpn) {
+                    isConnected = true
+                }
+                if (activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) {
+                    isValidated = true
+                }
+            }
 
             @Suppress("DEPRECATION")
             for (network in cm.allNetworks) {
                 val caps = cm.getNetworkCapabilities(network) ?: continue
                 val info = cm.getNetworkInfo(network)
-                if (info?.isConnected != true && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                    continue
-                }
-                val linkIfName = cm.getLinkProperties(network)?.interfaceName
-                val isOwnTun = ownTunActive && linkIfName == "tun0"
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                val lp = cm.getLinkProperties(network)
+                val linkIfName = lp?.interfaceName
+                val isVpnTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                if (isVpnTransport) {
+                    vpnNetworkCount += 1
+                    val isOwnTun = ownTunActive && linkIfName == "tun0"
                     if (!isOwnTun) {
                         hasExternalVpn = true
                         isConnected = true
                         if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                             isValidated = true
                         }
+                        val vpnAddrs = lp?.linkAddresses?.mapNotNull { it.address?.hostAddress }?.sorted()?.joinToString(",") ?: ""
+                        val vpnDns = lp?.dnsServers?.mapNotNull { it.hostAddress }?.sorted()?.joinToString(",") ?: ""
+                        fpParts.add("vpn=${network}:${linkIfName ?: ""}:$vpnAddrs:$vpnDns")
                     }
+                    continue
+                }
+                if (info?.isConnected != true && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
                     continue
                 }
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) hasWifi = true
@@ -171,6 +270,22 @@ class NetShareNodeService : Service() {
                 }
             }
 
+            val ownership = NodeAgentStatePolicy.detectVpnOwnership(
+                ownTunActive = ownTunActive,
+                vpnNetworkCount = vpnNetworkCount,
+                activeNetworkHasVpnTransport = activeNetworkHasVpn,
+                activeLinkIsOwnTun = activeIsOwnTun
+            )
+            if (ownership == NodeAgentStatePolicy.VpnOwnership.EXTERNAL_VPN) {
+                hasExternalVpn = true
+            }
+            val executionMode = NodeAgentStatePolicy.resolveExecutionMode(
+                isConnected = isConnected,
+                externalVpnActive = hasExternalVpn,
+                ownTunActive = ownTunActive && !hasExternalVpn,
+                isValidated = isValidated
+            )
+
             val baseType = when {
                 hasWifi -> "wifi"
                 hasCellular -> "cellular"
@@ -179,12 +294,17 @@ class NetShareNodeService : Service() {
                 else -> "none"
             }
 
+            val linkFingerprint = fpParts.sorted().joinToString(";").hashCode().toString()
             return mapOf(
                 "networkType" to baseType,
                 "externalVpnActive" to hasExternalVpn,
+                "vpnRouted" to (vpnRouted || (hasExternalVpn && baseType == "vpn")),
                 "ownTunActive" to ownTunActive,
+                "vpnOwnership" to ownership.wireName,
+                "executionMode" to executionMode.wireName,
                 "isConnected" to isConnected,
-                "isValidated" to isValidated
+                "isValidated" to isValidated,
+                "linkFingerprint" to linkFingerprint
             )
         }
     }
@@ -327,6 +447,9 @@ class NetShareNodeService : Service() {
         }
     }
 
+    private val networkDebounceHandler = Handler(Looper.getMainLooper())
+    private var pendingNetworkRunnable: Runnable? = null
+
     private fun registerNetworkWatcher() {
         if (networkCallback != null) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
@@ -334,7 +457,8 @@ class NetShareNodeService : Service() {
         lastNetworkSignature = NodeAgentStatePolicy.buildNetworkSignature(
             baseline["networkType"] as String,
             baseline["externalVpnActive"] as Boolean,
-            baseline["isValidated"] as Boolean
+            baseline["isValidated"] as Boolean,
+            baseline["linkFingerprint"]?.toString() ?: ""
         )
 
         val callback = object : ConnectivityManager.NetworkCallback() {
@@ -342,6 +466,8 @@ class NetShareNodeService : Service() {
             override fun onLost(network: Network) = notifyIfNetworkChanged("lost")
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
                 notifyIfNetworkChanged("capabilities_changed")
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                notifyIfNetworkChanged("link_properties_changed")
         }
         networkCallback = callback
         try {
@@ -355,6 +481,8 @@ class NetShareNodeService : Service() {
     }
 
     private fun unregisterNetworkWatcher() {
+        pendingNetworkRunnable?.let { networkDebounceHandler.removeCallbacks(it) }
+        pendingNetworkRunnable = null
         val cb = networkCallback ?: return
         networkCallback = null
         try {
@@ -365,25 +493,36 @@ class NetShareNodeService : Service() {
     }
 
     private fun notifyIfNetworkChanged(reason: String) {
-        val snapshot = inspectNetwork(this)
-        val nextSig = NodeAgentStatePolicy.buildNetworkSignature(
-            snapshot["networkType"] as String,
-            snapshot["externalVpnActive"] as Boolean,
-            snapshot["isValidated"] as Boolean
-        )
-        if (NodeAgentStatePolicy.shouldNotifyNetworkTransition(lastNetworkSignature, nextSig)) {
-            Log.i(TAG, "Network transition detected ($reason): $lastNetworkSignature -> $nextSig")
-            lastNetworkSignature = nextSig
-            NetShareNodeApplication.emitForegroundEvent(
-                mapOf(
-                    "event" to "network_changed",
-                    "reason" to reason,
-                    "network" to snapshot
-                )
+        pendingNetworkRunnable?.let { networkDebounceHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            val snapshot = inspectNetwork(this)
+            val nextSig = NodeAgentStatePolicy.buildNetworkSignature(
+                snapshot["networkType"] as String,
+                snapshot["externalVpnActive"] as Boolean,
+                snapshot["isValidated"] as Boolean,
+                snapshot["linkFingerprint"]?.toString() ?: ""
             )
-        } else {
-            lastNetworkSignature = nextSig
+            if (NodeAgentStatePolicy.shouldNotifyNetworkTransition(lastNetworkSignature, nextSig)) {
+                Log.i(
+                    TAG,
+                    "[VPN_OWNERSHIP_CHANGE] Network transition ($reason): type=${snapshot["networkType"]}, " +
+                        "ownership=${snapshot["vpnOwnership"]}, mode=${snapshot["executionMode"]}, " +
+                        "externalVpn=${snapshot["externalVpnActive"]}, ownTun=${snapshot["ownTunActive"]}"
+                )
+                lastNetworkSignature = nextSig
+                NetShareNodeApplication.emitForegroundEvent(
+                    mapOf(
+                        "event" to "network_changed",
+                        "reason" to reason,
+                        "network" to snapshot
+                    )
+                )
+            } else {
+                lastNetworkSignature = nextSig
+            }
         }
+        pendingNetworkRunnable = runnable
+        networkDebounceHandler.postDelayed(runnable, 350L)
     }
 
     private fun createNotificationChannel() {

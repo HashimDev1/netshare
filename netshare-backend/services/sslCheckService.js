@@ -1,5 +1,6 @@
 import { URL } from 'url';
 import net from 'net';
+import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { validateTarget } from './targetValidationService.js';
 
 export const SSL_CERTIFICATE_CHECK = 'SSL_CERTIFICATE_CHECK';
@@ -29,17 +30,18 @@ export const validateSslCheckTarget = async targetUrl => {
   if (typeof targetUrl !== 'string' || targetUrl.length > 2048) throw reject('Invalid target URL');
   let url;
   try { url = new URL(targetUrl); } catch { throw reject('Invalid target URL'); }
-  if (url.protocol !== 'https:' || (url.port && url.port !== '443') || url.hash) {
+  const devLocalhost = isAllowedDevLocalhost(url.hostname);
+  if (url.protocol !== 'https:' || (!devLocalhost && url.port && url.port !== '443') || url.hash) {
     throw reject('SSL certificate check requires HTTPS on port 443 without a fragment');
   }
-  if (url.username || url.password || /(?:^|\.)(?:localhost|local|internal|lan|home|onion)$/i.test(url.hostname)) {
+  if (url.username || url.password || (!devLocalhost && /(?:^|\.)(?:localhost|local|internal|lan|home|onion)$/i.test(url.hostname))) {
     throw reject('Credentials and internal hosts are forbidden');
   }
-  if (net.isIP(url.hostname) || [...url.searchParams.keys()].some(key =>
+  if ((!devLocalhost && net.isIP(url.hostname)) || [...url.searchParams.keys()].some(key =>
     /(?:token|api[_-]?key|password|secret|credential|signature|auth|session|cookie)/i.test(key))) {
     throw reject('IP literals and credential-like query parameters are forbidden');
   }
-  const result = await validateTarget(targetUrl, { allowedPorts: [443] });
+  const result = await validateTarget(targetUrl, devLocalhost ? {} : { allowedPorts: [443] });
   if (!result.valid) throw reject(`Target rejected: ${result.reason}`, 'SECURITY_REJECTED');
   return url;
 };

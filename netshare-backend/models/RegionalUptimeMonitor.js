@@ -7,6 +7,7 @@ const regionalUptimeMonitorSchema = new mongoose.Schema({
   targetUrl: { type: String, required: true, maxlength: 2048 },
   targetRegion: { type: String, required: true, trim: true, maxlength: 80 },
   expectedStatusCode: { type: Number, required: true, min: 100, max: 599 },
+  latencyThresholdMs: { type: Number, default: null, min: 50, max: 120000 },
   intervalMinutes: { type: Number, required: true, min: 5, max: 1440 },
   maxRuns: { type: Number, required: true, min: 1, max: 500 },
   scheduledRuns: { type: Number, default: 0, min: 0 },

@@ -209,4 +209,49 @@ void main() {
     expect(payload['statusCode'], 200);
     expect(payload['resultData']['fingerprintSha256'], sha256Hex(der));
   });
+
+  test('SslCheckExecutor supports direct passthrough mode without TUN binding', () async {
+    final now = DateTime.now().toUtc();
+    final der = Uint8List.fromList('passthrough-cert'.codeUnits);
+    final transport = _FakeTlsTransport()
+      ..outcome = SslProbeOutcome(
+        trusted: true,
+        trustError: null,
+        certificate: SslProbeCertificate(
+          subject: 'CN=example.com',
+          issuer: 'CN=Test CA',
+          startValidity: now.subtract(const Duration(days: 5)),
+          endValidity: now.add(const Duration(days: 30)),
+          derBytes: der,
+        ),
+        tlsProtocol: 'TLSv1.3',
+        tlsHandshakeMs: 31,
+      );
+
+    final executor = SslCheckExecutor(
+      dnsLookup: (_) async => [_publicIp],
+      vpn: _PassthroughSslFakeVpn(),
+      transport: transport,
+    );
+    final result = await executor.execute(
+      sslTask(),
+      nodeId: 'node-1',
+      installedIps: [_publicIp.address],
+      cancellation: PublicFetchCancellation(),
+    );
+    expect(result.success, true, reason: result.error);
+    expect(result.trusted, true);
+    expect(result.tunForwarding?['active'], false);
+    expect(result.tunForwarding?['confirmed'], false);
+    expect(result.tunForwarding?['executionMode'], 'direct');
+  });
+}
+
+class _PassthroughSslFakeVpn extends _FakeVpn {
+  @override
+  Future<Map<String, dynamic>> metrics() async => const {
+    'active': false,
+    'confirmed': false,
+    'executionMode': 'direct',
+  };
 }

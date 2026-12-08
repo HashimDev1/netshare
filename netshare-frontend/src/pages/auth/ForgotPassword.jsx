@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Sun, ArrowUpRight, CheckCircle2 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
+import { savePendingVerification } from "../../context/authSessionHelpers";
 import "./Register.css";
 
 function ForgotPassword() {
@@ -23,19 +24,24 @@ function ForgotPassword() {
     try {
       const res = await axiosInstance.post("/auth/forgot-password", { email: trimmedEmail });
 
-      setSuccessMessage(res.data.message || "If that email address is in our database, we will send you an email to reset your password.");
+      const message = res.data?.message || "If that email address is registered and verified, check your email for your verification code, including your Spam folder.";
+      setSuccessMessage(message);
 
-      // After a brief moment, advance to OTP verification passing state
+      savePendingVerification("reset", {
+        email: trimmedEmail.toLowerCase(),
+        cooldownSeconds: res.data?.resendCooldownSeconds ?? 60,
+        deliveryMessage: message,
+      });
+
       setTimeout(() => {
         navigate("/verify-reset-otp", {
           state: {
-            email: trimmedEmail,
-            devOtp: res.data.devOtp,
+            email: trimmedEmail.toLowerCase(),
           },
         });
-      }, 1200);
+      }, 900);
     } catch (err) {
-      setError(err.response?.data?.message || "Failed to process password recovery request.");
+      setError(err.response?.data?.message || "We couldn't send your verification code. Please try again.");
     } finally {
       setLoading(false);
     }

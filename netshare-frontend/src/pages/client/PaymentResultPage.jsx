@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { CheckCircle2, Clock, XCircle, AlertCircle, RefreshCw } from "lucide-react";
+import { CheckCircle2, Clock, XCircle, AlertCircle, RefreshCw, Download, ShoppingBag } from "lucide-react";
 import ClientLayout from "../../layouts/ClientLayout";
 import NodeLayout from "../../layouts/NodeLayout";
 import { useAuth } from "../../context/authState";
 import { useCart } from "../../context/cartState";
 import {
   cancelMarketplaceOrder,
+  downloadMarketplaceOrderReceipt,
+  getMarketplaceOrderById,
   retryMarketplaceOrderPayment,
   verifyMarketplaceOrderPayment,
 } from "../../api/marketplaceApi";
-import { canRetryOrderPayment, formatPkr } from "./marketplaceCartView";
+import { canRetryOrderPayment, formatDeliveryStatusLabel, formatPkr } from "./marketplaceCartView";
 import OrderDeliverablesCard from "../../components/marketplace/OrderDeliverablesCard";
 
 function PaymentResultPage({ mode = "success" }) {
@@ -23,6 +25,7 @@ function PaymentResultPage({ mode = "success" }) {
     location.pathname.startsWith("/node/") || user?.role === "node_participant";
   const Layout = isNodeExperience ? NodeLayout : ClientLayout;
   const ordersPath = isNodeExperience ? "/node/orders" : "/client/orders";
+  const marketplacePath = isNodeExperience ? "/node/marketplace" : "/client/marketplace";
 
   const orderParam = searchParams.get("order") || searchParams.get("order_id") || "";
   const [order, setOrder] = useState(null);
@@ -42,7 +45,12 @@ function PaymentResultPage({ mode = "success" }) {
         await cancelMarketplaceOrder(orderParam).catch(() => null);
       }
       const res = await verifyMarketplaceOrderPayment(orderParam);
-      setOrder(res.order || null);
+      let finalOrder = res.order || null;
+      if (finalOrder?._id) {
+        const detailRes = await getMarketplaceOrderById(finalOrder._id, { masked: true }).catch(() => null);
+        if (detailRes?.order) finalOrder = detailRes.order;
+      }
+      setOrder(finalOrder);
       if (res.verified) {
         await refreshCart();
       }
@@ -77,17 +85,32 @@ function PaymentResultPage({ mode = "success" }) {
 
   const paymentStatus = order?.paymentStatus || mode;
 
+  const handleDownloadReceipt = async () => {
+    if (!order?._id) return;
+    try {
+      const blob = await downloadMarketplaceOrderReceipt(order._id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `receipt-${order.orderNumber || order._id}.txt`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err.response?.data?.message || "Could not download receipt");
+    }
+  };
+
   const visual = checking
-    ? { icon: <Clock size={44} style={{ color: "#38bdf8" }} />, title: "Verifying Payment with Backend...", desc: "Waiting for authoritative confirmation from Safepay Reporter & webhook events. Do not close this tab." }
+    ? { icon: <Clock size={44} style={{ color: "var(--ps-cyan)" }} />, title: "Verifying Payment with Backend...", desc: "Waiting for authoritative confirmation from Safepay Reporter & webhook events." }
     : paymentStatus === "paid"
-      ? { icon: <CheckCircle2 size={44} style={{ color: "#10b981" }} />, title: "Payment Verified & Order Confirmed", desc: "Your Safepay payment has been verified and recorded in your ledger." }
+      ? { icon: <CheckCircle2 size={44} style={{ color: "var(--ps-emerald)" }} />, title: "Purchase Successful & Order Confirmed", desc: "Your payment has been verified and recorded cleanly. Access your digital products below." }
       : paymentStatus === "refunded"
-        ? { icon: <AlertCircle size={44} style={{ color: "#c084fc" }} />, title: "Payment Refunded", desc: "This Safepay order has been refunded or reversed." }
+        ? { icon: <AlertCircle size={44} style={{ color: "var(--ps-amber)" }} />, title: "Payment Refunded", desc: "This order has been refunded or reversed." }
         : paymentStatus === "failed"
-          ? { icon: <XCircle size={44} style={{ color: "#fb7185" }} />, title: "Payment Failed", desc: "Safepay did not authorize the payment. No duplicate charge occurred and you can retry safely." }
+          ? { icon: <XCircle size={44} style={{ color: "var(--ps-accent-rose)" }} />, title: "Payment Failed", desc: "Safepay did not authorize the payment. Your cart was preserved and you can retry safely." }
           : paymentStatus === "cancelled"
-            ? { icon: <AlertCircle size={44} style={{ color: "#f59e0b" }} />, title: "Checkout Cancelled", desc: "You cancelled or left the Safepay checkout session before completion." }
-            : { icon: <Clock size={44} style={{ color: "#38bdf8" }} />, title: "Payment Pending Verification", desc: "Your order awaits final webhook or Safepay Reporter verification." };
+            ? { icon: <AlertCircle size={44} style={{ color: "var(--ps-amber)" }} />, title: "Checkout Cancelled", desc: "You cancelled or left checkout before completion. No funds were charged." }
+            : { icon: <Clock size={44} style={{ color: "var(--ps-cyan)" }} />, title: "Payment Pending Verification", desc: "Your order awaits final webhook or Safepay Reporter verification." };
 
   return (
     <Layout pageTitle="Payment Status" pageSubtitle="">
@@ -122,6 +145,14 @@ function PaymentResultPage({ mode = "success" }) {
             <div>Total: <strong style={{ color: "#ffffff" }}>{formatPkr(order.totalPkr)}</strong></div>
             <div>Payment Status: <span className={`ps-badge ${order.paymentStatus}`}>{order.paymentStatus}</span></div>
             <div>Order Status: <span className={`ps-badge ${order.orderStatus}`}>{order.orderStatus}</span></div>
+            {order.deliveryStatus && order.deliveryStatus !== "not_applicable" && (
+              <div>
+                Fulfillment Status:{" "}
+                <span className={`ps-badge ${order.deliveryStatus === "delivered" ? "completed" : "pending"}`}>
+                  {formatDeliveryStatusLabel(order.deliveryStatus)}
+                </span>
+              </div>
+            )}
             {Array.isArray(order.items) && order.items.length > 0 && (
               <div style={{ marginTop: 6, paddingTop: 8, borderTop: "1px solid var(--ps-card-border)" }}>
                 <div className="ps-meta-label" style={{ marginBottom: 4 }}>ITEMS IN ORDER</div>
@@ -151,6 +182,13 @@ function PaymentResultPage({ mode = "success" }) {
             <span>{checking ? "Checking..." : "Refresh Verification"}</span>
           </button>
 
+          {order?._id && order.paymentStatus === "paid" && (
+            <button type="button" className="ps-btn-dark" onClick={handleDownloadReceipt}>
+              <Download size={14} />
+              <span>Download Receipt</span>
+            </button>
+          )}
+
           {canRetryOrderPayment(order) && (
             <button type="button" className="ps-btn-white" onClick={handleRetry} disabled={retrying}>
               <span>{retrying ? "Starting Safepay..." : "Retry Payment"}</span>
@@ -159,6 +197,11 @@ function PaymentResultPage({ mode = "success" }) {
 
           <Link to={order ? `${ordersPath}/${order._id}` : ordersPath} className="ps-btn-white">
             <span>{order ? "View Order Details" : "View My Orders"}</span>
+          </Link>
+
+          <Link to={marketplacePath} className="ps-btn-dark">
+            <ShoppingBag size={14} />
+            <span>Continue Shopping</span>
           </Link>
         </div>
       </div>

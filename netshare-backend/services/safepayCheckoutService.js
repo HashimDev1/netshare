@@ -5,6 +5,7 @@ import Cart from "../models/Cart.js";
 import Wallet from "../models/Wallet.js";
 import MarketplaceProduct from "../models/MarketplaceProduct.js";
 import MarketplaceOrder from "../models/MarketplaceOrder.js";
+import TopUpRequest from "../models/TopUpRequest.js";
 import PaymentEvent from "../models/PaymentEvent.js";
 import CreditTransaction from "../models/CreditTransaction.js";
 import TestingTask from "../models/TestingTask.js";
@@ -25,7 +26,14 @@ import {
   fromMinorUnits,
 } from "./paymentProviders/safepayProvider.js";
 import { getProductPricePkr } from "./cartService.js";
-import { assignInventoryDeliverablesForOrder } from "./digitalDeliveryService.js";
+import {
+  applyOrderDeliveryOutcome,
+  assignInventoryDeliverablesForOrder,
+  notifyAdminsPendingFulfillment,
+  sanitizeOrderForResponse,
+} from "./digitalDeliveryService.js";
+import { sendMarketplaceOrderEmail } from "./emailService.js";
+import { handleTopUpWebhookEvent } from "./safepayTopUpService.js";
 import config from "../config/env.js";
 
 const checkoutErr = (status, message, code = undefined) =>
@@ -37,10 +45,9 @@ const generateOrderNumber = () => {
   return `NS-ORD-${datePart}-${rand}`;
 };
 
-export const safeOrderView = (orderDoc) => {
+export const safeOrderView = (orderDoc, { includeSecrets = false } = {}) => {
   if (!orderDoc) return null;
-  const obj = typeof orderDoc.toObject === "function" ? orderDoc.toObject() : { ...orderDoc };
-  return obj;
+  return sanitizeOrderForResponse(orderDoc, { includeSecrets });
 };
 
 const summarizeOrderName = (items = []) => {
@@ -55,7 +62,7 @@ const summarizeOrderName = (items = []) => {
  */
 export const initiateSafepayCheckout = async (
   userId,
-  { idempotencyKey = null, successUrl = null, cancelUrl = null } = {}
+  { idempotencyKey = null, successUrl = null, cancelUrl = null, selectedItemIds = null, directItem = null } = {}
 ) => {
   const cleanIdemKey =
     typeof idempotencyKey === "string" && idempotencyKey.trim()
@@ -65,17 +72,51 @@ export const initiateSafepayCheckout = async (
   const user = await User.findById(userId).select("name email status").lean();
   if (!user) throw checkoutErr(404, "Client account not found");
 
-  const cart = await Cart.findOne({ userId }).populate("items.productId");
-  if (!cart || !Array.isArray(cart.items) || cart.items.length === 0) {
-    throw checkoutErr(400, "Your shopping cart is empty");
+  let checkoutSource = "cart";
+  let sourceEntries = [];
+  let purchasedCartItemIds = [];
+
+  if (directItem && directItem.productId) {
+    checkoutSource = "direct_buy_now";
+    const qty = Number(directItem.quantity || 1);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+      throw checkoutErr(400, "Quantity must be an integer between 1 and 100");
+    }
+    const directProd = await MarketplaceProduct.findById(directItem.productId);
+    if (!directProd) throw checkoutErr(404, "Marketplace product not found");
+    sourceEntries = [
+      {
+        itemId: null,
+        productId: directProd,
+        quantity: qty,
+        configSnapshot: directItem.config || null,
+        configKey: directItem.config ? "direct" : "default",
+      },
+    ];
+  } else {
+    const cart = await Cart.findOne({ userId }).populate("items.productId");
+    if (!cart || !Array.isArray(cart.items) || cart.items.length === 0) {
+      throw checkoutErr(400, "Your shopping cart is empty");
+    }
+    if (Array.isArray(selectedItemIds) && selectedItemIds.length > 0) {
+      const selectedSet = new Set(selectedItemIds.map((id) => String(id)));
+      sourceEntries = cart.items.filter((entry) => selectedSet.has(String(entry.itemId)));
+      if (sourceEntries.length === 0) {
+        throw checkoutErr(400, "None of the selected cart items were found in your cart");
+      }
+    } else {
+      sourceEntries = cart.items;
+    }
+    purchasedCartItemIds = sourceEntries.map((entry) => String(entry.itemId));
   }
 
   const lineItems = [];
   let subtotalMinor = 0;
   let totalCommissionMinor = 0;
   let totalNodePoolMinor = 0;
+  let anyDemoProduct = false;
 
-  for (const entry of cart.items) {
+  for (const entry of sourceEntries) {
     const product = entry.productId && typeof entry.productId === "object" && entry.productId._id
       ? entry.productId
       : await MarketplaceProduct.findById(entry.productId);
@@ -83,6 +124,10 @@ export const initiateSafepayCheckout = async (
     if (!product || product.status !== "active") {
       throw checkoutErr(409, `Service "${product?.name || entry.productId}" is unavailable or disabled`);
     }
+    if (product.isDemo && (config.isProduction || safepayProvider.environment === "production")) {
+      throw checkoutErr(403, `Demonstration product "${product.name}" cannot be purchased with production payments`);
+    }
+    if (product.isDemo) anyDemoProduct = true;
     if (Number(product.stock || 0) < entry.quantity) {
       throw checkoutErr(409, `Insufficient stock for "${product.name}" (available: ${product.stock || 0})`);
     }
@@ -307,6 +352,9 @@ export const initiateSafepayCheckout = async (
       },
       platformCommissionMinor: totalCommissionMinor,
       nodeRewardPoolMinor: totalNodePoolMinor,
+      checkoutSource,
+      purchasedCartItemIds,
+      isDemoOrder: anyDemoProduct,
     });
 
     return {
@@ -403,14 +451,25 @@ export const retrySafepayOrderCheckout = async (userId, orderIdOrNumber) => {
 export const confirmPaidOrderTransaction = async (orderId, verificationSource = "safepay_webhook") => {
   const createdTaskIdsToEnqueue = [];
   let confirmedOrder = null;
+  let newlyConfirmed = false;
+  let newlyDelivered = false;
+  let shortageProducts = [];
 
   await runTransaction(async (session) => {
     const order = await MarketplaceOrder.findById(orderId).session(session);
     if (!order) throw checkoutErr(404, "Order not found");
 
-    if (order.paymentStatus === "paid" && order.ledgerRecordedAt && order.activatedAt) {
+    const needsDigitalRetry =
+      order.paymentStatus === "paid" &&
+      ["pending_delivery", "partially_delivered"].includes(order.deliveryStatus);
+
+    if (order.paymentStatus === "paid" && order.ledgerRecordedAt && order.activatedAt && !needsDigitalRetry) {
       confirmedOrder = order;
       return;
+    }
+
+    if (order.paymentStatus !== "paid") {
+      newlyConfirmed = true;
     }
 
     const txIds = [...(order.paymentTransactionIds || [])];
@@ -434,11 +493,14 @@ export const confirmPaidOrderTransaction = async (orderId, verificationSource = 
       if (!order.ledgerRecordedAt && item.fulfillmentType === "credit_topup") {
         const creditsToGrant = Number(item.creditGrant || 0) * item.quantity;
         if (creditsToGrant > 0) {
-          await Wallet.findOneAndUpdate(
+          const existingWallet = await Wallet.findOne({ userId: order.userId }).session(session);
+          const balanceBefore = Number(existingWallet?.balance || 0);
+          const updatedWallet = await Wallet.findOneAndUpdate(
             { userId: order.userId },
             { $inc: { balance: creditsToGrant } },
             { upsert: true, new: true, session }
           );
+          const balanceAfter = Number(updatedWallet?.balance ?? balanceBefore + creditsToGrant);
           const topupKey = `safepay:topup:${order._id}:${idx}`;
           if (!(await CreditTransaction.exists({ idempotencyKey: topupKey }).session(session))) {
             const [topupTx] = await CreditTransaction.create(
@@ -451,6 +513,8 @@ export const confirmPaidOrderTransaction = async (orderId, verificationSource = 
                   provider: "safepay",
                   type: "credit",
                   amount: creditsToGrant,
+                  balanceBefore,
+                  balanceAfter,
                   description: `Safepay wallet credit pack (${order.orderNumber}): ${item.name}`,
                   status: "completed",
                   idempotencyKey: topupKey,
@@ -678,15 +742,26 @@ export const confirmPaidOrderTransaction = async (orderId, verificationSource = 
       requiredDigitalUnits: 0,
       pendingDeliveryUnits: 0,
       assignedNowCount: 0,
+      autoGeneratedDemoCount: 0,
       deliveryStatus: order.deliveryStatus || "not_applicable",
+      shortageProducts: [],
     };
 
-    if (!order.activatedAt) {
+    const shouldAllocateDigital =
+      !order.activatedAt ||
+      ["pending_delivery", "partially_delivered"].includes(order.deliveryStatus);
+    if (shouldAllocateDigital) {
       deliverySummary = await assignInventoryDeliverablesForOrder({
         order,
         lineItems: items,
         session,
       });
+      if (deliverySummary.assignedNowCount > 0) {
+        newlyDelivered = true;
+      }
+      if (Array.isArray(deliverySummary.shortageProducts) && deliverySummary.shortageProducts.length > 0) {
+        shortageProducts = deliverySummary.shortageProducts;
+      }
     }
 
     order.paymentStatus = "paid";
@@ -707,15 +782,11 @@ export const confirmPaidOrderTransaction = async (orderId, verificationSource = 
       order.orderStatus = "processing";
       order.status = "processing";
     } else if (
-      deliverySummary.requiredDigitalUnits > 0 &&
-      deliverySummary.pendingDeliveryUnits === 0
+      deliverySummary.requiredDigitalUnits > 0 ||
+      deliverySummary.deliveryStatus === "partially_delivered" ||
+      deliverySummary.deliveryStatus === "delivered"
     ) {
-      order.orderStatus = "completed";
-      order.status = "fulfilled";
-      order.fulfilledAt = order.fulfilledAt || new Date();
-      order.fulfilmentNote =
-        order.fulfilmentNote ||
-        "Digital vouchers/logins assigned automatically on payment confirmation.";
+      applyOrderDeliveryOutcome(order, deliverySummary, { creditsMode: false });
     } else if (items.every((i) => i.fulfillmentType === "credit_topup")) {
       order.orderStatus = "completed";
       order.status = "completed";
@@ -724,12 +795,22 @@ export const confirmPaidOrderTransaction = async (orderId, verificationSource = 
       order.status = "confirmed";
       if (deliverySummary.pendingDeliveryUnits > 0 && !order.fulfilmentNote) {
         order.fulfilmentNote =
-          "Payment verified; digital credentials/vouchers are awaiting admin fulfillment.";
+          "Payment verified; digital credentials/vouchers are awaiting authorized digital inventory fulfillment.";
       }
     }
 
     await order.save({ session });
-    await Cart.updateOne({ userId: order.userId }, { $set: { items: [] } }, { session });
+    if (order.checkoutSource !== "direct_buy_now") {
+      if (Array.isArray(order.purchasedCartItemIds) && order.purchasedCartItemIds.length > 0) {
+        await Cart.updateOne(
+          { userId: order.userId },
+          { $pull: { items: { itemId: { $in: order.purchasedCartItemIds } } } },
+          { session }
+        );
+      } else {
+        await Cart.updateOne({ userId: order.userId }, { $set: { items: [] } }, { session });
+      }
+    }
 
     await statusNotification("order", order, session);
     confirmedOrder = order;
@@ -741,34 +822,66 @@ export const confirmPaidOrderTransaction = async (orderId, verificationSource = 
   }
 
   if (confirmedOrder) {
-    emitUserEvent(confirmedOrder.userId, "order:updated", {
-      orderId: String(confirmedOrder._id),
-      orderNumber: confirmedOrder.orderNumber,
-      paymentStatus: confirmedOrder.paymentStatus,
-      orderStatus: confirmedOrder.orderStatus,
-    });
-    emitUserEvent(confirmedOrder.userId, "wallet:updated", {
-      reason: "safepay_order_confirmed",
-      orderId: String(confirmedOrder._id),
-    });
-    await notifyAndPush({
-      userId: confirmedOrder.userId,
-      type: "order_status",
-      title:
-        confirmedOrder.deliveredItems?.length > 0
-          ? "Payment verified & deliverables ready"
-          : "Payment verified",
-      message:
-        confirmedOrder.deliveredItems?.length > 0
-          ? `Order ${confirmedOrder.orderNumber} (${confirmedOrder.totalPkr} PKR) is confirmed with ${confirmedOrder.deliveredItems.length} digital deliverable(s) ready to view.`
-          : confirmedOrder.deliveryStatus === "pending_delivery"
-            ? `Order ${confirmedOrder.orderNumber} (${confirmedOrder.totalPkr} PKR) payment is verified and awaiting admin digital delivery.`
-            : `Order ${confirmedOrder.orderNumber} (${confirmedOrder.totalPkr} PKR) has been confirmed.`,
-      link: `/client/orders/${confirmedOrder._id}`,
-      relatedType: "order",
-      relatedId: confirmedOrder._id,
-      eventKey: `order:paid:${confirmedOrder._id}`,
-    });
+    if (shortageProducts.length > 0) {
+      await notifyAdminsPendingFulfillment(confirmedOrder, shortageProducts);
+    }
+
+    if (newlyConfirmed || newlyDelivered) {
+      emitUserEvent(confirmedOrder.userId, "order:updated", {
+        orderId: String(confirmedOrder._id),
+        orderNumber: confirmedOrder.orderNumber,
+        paymentStatus: confirmedOrder.paymentStatus,
+        orderStatus: confirmedOrder.orderStatus,
+        deliveryStatus: confirmedOrder.deliveryStatus,
+      });
+      emitUserEvent(confirmedOrder.userId, "wallet:updated", {
+        reason: "safepay_order_confirmed",
+        orderId: String(confirmedOrder._id),
+      });
+      await notifyAndPush({
+        userId: confirmedOrder.userId,
+        type: "order_status",
+        title:
+          confirmedOrder.deliveredItems?.length > 0
+            ? "Payment verified & deliverables ready"
+            : "Payment verified",
+        message:
+          confirmedOrder.deliveredItems?.length > 0
+            ? `Order ${confirmedOrder.orderNumber} (${confirmedOrder.totalPkr} PKR) is confirmed with ${confirmedOrder.deliveredItems.length} digital deliverable(s) ready to view.`
+            : confirmedOrder.deliveryStatus === "pending_delivery"
+              ? `Order ${confirmedOrder.orderNumber} (${confirmedOrder.totalPkr} PKR) payment is verified and awaiting authorized digital delivery.`
+              : `Order ${confirmedOrder.orderNumber} (${confirmedOrder.totalPkr} PKR) has been confirmed.`,
+        link: `/client/orders/${confirmedOrder._id}`,
+        relatedType: "order",
+        relatedId: confirmedOrder._id,
+        eventKey: newlyDelivered
+          ? `order:delivered:${confirmedOrder._id}:${confirmedOrder.deliveredItems.length}`
+          : `order:paid:${confirmedOrder._id}`,
+      });
+
+      const hasDeliverables = (confirmedOrder.deliveredItems?.length || 0) > 0;
+      const alreadySentTargetEmail = hasDeliverables
+        ? Boolean(confirmedOrder.digitalDeliveredEmailSentAt)
+        : Boolean(confirmedOrder.fulfillmentEmailSentAt);
+
+      if (!alreadySentTargetEmail) {
+        const orderOwner = await User.findById(confirmedOrder.userId).select("email").lean().catch(() => null);
+        if (orderOwner?.email) {
+          const emailRes = await sendMarketplaceOrderEmail(orderOwner.email, {
+            eventKind: hasDeliverables ? "digital_delivered" : "safepay_paid",
+            order: confirmedOrder,
+          }).catch(() => null);
+          if (emailRes?.acceptedBySmtp) {
+            const setFields = { fulfillmentEmailSentAt: confirmedOrder.fulfillmentEmailSentAt || new Date() };
+            if (hasDeliverables) setFields.digitalDeliveredEmailSentAt = new Date();
+            await MarketplaceOrder.updateOne(
+              { _id: confirmedOrder._id },
+              { $set: setFields }
+            ).catch(() => {});
+          }
+        }
+      }
+    }
   }
 
   return safeOrderView(confirmedOrder);
@@ -894,15 +1007,32 @@ export const processSafepayWebhook = async ({ rawBody, headers }) => {
     ? await MarketplaceOrder.findOne({ safepayTrackerToken: trackerToken })
     : null;
 
+  if (!order && trackerToken) {
+    const topUp = await TopUpRequest.findOne({ safepayTrackerToken: trackerToken });
+    if (topUp) {
+      return handleTopUpWebhookEvent({
+        topUp,
+        outcome,
+        state,
+        currency,
+        amountMinor,
+        eventType,
+        eventId,
+        paymentEvent,
+      });
+    }
+  }
+
   if (!order) {
     paymentEvent.processingStatus = "ignored";
-    paymentEvent.processingError = "No matching internal order found for tracker token";
+    paymentEvent.processingError = "No matching internal order or top-up found for tracker token";
     paymentEvent.processedAt = new Date();
     await paymentEvent.save();
     return { duplicate: false, event: paymentEvent, order: null };
   }
 
   paymentEvent.orderId = order._id;
+  paymentEvent.purpose = "marketplace_order";
 
   try {
     if (outcome === "succeeded") {

@@ -1,3 +1,5 @@
+import { isAllowedDevLocalhostUrl } from '../../utils/devUrlValidation.js';
+
 export const ECOMMERCE_SERVICE_TAGLINE =
   'Track public product prices, availability, discounts, and competitor changes automatically.';
 
@@ -20,6 +22,7 @@ export function validateJsonFieldPath(value, { optional = false } = {}) {
 export function validateProductUrl(value) {
   try {
     const url = new URL(value);
+    if (isAllowedDevLocalhostUrl(url)) return true;
     return url.protocol === 'https:' && (!url.port || url.port === '443') && !url.username && !url.password && !url.hash;
   } catch { return false; }
 }

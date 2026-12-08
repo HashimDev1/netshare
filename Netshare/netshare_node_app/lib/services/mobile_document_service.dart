@@ -32,4 +32,7 @@ class MobileDocumentService {
         'content': bytes,
       }) ??
       false;
+
+  static Future<bool> openExternalUrl(String url) async =>
+      await channel.invokeMethod<bool>('openExternalUrl', {'url': url}) ?? false;
 }

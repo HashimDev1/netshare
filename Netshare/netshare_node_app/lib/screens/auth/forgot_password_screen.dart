@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 
-import '../../core/theme/app_theme.dart';
+import '../../core/theme/theme_controller.dart';
 import '../../services/auth_service.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/custom_text_field.dart';
-import 'reset_password_screen.dart';
+import 'verify_reset_otp_screen.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
   const ForgotPasswordScreen({super.key});
@@ -37,15 +37,20 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
       if (!mounted) return;
 
-      if (response['devOtp'] != null) {
-        showMessage('OTP sent. (Dev OTP: ${response['devOtp']})');
-      } else {
-        showMessage('OTP sent to your email.');
-      }
+      final statusMsg = response['message']?.toString() ??
+          'Check your email for your verification code, including your Spam folder.';
+      showMessage(statusMsg);
 
       Navigator.push(
         context,
-        MaterialPageRoute(builder: (_) => ResetPasswordScreen(email: email)),
+        MaterialPageRoute(
+          builder: (_) => VerifyResetOtpScreen(
+            email: email.toLowerCase(),
+            initialCooldownSeconds:
+                (response['resendCooldownSeconds'] as num?)?.toInt() ?? 60,
+            initialStatusMessage: statusMsg,
+          ),
+        ),
       );
     } catch (e) {
       showMessage(e.toString().replaceAll('Exception:', '').trim());
@@ -61,28 +66,31 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     return Scaffold(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: p.canvas,
       appBar: AppBar(
+        backgroundColor: p.canvas,
+        foregroundColor: p.textPrimary,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'NETSHARE  /  ACCOUNT',
               style: TextStyle(
-                color: AppColors.cyan.withValues(alpha: 0.8),
+                color: p.cyan.withValues(alpha: 0.85),
                 fontSize: 10,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1.2,
               ),
             ),
             const SizedBox(height: 2),
-            const Text(
+            Text(
               'Forgot Password',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w800,
-                color: AppColors.textPrimary,
+                color: p.textPrimary,
               ),
             ),
           ],
@@ -94,27 +102,27 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Reset Account Password',
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w900,
-                  color: AppColors.textPrimary,
+                  color: p.textPrimary,
                   letterSpacing: -0.4,
                 ),
               ),
               const SizedBox(height: 6),
-              const Text(
+              Text(
                 'Enter your verified email or mobile to receive a 6-digit reset code.',
-                style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                style: TextStyle(color: p.textSecondary, fontSize: 13),
               ),
               const SizedBox(height: 24),
               Container(
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
-                  color: AppColors.surface,
+                  color: p.surface,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.border),
+                  border: Border.all(color: p.border),
                 ),
                 child: Column(
                   children: [

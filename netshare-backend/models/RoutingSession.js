@@ -90,6 +90,26 @@ const routingSessionSchema = new mongoose.Schema(
       index: true,
     },
 
+    // === Egress Binding at Dispatch ===
+    networkRevisionAtDispatch: {
+      type: Number,
+      default: 0,
+    },
+    expectedCountryCode: {
+      type: String,
+      default: 'UNKNOWN',
+      uppercase: true,
+    },
+    expectedConnectionClass: {
+      type: String,
+      enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'],
+      default: 'unknown',
+    },
+    expectedExternalVpn: {
+      type: Boolean,
+      default: false,
+    },
+
     // === Timing ===
     startedAt: {
       type: Date,

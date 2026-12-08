@@ -223,6 +223,15 @@ const collectedDocumentSchema = new mongoose.Schema(
       default: 'UNKNOWN',
       maxlength: 16,
     },
+    observedConnectionClass: {
+      type: String,
+      enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'],
+      default: 'unknown',
+    },
+    observedExternalVpn: {
+      type: Boolean,
+      default: false,
+    },
     collectionSource: {
       type: String,
       enum: ['PUBLIC_DATA_FETCH', 'INTELLIGENCE_DOCUMENT_FETCH', 'CACHE_REUSE'],

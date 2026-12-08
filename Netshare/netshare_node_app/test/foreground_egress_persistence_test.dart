@@ -78,10 +78,10 @@ void main() {
 
         await tester.pumpAndSettle();
 
-        expect(find.text('NODE STATUS: Standby'), findsOneWidget);
+        expect(find.text('Not participating'), findsOneWidget);
         expect(find.text('Start Participation'), findsOneWidget);
-        expect(find.text('NODE STATUS: Active'), findsNothing);
-        expect(find.text('Exit: Unverified'), findsOneWidget);
+        expect(find.text('Participating'), findsNothing);
+        expect(find.text('Region: Waiting for verification'), findsOneWidget);
       },
     );
 

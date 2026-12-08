@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { getIsRedisAvailable } from '../services/taskQueueService.js';
 import { getIO } from '../services/socketService.js';
 import { getCircuitBreakerState } from '../lib/mlCircuitBreaker.js';
+import { buildInfrastructureStatus } from '../services/infrastructureStatusService.js';
 import config from '../config/env.js';
 
 const router = express.Router();
@@ -39,12 +40,16 @@ router.get('/ready', async (req, res) => {
   const transactionsAvailable = ['ReplicaSetWithPrimary', 'Sharded'].includes(topology);
   requiredChecks.transactions = transactionsAvailable ? 'available' : 'unavailable';
 
+  const infra = await buildInfrastructureStatus({ refresh: false, includeDetails: false });
+
   // Optional dependency status
   const optionalChecks = {
     redis: getIsRedisAvailable() ? 'connected' : 'fallback_in_memory',
     mlService: config.enableMlAllocation
-      ? (cbState.state === 'OPEN' ? 'circuit_open' : 'active')
+      ? (cbState.state === 'OPEN' ? 'circuit_open' : infra.summary.ml)
       : (config.enableMlShadowEvaluation ? 'shadow_mode' : 'disabled_analytical_default'),
+    turn: infra.summary.turn,
+    smtp: infra.summary.smtp,
   };
 
   // Critical readiness: MongoDB must be connected and config must have valid secret.
@@ -52,12 +57,13 @@ router.get('/ready', async (req, res) => {
   const isMongoReady = requiredChecks.mongodb === 'connected';
   const isConfigValid = requiredChecks.config !== 'weak_secret';
   const isProductionTransactionReady = !config.isProduction || transactionsAvailable;
+  const isStrictRedisSatisfied = infra.summary.redis !== 'unavailable';
 
-  const isReady = isMongoReady && isConfigValid && isProductionTransactionReady;
+  const isReady = isMongoReady && isConfigValid && isProductionTransactionReady && isStrictRedisSatisfied;
   const isDegraded = isReady && (
     !transactionsAvailable ||
     optionalChecks.redis === 'fallback_in_memory' ||
-    optionalChecks.mlService === 'circuit_open'
+    optionalChecks.mlService !== 'healthy'
   );
 
   const statusCode = isReady ? 200 : 503;
@@ -71,6 +77,7 @@ router.get('/ready', async (req, res) => {
     status: isReady ? (isDegraded ? 'degraded' : 'ready') : 'not_ready',
     required: requiredChecks,
     optional: optionalChecks,
+    integrations: infra.summary,
     checks: combinedChecks,
     ...(!transactionsAvailable && {
       limitation: 'Transaction-dependent task, settlement, payment and recovery operations are unavailable until MongoDB uses a replica set.',

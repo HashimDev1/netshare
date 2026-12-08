@@ -21,8 +21,9 @@ import {
   ShoppingCart,
   Tag,
   ShieldCheck,
-  BrainCircuit,
   Sparkles,
+  FolderKanban,
+  ArrowLeft,
 } from "lucide-react";
 import { useAuth } from "../context/authState";
 import { useCart } from "../context/cartState";
@@ -37,6 +38,11 @@ function ClientLayout({
   searchValue,
   onSearchChange,
   searchPlaceholder = "Search tasks, regions or URLs...",
+  hideSidebar = false,
+  compactTopbar = false,
+  backTo = null,
+  fullBleed = false,
+  topbarActions = null,
 }) {
   const { user, logout } = useAuth();
   const { itemCount: cartItemCount } = useCart();
@@ -49,8 +55,31 @@ function ClientLayout({
 
   const profileRef = useRef(null);
 
-  // Fetch quick wallet balance for topbar
+  const pathname = location.pathname;
+  const resolvedTopbarActions = compactTopbar
+    ? {
+        submitTask: false,
+        cart: false,
+        credits: false,
+        notifications: false,
+        profile: false,
+      }
+    : {
+        submitTask: pathname === "/client/dashboard",
+        cart:
+          pathname.startsWith("/client/marketplace") ||
+          pathname.startsWith("/client/orders") ||
+          pathname === "/client/checkout",
+        credits: pathname === "/client/submit-task" || pathname.endsWith("/new"),
+        notifications: pathname === "/client/dashboard",
+        profile: pathname === "/client/dashboard",
+        ...(topbarActions || {}),
+      };
+  const showAnyTopbarAction = Object.values(resolvedTopbarActions).some(Boolean);
+
+  // Fetch quick wallet balance only on pages displaying the topbar credit pill
   useEffect(() => {
+    if (!resolvedTopbarActions.credits) return undefined;
     let isMounted = true;
     axiosInstance
       .get("/wallet")
@@ -63,7 +92,7 @@ function ClientLayout({
     return () => {
       isMounted = false;
     };
-  }, [location.pathname]);
+  }, [pathname, resolvedTopbarActions.credits]);
 
   // Close mobile sidebar and dropdown on navigation
   useEffect(() => {
@@ -105,9 +134,17 @@ function ClientLayout({
       : user?.role || "Client";
 
   return (
-    <div className="client-layout-root">
+    <div
+      className={[
+        "client-layout-root",
+        hideSidebar ? "no-sidebar" : "",
+        fullBleed ? "full-bleed" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
       {/* Mobile Backdrop */}
-      {mobileSidebarOpen && (
+      {!hideSidebar && mobileSidebarOpen && (
         <div
           className="client-mobile-backdrop"
           onClick={() => setMobileSidebarOpen(false)}
@@ -116,6 +153,7 @@ function ClientLayout({
       )}
 
       {/* Sidebar */}
+      {!hideSidebar && (
       <aside
         className={`client-sidebar-container ${
           mobileSidebarOpen ? "mobile-open" : ""
@@ -140,7 +178,7 @@ function ClientLayout({
         </div>
 
         <nav className="client-sidebar-nav">
-          <div className="client-nav-group-label">Core Operations</div>
+          <div className="client-nav-group-label">Overview &amp; Workspaces</div>
 
           <NavLink
             to="/client/dashboard"
@@ -153,28 +191,27 @@ function ClientLayout({
             <span>Overview</span>
           </NavLink>
 
-          <div className="client-nav-group-label">NetShare Intelligence</div>
-
           <NavLink
             to="/client/intelligence"
-            end
             className={({ isActive }) =>
               `client-nav-item ${isActive ? "active" : ""}`
             }
           >
-            <BrainCircuit size={18} />
-            <span>Intelligence Hub</span>
+            <FolderKanban size={18} />
+            <span>Projects</span>
           </NavLink>
 
           <NavLink
-            to="/client/intelligence/new"
+            to="/client/agent"
             className={({ isActive }) =>
               `client-nav-item ${isActive ? "active" : ""}`
             }
           >
             <Sparkles size={18} />
-            <span>New Research</span>
+            <span>AI Agent</span>
           </NavLink>
+
+          <div className="client-nav-group-label">Intelligence Services</div>
 
           <NavLink
             to="/client/submit-task"
@@ -197,20 +234,6 @@ function ClientLayout({
           </NavLink>
 
           <NavLink
-            to="/client/results"
-            className={({ isActive }) =>
-              `client-nav-item ${
-                isActive
-                  ? "active"
-                  : ""
-              }`
-            }
-          >
-            <FileBarChart size={18} />
-            <span>Task Results</span>
-          </NavLink>
-
-          <NavLink
             to="/client/network-availability"
             className={({ isActive }) =>
               `client-nav-item ${isActive ? "active" : ""}`
@@ -219,6 +242,8 @@ function ClientLayout({
             <Activity size={18} />
             <span>Network Availability</span>
           </NavLink>
+
+          <div className="client-nav-group-label">Monitoring</div>
 
           <NavLink
             to="/client/uptime-monitors"
@@ -256,7 +281,29 @@ function ClientLayout({
             <span>SSL Monitors</span>
           </NavLink>
 
-          <div className="client-nav-group-label">Finance & Services</div>
+          <div className="client-nav-group-label">Reports &amp; Alerts</div>
+
+          <NavLink
+            to="/client/results"
+            className={({ isActive }) =>
+              `client-nav-item ${isActive ? "active" : ""}`
+            }
+          >
+            <FileBarChart size={18} />
+            <span>Reports &amp; Evidence</span>
+          </NavLink>
+
+          <NavLink
+            to="/client/notifications"
+            className={({ isActive }) =>
+              `client-nav-item ${isActive ? "active" : ""}`
+            }
+          >
+            <Bell size={18} />
+            <span>Notifications</span>
+          </NavLink>
+
+          <div className="client-nav-group-label">Account</div>
 
           <NavLink
             to="/client/wallet"
@@ -309,18 +356,6 @@ function ClientLayout({
           </NavLink>
 
           <NavLink
-            to="/client/notifications"
-            className={({ isActive }) =>
-              `client-nav-item ${isActive ? "active" : ""}`
-            }
-          >
-            <Bell size={18} />
-            <span>Notifications</span>
-          </NavLink>
-
-          <div className="client-nav-group-label">Account</div>
-
-          <NavLink
             to="/client/profile"
             className={({ isActive }) =>
               `client-nav-item ${isActive ? "active" : ""}`
@@ -343,20 +378,30 @@ function ClientLayout({
           </button>
         </div>
       </aside>
+      )}
 
       {/* Main Container */}
       <div className="client-main-wrapper">
         {/* Topbar */}
         <header className="client-topbar-container">
           <div className="client-topbar-left">
-            <button
-              type="button"
-              className="client-hamburger-btn"
-              onClick={() => setMobileSidebarOpen(true)}
-              aria-label="Open sidebar"
-            >
-              <Menu size={22} />
-            </button>
+            {!hideSidebar && (
+              <button
+                type="button"
+                className="client-hamburger-btn"
+                onClick={() => setMobileSidebarOpen(true)}
+                aria-label="Open sidebar"
+              >
+                <Menu size={22} />
+              </button>
+            )}
+
+            {backTo?.to && (
+              <Link to={backTo.to} className="client-topbar-back-link">
+                <ArrowLeft size={15} />
+                <span>{backTo.label || "Back to Workspace"}</span>
+              </Link>
+            )}
 
             <div className="client-header-title-box">
               {pageSubtitle ? (
@@ -379,126 +424,131 @@ function ClientLayout({
             </div>
           )}
 
-          <div className="client-topbar-right">
-            {/* Quick Action Button */}
-            <Link to="/client/submit-task" className="client-topbar-cta">
-              <span>Submit Task</span>
-            </Link>
-
-            {/* Shopping Cart Pill */}
-            <Link
-              to="/client/cart"
-              className="client-cart-pill"
-              title="View shopping cart"
-              aria-label={`Shopping cart (${cartItemCount} items)`}
-            >
-              <ShoppingCart size={16} />
-              {cartItemCount > 0 && (
-                <span className="client-cart-badge">{cartItemCount}</span>
+          {showAnyTopbarAction && (
+            <div className="client-topbar-right">
+              {resolvedTopbarActions.submitTask && (
+                <Link to="/client/submit-task" className="client-topbar-cta">
+                  <span>Submit Task</span>
+                </Link>
               )}
-            </Link>
 
-            {/* Wallet Balance Pill */}
-            <Link
-              to="/client/wallet"
-              className="client-wallet-pill"
-              title="View wallet & transactions"
-            >
-              <div className="client-wallet-pill-body">
-                <span className="client-wallet-pill-val">
-                  {walletBalance !== null ? walletBalance : "--"}
-                </span>
-                <span className="client-wallet-pill-unit">credits</span>
-              </div>
-            </Link>
+              {resolvedTopbarActions.cart && (
+                <Link
+                  to="/client/cart"
+                  className="client-cart-pill"
+                  title="View shopping cart"
+                  aria-label={`Shopping cart (${cartItemCount} items)`}
+                >
+                  <ShoppingCart size={16} />
+                  {cartItemCount > 0 && (
+                    <span className="client-cart-badge">{cartItemCount}</span>
+                  )}
+                </Link>
+              )}
 
-            {/* Notification Bell */}
-            <NotificationBell />
+              {resolvedTopbarActions.credits && (
+                <Link
+                  to="/client/wallet"
+                  className="client-wallet-pill"
+                  title="View wallet & transactions"
+                >
+                  <div className="client-wallet-pill-body">
+                    <span className="client-wallet-pill-val">
+                      {walletBalance !== null ? walletBalance : "--"}
+                    </span>
+                    <span className="client-wallet-pill-unit">credits</span>
+                  </div>
+                </Link>
+              )}
 
-            {/* User Profile Dropdown */}
-            <div className="client-profile-dropdown-wrapper" ref={profileRef}>
-              <button
-                type="button"
-                className={`client-profile-trigger ${
-                  profileDropdownOpen ? "active" : ""
-                }`}
-                onClick={() => setProfileDropdownOpen((prev) => !prev)}
-                aria-expanded={profileDropdownOpen}
-                aria-label="User profile menu"
-              >
-                <div className="client-user-avatar">
-                  {user?.name?.charAt(0)?.toUpperCase() || "C"}
-                </div>
-                <div className="client-user-meta">
-                  <span className="client-user-name">
-                    {user?.name || "Client"}
-                  </span>
-                  <span className="client-user-role">{roleLabel}</span>
-                </div>
-                <ChevronDown
-                  size={14}
-                  className={`client-chevron ${
-                    profileDropdownOpen ? "rotate" : ""
-                  }`}
-                />
-              </button>
+              {resolvedTopbarActions.notifications && <NotificationBell />}
 
-              {profileDropdownOpen && (
-                <div className="client-profile-menu" role="menu" aria-label="Account menu">
-                  <div className="client-profile-menu-header">
-                    <div className="client-menu-avatar" aria-hidden="true">
+              {resolvedTopbarActions.profile && (
+                <div className="client-profile-dropdown-wrapper" ref={profileRef}>
+                  <button
+                    type="button"
+                    className={`client-profile-trigger ${
+                      profileDropdownOpen ? "active" : ""
+                    }`}
+                    onClick={() => setProfileDropdownOpen((prev) => !prev)}
+                    aria-expanded={profileDropdownOpen}
+                    aria-label="User profile menu"
+                  >
+                    <div className="client-user-avatar">
                       {user?.name?.charAt(0)?.toUpperCase() || "C"}
                     </div>
-                    <div className="client-menu-identity">
-                      <p className="client-menu-user-name">{user?.name || "Client"}</p>
-                      <p className="client-menu-user-email">{user?.email || ""}</p>
-                      <span className="client-menu-role-tag">{roleLabel}</span>
+                    <div className="client-user-meta">
+                      <span className="client-user-name">
+                        {user?.name || "Client"}
+                      </span>
+                      <span className="client-user-role">{roleLabel}</span>
                     </div>
-                  </div>
+                    <ChevronDown
+                      size={14}
+                      className={`client-chevron ${
+                        profileDropdownOpen ? "rotate" : ""
+                      }`}
+                    />
+                  </button>
 
-                  <div className="client-profile-menu-links">
-                    <Link
-                      to="/client/profile"
-                      className="client-menu-link"
-                      role="menuitem"
-                      onClick={() => setProfileDropdownOpen(false)}
-                    >
-                      <span>Account Settings</span>
-                    </Link>
+                  {profileDropdownOpen && (
+                    <div className="client-profile-menu" role="menu" aria-label="Account menu">
+                      <div className="client-profile-menu-header">
+                        <div className="client-menu-avatar" aria-hidden="true">
+                          {user?.name?.charAt(0)?.toUpperCase() || "C"}
+                        </div>
+                        <div className="client-menu-identity">
+                          <p className="client-menu-user-name">{user?.name || "Client"}</p>
+                          <p className="client-menu-user-email">{user?.email || ""}</p>
+                          <span className="client-menu-role-tag">{roleLabel}</span>
+                        </div>
+                      </div>
 
-                    <Link
-                      to="/client/wallet"
-                      className="client-menu-link"
-                      role="menuitem"
-                      onClick={() => setProfileDropdownOpen(false)}
-                    >
-                      <span>Wallet &amp; Credits</span>
-                    </Link>
+                      <div className="client-profile-menu-links">
+                        <Link
+                          to="/client/profile"
+                          className="client-menu-link"
+                          role="menuitem"
+                          onClick={() => setProfileDropdownOpen(false)}
+                        >
+                          <span>Account Settings</span>
+                        </Link>
 
-                    <Link
-                      to="/client/tasks"
-                      className="client-menu-link"
-                      role="menuitem"
-                      onClick={() => setProfileDropdownOpen(false)}
-                    >
-                      <span>My Testing Tasks</span>
-                    </Link>
-                  </div>
+                        <Link
+                          to="/client/wallet"
+                          className="client-menu-link"
+                          role="menuitem"
+                          onClick={() => setProfileDropdownOpen(false)}
+                        >
+                          <span>Wallet &amp; Credits</span>
+                        </Link>
 
-                  <div className="client-profile-menu-footer">
-                    <button
-                      type="button"
-                      className="client-menu-logout-btn"
-                      role="menuitem"
-                      onClick={handleLogout}
-                    >
-                      <span>Sign Out</span>
-                    </button>
-                  </div>
+                        <Link
+                          to="/client/tasks"
+                          className="client-menu-link"
+                          role="menuitem"
+                          onClick={() => setProfileDropdownOpen(false)}
+                        >
+                          <span>My Testing Tasks</span>
+                        </Link>
+                      </div>
+
+                      <div className="client-profile-menu-footer">
+                        <button
+                          type="button"
+                          className="client-menu-logout-btn"
+                          role="menuitem"
+                          onClick={handleLogout}
+                        >
+                          <span>Sign Out</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          </div>
+          )}
         </header>
 
         {/* Content Section */}

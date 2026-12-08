@@ -8,13 +8,123 @@ import { HEALTH_CONFIG } from "../lib/nodeHealth.js";
 import logger from "../lib/logger.js";
 import config from "../config/env.js";
 import { refreshDailyBudgets } from './trafficPolicyService.js';
-import { isCountryVerificationFresh, normalizeCountry } from './geoIpService.js';
+import { isCountryVerificationFresh, normalizeCountry, resolveSupportedCountry } from './geoIpService.js';
+import { getDevLocalhostDeviceRegion, isEligibleDevLocalhostNode } from '../config/localhostDevHelper.js';
 
 const MAX_HEARTBEAT_AGE_MS = HEALTH_CONFIG.LIMITS.MAX_HEARTBEAT_AGE_MS;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const finiteOr = (value, fallback) =>
   typeof value === "number" && Number.isFinite(value) ? value : fallback;
 const normalizedRegion = (value) => String(value || "").trim().toLowerCase();
+
+const mlRuntimeState = {
+  lastInferenceLatencyMs: null,
+  lastRankingEngine: config.enableMlAllocation ? "pending" : "analytical_js_fallback",
+  lastModelVersion: null,
+  lastModelType: null,
+  lastFallbackReason: null,
+  lastCheckedAt: null,
+  lastProbe: null,
+};
+
+export const probeMlReadiness = async (mlServiceUrl = config.mlServiceUrl, timeoutMs = 800) => {
+  const checkedAt = new Date().toISOString();
+  if (!mlServiceUrl) {
+    const out = { reachable: false, ready: false, modelLoaded: false, schemaValid: false, modelVersion: null, modelType: null, readyForProduction: false, latencyMs: null, checkedAt };
+    mlRuntimeState.lastProbe = out;
+    mlRuntimeState.lastCheckedAt = checkedAt;
+    return out;
+  }
+  const t0 = Date.now();
+  try {
+    const base = String(mlServiceUrl).replace(/\/+$/, "");
+    const response = await fetch(`${base}/ready`, {
+      signal: AbortSignal.timeout(Math.min(2000, Math.max(200, timeoutMs))),
+    });
+    const latencyMs = Date.now() - t0;
+    const payload = await response.json().catch(() => ({}));
+    const out = {
+      reachable: true,
+      ready: response.ok && payload?.ready === true && payload?.modelLoaded === true && payload?.schemaValid !== false,
+      modelLoaded: payload?.modelLoaded === true,
+      schemaValid: payload?.schemaValid !== false,
+      modelVersion: payload?.modelVersion || null,
+      modelType: payload?.modelType || null,
+      readyForProduction: payload?.readyForProduction === true,
+      latencyMs,
+      checkedAt,
+    };
+    mlRuntimeState.lastProbe = out;
+    mlRuntimeState.lastCheckedAt = checkedAt;
+    if (out.modelVersion) mlRuntimeState.lastModelVersion = out.modelVersion;
+    if (out.modelType) mlRuntimeState.lastModelType = out.modelType;
+    if (out.ready) mlRuntimeState.lastFallbackReason = null;
+    return out;
+  } catch (err) {
+    const out = {
+      reachable: false,
+      ready: false,
+      modelLoaded: false,
+      schemaValid: false,
+      modelVersion: null,
+      modelType: null,
+      readyForProduction: false,
+      latencyMs: Date.now() - t0,
+      error: err.message,
+      checkedAt,
+    };
+    mlRuntimeState.lastProbe = out;
+    mlRuntimeState.lastCheckedAt = checkedAt;
+    return out;
+  }
+};
+
+export const testMlRankingService = async () => {
+  const probe = await probeMlReadiness(config.mlServiceUrl, 1500);
+  if (!probe.reachable || !probe.ready) {
+    return {
+      ok: false,
+      probe,
+      breaker: mlCircuitBreaker.getStatus(),
+      error: probe.reachable ? "ML service reachable but model/schema not ready" : (probe.error || "ML microservice unreachable"),
+    };
+  }
+  const sampleNodes = [
+    { id: "diag_fast_node", latency: 20, bandwidth: 4000, reliability: 98, successRate: 99 },
+    { id: "diag_slow_node", latency: 420, bandwidth: 400, reliability: 72, successRate: 78 },
+  ];
+  const t0 = Date.now();
+  try {
+    const ranked = await requestMlRanking(sampleNodes, { timeoutMs: Math.max(1500, config.mlTimeoutMs), bypassCircuitBreaker: false });
+    const latencyMs = Date.now() - t0;
+    return {
+      ok: true,
+      probe,
+      latencyMs,
+      modelVersion: ranked.modelVersion,
+      schemaVersion: ranked.schemaVersion,
+      rankedTopId: ranked[0]?.id || null,
+      rankedTopScore: ranked[0]?.nodeScore ?? null,
+      breaker: mlCircuitBreaker.getStatus(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      probe,
+      latencyMs: Date.now() - t0,
+      error: err.message,
+      breaker: mlCircuitBreaker.getStatus(),
+    };
+  }
+};
+
+export const getMlDiagnostics = () => ({
+  enabled: config.enableMlAllocation === true,
+  shadowEnabled: config.enableMlShadowEvaluation === true,
+  serviceUrl: config.mlServiceUrl,
+  breaker: mlCircuitBreaker.getStatus(),
+  ...mlRuntimeState,
+});
 
 const getEffectiveCountrySource = (node) => {
   if (!node) return '';
@@ -26,6 +136,9 @@ const getEffectiveCountrySource = (node) => {
   }
   if (node.countryName && normalizedRegion(node.countryName) !== 'unknown') {
     return node.countryName;
+  }
+  if (isEligibleDevLocalhostNode(node)) {
+    return getDevLocalhostDeviceRegion(resolveSupportedCountry).countryCode;
   }
   // Only fall back to legacy `region` if GeoIP wasn't explicitly failed/unverified/UNKNOWN
   if (
@@ -75,37 +188,76 @@ export const matchesCountry = (node, targetRegion) => {
   );
 };
 
-export const isAllocationEligible = (node, targetRegion, now = Date.now()) => {
+/**
+ * Verifies egress freshness, external-VPN rules, and service/connection policies
+ * without checking capacity counters (so it works both pre- and post-atomic claim).
+ */
+export const passesEgressPolicy = (node, now = Date.now(), options = {}) => {
+  if (!node) return false;
+  const devLocalhostEligible = isEligibleDevLocalhostNode(node);
+
+  // Respect service/connection requirements before dispatching tasks:
+  // - BROWSER_PAGE_INSPECT strictly requires internal NetShare TUN (incompatible with active external VPN)
+  // - direct_only tasks never assign VPN/proxy/hosting egress nodes
+  if (options?.serviceType === 'BROWSER_PAGE_INSPECT' && node.externalVpnDetected === true) {
+    return false;
+  }
+  if (
+    options?.connectionRequirement === 'direct_only' &&
+    (node.externalVpnDetected === true ||
+      ['vpn', 'proxy', 'hosting'].includes(node.egressConnectionClass))
+  ) {
+    return false;
+  }
+
+  // Enforce strict egress verification & expiry checks on all network-connected nodes
+  if (!devLocalhostEligible) {
+    if (node.splitTunnelDetected === true) {
+      return false;
+    }
+    if (node.egressExpiresAt && new Date(node.egressExpiresAt).getTime() <= now) {
+      return false;
+    }
+    if (node.externalVpnDetected === true && node.egressVerified !== true) {
+      return false;
+    }
+    if (
+      node.egressVerified !== true &&
+      (
+        Boolean(node.connectionIp) ||
+        Boolean(node.connectionDetectedAt) ||
+        node.egressDetectionMethod === 'failed' ||
+        node.egressDetectionMethod === 'declared_region' ||
+        node.geoDetectionMethod === 'local_loopback' ||
+        node.geoDetectionMethod === 'unverified_registration' ||
+        node.geoDetectionMethod === 'declared_region' ||
+        node.geoDetectionMethod === 'geoip_database' ||
+        (node.countryCode === 'UNKNOWN' && (!node.region || normalizedRegion(node.region) === 'unknown'))
+      )
+    ) {
+      return false;
+    }
+    if (node.egressVerified === true && !isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs)) {
+      return false;
+    }
+  } else if (node.externalVpnDetected === true) {
+    return false;
+  }
+
+  return true;
+};
+
+export const isAllocationEligible = (node, targetRegion, now = Date.now(), options = {}) => {
+  if (options?.excludeUserId && String(node.userId) === String(options.excludeUserId)) {
+    return false;
+  }
   const limit = finiteOr(node.bandwidthLimitMB, 0);
   const used = finiteOr(node.usedBandwidthMB, 0);
   const activeTasks = finiteOr(node.currentActiveTasks, 0);
   const maxTasks = finiteOr(node.maxConcurrentTasks, 1);
   const seenAt = new Date(node.lastSeenAt).getTime();
 
-  // Enforce strict egress verification & expiry checks on all network-connected nodes
-  if (node.egressExpiresAt && new Date(node.egressExpiresAt).getTime() <= now) {
-    return false;
-  }
-  if (node.externalVpnDetected === true && node.egressVerified !== true) {
-    return false;
-  }
-  if (
-    node.egressVerified !== true &&
-    (
-      Boolean(node.connectionIp) ||
-      Boolean(node.connectionDetectedAt) ||
-      node.egressDetectionMethod === 'failed' ||
-      node.egressDetectionMethod === 'declared_region' ||
-      node.geoDetectionMethod === 'local_loopback' ||
-      node.geoDetectionMethod === 'unverified_registration' ||
-      node.geoDetectionMethod === 'declared_region' ||
-      node.geoDetectionMethod === 'geoip_database' ||
-      (node.countryCode === 'UNKNOWN' && (!node.region || normalizedRegion(node.region) === 'unknown'))
-    )
-  ) {
-    return false;
-  }
-  if (node.egressVerified === true && !isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs)) {
+  if (!passesEgressPolicy(node, now, options)) {
     return false;
   }
 
@@ -241,12 +393,18 @@ export const requestMlRanking = async (features, options = {}) => {
     throw jsonErr;
   }
 
+  const t0 = Date.now();
   try {
     const validated = validateMlResponse(body, new Set(features.map((node) => node.id)));
     mlCircuitBreaker.recordSuccess();
+    mlRuntimeState.lastInferenceLatencyMs = Date.now() - t0;
+    mlRuntimeState.lastModelVersion = validated.modelVersion || null;
+    mlRuntimeState.lastRankingEngine = "ml_service";
+    mlRuntimeState.lastFallbackReason = null;
     return validated;
   } catch (valErr) {
     mlCircuitBreaker.recordFailure(valErr);
+    mlRuntimeState.lastFallbackReason = valErr.message;
     throw valErr;
   }
 };
@@ -343,8 +501,23 @@ export const rankEligibleNodes = async (targetRegion, options = {}) => {
     $expr: { $lt: ["$currentActiveTasks", "$maxConcurrentTasks"] },
   });
   const now = Date.now();
-  const eligible = candidates.filter((node) => isAllocationEligible(node, targetRegion, now));
-  if (eligible.length === 0) return { nodes: [], source: "none" };
+  const eligible = candidates.filter((node) => isAllocationEligible(node, targetRegion, now, options));
+  if (eligible.length === 0) {
+    return {
+      nodes: [],
+      source: "none",
+      allocationMetadata: {
+        rankingEngine: "none",
+        modelVersion: null,
+        eligibleCandidateCount: 0,
+        selectedNodeId: null,
+        rankingScore: null,
+        allocatedAt: new Date(now).toISOString(),
+        selectionExplanation: `No active verified node matched ${targetRegion} eligibility and capacity criteria.`,
+        fallbackReason: null,
+      },
+    };
+  }
 
   const telemetry = await NodeTelemetry.aggregate([
     { $match: { nodeId: { $in: eligible.map((node) => node._id) }, timestamp: { $gte: new Date(now - MAX_HEARTBEAT_AGE_MS) } } },
@@ -353,18 +526,44 @@ export const rankEligibleNodes = async (targetRegion, options = {}) => {
   ]);
   const telemetryMap = new Map(telemetry.map((row) => [row._id.toString(), row]));
   const features = eligible.map((node) => toMlNode(node, telemetryMap.get(node._id.toString())));
+  const featuresById = new Map(features.map((f) => [f.id, f]));
   const nodesById = new Map(eligible.map((node) => [node._id.toString(), node]));
 
   const shouldAttemptMl = options.enableMl !== undefined
     ? Boolean(options.enableMl)
     : (Boolean(options.fetchImpl) || (config.enableMlAllocation === true && Boolean(config.mlServiceUrl)));
 
+  let fallbackReason = shouldAttemptMl ? null : "ML allocation disabled by configuration";
   if (shouldAttemptMl) {
+    const t0 = Date.now();
     try {
       const ranked = await requestMlRanking(features, options);
-      logger.info({ source: "ML", candidateCount: eligible.length, targetRegion }, "Node selection ranking used ML");
-      return { nodes: ranked.map((row) => nodesById.get(row.id)), source: "ML" };
+      mlRuntimeState.lastInferenceLatencyMs = Date.now() - t0;
+      const topRanked = ranked[0];
+      const topFeatures = topRanked ? featuresById.get(topRanked.id) : null;
+      const explanation = topFeatures
+        ? `Ranked ${eligible.length} eligible candidate(s) in ${targetRegion}; selected ${topRanked.id} (score=${topRanked.nodeScore}, latency=${topFeatures.latency}ms, bandwidth=${topFeatures.bandwidth}MB, reliability=${topFeatures.reliability}%, successRate=${topFeatures.successRate}%).`
+        : `Ranked ${eligible.length} eligible candidate(s) via ML service.`;
+      logger.info({ source: "ML", candidateCount: eligible.length, targetRegion, latencyMs: mlRuntimeState.lastInferenceLatencyMs }, "Node selection ranking used ML");
+      return {
+        nodes: ranked.map((row) => nodesById.get(row.id)),
+        source: "ML",
+        allocationMetadata: {
+          rankingEngine: "ml_service",
+          modelVersion: ranked.modelVersion || mlRuntimeState.lastModelVersion || "1.0.0-synthetic-validated",
+          eligibleCandidateCount: eligible.length,
+          selectedNodeId: topRanked?.id || null,
+          rankingScore: topRanked?.nodeScore ?? null,
+          inferenceLatencyMs: mlRuntimeState.lastInferenceLatencyMs,
+          allocatedAt: new Date(now).toISOString(),
+          selectionExplanation: explanation,
+          fallbackReason: null,
+        },
+      };
     } catch (error) {
+      fallbackReason = error.message;
+      mlRuntimeState.lastRankingEngine = "analytical_js_fallback";
+      mlRuntimeState.lastFallbackReason = fallbackReason;
       logger.warn({ source: "JS fallback", candidateCount: eligible.length, targetRegion, reason: error.message }, "Node selection ranking used JS fallback");
     }
   }
@@ -392,7 +591,33 @@ export const rankEligibleNodes = async (targetRegion, options = {}) => {
     );
   }
 
-  return { nodes: scored.map((entry) => entry.node), source: "JS fallback" };
+  const topAnalytical = scored[0];
+  const topFeatures = topAnalytical ? featuresById.get(topAnalytical.nodeId.toString()) : null;
+  const rankedNodes = scored.map((entry) => entry.node);
+  if (options?.preferNonOwnerUserId) {
+    const ownerStr = String(options.preferNonOwnerUserId);
+    rankedNodes.sort((a, b) => {
+      const aSelf = String(a.userId) === ownerStr ? 1 : 0;
+      const bSelf = String(b.userId) === ownerStr ? 1 : 0;
+      return aSelf - bSelf;
+    });
+  }
+  return {
+    nodes: rankedNodes,
+    source: "JS fallback",
+    allocationMetadata: {
+      rankingEngine: "analytical_js_fallback",
+      modelVersion: "analytical-fallback",
+      eligibleCandidateCount: eligible.length,
+      selectedNodeId: topAnalytical?.nodeId?.toString() || null,
+      rankingScore: topAnalytical?.score ?? null,
+      allocatedAt: new Date(now).toISOString(),
+      selectionExplanation: topFeatures
+        ? `Analytical ranking over ${eligible.length} eligible candidate(s) in ${targetRegion}; selected ${topAnalytical.nodeId} (score=${topAnalytical.score}, latency=${topFeatures.latency}ms, reliability=${topFeatures.reliability}%, successRate=${topFeatures.successRate}%).`
+        : `Analytical ranking over ${eligible.length} eligible candidate(s).`,
+      fallbackReason,
+    },
+  };
 };
 
 export const findAvailableNode = async (targetRegion, options = {}) => {
@@ -409,8 +634,11 @@ export default {
   calculateNodeScore,
   executeShadowEvaluation,
   findAvailableNode,
+  getMlDiagnostics,
   mlCircuitBreaker,
+  probeMlReadiness,
   rankAllNodes,
   rankEligibleNodes,
   requestMlRanking,
+  testMlRankingService,
 };

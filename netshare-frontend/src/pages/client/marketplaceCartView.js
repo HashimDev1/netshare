@@ -62,9 +62,11 @@ export const formatDeliveryStatusLabel = (deliveryStatus) => {
     case "delivered":
       return "Delivered";
     case "partially_delivered":
-      return "Partially Delivered";
+      return "Partially delivered";
+    case "fulfillment_failed":
+      return "Fulfillment failed";
     case "pending_delivery":
-      return "Awaiting Digital Delivery";
+      return "Awaiting delivery";
     case "not_applicable":
     default:
       return "N/A";

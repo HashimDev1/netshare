@@ -1,14 +1,14 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 
 class NetShareHexagonMarkPainter extends CustomPainter {
   final Color cyanColor;
-  final Color violetColor;
+  final Color secondaryColor;
 
   const NetShareHexagonMarkPainter({
-    this.cyanColor = const Color(0xFF28C3D4),
-    this.violetColor = const Color(0xFF818CF8),
+    this.cyanColor = const Color(0xFF06B6D4),
+    this.secondaryColor = const Color(0xFF0891A2),
   });
 
   @override
@@ -36,7 +36,7 @@ class NetShareHexagonMarkPainter extends CustomPainter {
       ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        colors: [cyanColor, violetColor],
+        colors: [cyanColor, secondaryColor],
       ).createShader(Rect.fromLTWH(0, 0, size.width, size.height))
       ..style = PaintingStyle.stroke
       ..strokeWidth = size.width * 0.09
@@ -101,6 +101,7 @@ class BrandLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     return FittedBox(
       fit: BoxFit.scaleDown,
       alignment: Alignment.centerLeft,
@@ -110,7 +111,10 @@ class BrandLogo extends StatelessWidget {
         children: [
           CustomPaint(
             size: Size(size, size),
-            painter: const NetShareHexagonMarkPainter(),
+            painter: NetShareHexagonMarkPainter(
+              cyanColor: p.cyan,
+              secondaryColor: p.textSecondary,
+            ),
           ),
           if (showText) ...[
             const SizedBox(width: 9),
@@ -121,7 +125,7 @@ class BrandLogo extends StatelessWidget {
                 Text(
                   'NetShare',
                   style: TextStyle(
-                    color: AppColors.textPrimary,
+                    color: p.textPrimary,
                     fontSize: size * 0.68,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.4,
@@ -132,19 +136,19 @@ class BrandLogo extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                   decoration: BoxDecoration(
-                    color: AppColors.cyan.withValues(alpha: 0.12),
+                    color: p.surfaceElevated,
                     borderRadius: BorderRadius.circular(4),
                     border: Border.all(
-                      color: AppColors.cyan.withValues(alpha: 0.25),
+                      color: p.border,
                       width: 1,
                     ),
                   ),
-                  child: const Text(
+                  child: Text(
                     'NODE',
                     style: TextStyle(
-                      color: AppColors.cyan,
+                      color: p.textSecondary,
                       fontSize: 9.5,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w700,
                       letterSpacing: 0.5,
                       height: 1.0,
                     ),

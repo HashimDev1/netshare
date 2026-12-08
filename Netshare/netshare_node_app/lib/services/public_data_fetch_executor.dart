@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'egress_probe_service.dart';
 import 'secure_routing_protocol.dart';
 import 'vpn_service.dart';
 
@@ -165,6 +167,124 @@ class AndroidPublicFetchVpn implements PublicFetchVpn {
       NetShareVpnBridge.eventStream.map((e) => e.state);
 }
 
+/// Compatible non-competing execution mode when a third-party external VPN
+/// (e.g. USA/UK VPN) is already active on Android. Leaves the external VPN
+/// untouched while monitoring network/revision transitions mid-task.
+class ExternalVpnPassthroughFetchVpn implements PublicFetchVpn {
+  final int expectedRevision;
+  final String expectedCountryCode;
+  final StreamController<VpnState> _stateController =
+      StreamController<VpnState>.broadcast();
+  late final VoidCallback _listener;
+  bool _closed = false;
+
+  ExternalVpnPassthroughFetchVpn({
+    required this.expectedRevision,
+    required this.expectedCountryCode,
+  }) {
+    _listener = () {
+      if (_closed || _stateController.isClosed) return;
+      final current = EgressProbeService.current;
+      final changed = current.networkRevision != expectedRevision ||
+          !current.externalVpnActive ||
+          (expectedCountryCode.isNotEmpty &&
+              expectedCountryCode != 'UNKNOWN' &&
+              current.countryCode != expectedCountryCode);
+      if (changed) {
+        _stateController.add(VpnState.disconnected);
+      }
+    };
+    EgressProbeService.statusNotifier.addListener(_listener);
+  }
+
+  @override
+  Future<bool> ready(String sessionId) async {
+    final net = EgressProbeService.networkStateReader != null
+        ? await EgressProbeService.networkStateReader!()
+        : <String, dynamic>{};
+    if (net.isNotEmpty) {
+      return net['externalVpnActive'] == true && net['isConnected'] == true;
+    }
+    return EgressProbeService.current.externalVpnActive;
+  }
+
+  @override
+  Future<Map<String, dynamic>> metrics() async => const {
+    'active': false,
+    'confirmed': false,
+    'executionMode': 'external_vpn_passthrough',
+  };
+
+  @override
+  Stream<VpnState> get states => _stateController.stream;
+
+  void dispose() {
+    if (_closed) return;
+    _closed = true;
+    EgressProbeService.statusNotifier.removeListener(_listener);
+    _stateController.close();
+  }
+}
+
+/// Compatible direct-network execution mode (Wi-Fi / Cellular without starting
+/// NetShareVpnService) for ordinary HTTP/HTTPS/document/TLS tasks. Monitors live
+/// egress revisions and external VPN transitions mid-task without acquiring TUN.
+class DirectPassthroughFetchVpn implements PublicFetchVpn {
+  final int expectedRevision;
+  final String expectedCountryCode;
+  final StreamController<VpnState> _stateController =
+      StreamController<VpnState>.broadcast();
+  late final VoidCallback _listener;
+  bool _closed = false;
+
+  DirectPassthroughFetchVpn({
+    required this.expectedRevision,
+    required this.expectedCountryCode,
+  }) {
+    _listener = () {
+      if (_closed || _stateController.isClosed) return;
+      final current = EgressProbeService.current;
+      final changed = current.networkRevision != expectedRevision ||
+          current.externalVpnActive ||
+          (expectedCountryCode.isNotEmpty &&
+              expectedCountryCode != 'UNKNOWN' &&
+              current.countryCode != expectedCountryCode);
+      if (changed) {
+        _stateController.add(VpnState.disconnected);
+      }
+    };
+    EgressProbeService.statusNotifier.addListener(_listener);
+  }
+
+  @override
+  Future<bool> ready(String sessionId) async {
+    final net = EgressProbeService.networkStateReader != null
+        ? await EgressProbeService.networkStateReader!()
+        : <String, dynamic>{};
+    if (net.isNotEmpty) {
+      return net['isConnected'] != false && net['externalVpnActive'] != true;
+    }
+    return !EgressProbeService.current.externalVpnActive;
+  }
+
+  @override
+  Future<Map<String, dynamic>> metrics() async => const {
+    'active': false,
+    'confirmed': false,
+    'executionMode': 'direct',
+  };
+
+  @override
+  Stream<VpnState> get states => _stateController.stream;
+
+  void dispose() {
+    if (_closed) return;
+    _closed = true;
+    EgressProbeService.statusNotifier.removeListener(_listener);
+    _stateController.close();
+  }
+}
+
 class PublicDataFetchResult {
   final bool success;
   final int httpStatus;
@@ -306,6 +426,7 @@ class PublicDataFetchExecutor {
     required String authorizedHost,
     required int authorizedPort,
     Duration timeout = const Duration(seconds: 5),
+    bool allowIpv6 = false,
   }) async {
     final error = validateUrl(
       uri,
@@ -320,12 +441,16 @@ class PublicDataFetchExecutor {
     final ipv4 = answers
         .where((ip) => ip.type == InternetAddressType.IPv4)
         .toList();
-    if (ipv4.isEmpty) {
-      throw const PublicFetchFailure(
-        'Authorized host has no routed public IPv4 address',
-      );
+    if (ipv4.isNotEmpty) return ipv4;
+    if (allowIpv6) {
+      final ipv6 = answers
+          .where((ip) => ip.type == InternetAddressType.IPv6)
+          .toList();
+      if (ipv6.isNotEmpty) return ipv6;
     }
-    return ipv4;
+    throw const PublicFetchFailure(
+      'Authorized host has no routed public IPv4 address',
+    );
   }
 
   Future<PublicDataFetchResult> execute(
@@ -534,11 +659,20 @@ class PublicDataFetchExecutor {
           if (!_activeMetrics(after, task.routingSessionId)) {
             throw const PublicFetchFailure('TUN session binding changed');
           }
+          final passthrough =
+              _isPassthroughMetrics(before) &&
+              _isPassthroughMetrics(after) &&
+              before['executionMode'] == after['executionMode'];
+          if (!passthrough &&
+              (_isPassthroughMetrics(before) || _isPassthroughMetrics(after))) {
+            throw const PublicFetchFailure('TUN session binding changed');
+          }
           final inBytes = _delta(after, before, 'bytesIn');
           final outBytes = _delta(after, before, 'bytesOut');
           final pktIn = _delta(after, before, 'packetsIn');
           final pktOut = _delta(after, before, 'packetsOut');
-          if (inBytes <= 0 || outBytes <= 0 || pktIn <= 0 || pktOut <= 0) {
+          if (!passthrough &&
+              (inBytes <= 0 || outBytes <= 0 || pktIn <= 0 || pktOut <= 0)) {
             throw const PublicFetchFailure(
               'Authorized TUN forwarding was not confirmed',
             );
@@ -553,16 +687,27 @@ class PublicDataFetchExecutor {
             responseSizeBytes: bodyBytes.length,
             ttfbMs: ttfbMs.clamp(0, elapsed),
             totalTimeMs: elapsed,
-            downloadMB: outBytes / (1024 * 1024),
-            uploadMB: inBytes / (1024 * 1024),
-            tunForwarding: {
-              'confirmed': true,
-              'interfaceName': after['interfaceName']?.toString(),
-              'bytesIn': inBytes,
-              'bytesOut': outBytes,
-              'packetsIn': pktIn,
-              'packetsOut': pktOut,
-            },
+            downloadMB: passthrough
+                ? bodyBytes.length / (1024 * 1024)
+                : outBytes / (1024 * 1024),
+            uploadMB: passthrough
+                ? uri.toString().length / (1024 * 1024)
+                : inBytes / (1024 * 1024),
+            tunForwarding: passthrough
+                ? {
+                    'active': false,
+                    'confirmed': false,
+                    'executionMode':
+                        after['executionMode']?.toString() ?? 'direct',
+                  }
+                : {
+                    'confirmed': true,
+                    'interfaceName': after['interfaceName']?.toString(),
+                    'bytesIn': inBytes,
+                    'bytesOut': outBytes,
+                    'packetsIn': pktIn,
+                    'packetsOut': pktOut,
+                  },
             error: null,
             executedAt: DateTime.now().toUtc(),
           );
@@ -588,8 +733,15 @@ class PublicDataFetchExecutor {
     }
   }
 
+  static bool _isPassthroughMetrics(Map<String, dynamic> values) {
+    final mode = values['executionMode']?.toString();
+    return mode == 'direct' || mode == 'external_vpn_passthrough';
+  }
+
   static bool _activeMetrics(Map<String, dynamic> values, String sessionId) =>
-      values['state'] == 'connected' && values['routingSessionId'] == sessionId;
+      (values['state'] == 'connected' &&
+          values['routingSessionId'] == sessionId) ||
+      _isPassthroughMetrics(values);
 
   static int _delta(
     Map<String, dynamic> after,

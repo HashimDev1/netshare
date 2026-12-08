@@ -1,3 +1,5 @@
+import { isAllowedDevLocalhostUrl } from "../../utils/devUrlValidation.js";
+
 export const SSL_SERVICE_TAGLINE =
   "Monitor your website's HTTPS certificate, expiration date, and security status. Receive alerts before certificate problems affect your visitors.";
 
@@ -13,7 +15,8 @@ export const validateSslMonitorInput = form => {
   } else {
     try {
       const parsed = new URL(form.targetUrl.trim());
-      if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443') || parsed.username || parsed.password || parsed.hash) {
+      const allowLocal = isAllowedDevLocalhostUrl(parsed);
+      if (parsed.protocol !== 'https:' || (!allowLocal && parsed.port && parsed.port !== '443') || parsed.username || parsed.password || parsed.hash) {
         errors.targetUrl = 'Use an HTTPS URL on port 443 without credentials or fragments.';
       }
     } catch {
@@ -41,6 +44,47 @@ export const validateSslMonitorInput = form => {
 
 export const displayTimestamp = value =>
   value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : 'Not recorded';
+
+export const formatIssuerShort = issuer => {
+  const raw = String(issuer || '').trim();
+  if (!raw) return 'Not yet checked';
+  const orgMatch = raw.match(/(?:^|,\s*)O=([^,]+)/i);
+  if (orgMatch && orgMatch[1]) {
+    return orgMatch[1].trim().replace(/^["']|["']$/g, '');
+  }
+  const cnMatch = raw.match(/(?:^|,\s*)CN=([^,]+)/i);
+  if (cnMatch && cnMatch[1]) {
+    return cnMatch[1].trim().replace(/^["']|["']$/g, '');
+  }
+  return raw.length > 40 ? `${raw.slice(0, 37)}…` : raw;
+};
+
+export const formatSslExpiration = monitor => {
+  const status = monitor?.lastCertificateStatus || 'pending';
+  const days = monitor?.lastDaysRemaining;
+  const validTo = monitor?.lastValidTo;
+
+  if (status === 'pending' && days == null && !validTo) {
+    return 'Not yet checked';
+  }
+  if (status === 'expired' || (typeof days === 'number' && days < 0)) {
+    if (validTo && Number.isFinite(Date.parse(validTo))) {
+      return `Expired on ${new Date(validTo).toLocaleDateString()}`;
+    }
+    return 'Expired';
+  }
+  if (typeof days === 'number' && Number.isFinite(days)) {
+    if (days === 0) return 'Expires today';
+    if (days <= 14 || status === 'expiring_soon') {
+      return `Expires soon (${days} day${days === 1 ? '' : 's'})`;
+    }
+    return `${days} day${days === 1 ? '' : 's'} remaining`;
+  }
+  if (validTo && Number.isFinite(Date.parse(validTo))) {
+    return `Expires ${new Date(validTo).toLocaleDateString()}`;
+  }
+  return 'Not yet checked';
+};
 
 export const shortFingerprint = value => {
   if (!value || typeof value !== 'string') return 'Not recorded';
@@ -82,9 +126,9 @@ export const classifySslHealth = monitor => {
       severity: 'healthy',
       headline: 'Certificate is trusted and active',
       summary: days != null
-        ? `Valid certificate bundle verified from ${monitor.targetRegion}. Expires in ${days} day(s) (alert window is ${monitor.warningDays} days).`
-        : 'TLS trust verification succeeded on port 443.',
-      action: 'No action needed right now. Keep automated renewal active before the expiry threshold.',
+        ? `Valid certificate bundle verified from ${monitor.targetRegion}. Expires in ${days} day(s) (alert window is ${monitor.warningDays} days). Note: a valid TLS certificate secures transport encryption and domain identity only—it does not verify overall application security.`
+        : 'TLS trust verification succeeded on port 443. Note: a valid certificate does not guarantee complete website security.',
+      action: 'Keep automated renewal active before the expiry threshold and continue application-level security hygiene separately.',
     };
   }
   if (status === 'expiring_soon') {

@@ -10,6 +10,10 @@ import NodeTelemetry from "../models/NodeTelemetry.js";
 import BandwidthUsage from "../models/BandwidthUsage.js";
 import ParticipationSession from "../models/ParticipationSession.js";
 import { calculateReward } from "./rewardService.js";
+import { formatCredits } from "./creditPrecision.js";
+import { getActivePricingPolicy } from "./pricingService.js";
+import ExecutionSettlement from "../models/ExecutionSettlement.js";
+import CreditTransaction from "../models/CreditTransaction.js";
 import { addCredits } from "./walletService.js";
 import logger from '../lib/logger.js';
 import config from '../config/env.js';
@@ -115,6 +119,9 @@ export const authenticateSocketHandshake = async (socket, next) => {
     // 2. Authenticate via JWT Token
     if (token) {
       const decoded = jwt.verify(token, config.jwt.secret || process.env.JWT_SECRET, { algorithms: ['HS256'] });
+      if (!decoded?.id || (decoded.purpose && decoded.purpose !== 'access')) {
+        return next(new Error("Authentication failed: invalid session token"));
+      }
       if (await isTokenRevoked(token)) {
         return next(new Error("Authentication failed: token has been revoked"));
       }
@@ -124,10 +131,15 @@ export const authenticateSocketHandshake = async (socket, next) => {
         return next(new Error("Authenticated user not found"));
       }
 
-      if (user.status !== "active") {
+      if (user.status === "blocked") {
         return next(new Error("Account is blocked"));
       }
-      if (!user.isVerified) return next(new Error('Account is not verified'));
+      if (user.status !== "active") {
+        return next(new Error("Account is not active"));
+      }
+      if (user.isVerified !== true) {
+        return next(new Error('EMAIL_VERIFICATION_REQUIRED: Verify your email before connecting'));
+      }
 
       const currentAuthVersion = typeof user.authorizationVersion === 'number' ? user.authorizationVersion : 0;
       const tokenAuthVersion = typeof decoded.authorizationVersion === 'number' ? decoded.authorizationVersion : null;
@@ -701,24 +713,74 @@ const handleTaskCompleted = async (socket, data) => {
 
     operationalMetrics.recordTaskCompleted(!!success);
 
-    // 2. Calculate dynamic reward using dynamic formula
+    // 2. Calculate authoritative revenue-sharing settlement
+    const activePolicy = await getActivePricingPolicy();
     const rewardCalculation = calculateReward({
+      task,
+      completedExecutions: 1,
+      activePolicy,
       bandwidthUsedMB: safeBandwidth,
       node,
       targetRegion: task.targetRegion,
     });
 
-    const finalNodeReward = Math.max(1, rewardCalculation.reward);
+    const finalNodeReward = rewardCalculation.reward;
+    const isSelfFunded = String(node.userId) === String(task.clientId);
 
-    // 3. Atomically reward node participant wallet
-    await addCredits({
-      userId: node.userId,
-      taskId: task._id,
-      amount: finalNodeReward,
-      description: `Reward for task ${task._id} (${safeBandwidth}MB processed, Q=${rewardCalculation.breakdown.qualityScore})`,
-      idempotencyKey: `task-reward:${task._id}:${node._id}`,
-      withdrawable: true,
-    });
+    if (finalNodeReward > 0 && !(isSelfFunded && config.isProduction)) {
+      await addCredits({
+        userId: node.userId,
+        taskId: task._id,
+        category: "node_reward",
+        amount: finalNodeReward,
+        description: `Task reward (${rewardCalculation.settlement.nodeRevenueSharePercent}% of ${formatCredits(rewardCalculation.eligibleCharge)} credits): ${task._id}`,
+        idempotencyKey: `task-reward:${task._id}`,
+        withdrawable: !isSelfFunded,
+        metadata: rewardCalculation.breakdown,
+      });
+      const rewardTx = await CreditTransaction.findOne({ idempotencyKey: `task-reward:${task._id}` }).select('_id').lean();
+      const share = rewardCalculation.settlement.perExecutionShares[0];
+      if (share && !(await ExecutionSettlement.exists({ idempotencyKey: `settlement:${task._id}:1` }))) {
+        await ExecutionSettlement.create({
+          taskId: task._id,
+          executionId: `socket:${String(task._id)}:1`,
+          executionIndex: 1,
+          clientId: task.clientId,
+          nodeUserId: node.userId,
+          nodeId: node._id,
+          taskResultId: taskResult._id,
+          rewardTransactionId: rewardTx?._id || null,
+          serviceType: task.serviceType,
+          targetRegion: task.targetRegion,
+          observedExitCountry: node.egressCountryName || node.countryName || "Unknown",
+          originalQuoteCredits: rewardCalculation.settlement.authorizedQuoteCredits,
+          eligibleExecutionChargeCredits: share.eligibleChargeCredits,
+          clientDebitCredits: share.eligibleChargeCredits,
+          nodeRewardCredits: share.nodeRewardCredits,
+          platformAllocationCredits: share.platformAllocationCredits,
+          eligibleExecutionChargeSubunits: share.eligibleChargeSubunits,
+          nodeRewardSubunits: share.nodeRewardSubunits,
+          platformAllocationSubunits: share.platformAllocationSubunits,
+          nodeRevenueSharePercent: rewardCalculation.settlement.nodeRevenueSharePercent,
+          platformRevenueSharePercent: rewardCalculation.settlement.platformRevenueSharePercent,
+          policyVersion: rewardCalculation.settlement.policyVersion,
+          settlementKind: "task_execution",
+          settlementStatus: "settled",
+          withdrawable: !isSelfFunded,
+          selfFunded: isSelfFunded,
+          evidenceSummary: {
+            statusCode: Number(statusCode || 200),
+            latencyMs: safeLatency,
+            bandwidthUsedMB: safeBandwidth,
+            uploadBandwidthMB: Number(uploadBandwidthMB || 0),
+            connectionClass: node.egressConnectionClass || "unknown",
+            provenance,
+          },
+          settledAt: new Date(),
+          idempotencyKey: `settlement:${task._id}:1`,
+        });
+      }
+    }
 
     // 4. Record BandwidthUsage
     await BandwidthUsage.create({
@@ -963,9 +1025,15 @@ export const initSocketServer = async (httpServer) => {
 
         // Expire stale or outdated-GeoIP egress verification automatically during session heartbeats
         const currentNode = await NodeDevice.findById(socket.node._id).select(
-          'egressVerified egressCountryCode egressDetectionMethod egressDetectedAt egressExpiresAt geoConfidence geoDetectionMethod geoProvider geoDatabaseVersion status'
+          'egressVerified egressCountryCode egressDetectionMethod egressDetectedAt egressExpiresAt geoConfidence geoDetectionMethod geoProvider geoDatabaseVersion status networkRevision'
         );
-        if (currentNode?.egressVerified && !isCountryVerificationFresh(currentNode, new Date(), config.egressCountryMaxAgeMs)) {
+        const claimedRevision = Number(data?.networkRevision);
+        if (currentNode && Number.isInteger(claimedRevision) && claimedRevision < (currentNode.networkRevision || 0)) {
+          socket.emit('node:egress_reverify_required', {
+            reason: 'stale_network_revision',
+            currentNetworkRevision: currentNode.networkRevision || 0,
+          });
+        } else if (currentNode?.egressVerified && !isCountryVerificationFresh(currentNode, new Date(), config.egressCountryMaxAgeMs)) {
           const activeMeta = getGeoIpMetadata();
           const isStaleGeoDb =
             currentNode.geoDetectionMethod === 'geoip_database' ||
@@ -1041,11 +1109,16 @@ export const initSocketServer = async (httpServer) => {
           }
           const networkType = typeof data?.networkType === 'string' ? data.networkType.slice(0, 32) : 'unknown';
           const externalVpnDetected = Boolean(data?.externalVpnActive);
+          const vpnRouted = Boolean(data?.vpnRouted ?? externalVpnDetected);
           const updated = await NodeDevice.findByIdAndUpdate(
             socket.node._id,
             {
               $set: {
                 egressVerified: false,
+                taskEgressVerified: false,
+                verificationStatus: 'verifying',
+                verificationError: '',
+                egressConnectionClass: 'unknown',
                 egressCountryCode: 'UNKNOWN',
                 egressCountryName: 'Unknown',
                 egressDetectionMethod: 'none',
@@ -1056,12 +1129,16 @@ export const initSocketServer = async (httpServer) => {
                 geoConfidence: 'none',
                 geoDetectionMethod: 'none',
                 externalVpnDetected,
+                vpnRouted,
+                splitTunnelDetected: false,
                 lastNetworkType: networkType,
                 lastSeenAt: new Date(),
               },
+              $inc: { networkRevision: 1 },
             },
             { new: true }
           );
+          await abortAndroidRoutesForNode(socket.node._id.toString(), 'network_changed_during_task').catch(() => {});
           if (updated) {
             updateConnectedNodeSnapshot(updated);
             broadcastNodeStatus(updated._id.toString(), {
@@ -1069,9 +1146,14 @@ export const initSocketServer = async (httpServer) => {
               online: updated.status === 'active',
               countryCode: 'UNKNOWN',
               countryName: 'Unknown',
+              flag: '',
               egressVerified: false,
+              verificationStatus: 'verifying',
+              egressConnectionClass: 'unknown',
               externalVpnDetected,
+              vpnRouted,
               networkType,
+              networkRevision: updated.networkRevision,
               lastSeenAt: updated.lastSeenAt,
             });
           }
@@ -1079,6 +1161,7 @@ export const initSocketServer = async (httpServer) => {
             reason: 'network_changed',
             networkType,
             externalVpnDetected,
+            networkRevision: updated?.networkRevision ?? null,
           });
         } catch (err) {
           logger.error({ err, nodeId: socket.node?._id }, 'Error handling node:network_changed');

@@ -1,3 +1,5 @@
+import { isAllowedDevLocalhostUrl } from "../../utils/devUrlValidation.js";
+
 export const REGIONAL_UPTIME_MONITOR = "REGIONAL_UPTIME_MONITOR";
 
 export const UPTIME_MONITOR_LIMITS = Object.freeze({
@@ -30,17 +32,20 @@ export function validateUptimeUrl(url) {
   } catch {
     return { valid: false, error: "Target URL is malformed." };
   }
-  if (parsed.protocol !== "https:") {
-    return { valid: false, error: "Target URL must use https:// protocol." };
-  }
-  if (parsed.port && parsed.port !== "443") {
-    return { valid: false, error: "Target URL must use default HTTPS port 443." };
-  }
   if (parsed.username || parsed.password) {
     return { valid: false, error: "Target URL must not contain credentials." };
   }
   if (parsed.hash) {
     return { valid: false, error: "Target URL must not contain URL fragments (#)." };
+  }
+  if (isAllowedDevLocalhostUrl(parsed)) {
+    return { valid: true, url: parsed.toString() };
+  }
+  if (parsed.protocol !== "https:") {
+    return { valid: false, error: "Target URL must use https:// protocol." };
+  }
+  if (parsed.port && parsed.port !== "443") {
+    return { valid: false, error: "Target URL must use default HTTPS port 443." };
   }
   return { valid: true, url: parsed.toString() };
 }

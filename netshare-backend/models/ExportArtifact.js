@@ -11,7 +11,13 @@ const exportArtifactSchema = new mongoose.Schema(
     projectId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'ResearchProject',
-      required: true,
+      default: null,
+      index: true,
+    },
+    sessionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'AgentSession',
+      default: null,
       index: true,
     },
     clientId: {

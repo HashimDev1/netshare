@@ -11,8 +11,12 @@ import {
 
 describe("Intelligence evidence & state view helpers", () => {
   it("formats research run states into readable labels and tones", () => {
-    assert.deepEqual(formatResearchState("analyzing"), { label: "Analyzing", tone: "cyan", detail: "" });
-    assert.deepEqual(formatResearchState("awaiting_approval"), { label: "Awaiting Approval", tone: "warn", detail: "" });
+    assert.deepEqual(formatResearchState("understanding_request"), { label: "Understanding request", tone: "cyan", detail: "" });
+    assert.deepEqual(formatResearchState("research_plan_created"), { label: "Research plan created", tone: "cyan", detail: "" });
+    assert.deepEqual(formatResearchState("analyzing"), { label: "Analyzing findings", tone: "cyan", detail: "" });
+    assert.deepEqual(formatResearchState("awaiting_approval"), { label: "Waiting for authorization", tone: "warn", detail: "" });
+    assert.deepEqual(formatResearchState("waiting_for_eligible_nodes"), { label: "Waiting for eligible nodes", tone: "cyan", detail: "" });
+    assert.deepEqual(formatResearchState("executing_service"), { label: "Executing service", tone: "cyan", detail: "" });
     assert.deepEqual(formatResearchState("completed"), { label: "Completed", tone: "emerald", detail: "" });
     assert.deepEqual(formatResearchState("failed"), { label: "Failed", tone: "danger", detail: "" });
     const custom = formatResearchState({ state: "partially_completed", label: "Partial (2 docs)", detail: "1 task failed" });

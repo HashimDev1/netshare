@@ -463,4 +463,65 @@ void main() {
       await body.close();
     },
   );
+
+  test(
+    'direct and external VPN passthrough metrics execute without TUN byte counters',
+    () async {
+      for (final mode in ['direct', 'external_vpn_passthrough']) {
+        final transport = FakeTransport([reply(200, 'ok passthrough')]);
+        final vpn = _PassthroughFakeVpn(transport, executionMode: mode);
+        try {
+          final result = await run(transport, vpn: vpn);
+          expect(result.success, true, reason: 'mode=$mode error=${result.error}');
+          expect(result.httpStatus, 200);
+          expect(result.content, 'ok passthrough');
+          expect(result.tunForwarding?['confirmed'], false);
+          expect(result.tunForwarding?['executionMode'], mode);
+          expect(result.downloadMB, greaterThan(0));
+        } finally {
+          await vpn.dispose();
+        }
+      }
+    },
+  );
+
+  test('rejects mismatched execution mode between before and after metrics', () async {
+    final transport = FakeTransport([reply(200, 'ok')]);
+    final vpn = _PassthroughFakeVpn(
+      transport,
+      executionMode: 'direct',
+      afterModeOverride: 'external_vpn_passthrough',
+    );
+    try {
+      final result = await run(transport, vpn: vpn);
+      expect(result.success, false);
+      expect(result.error, contains('TUN session binding changed'));
+    } finally {
+      await vpn.dispose();
+    }
+  });
+}
+
+class _PassthroughFakeVpn extends FakeVpn {
+  final String executionMode;
+  final String? afterModeOverride;
+  _PassthroughFakeVpn(
+    super.transport, {
+    required this.executionMode,
+    this.afterModeOverride,
+  });
+
+  @override
+  Future<Map<String, dynamic>> metrics() async {
+    metricCalls += 1;
+    await beforeMetrics?.call(metricCalls);
+    final mode = (metricCalls >= 2 && afterModeOverride != null)
+        ? afterModeOverride!
+        : executionMode;
+    return {
+      'active': false,
+      'confirmed': false,
+      'executionMode': mode,
+    };
+  }
 }

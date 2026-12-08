@@ -1,5 +1,6 @@
 import { URL } from 'node:url';
 import net from 'node:net';
+import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { validateTarget } from './targetValidationService.js';
 
 const TRACKING_PARAM_RE = /^(?:utm_[a-z0-9_]+|fbclid|gclid|dclid|mc_cid|mc_eid|yclid|_hsenc|_hsmi)$/i;
@@ -37,11 +38,18 @@ export const canonicalizeUrl = (rawUrl, baseUrl = null) => {
   if (!['http:', 'https:'].includes(url.protocol)) return null;
   if (url.username || url.password) return null;
   const portNum = url.port ? Number.parseInt(url.port, 10) : (url.protocol === 'https:' ? 443 : 80);
-  if (![80, 443].includes(portNum)) return null;
+  const devLocalhost = isAllowedDevLocalhost(url.hostname);
+  if (devLocalhost) {
+    if (isNaN(portNum) || portNum < 1 || portNum > 65535) return null;
+  } else if (![80, 443].includes(portNum)) {
+    return null;
+  }
 
   url.protocol = url.protocol.toLowerCase();
   url.hostname = url.hostname.toLowerCase();
-  url.port = '';
+  if (!devLocalhost || portNum === (url.protocol === 'https:' ? 443 : 80)) {
+    url.port = '';
+  }
   url.hash = '';
 
   const kept = [];
@@ -77,7 +85,8 @@ export const validatePublicCollectionUrl = async (rawUrl, { allowHttp = true } =
     return { valid: false, reason: 'Malformed URL.' };
   }
 
-  const allowedProtocols = allowHttp ? ['http:', 'https:'] : ['https:'];
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  const allowedProtocols = (allowHttp || devLocalhost) ? ['http:', 'https:'] : ['https:'];
   if (!allowedProtocols.includes(parsed.protocol)) {
     return { valid: false, reason: `Unsupported protocol '${parsed.protocol}'.` };
   }
@@ -88,11 +97,17 @@ export const validatePublicCollectionUrl = async (rawUrl, { allowHttp = true } =
     return { valid: false, reason: 'URL credentials are forbidden.' };
   }
   const effectivePort = parsed.port ? Number.parseInt(parsed.port, 10) : (parsed.protocol === 'https:' ? 443 : 80);
-  if (![80, 443].includes(effectivePort)) {
-    return { valid: false, reason: 'Only standard public HTTP (80) and HTTPS (443) ports are permitted.' };
-  }
-  if (net.isIP(parsed.hostname) || INTERNAL_HOST_RE.test(parsed.hostname)) {
-    return { valid: false, reason: 'Direct IP literals and internal hostnames are forbidden.' };
+  if (devLocalhost) {
+    if (isNaN(effectivePort) || effectivePort < 1 || effectivePort > 65535) {
+      return { valid: false, reason: 'Invalid port number.' };
+    }
+  } else {
+    if (![80, 443].includes(effectivePort)) {
+      return { valid: false, reason: 'Only standard public HTTP (80) and HTTPS (443) ports are permitted.' };
+    }
+    if (net.isIP(parsed.hostname) || INTERNAL_HOST_RE.test(parsed.hostname)) {
+      return { valid: false, reason: 'Direct IP literals and internal hostnames are forbidden.' };
+    }
   }
   if ([...parsed.searchParams.keys()].some(k => CREDENTIAL_PARAM_RE.test(k))) {
     return { valid: false, reason: 'Credential-like query parameters are forbidden.' };

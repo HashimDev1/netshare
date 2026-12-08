@@ -139,11 +139,26 @@ class BatteryOptimizationStatus {
 /// devices without unrestricted device proxying.
 class NetShareVpnBridge {
   static const MethodChannel _channel = MethodChannel('io.netshare.node/vpn');
+  static const MethodChannel _backgroundChannel = MethodChannel(
+    'io.netshare.node/background_control',
+  );
   static const EventChannel _eventChannel = EventChannel(
     'io.netshare.node/vpn_events',
   );
 
   static Stream<VpnEvent>? _eventStream;
+
+  static Future<Map<String, dynamic>> readNativeNetworkState() async {
+    try {
+      final raw = await _backgroundChannel.invokeMethod<dynamic>(
+        'getNetworkState',
+      );
+      if (raw is Map) {
+        return Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+    return <String, dynamic>{};
+  }
 
   /// Check if the app currently has Android VPN permission.
   static Future<bool> checkPermission() async {
@@ -338,5 +353,205 @@ class NetShareVpnBridge {
       (event) => VpnEvent.fromMap(Map<dynamic, dynamic>.from(event)),
     );
     return _eventStream!;
+  }
+}
+
+/// Authoritative network execution mode for NetShare mobile node participation.
+enum NetworkExecutionMode {
+  direct,
+  externalVpnPassthrough,
+  netshareManagedVpn,
+  verifying,
+  unavailable,
+}
+
+/// Resolved routing decision controlling whether NetShare internal TUN may be
+/// started or whether tasks must run without touching VpnService.
+class NetworkExecutionDecision {
+  final NetworkExecutionMode mode;
+  final bool externalVpnActive;
+  final bool ownTunActive;
+  final bool isConnected;
+  final bool isValidated;
+  final String networkType;
+  final String reason;
+
+  const NetworkExecutionDecision({
+    required this.mode,
+    required this.externalVpnActive,
+    required this.ownTunActive,
+    required this.isConnected,
+    required this.isValidated,
+    required this.networkType,
+    required this.reason,
+  });
+
+  bool get canAcquireInternalVpn =>
+      mode == NetworkExecutionMode.direct ||
+      mode == NetworkExecutionMode.netshareManagedVpn;
+
+  bool get usesPassthrough =>
+      mode == NetworkExecutionMode.externalVpnPassthrough ||
+      mode == NetworkExecutionMode.direct;
+
+  String get wireName {
+    switch (mode) {
+      case NetworkExecutionMode.direct:
+        return 'direct';
+      case NetworkExecutionMode.externalVpnPassthrough:
+        return 'external_vpn_passthrough';
+      case NetworkExecutionMode.netshareManagedVpn:
+        return 'netshare_managed_vpn';
+      case NetworkExecutionMode.verifying:
+        return 'verifying';
+      case NetworkExecutionMode.unavailable:
+        return 'unavailable';
+    }
+  }
+}
+
+/// Single authoritative client-side network execution policy.
+/// Ensures NetShare NEVER prompts for or starts NetShareVpnService while an
+/// external VPN is active, transitioning, or verifying.
+class NetworkExecutionPolicy {
+  static NetworkExecutionDecision resolve({
+    Map<String, dynamic> nativeNetwork = const {},
+    bool egressExternalVpnActive = false,
+    String verificationStatus = 'unverified',
+    bool verified = false,
+  }) {
+    final networkType = nativeNetwork['networkType']?.toString() ?? 'unknown';
+    final isConnected = nativeNetwork.containsKey('isConnected')
+        ? nativeNetwork['isConnected'] == true
+        : (networkType != 'none');
+    final nativeExternalVpn = nativeNetwork['externalVpnActive'] == true ||
+        nativeNetwork['vpnRouted'] == true ||
+        nativeNetwork['vpnOwnership']?.toString() == 'external_vpn' ||
+        nativeNetwork['executionMode']?.toString() == 'external_vpn_passthrough';
+    final externalVpnActive = nativeExternalVpn ||
+        (!nativeNetwork.containsKey('externalVpnActive') && egressExternalVpnActive);
+    final ownTunActive =
+        !externalVpnActive && nativeNetwork['ownTunActive'] == true;
+    final isValidated = nativeNetwork.containsKey('isValidated')
+        ? nativeNetwork['isValidated'] == true
+        : true;
+
+    if (!isConnected) {
+      return NetworkExecutionDecision(
+        mode: NetworkExecutionMode.unavailable,
+        externalVpnActive: externalVpnActive,
+        ownTunActive: false,
+        isConnected: false,
+        isValidated: false,
+        networkType: networkType,
+        reason: 'No active network connection',
+      );
+    }
+
+    if (externalVpnActive) {
+      return NetworkExecutionDecision(
+        mode: NetworkExecutionMode.externalVpnPassthrough,
+        externalVpnActive: true,
+        ownTunActive: false,
+        isConnected: true,
+        isValidated: isValidated,
+        networkType: networkType,
+        reason: 'External VPN active; preserving passthrough routing',
+      );
+    }
+
+    if (ownTunActive) {
+      return NetworkExecutionDecision(
+        mode: NetworkExecutionMode.netshareManagedVpn,
+        externalVpnActive: false,
+        ownTunActive: true,
+        isConnected: true,
+        isValidated: isValidated,
+        networkType: networkType,
+        reason: 'NetShare internal TUN session active',
+      );
+    }
+
+    if (verificationStatus == 'verifying' || !isValidated) {
+      return NetworkExecutionDecision(
+        mode: NetworkExecutionMode.verifying,
+        externalVpnActive: false,
+        ownTunActive: false,
+        isConnected: true,
+        isValidated: isValidated,
+        networkType: networkType,
+        reason: verificationStatus == 'verifying' && !verified
+            ? 'Verifying public egress region'
+            : 'Waiting for validated network capability',
+      );
+    }
+
+    return NetworkExecutionDecision(
+      mode: NetworkExecutionMode.direct,
+      externalVpnActive: false,
+      ownTunActive: false,
+      isConnected: true,
+      isValidated: isValidated,
+      networkType: networkType,
+      reason: 'Direct residential connection active',
+    );
+  }
+
+  static bool supportsService({
+    required NetworkExecutionDecision decision,
+    required String serviceType,
+    Map<String, dynamic>? trafficPolicy,
+    bool hasInternalVpnPermission = true,
+  }) {
+    if (decision.mode == NetworkExecutionMode.unavailable ||
+        decision.mode == NetworkExecutionMode.verifying) {
+      return false;
+    }
+
+    final reqConn = trafficPolicy?['connectionRequirement']?.toString().toLowerCase();
+    final requireDirectOnly = reqConn == 'direct_only' ||
+        trafficPolicy?['requireDirectConnection'] == true;
+
+    if (decision.mode == NetworkExecutionMode.externalVpnPassthrough) {
+      if (serviceType == 'BROWSER_PAGE_INSPECT' || requireDirectOnly) {
+        return false;
+      }
+      return true;
+    }
+
+    if (serviceType == 'BROWSER_PAGE_INSPECT') {
+      return decision.canAcquireInternalVpn && hasInternalVpnPermission;
+    }
+
+    return true;
+  }
+
+  static String? unsupportedReason({
+    required NetworkExecutionDecision decision,
+    required String serviceType,
+    Map<String, dynamic>? trafficPolicy,
+    bool hasInternalVpnPermission = true,
+  }) {
+    if (decision.mode == NetworkExecutionMode.unavailable) {
+      return 'Device network is unavailable';
+    }
+    if (decision.mode == NetworkExecutionMode.verifying) {
+      return 'Network region verification is in progress';
+    }
+    final reqConn = trafficPolicy?['connectionRequirement']?.toString().toLowerCase();
+    final requireDirectOnly = reqConn == 'direct_only' ||
+        trafficPolicy?['requireDirectConnection'] == true;
+    if (decision.mode == NetworkExecutionMode.externalVpnPassthrough) {
+      if (serviceType == 'BROWSER_PAGE_INSPECT') {
+        return 'Browser page inspect requires NetShare internal TUN and is unsupported while an external VPN is active';
+      }
+      if (requireDirectOnly) {
+        return 'Direct-only task is unavailable while an external VPN is active';
+      }
+    }
+    if (serviceType == 'BROWSER_PAGE_INSPECT' && !hasInternalVpnPermission) {
+      return 'Android VPN permission is required for browser page inspect';
+    }
+    return null;
   }
 }

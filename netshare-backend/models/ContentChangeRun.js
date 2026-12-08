@@ -43,9 +43,17 @@ const contentChangeRunSchema = new mongoose.Schema({
 
   // Set to the baseline hash in use at time of comparison (null for first_observation / failures)
   comparedAgainstHash: { type: String, match: /^[a-f0-9]{64}$/, default: null },
+  changeCategory:      { type: String, maxlength: 64, default: null },
+  changeImportance:    { type: String, enum: ['low', 'medium', 'high', 'critical', null], default: null },
+  meaningfulSummary:   { type: String, maxlength: 500, default: null },
+  addedLinesCount:     { type: Number, min: 0, default: null },
+  removedLinesCount:   { type: Number, min: 0, default: null },
 
   errorReason:  { type: String, maxlength: 1000, default: null },
   nodeRegion:   { type: String, maxlength: 80, default: null },
+  observedExitCountryCode: { type: String, maxlength: 16, default: 'UNKNOWN' },
+  observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'], default: 'unknown' },
+  observedExternalVpn: { type: Boolean, default: false },
 }, { timestamps: true });
 
 contentChangeRunSchema.index({ monitorId: 1, sequence: 1 }, { unique: true });

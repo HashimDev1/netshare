@@ -1,4 +1,5 @@
 import { Worker } from "bullmq";
+import config from "../config/env.js";
 import TestingTask from "../models/TestingTask.js";
 import TaskSession from "../models/TaskSession.js";
 import NodeDevice from "../models/NodeDevice.js";
@@ -14,6 +15,7 @@ import {
   getIsRedisAvailable,
   getMemoryQueue,
   enqueueTask,
+  setTaskWorkerStatus,
 } from "../services/taskQueueService.js";
 import { isNodeConnected } from "../services/socketService.js";
 import { HEALTH_CONFIG } from "../lib/nodeHealth.js";
@@ -48,7 +50,15 @@ export const processTaskJob = async (job) => {
   }
 
   // ML and JS fallback only return nodes that passed the same eligibility gate.
-  const ranking = await rankEligibleNodes(task.targetRegion, { taskId: task._id });
+  const ranking = await rankEligibleNodes(task.targetRegion, {
+    taskId: task._id,
+    serviceType: task.serviceType,
+    connectionRequirement: task.connectionRequirement,
+    excludeUserId: (config.isProduction || (config.billing.preventSelfRewardFarming && !config.allowLocalhostTesting))
+      ? String(task.clientId)
+      : null,
+    preferNonOwnerUserId: String(task.clientId),
+  });
   if (ranking.nodes.length === 0) {
     console.warn(`[TaskWorker] No available node found for task ${taskId} in region ${targetRegion}. Job will be retried.`);
     throw new Error(`No available active node found in region ${targetRegion}`);
@@ -61,7 +71,10 @@ export const processTaskJob = async (job) => {
   let assignedTask = null;
   for (const candidate of ranking.nodes) {
     if (!isNodeConnected(candidate._id)) continue;
-    const claimed = await claimTaskOnNode(taskId, candidate._id, task.targetRegion);
+    const claimed = await claimTaskOnNode(taskId, candidate._id, task.targetRegion, {
+      serviceType: task.serviceType,
+      connectionRequirement: task.connectionRequirement,
+    });
     if (claimed) {
       assignedTask = claimed.task;
       selectedNode = claimed.node;
@@ -93,6 +106,13 @@ export const processTaskJob = async (job) => {
     nodeRegion: selectedNode.region,
   });
 
+  const allocationEvidence = ranking.allocationMetadata
+    ? {
+        ...ranking.allocationMetadata,
+        selectedNodeId: selectedNode._id.toString(),
+      }
+    : null;
+
   // 3. Create or update TaskSession
   let dispatchResult;
   try {
@@ -104,6 +124,7 @@ export const processTaskJob = async (job) => {
       nodeId: selectedNode._id,
       sessionToken: generateSessionToken(),
       status: "created",
+      allocationEvidence,
       logs: [
         {
           message: `Allocated to node ${selectedNode.deviceName} (${selectedNode.region}) via ${ranking.source}.`,
@@ -113,6 +134,7 @@ export const processTaskJob = async (job) => {
   } else {
     session.nodeId = selectedNode._id;
     session.status = "created";
+    session.allocationEvidence = allocationEvidence;
     session.logs.push({
       message: `Reassigned to node ${selectedNode.deviceName} via ${ranking.source}.`,
     });
@@ -198,18 +220,22 @@ export const startTaskWorker = () => {
         console.error(`[TaskWorker] BullMQ Job ${job?.id} failed:`, err.message);
       });
 
+      setTaskWorkerStatus(true);
       console.log("[TaskWorker] BullMQ worker initialized and listening on Redis queue.");
     } catch (error) {
       console.error("[TaskWorker] Failed to start BullMQ worker, attaching to in-memory queue:", error.message);
+      setTaskWorkerStatus(false);
       // Handler already registered on the fallback queue.
     }
   } else {
+    setTaskWorkerStatus(true);
     console.log("[TaskWorker] Attaching worker to Resilient In-Memory Task Queue.");
     // Handler already registered on the fallback queue.
   }
 };
 
 export const stopTaskWorker = async () => {
+  setTaskWorkerStatus(false);
   if (bullWorker) {
     await bullWorker.close();
     bullWorker = null;

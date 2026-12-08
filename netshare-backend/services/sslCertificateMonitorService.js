@@ -14,6 +14,7 @@ import { percentile } from './resultEvidenceService.js';
 import { SSL_CERTIFICATE_CHECK, validateSslCheckTarget } from './sslCheckService.js';
 import { notifyOnce } from './notificationService.js';
 import config from '../config/env.js';
+import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 
 export const SSL_CERTIFICATE_MONITOR = 'SSL_CERTIFICATE_MONITOR';
 export const SSL_MONITOR_LIMITS = Object.freeze({
@@ -49,7 +50,11 @@ export const validateSslCertificateMonitorSubmission = input => {
   }
   let parsed;
   try { parsed = new URL(targetUrl); } catch { throw fail('Target URL is malformed'); }
-  if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443') || parsed.username || parsed.password || parsed.hash) {
+  if (parsed.username || parsed.password || parsed.hash) {
+    throw fail('SSL monitors require URLs without credentials or fragments');
+  }
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  if (parsed.protocol !== 'https:' || (!devLocalhost && parsed.port && parsed.port !== '443')) {
     throw fail('SSL monitors require public HTTPS URLs on port 443 without credentials or fragments');
   }
   if (typeof targetRegion !== 'string' || !targetRegion.trim() || targetRegion.trim().length > 80) {
@@ -328,7 +333,16 @@ export const settleSslCertificateRun = async ({ task, node, sslCheck, session })
     run.status = 'failed';
     run.certificateStatus = 'failed';
     run.errorReason = safeError(sslCheck?.error || 'TLS handshake could not inspect peer certificate');
-    run.nodeRegion = node.region || monitor.targetRegion;
+    run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+      ? node.egressCountryName
+      : (node.region || monitor.targetRegion);
+    run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+      ? node.egressCountryCode
+      : 'UNKNOWN';
+    run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+      ? node.egressConnectionClass
+      : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
+    run.observedExternalVpn = Boolean(node.externalVpnDetected);
     run.completedAt = new Date();
     await run.save({ session });
 
@@ -384,7 +398,16 @@ export const settleSslCertificateRun = async ({ task, node, sslCheck, session })
   run.daysRemaining = sslCheck.daysRemaining;
   run.tlsProtocol = sslCheck.tlsProtocol;
   run.tlsHandshakeMs = sslCheck.tlsHandshakeMs;
-  run.nodeRegion = node.region || monitor.targetRegion;
+  run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+    ? node.egressCountryName
+    : (node.region || monitor.targetRegion);
+  run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+    ? node.egressCountryCode
+    : 'UNKNOWN';
+  run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+    ? node.egressConnectionClass
+    : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
+  run.observedExternalVpn = Boolean(node.externalVpnDetected);
   run.errorReason = sslCheck.trustError || null;
   run.completedAt = new Date();
   await run.save({ session });
@@ -407,6 +430,24 @@ export const settleSslCertificateRun = async ({ task, node, sslCheck, session })
   monitor.certificateChanged = monitor.certificateChanged || fingerprintChanged;
   monitor.lastRunAt = run.completedAt;
   await maybeFinishMonitor(monitor, session);
+
+  if (certStatus !== 'valid') {
+    await notifyOnce({
+      userId: monitor.clientId,
+      eventKey: `ssl_monitor:${monitor._id}:${certStatus}:${run._id}`,
+      type: 'monitor_alert',
+      title: certStatus === 'expired'
+        ? 'SSL Certificate Expired'
+        : certStatus === 'untrusted'
+          ? 'SSL Certificate Untrusted / Hostname Mismatch'
+          : certStatus === 'expiring_soon'
+            ? 'SSL Certificate Expiring Soon'
+            : 'SSL Certificate Changed',
+      relatedType: 'ssl_monitor',
+      relatedId: monitor._id,
+      message: `${monitor.hostname || monitor.targetUrl}: status=${certStatus}${Number.isFinite(sslCheck.daysRemaining) ? `, ${sslCheck.daysRemaining} day(s) remaining` : ''}${sslCheck.trustError ? ` (${sslCheck.trustError})` : ''}.`,
+    }, session).catch(() => {});
+  }
   return run;
 };
 

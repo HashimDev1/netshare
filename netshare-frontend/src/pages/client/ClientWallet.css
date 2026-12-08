@@ -61,25 +61,21 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  min-width: 164px;
-  height: 46px;
-  padding: 0 20px;
-  border: 1px solid rgba(75, 224, 239, 0.48);
-  border-radius: 12px;
-  background: linear-gradient(135deg, #20c4d6, #0ba8bd);
-  color: #041114;
+  gap: 8px;
+  min-width: 152px;
+  height: 40px;
+  padding: 0 18px;
+  border: 1px solid var(--ps-card-border);
+  border-radius: 10px;
+  background: #ffffff;
+  color: #09090b;
   font-size: 13px;
-  font-weight: 750;
+  font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 8px 22px rgba(6, 182, 212, 0.15), inset 0 1px rgba(255, 255, 255, 0.22);
-  transition: transform 180ms ease, box-shadow 180ms ease, background 180ms ease;
 }
 
 .ps-wallet-add-funds-button:hover:not(:disabled) {
-  transform: translateY(-1px);
-  background: linear-gradient(135deg, #45d7e4, #16b9cc);
-  box-shadow: 0 11px 26px rgba(6, 182, 212, 0.23), inset 0 1px rgba(255, 255, 255, 0.28);
+  background: #e4e4e7;
 }
 
 .ps-wallet-add-funds-button:focus-visible,

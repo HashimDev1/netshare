@@ -1,6 +1,7 @@
 import { URL } from 'url';
 import dns from 'dns/promises';
 import net from 'net';
+import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import logger from '../lib/logger.js';
 
 /**
@@ -117,9 +118,19 @@ export const validateTarget = async (targetUrl, options = {}) => {
     return { valid: false, reason: `Unsupported protocol: ${parsed.protocol}. Only HTTP and HTTPS are permitted.` };
   }
 
-  // 3. Port check — prevent port scanning / arbitrary service abuse
+  // 3. Port & loopback dev-testing checks
   const defaultPort = parsed.protocol === 'https:' ? 443 : 80;
   const targetPort = parsed.port ? parseInt(parsed.port, 10) : defaultPort;
+  const hostname = parsed.hostname.toLowerCase();
+
+  if (isAllowedDevLocalhost(hostname)) {
+    if (isNaN(targetPort) || targetPort < 1 || targetPort > 65535) {
+      return { valid: false, reason: 'Invalid port number.' };
+    }
+    const resolvedIp = hostname.includes(':') ? '::1' : '127.0.0.1';
+    return { valid: true, resolvedIp, resolvedIps: [resolvedIp], isLocalhostDevTarget: true };
+  }
+
   const allowedPorts = options.allowedPorts || ALLOWED_DEFAULT_PORTS;
 
   if (isNaN(targetPort) || !allowedPorts.includes(targetPort)) {
@@ -130,7 +141,6 @@ export const validateTarget = async (targetUrl, options = {}) => {
   }
   
   // 4. Hostname checks
-  const hostname = parsed.hostname.toLowerCase();
   
   if (BLOCKED_HOSTNAMES.includes(hostname) || INTERNAL_HOSTNAME_SUFFIX_RE.test(hostname)) {
     return { valid: false, reason: 'Blocked hostname. Internal/local targets are not permitted.' };

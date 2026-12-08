@@ -1,5 +1,6 @@
 import { URL } from 'url';
 import net from 'net';
+import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { validateTarget } from './targetValidationService.js';
 
 export const PUBLIC_DATA_FETCH = 'PUBLIC_DATA_FETCH';
@@ -33,14 +34,29 @@ export const validatePublicDataFetchTarget = async targetUrl => {
   if (typeof targetUrl !== 'string' || targetUrl.length > 2048) throw reject('Invalid target URL');
   let url;
   try { url = new URL(targetUrl); } catch { throw reject('Invalid target URL'); }
-  if (url.protocol !== 'https:' || (url.port && url.port !== '443') || url.hash) {
+  const devLocalhost = isAllowedDevLocalhost(url.hostname);
+  if (url.hash || url.username || url.password) {
+    throw reject('Credentials and fragments are forbidden');
+  }
+  if ([...url.searchParams.keys()].some(key =>
+    /(?:token|api[_-]?key|password|secret|credential|signature|auth|session|cookie)/i.test(key))) {
+    throw reject('Credential-like query parameters are forbidden');
+  }
+  if (devLocalhost) {
+    if (!['http:', 'https:'].includes(url.protocol)) {
+      throw reject('Only http:// and https:// URLs are permitted');
+    }
+    const result = await validateTarget(targetUrl);
+    if (!result.valid) throw reject(`Target rejected: ${result.reason}`, 'SECURITY_REJECTED');
+    return url;
+  }
+  if (url.protocol !== 'https:' || (url.port && url.port !== '443')) {
     throw reject('Public data fetch requires HTTPS on port 443 without a fragment');
   }
-  if (url.username || url.password || /(?:^|\.)(?:localhost|local|internal|lan|home|onion)$/i.test(url.hostname)) {
+  if (/(?:^|\.)(?:localhost|local|internal|lan|home|onion)$/i.test(url.hostname)) {
     throw reject('Credentials and internal hosts are forbidden');
   }
-  if (net.isIP(url.hostname) || [...url.searchParams.keys()].some(key =>
-    /(?:token|api[_-]?key|password|secret|credential|signature|auth|session|cookie)/i.test(key))) {
+  if (net.isIP(url.hostname)) {
     throw reject('IP literals and credential-like query parameters are forbidden');
   }
   const result = await validateTarget(targetUrl, { allowedPorts: [443] });

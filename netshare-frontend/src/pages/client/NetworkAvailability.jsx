@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, Download, RefreshCw } from "lucide-react";
+import { Link } from "react-router-dom";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import RegionAvailabilityPanel from "../../components/client/RegionAvailabilityPanel";
@@ -8,7 +10,8 @@ import "./NetworkAvailability.css";
 
 const statusBadgeClass = (status) => {
   if (status === "available") return "completed";
-  if (status === "operational_limited") return "pending";
+  if (status === "stored_analysis") return "active";
+  if (status === "awaiting_node" || status === "configuration_required") return "pending";
   return "cancelled";
 };
 
@@ -17,6 +20,9 @@ export default function NetworkAvailability() {
   const [serviceStatus, setServiceStatus] = useState(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [statusError, setStatusError] = useState("");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [expandedServiceId, setExpandedServiceId] = useState("");
+  const exportMenuRef = useRef(null);
 
   const loadServiceStatus = useCallback(async () => {
     try {
@@ -25,7 +31,7 @@ export default function NetworkAvailability() {
       const res = await axiosInstance.get("/tasks/service-status");
       setServiceStatus(res.data);
     } catch (err) {
-      setStatusError(err.response?.data?.message || "Failed to load platform service status.");
+      setStatusError(err.response?.data?.message || "Failed to load service availability.");
     } finally {
       setStatusLoading(false);
     }
@@ -38,50 +44,155 @@ export default function NetworkAvailability() {
     return () => clearTimeout(timer);
   }, [loadServiceStatus]);
 
-  return (
-    <ClientLayout
-      pageTitle="Network & Service Availability"
-      pageSubtitle="Live regional capacity and service status"
-    >
-      <main className="ps-network-availability-page">
-        <div className="ps-page-header">
-          <div>
-            <h2 className="ps-page-title">Network &amp; Service Availability</h2>
-            <p className="ps-page-subtitle">
-              Live node capacity, GeoIP country coverage, and real backend service readiness.
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button
-              type="button"
-              className="ps-btn-dark"
-              disabled={!availability.regions?.length}
-              onClick={() => downloadCsv(
-                "netshare-regional-availability.csv",
-                ["Region", "Country Code", "Available", "Online Nodes", "Eligible Nodes", "Open Slots", "Avg Latency (ms)", "Reliability (%)"],
-                (availability.regions || []).map(r => [r.countryName || r.region, r.countryCode || "", r.available ? "Yes" : "No", r.onlineNodes ?? 0, r.eligibleNodes ?? 0, r.availableSlots ?? 0, r.averageLatencyMs ?? "", r.averageReliability ?? ""])
-              )}
-            >
-              Export CSV
-            </button>
-            <button
-              type="button"
-              className="ps-btn-dark"
-              onClick={() => downloadJson("netshare-regional-availability.json", { summary: availability.summary, regions: availability.regions, serviceStatus })}
-            >
-              Export JSON
-            </button>
-            <button
-              type="button"
-              className="ps-btn-dark"
-              disabled={statusLoading}
-              onClick={() => void loadServiceStatus()}
-            >
-              {statusLoading ? "Refreshing..." : "Refresh Status"}
-            </button>
-          </div>
-        </div>
+  useEffect(() => {
+    const onOutsideClick = (e) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target)) {
+        setExportOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutsideClick);
+    return () => document.removeEventListener("mousedown", onOutsideClick);
+  }, []);
 
+  const handleRefresh = () => {
+    void availability.refresh?.();
+    void loadServiceStatus();
+  };
+
+  const summary = availability.summary || {};
+  const regions = availability.regions || [];
+  const totalOnline = Number(summary.totalOnlineNodes ?? 0);
+  const totalAvailable = Number(summary.totalEligibleNodes ?? 0);
+  const activeRegions = Number(summary.countriesWithAvailableNodes ?? 0);
+  const totalBusy = Number(summary.totalBusyNodes ?? 0);
+
+  const handleExportCsv = () => {
+    setExportOpen(false);
+    downloadCsv(
+      "netshare-network-availability.csv",
+      ["Region", "Country Code", "Available", "Available Nodes", "Busy Nodes", "Direct", "VPN", "Last Updated"],
+      regions.map((r) => {
+        const online = Number(r.onlineNodes ?? r.eligibleNodes ?? 0);
+        const avail = Number(r.eligibleNodes ?? 0);
+        const busy = Math.max(0, online - avail);
+        return [
+          r.countryName || r.region,
+          r.countryCode || "",
+          r.available ? "Yes" : "No",
+          avail,
+          busy,
+          r.directNodes ?? 0,
+          r.vpnNodes ?? 0,
+          r.lastUpdated ?? "",
+        ];
+      })
+    );
+  };
+
+  const handleExportJson = () => {
+    setExportOpen(false);
+    downloadJson("netshare-network-availability.json", {
+      summary: {
+        onlineNodes: totalOnline,
+        availableNodes: totalAvailable,
+        activeRegions,
+        busyNodes: totalBusy,
+      },
+      regions: regions.map((r) => ({
+        countryName: r.countryName || r.region,
+        countryCode: r.countryCode || null,
+        available: Boolean(r.available),
+        availableNodes: Number(r.eligibleNodes ?? 0),
+        busyNodes: Math.max(0, Number(r.onlineNodes ?? 0) - Number(r.eligibleNodes ?? 0)),
+        directNodes: Number(r.directNodes ?? 0),
+        vpnNodes: Number(r.vpnNodes ?? 0),
+        lastUpdated: r.lastUpdated || null,
+      })),
+      services: (serviceStatus?.services || []).map((s) => ({
+        name: s.name,
+        status: s.statusLabel,
+      })),
+    });
+  };
+
+  return (
+    <ClientLayout pageTitle="Network Availability" pageSubtitle="">
+      <main className="ps-network-availability-page">
+        {/* 1. Page Header */}
+        <header className="ps-page-header" style={{ marginBottom: 0 }}>
+          <div>
+            <h1 className="ps-page-title">Network Availability</h1>
+          </div>
+          <div className="ns-avail-header-actions">
+            <div className="ns-export-menu-wrap" ref={exportMenuRef}>
+              <button
+                type="button"
+                className="ps-btn-dark"
+                onClick={() => setExportOpen((v) => !v)}
+                aria-expanded={exportOpen}
+              >
+                <Download size={14} />
+                <span>Export</span>
+                <ChevronDown size={13} />
+              </button>
+              {exportOpen && (
+                <div className="ns-export-menu" role="menu">
+                  <button
+                    type="button"
+                    className="ns-export-item"
+                    disabled={!regions.length}
+                    onClick={handleExportCsv}
+                  >
+                    Export CSV
+                  </button>
+                  <button
+                    type="button"
+                    className="ns-export-item"
+                    onClick={handleExportJson}
+                  >
+                    Export JSON
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="ps-btn-dark"
+              disabled={statusLoading || availability.refreshing}
+              onClick={handleRefresh}
+            >
+              <RefreshCw size={14} className={statusLoading || availability.refreshing ? "availability-spinner" : ""} />
+              <span>{statusLoading || availability.refreshing ? "Refreshing..." : "Refresh"}</span>
+            </button>
+          </div>
+        </header>
+
+        {/* 2. Compact Network Statistics Row */}
+        <section className="ns-avail-stats-row" aria-label="Network statistics">
+          <div className="ns-avail-stat">
+            <span className="ns-avail-stat-label">Online nodes</span>
+            <strong className="ns-avail-stat-val">{availability.loading ? "--" : totalOnline}</strong>
+          </div>
+          <div className="ns-avail-stat">
+            <span className="ns-avail-stat-label">Available nodes</span>
+            <strong className="ns-avail-stat-val" style={{ color: "var(--ps-emerald, #10b981)" }}>
+              {availability.loading ? "--" : totalAvailable}
+            </strong>
+          </div>
+          <div className="ns-avail-stat">
+            <span className="ns-avail-stat-label">Active regions</span>
+            <strong className="ns-avail-stat-val">{availability.loading ? "--" : activeRegions}</strong>
+          </div>
+          <div className="ns-avail-stat">
+            <span className="ns-avail-stat-label">Busy nodes</span>
+            <strong className="ns-avail-stat-val" style={{ color: "var(--ps-amber, #f59e0b)" }}>
+              {availability.loading ? "--" : totalBusy}
+            </strong>
+          </div>
+        </section>
+
+        {/* 3. Available Regions */}
         <RegionAvailabilityPanel
           availability={availability.regions}
           summary={availability.summary}
@@ -90,22 +201,13 @@ export default function NetworkAvailability() {
           error={availability.error}
           lastUpdated={availability.lastUpdated}
           stale={availability.stale}
-          marquee
+          simplified
         />
 
-        <section className="ps-card" style={{ padding: 24, marginTop: 20 }} aria-label="Platform service availability">
-          <div className="ps-card-header-clean" style={{ marginBottom: 16 }}>
-            <div>
-              <h3 className="ps-card-title">Platform Service Status</h3>
-              <p style={{ margin: "4px 0 0", fontSize: 13, color: "#94a3b8" }}>
-                Reflects live backend feature flags, queue/ML fallback mode, and unconfigured dependencies without exposing credentials.
-              </p>
-            </div>
-            {serviceStatus?.geoIpDatabase?.provider && (
-              <span className="ps-meta-label">
-                GEOIP: {serviceStatus.geoIpDatabase.provider} {serviceStatus.geoIpDatabase.versionId || ""}
-              </span>
-            )}
+        {/* 4. Compact Service Availability Table */}
+        <section className="ps-card ns-avail-section" aria-label="Service availability">
+          <div className="ns-avail-section-head">
+            <h2 className="ns-avail-section-title">Service Availability</h2>
           </div>
 
           {statusError && (
@@ -116,66 +218,61 @@ export default function NetworkAvailability() {
           )}
 
           {statusLoading && !serviceStatus ? (
-            <div className="ps-loading-state">Inspecting backend service capabilities...</div>
+            <div className="ps-loading-state">Checking service availability...</div>
           ) : serviceStatus ? (
-            <div style={{ display: "grid", gap: 20 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))", gap: 14 }}>
-                {(serviceStatus.services || []).map((svc) => (
-                  <article
-                    key={svc.id}
-                    style={{
-                      background: "#111318",
-                      border: "1px solid #262932",
-                      borderRadius: 12,
-                      padding: 16,
-                      display: "grid",
-                      gap: 8,
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <strong style={{ color: "#ffffff", fontSize: 14 }}>{svc.name}</strong>
-                      <span className={`ps-badge ${statusBadgeClass(svc.status)}`}>
-                        {svc.statusLabel}
-                      </span>
-                    </div>
-                    <p style={{ margin: 0, fontSize: 12.5, color: "#cbd5e1" }}>{svc.summary}</p>
-                    {svc.limitation && (
-                      <p style={{ margin: 0, fontSize: 11.5, color: "#fbbf24" }}>
-                        {svc.limitation}
-                      </p>
-                    )}
-                  </article>
-                ))}
-              </div>
-
-              <div>
-                <h4 style={{ margin: "0 0 12px", fontSize: 14, color: "#e2e8f0" }}>
-                  Infrastructure &amp; Integrations
-                </h4>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
-                  {(serviceStatus.infrastructure || []).map((item) => (
-                    <article
-                      key={item.id}
-                      style={{
-                        background: "#0d0f13",
-                        border: "1px solid #1f242d",
-                        borderRadius: 10,
-                        padding: 14,
-                        display: "grid",
-                        gap: 6,
-                      }}
-                    >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                        <strong style={{ color: "#e5e7eb", fontSize: 13 }}>{item.name}</strong>
-                        <span className={`ps-badge ${statusBadgeClass(item.status)}`}>
-                          {item.statusLabel}
-                        </span>
-                      </div>
-                      <p style={{ margin: 0, fontSize: 12, color: "#9ca3af" }}>{item.detail}</p>
-                    </article>
-                  ))}
-                </div>
-              </div>
+            <div className="ns-service-table-wrap">
+              <table className="ns-service-table">
+                <thead>
+                  <tr>
+                    <th>Service</th>
+                    <th>Availability</th>
+                    <th className="ns-col-action">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(serviceStatus.services || []).map((svc) => {
+                    const isOpen = expandedServiceId === svc.id;
+                    const rowDetail = svc.detail || svc.limitation || svc.summary;
+                    return (
+                      <tr key={svc.id}>
+                        <td>
+                          <div className="ns-service-name-cell">
+                            <span className="ns-service-name">{svc.name}</span>
+                            {isOpen && rowDetail && (
+                              <p className="ns-service-detail-text">{rowDetail}</p>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <span className={`ps-badge ${statusBadgeClass(svc.status)}`}>
+                            {svc.statusLabel}
+                          </span>
+                        </td>
+                        <td className="ns-col-action">
+                          <div className="ns-service-row-actions">
+                            {rowDetail && (
+                              <button
+                                type="button"
+                                className="ns-region-expand-btn"
+                                aria-expanded={isOpen}
+                                onClick={() => setExpandedServiceId(isOpen ? "" : svc.id)}
+                              >
+                                <span>{isOpen ? "Hide" : "Details"}</span>
+                                {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                              </button>
+                            )}
+                            {svc.actionRoute && (
+                              <Link to={svc.actionRoute} className="ns-service-open-link">
+                                Open
+                              </Link>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           ) : null}
         </section>

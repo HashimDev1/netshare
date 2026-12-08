@@ -41,6 +41,33 @@ export const validateProductionSecurityConfig = (envVars = process.env) => {
 };
 
 const smtpEnabledInEnv = process.env.SMTP_ENABLED === 'true';
+
+/**
+ * Normalize SMTP sender strings such as `"NetShare <mh7142809@gmail.com>"` or
+ * plain `mh7142809@gmail.com` without double-wrapping display names.
+ */
+export const parseSmtpFrom = (rawFrom = 'noreply@netshare.io', rawFromName = 'NetShare') => {
+  const cleanedFrom = String(rawFrom || 'noreply@netshare.io').trim().replace(/^["']|["']$/g, '');
+  const fallbackName = String(rawFromName || 'NetShare').trim().replace(/^["']|["']$/g, '');
+  const bracketMatch = cleanedFrom.match(/^(.*?)<([^<>]+@[^<>]+)>$/);
+  const fromEmail = (bracketMatch ? bracketMatch[2] : cleanedFrom).trim();
+  const embeddedName = bracketMatch ? bracketMatch[1].trim().replace(/^["']|["']$/g, '') : '';
+  const fromName = embeddedName || fallbackName;
+  const formattedFrom = fromName ? `"${fromName}" <${fromEmail}>` : fromEmail;
+  return { fromEmail, fromName, formattedFrom };
+};
+
+/**
+ * Strip grouping spaces from Gmail App Passwords in memory without mutating secrets on disk.
+ */
+export const normalizeSmtpPassword = (host, rawPass) => {
+  const pass = String(rawPass ?? '').trim();
+  if (!pass) return '';
+  const normalizedHost = String(host || '').trim().toLowerCase();
+  return normalizedHost === 'smtp.gmail.com' || normalizedHost.endsWith('.gmail.com')
+    ? pass.replace(/\s+/g, '')
+    : pass;
+};
 const isProduction = process.env.NODE_ENV === 'production';
 
 if (isProduction && !isTestRuntime) {
@@ -175,6 +202,13 @@ const parseTurnUri = (rawUrl) => {
   };
 };
 
+export { parseTurnUri };
+
+function boundedInt(value, fallback, min, max) {
+  const parsed = Number.parseInt(value ?? '', 10);
+  return Number.isInteger(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+}
+
 export const buildIceConfig = (envVars = process.env) => {
   const envIsProduction = (envVars.NODE_ENV ?? process.env.NODE_ENV) === 'production';
 
@@ -196,19 +230,78 @@ export const buildIceConfig = (envVars = process.env) => {
   const rawTurnUrl = typeof envVars.WEBRTC_TURN_URL === 'string' ? envVars.WEBRTC_TURN_URL : '';
   const rawTurnUsername = typeof envVars.WEBRTC_TURN_USERNAME === 'string' ? envVars.WEBRTC_TURN_USERNAME : '';
   const rawTurnCredential = typeof envVars.WEBRTC_TURN_CREDENTIAL === 'string' ? envVars.WEBRTC_TURN_CREDENTIAL : '';
+  const rawTurnSecret = typeof envVars.WEBRTC_TURN_STATIC_AUTH_SECRET === 'string' ? envVars.WEBRTC_TURN_STATIC_AUTH_SECRET : '';
+  const cfTokenId = typeof envVars.CLOUDFLARE_TURN_TOKEN_ID === 'string' ? envVars.CLOUDFLARE_TURN_TOKEN_ID.trim() : '';
+  const cfApiToken = typeof envVars.CLOUDFLARE_TURN_API_TOKEN === 'string' ? envVars.CLOUDFLARE_TURN_API_TOKEN.trim() : '';
+  const rawProvider = typeof envVars.WEBRTC_TURN_PROVIDER === 'string' ? envVars.WEBRTC_TURN_PROVIDER.trim().toLowerCase() : '';
+  const turnTtlSeconds = boundedInt(envVars.WEBRTC_TURN_TTL_SECONDS, 3600, 60, 86400);
 
-  const hasAnyTurnInput = Boolean(rawTurnUrl.trim() || rawTurnUsername.trim() || rawTurnCredential.trim());
+  let turnProvider = 'none';
+  if (rawProvider) {
+    turnProvider = rawProvider;
+  } else if (cfTokenId && cfApiToken) {
+    turnProvider = 'cloudflare';
+  } else if (rawTurnSecret.trim() && rawTurnUrl.trim()) {
+    turnProvider = 'coturn';
+  } else if (rawTurnUrl.trim() || rawTurnUsername.trim() || rawTurnCredential.trim()) {
+    turnProvider = 'static';
+  }
+
+  const hasAnyStaticTurnInput = Boolean(rawTurnUrl.trim() || rawTurnUsername.trim() || rawTurnCredential.trim());
   let turnConfig = null;
   let turnCapabilities = {
     configured: false,
+    provider: turnProvider,
+    ttlSeconds: turnTtlSeconds,
     totalTurnUrls: 0,
     udpTurnUrls: 0,
     tcpTlsTurnUrls: 0,
     backendUdpTurnSupported: false,
     backendTcpTlsSupported: false,
+    transportsSupported: [],
   };
 
-  if (hasAnyTurnInput) {
+  if (turnProvider === 'cloudflare') {
+    if (!cfTokenId || !cfApiToken) {
+      throw new Error('Incomplete Cloudflare TURN configuration: CLOUDFLARE_TURN_TOKEN_ID and CLOUDFLARE_TURN_API_TOKEN must both be set.');
+    }
+    turnCapabilities = {
+      configured: true,
+      provider: 'cloudflare',
+      ttlSeconds: turnTtlSeconds,
+      totalTurnUrls: 0,
+      udpTurnUrls: 0,
+      tcpTlsTurnUrls: 0,
+      backendUdpTurnSupported: true,
+      backendTcpTlsSupported: false,
+      transportsSupported: ['udp', 'tcp', 'tls'],
+    };
+  } else if (turnProvider === 'coturn' && rawTurnSecret.trim()) {
+    if (!rawTurnUrl.trim()) {
+      throw new Error('Incomplete Coturn configuration: WEBRTC_TURN_URL is required with WEBRTC_TURN_STATIC_AUTH_SECRET.');
+    }
+    const parsedTurnEntries = rawTurnUrl.split(',').map((s) => s.trim()).filter(Boolean).map(parseTurnUri);
+    const w3cTurnUrls = parsedTurnEntries.map((entry) => entry.uri);
+    const udpEntries = parsedTurnEntries.filter((entry) => entry.backendUdpSupported);
+    const tcpTlsEntries = parsedTurnEntries.filter((entry) => !entry.backendUdpSupported);
+    turnCapabilities = {
+      configured: true,
+      provider: 'coturn',
+      ttlSeconds: turnTtlSeconds,
+      totalTurnUrls: parsedTurnEntries.length,
+      udpTurnUrls: udpEntries.length,
+      tcpTlsTurnUrls: tcpTlsEntries.length,
+      backendUdpTurnSupported: udpEntries.length > 0,
+      backendTcpTlsSupported: false,
+      transportsSupported: [...new Set(parsedTurnEntries.map((e) => (e.scheme === 'turns' ? 'tls' : e.transport)))],
+    };
+    turnConfig = {
+      url: w3cTurnUrls.length === 1 ? w3cTurnUrls[0] : w3cTurnUrls,
+      urls: w3cTurnUrls,
+      provider: 'coturn',
+      ttlSeconds: turnTtlSeconds,
+    };
+  } else if (hasAnyStaticTurnInput) {
     const turnUsername = rawTurnUsername.trim();
     const turnCredential = rawTurnCredential.trim();
 
@@ -254,11 +347,14 @@ export const buildIceConfig = (envVars = process.env) => {
 
     turnCapabilities = {
       configured: true,
+      provider: 'static',
+      ttlSeconds: turnTtlSeconds,
       totalTurnUrls: parsedTurnEntries.length,
       udpTurnUrls: udpEntries.length,
       tcpTlsTurnUrls: tcpTlsEntries.length,
       backendUdpTurnSupported: udpEntries.length > 0,
       backendTcpTlsSupported: false, // node-datachannel (libjuice) does not support TCP/TLS TURN relays
+      transportsSupported: [...new Set(parsedTurnEntries.map((e) => (e.scheme === 'turns' ? 'tls' : e.transport)))],
     };
 
     if (tcpTlsEntries.length > 0 && envVars === process.env) {
@@ -273,6 +369,7 @@ export const buildIceConfig = (envVars = process.env) => {
       urls: w3cTurnUrls,
       username: turnUsername,
       credential: turnCredential,
+      provider: 'static',
     };
   } else if (envIsProduction && envVars === process.env) {
     console.warn('[Config] WARNING: TURN server not configured. ICE may fail behind symmetric NAT.');
@@ -284,15 +381,18 @@ export const buildIceConfig = (envVars = process.env) => {
     backendNativeIceServers,
     turnConfig,
     turnCapabilities,
+    turnProviderConfig: {
+      provider: turnProvider,
+      ttlSeconds: turnTtlSeconds,
+      staticAuthSecret: rawTurnSecret.trim(),
+      cloudflareTokenId: cfTokenId,
+      cloudflareApiToken: cfApiToken,
+      stunUrls,
+    },
   };
 };
 
 const _iceConfig = buildIceConfig();
-
-const boundedInt = (value, fallback, min, max) => {
-  const parsed = Number.parseInt(value ?? '', 10);
-  return Number.isInteger(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
-};
 
 const normalizedTrustedProxyIps = (process.env.TRUSTED_PROXY_IPS || '')
   .split(',')
@@ -363,16 +463,80 @@ const config = Object.freeze({
   intelligenceEnabled: process.env.INTELLIGENCE_ENABLED !== 'false',
   intelligenceSchedulerIntervalMs: boundedInt(process.env.INTELLIGENCE_SCHEDULER_INTERVAL_MS, 5000, 2000, 30000),
   aiProvider: Object.freeze({
-    provider: ((process.env.AI_PROVIDER || '').trim().toLowerCase()) || (process.env.GEMINI_API_KEY ? 'gemini' : 'none'),
+    provider: ((process.env.AI_PROVIDER || '').trim().toLowerCase()) || (
+      (process.env.GEMINI_API_KEY || process.env.GROQ_API_KEY || process.env.CLOUDFLARE_AI_API_TOKEN || process.env.COHERE_API_KEY)
+        ? 'auto'
+        : 'none'
+    ),
     model: (process.env.AI_MODEL || '').trim(),
     baseUrl: (process.env.AI_BASE_URL || '').trim(),
     apiKey: (process.env.AI_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || '').trim(),
-    timeoutMs: boundedInt(process.env.AI_TIMEOUT_MS, 25000, 3000, 60000),
+    freeOnly: process.env.AI_FREE_ONLY !== 'false',
+    fallbackProvider: (process.env.AI_FALLBACK_PROVIDER || '').trim().toLowerCase(),
+    fallbackModel: (process.env.AI_FALLBACK_MODEL || '').trim(),
+    fallbackBaseUrl: (process.env.AI_FALLBACK_BASE_URL || '').trim(),
+    fallbackApiKey: (process.env.AI_FALLBACK_API_KEY || '').trim(),
+    gemini: Object.freeze({
+      enabled: process.env.GEMINI_ENABLED !== 'false' && Boolean((process.env.GEMINI_API_KEY || '').trim()),
+      apiKey: (process.env.GEMINI_API_KEY || (String(process.env.AI_PROVIDER || '').trim().toLowerCase() === 'gemini' ? process.env.AI_API_KEY : '') || '').trim(),
+      baseUrl: (process.env.GEMINI_BASE_URL || '').trim(),
+      primaryModel: (process.env.GEMINI_PRIMARY_MODEL || (String(process.env.AI_PROVIDER || '').trim().toLowerCase() === 'gemini' ? process.env.AI_MODEL : '') || 'gemini-3.5-flash-lite').trim(),
+      fastModel: (process.env.GEMINI_FAST_MODEL || 'gemini-3.1-flash-lite').trim(),
+    }),
+    groq: Object.freeze({
+      enabled: process.env.GROQ_ENABLED !== 'false' && Boolean((process.env.GROQ_API_KEY || '').trim()),
+      apiKey: (process.env.GROQ_API_KEY || '').trim(),
+      baseUrl: (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').trim(),
+      primaryModel: (process.env.GROQ_PRIMARY_MODEL || 'openai/gpt-oss-120b').trim(),
+      fastModel: (process.env.GROQ_FAST_MODEL || 'openai/gpt-oss-20b').trim(),
+      extractionModel: (process.env.GROQ_EXTRACTION_MODEL || 'qwen/qwen3.8-27b').trim(),
+    }),
+    cloudflare: Object.freeze({
+      enabled: process.env.CLOUDFLARE_AI_ENABLED === 'true',
+      accountId: (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
+      apiToken: (process.env.CLOUDFLARE_AI_API_TOKEN || '').trim(),
+      baseUrl: (
+        (process.env.CLOUDFLARE_AI_BASE_URL || '').trim() ||
+        ((process.env.CLOUDFLARE_ACCOUNT_ID || '').trim()
+          ? `https://api.cloudflare.com/client/v4/accounts/${(process.env.CLOUDFLARE_ACCOUNT_ID || '').trim()}/ai/v1`
+          : '')
+      ),
+      model: (process.env.CLOUDFLARE_AI_MODEL || '@cf/google/gemma-4-26b-a4b-it').trim(),
+      fastModel: (process.env.CLOUDFLARE_AI_FAST_MODEL || '@cf/meta/llama-3.1-8b-instruct-fp8-fast').trim(),
+      dailyNeuronLimit: boundedInt(process.env.CLOUDFLARE_AI_DAILY_NEURON_LIMIT, 10000, 100, 100000),
+    }),
+    cohere: Object.freeze({
+      enabled: process.env.COHERE_ENABLED === 'true',
+      apiKey: (process.env.COHERE_API_KEY || '').trim(),
+      baseUrl: (process.env.COHERE_BASE_URL || 'https://api.cohere.ai/compatibility/v1').trim(),
+      v2BaseUrl: (process.env.COHERE_V2_BASE_URL || 'https://api.cohere.com/v2').trim(),
+      primaryModel: (process.env.COHERE_PRIMARY_MODEL || 'command-a-plus-05-2026').trim(),
+      reasoningModel: (process.env.COHERE_REASONING_MODEL || 'command-a-reasoning-08-2025').trim(),
+      fastModel: (process.env.COHERE_FAST_MODEL || 'command-r-08-2024').trim(),
+      monthlyRequestLimit: boundedInt(process.env.COHERE_MONTHLY_REQUEST_LIMIT, 1000, 10, 50000),
+    }),
+    quotaCooldownMs: boundedInt(process.env.AI_QUOTA_COOLDOWN_MS, 60000, 5000, 600000),
+    timeoutMs: boundedInt(process.env.AI_TIMEOUT_MS, 25000, 3000, 120000),
+    requestTimeoutMs: boundedInt(process.env.AI_REQUEST_TIMEOUT_MS, 60000, 5000, 120000),
     maxRetries: boundedInt(process.env.AI_MAX_RETRIES, 1, 0, 3),
-    maxToolRounds: boundedInt(process.env.AI_MAX_TOOL_ROUNDS, 8, 1, 16),
+    maxConcurrentRequests: boundedInt(process.env.AI_MAX_CONCURRENT_REQUESTS, 2, 1, 10),
+    maxActiveRequestsPerConversation: boundedInt(process.env.AI_MAX_ACTIVE_REQUESTS_PER_CONVERSATION, 1, 1, 3),
+    maxFallbackAttempts: boundedInt(process.env.AI_MAX_FALLBACK_ATTEMPTS, 2, 0, 4),
+    defaultContextTokens: boundedInt(process.env.AI_DEFAULT_CONTEXT_TOKENS, 6000, 1000, 32000),
+    maxOutputTokens: boundedInt(process.env.AI_MAX_OUTPUT_TOKENS, 2048, 256, 8192),
+    maxToolSteps: boundedInt(process.env.AI_MAX_TOOL_STEPS, 5, 1, 16),
+    maxToolRounds: boundedInt(process.env.AI_MAX_TOOL_ROUNDS || process.env.AI_MAX_TOOL_STEPS, 5, 1, 16),
     maxRunDurationMs: boundedInt(process.env.AI_MAX_RUN_MS, 90000, 10000, 180000),
     maxLlmRequestsPerRun: boundedInt(process.env.AI_MAX_LLM_REQUESTS_PER_RUN, 10, 1, 20),
-    maxContextChars: boundedInt(process.env.AI_MAX_CONTEXT_CHARS, 48000, 8000, 120000),
+    maxContextChars: boundedInt(
+      process.env.AI_MAX_CONTEXT_CHARS,
+      boundedInt(process.env.AI_DEFAULT_CONTEXT_TOKENS, 6000, 1000, 32000) * 4,
+      4000,
+      120000
+    ),
+    backgroundProviderTesting: process.env.AI_BACKGROUND_PROVIDER_TESTING === 'true',
+    browserMaxConcurrency: boundedInt(process.env.AI_BROWSER_MAX_CONCURRENCY, 1, 1, 4),
+    ollamaEnabled: process.env.OLLAMA_ENABLED === 'true',
   }),
   intelligenceLimits: Object.freeze({
     maxPlanSteps: boundedInt(process.env.INTELLIGENCE_MAX_PLAN_STEPS, 10, 3, 20),
@@ -394,24 +558,49 @@ const config = Object.freeze({
     secret: process.env.JWT_SECRET || 'netshare_dev_secret_change_me',
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
   },
+  isProduction,
+  allowLocalhostTesting: !isProduction && process.env.ALLOW_LOCALHOST_TESTING === 'true',
+  allowLocalhostDeviceEligible: !isProduction && process.env.ALLOW_LOCALHOST_TESTING === 'true' && process.env.ALLOW_LOCALHOST_DEVICE_ELIGIBLE !== 'false',
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
   corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000').split(',').map(s => s.trim()).filter(Boolean),
-  smtp: {
-    enabled: smtpEnabledInEnv,
-    configured: Boolean(smtpEnabledInEnv && process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
-    host: process.env.SMTP_HOST || '',
-    port: parseInt(process.env.SMTP_PORT || '587', 10),
-    user: process.env.SMTP_USER || '',
-    pass: process.env.SMTP_PASS || '',
-    from: process.env.SMTP_FROM || 'noreply@netshare.io',
-  },
+  smtp: (() => {
+    const host = (process.env.SMTP_HOST || '').trim();
+    const port = parseInt(process.env.SMTP_PORT || '587', 10) || 587;
+    const user = (process.env.SMTP_USER || '').trim();
+    const pass = normalizeSmtpPassword(host, process.env.SMTP_PASS || '');
+    const isLocalMailHost = ['127.0.0.1', 'localhost', '::1', 'mailpit'].includes(host.toLowerCase());
+    const developmentCapture = !isProduction && smtpEnabledInEnv && isLocalMailHost;
+    const configured = Boolean(smtpEnabledInEnv && host && (developmentCapture || (user && pass)));
+    const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+    const requireTls = !developmentCapture && (process.env.SMTP_REQUIRE_TLS !== 'false' || !secure);
+    const parsedFrom = parseSmtpFrom(process.env.SMTP_FROM || user || 'noreply@netshare.io', process.env.SMTP_FROM_NAME || 'NetShare');
+    const provider = !smtpEnabledInEnv || !configured
+      ? 'disabled'
+      : (developmentCapture ? 'mailpit' : (host.toLowerCase().includes('gmail.com') ? 'gmail' : 'smtp'));
+    return {
+      enabled: smtpEnabledInEnv,
+      configured,
+      developmentCapture,
+      provider,
+      mode: !smtpEnabledInEnv || !configured ? 'disabled' : (developmentCapture ? 'development_capture' : 'smtp_provider'),
+      host,
+      port,
+      secure,
+      requireTls,
+      user,
+      pass,
+      from: parsedFrom.fromEmail,
+      fromName: parsedFrom.fromName,
+      formattedFrom: parsedFrom.formattedFrom,
+    };
+  })(),
   redis: {
     host: process.env.REDIS_HOST || '127.0.0.1',
     port: parseInt(process.env.REDIS_PORT || '6379', 10),
     password: process.env.REDIS_PASSWORD || undefined,
   },
-  mlServiceUrl: process.env.ML_SERVICE_URL || 'http://localhost:5001',
-  mlTimeoutMs: Math.min(5000, Math.max(100, parseInt(process.env.ML_TIMEOUT_MS || '750', 10) || 750)),
+  mlServiceUrl: process.env.ML_SERVICE_URL || 'http://127.0.0.1:5001',
+  mlTimeoutMs: Math.min(5000, Math.max(100, parseInt(process.env.ML_TIMEOUT_MS || '1500', 10) || 1500)),
   enableMlAllocation: process.env.ENABLE_ML_ALLOCATION === 'true',
   enableMlShadowEvaluation: process.env.ENABLE_ML_SHADOW_EVALUATION === 'true',
   mlCircuitBreakerCooldownMs: Math.max(1000, parseInt(process.env.ML_CIRCUIT_BREAKER_COOLDOWN_MS || '15000', 10) || 15000),
@@ -426,6 +615,8 @@ const config = Object.freeze({
     backendNativeIceServers: _iceConfig.backendNativeIceServers,
     // TURN config object (null if not configured)
     turnConfig: _iceConfig.turnConfig,
+    // Internal provider settings (for server-side temporary TURN credential minting; never serialize publicly)
+    turnProviderConfig: _iceConfig.turnProviderConfig,
     // Sanitized TURN transport capability metadata (never includes credentials)
     turnCapabilities: _iceConfig.turnCapabilities,
     // Maximum time (ms) to wait for ICE to connect before terminal failure (no in-place ICE restart in node-datachannel)
@@ -447,6 +638,37 @@ const config = Object.freeze({
     configured: _safepayConfig.configured,
     webhookConfigured: _safepayConfig.webhookConfigured,
   }),
+  marketplace: Object.freeze({
+    demoFulfillmentEnabled: Boolean(
+      !isProduction &&
+      _safepayConfig.environment !== 'production' &&
+      process.env.DEMO_DIGITAL_FULFILLMENT_ENABLED !== 'false'
+    ),
+    demoValidityDays: boundedInt(process.env.DEMO_SUBSCRIPTION_VALIDITY_DAYS, 30, 1, 365),
+  }),
+  billing: (() => {
+    const rawNodeShare = Number(process.env.NODE_REVENUE_SHARE_PERCENT ?? 70);
+    const nodeRevenueSharePercent =
+      Number.isFinite(rawNodeShare) && rawNodeShare >= 0 && rawNodeShare <= 100
+        ? rawNodeShare
+        : 70;
+    const rawPlatformShare = Number(
+      process.env.PLATFORM_REVENUE_SHARE_PERCENT ?? (100 - nodeRevenueSharePercent)
+    );
+    const platformRevenueSharePercent =
+      Number.isFinite(rawPlatformShare) &&
+      Math.abs(rawPlatformShare + nodeRevenueSharePercent - 100) < 0.001
+        ? rawPlatformShare
+        : Number((100 - nodeRevenueSharePercent).toFixed(2));
+    const rawPkrRate = Number(process.env.PKR_PER_CREDIT ?? 1);
+    return Object.freeze({
+      creditSubunitScale: 100,
+      nodeRevenueSharePercent,
+      platformRevenueSharePercent,
+      pkrPerCredit: Number.isFinite(rawPkrRate) && rawPkrRate > 0 ? rawPkrRate : 1,
+      preventSelfRewardFarming: process.env.PREVENT_SELF_REWARD_FARMING !== 'false',
+    });
+  })(),
 });
 
 if (!isProduction && config.jwt.secret === 'netshare_dev_secret_change_me') {

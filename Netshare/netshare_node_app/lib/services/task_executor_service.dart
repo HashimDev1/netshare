@@ -157,7 +157,7 @@ class TaskExecutorService {
         'httpSuccess': statusCode >= 200 && statusCode < 400,
         'responseSizeBytes': bodyBytes.length,
         'durationMs': latencyMs,
-        if (ttfbMs != null) 'ttfbMs': ttfbMs,
+        'ttfbMs': ?ttfbMs,
         if (ttfbMs != null && latencyMs > 0)
           'throughputBytesPerSec': ((bodyBytes.length * 1000) / latencyMs).round(),
       };
@@ -301,8 +301,20 @@ class TaskExecutorService {
       return 'Unauthorized HTTP method $method. Only GET permitted.';
     }
 
+    const allowLocalhostTesting = bool.fromEnvironment(
+      'ALLOW_LOCALHOST_TESTING',
+      defaultValue: false,
+    );
+    const localhostHosts = ['localhost', '127.0.0.1', '::1'];
     final host = uri.host.toLowerCase();
     if (host.isEmpty) return 'Empty hostname in target URL';
+
+    if (allowLocalhostTesting && localhostHosts.contains(host)) {
+      if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) {
+        return 'Unauthorized port ${uri.port}';
+      }
+      return null;
+    }
 
     if (blockedHostnames.contains(host) || blockedExactIps.contains(host)) {
       return 'Target host is blocked (internal/loopback/cloud metadata)';

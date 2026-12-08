@@ -1,34 +1,309 @@
 .ps-network-availability-page {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.ns-avail-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ns-avail-header-actions .ps-btn-dark {
+  height: 36px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ns-export-menu-wrap {
+  position: relative;
+}
+
+.ns-export-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 150px;
+  background: var(--ps-card-bg-elevated, #0d0d0d);
+  border: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.12));
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.5);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ns-export-item {
+  background: transparent;
+  border: none;
+  color: var(--ps-text-light, #f1f5f9);
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ns-export-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.ns-export-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ns-avail-stats-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ns-avail-stat {
+  background: var(--ps-card-bg, #080808);
+  border: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.1));
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
 
-.ps-network-availability-page > .ps-page-header {
-  margin-bottom: 0;
+.ns-avail-stat-label {
+  font-size: 12px;
+  color: var(--ps-text-muted, #92979d);
 }
 
-.ps-network-availability-page > .region-availability {
-  margin-top: 0;
-  padding: clamp(20px, 2.4vw, 30px);
-  background:
-    radial-gradient(ellipse 72% 100% at 100% 0%, rgba(6, 182, 212, 0.04), transparent 72%),
-    #080808;
-  border-color: rgba(255, 255, 255, 0.1);
+.ns-avail-stat-val {
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--ps-text-white, #ffffff);
+  line-height: 1.2;
 }
 
-.ps-network-availability-page .region-availability-grid.is-marquee {
-  margin-top: 24px;
+.ns-avail-section {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
-@media (max-width: 600px) {
-  .ps-network-availability-page {
-    gap: 18px;
+.ns-avail-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ns-avail-section-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--ps-text-white, #ffffff);
+}
+
+.ns-avail-empty {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 13.5px;
+  color: var(--ps-text-muted, #92979d);
+  border: 1px dashed var(--ps-card-border, rgba(255, 255, 255, 0.1));
+  border-radius: 10px;
+}
+
+.ns-regions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.ns-region-card {
+  background: var(--ps-card-bg-elevated, #0d0d0d);
+  border: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.1));
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ns-region-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ns-region-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--ps-text-white, #ffffff);
+  min-width: 0;
+}
+
+.ns-region-metrics-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12.5px;
+  color: var(--ps-text-muted, #92979d);
+}
+
+.ns-region-metrics-row strong {
+  color: var(--ps-text-light, #f1f5f9);
+}
+
+.ns-region-card-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ns-region-expand-btn {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  color: var(--ps-text-muted, #92979d);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.ns-region-expand-btn:hover {
+  color: var(--ps-text-white, #ffffff);
+}
+
+.ns-region-details {
+  padding-top: 10px;
+  border-top: 1px solid var(--ps-card-border-subtle, rgba(255, 255, 255, 0.06));
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  font-size: 12px;
+}
+
+.ns-region-details > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ns-region-details span {
+  color: var(--ps-text-muted, #92979d);
+}
+
+.ns-region-details strong {
+  color: var(--ps-text-light, #f1f5f9);
+}
+
+.ns-service-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.ns-service-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.ns-service-table th {
+  text-align: left;
+  padding: 10px 12px;
+  font-size: 11.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ps-text-muted, #92979d);
+  border-bottom: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.1));
+}
+
+.ns-service-table td {
+  padding: 12px;
+  border-bottom: 1px solid var(--ps-card-border-subtle, rgba(255, 255, 255, 0.06));
+  vertical-align: middle;
+}
+
+.ns-service-table tr:last-child td {
+  border-bottom: none;
+}
+
+.ns-service-name-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ns-service-name {
+  font-weight: 600;
+  color: var(--ps-text-white, #ffffff);
+}
+
+.ns-service-detail-text {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ps-text-muted, #92979d);
+  line-height: 1.45;
+}
+
+.ns-col-action {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ns-service-table th.ns-col-action {
+  text-align: right;
+}
+
+.ns-service-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.ns-service-open-link {
+  color: var(--ps-accent-teal, #06b6d4);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.ns-service-open-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 900px) {
+  .ns-avail-stats-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .ns-avail-stats-row {
+    grid-template-columns: 1fr;
   }
 
-  .ps-network-availability-page > .region-availability {
-    padding: 18px;
+  .ns-avail-section {
+    padding: 16px;
   }
 }

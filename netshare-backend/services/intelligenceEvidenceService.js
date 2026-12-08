@@ -64,35 +64,35 @@ export const deriveResearchRunState = ({ project, session, approvals = [], tasks
   if (session?.runStatus === 'running') {
     return {
       state: 'analyzing',
-      label: 'Analyzing Evidence',
+      label: 'Analyzing findings',
       detail: 'AI Research Agent is analyzing stored client data without dispatching Android nodes.',
     };
   }
   if (Array.isArray(approvals) && approvals.some(a => a?.status === 'pending')) {
     return {
       state: 'awaiting_approval',
-      label: 'Awaiting Approval',
+      label: 'Waiting for authorization',
       detail: 'Paid Android node action requires client decision within the 3-minute gate.',
     };
   }
   if (Array.isArray(tasks) && tasks.some(t => t?.status === 'pending')) {
     return {
       state: 'queued',
-      label: 'Tasks Queued',
-      detail: 'Approved tasks are queued for residential Android node allocation.',
+      label: 'Waiting for eligible nodes',
+      detail: 'Approved tasks are queued for eligible residential Android node allocation.',
     };
   }
   if (Array.isArray(tasks) && tasks.some(t => t?.status === 'assigned' || t?.status === 'running')) {
     return {
       state: 'running',
-      label: 'Nodes Running',
+      label: 'Executing service',
       detail: 'Residential Android nodes are actively executing approved collection tasks.',
     };
   }
   if (project?.status === 'collecting' || session?.runStatus === 'collecting') {
     return {
-      state: 'collecting_evidence',
-      label: 'Collecting Evidence',
+      state: 'collecting',
+      label: 'Collecting evidence',
       detail: 'Distributed evidence collection is underway.',
     };
   }
@@ -143,8 +143,8 @@ export const deriveResearchRunState = ({ project, session, approvals = [], tasks
 
   if (Array.isArray(docs) && docs.length > 0) {
     return {
-      state: 'collecting_evidence',
-      label: 'Collecting Evidence',
+      state: 'collecting',
+      label: 'Collecting evidence',
       detail: 'Evidence collected — ask the agent to analyze or generate a report.',
     };
   }
@@ -152,7 +152,7 @@ export const deriveResearchRunState = ({ project, session, approvals = [], tasks
   if (Array.isArray(session?.researchPlan) && session.researchPlan.length > 0) {
     return {
       state: 'planning',
-      label: 'Planning',
+      label: 'Research plan created',
       detail: 'Plan ready — awaiting approval to collect.',
     };
   }

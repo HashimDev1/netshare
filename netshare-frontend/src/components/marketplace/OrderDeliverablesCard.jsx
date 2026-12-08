@@ -11,6 +11,7 @@ import {
   KeyRound,
   Ticket,
 } from "lucide-react";
+import { revealMarketplaceOrderDeliveredItem } from "../../api/marketplaceApi";
 import {
   formatDeliveryStatusLabel,
   formatDeliveryTypeLabel,
@@ -19,7 +20,9 @@ import {
 } from "../../pages/client/marketplaceCartView";
 
 function OrderDeliverablesCard({ order, isNodeExperience = false, compact = false }) {
-  const [revealedPasswords, setRevealedPasswords] = useState({});
+  const [revealedItems, setRevealedItems] = useState({});
+  const [revealingId, setRevealingId] = useState("");
+  const [revealError, setRevealError] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
 
   if (!order) return null;
@@ -44,8 +47,34 @@ function OrderDeliverablesCard({ order, isNodeExperience = false, compact = fals
     }
   };
 
-  const toggleReveal = (id) => {
-    setRevealedPasswords((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleRevealItem = async (item, entryKey) => {
+    if (revealedItems[entryKey]) {
+      setRevealedItems((prev) => {
+        const next = { ...prev };
+        delete next[entryKey];
+        return next;
+      });
+      return;
+    }
+
+    if (item.code || item.loginPassword) {
+      setRevealedItems((prev) => ({ ...prev, [entryKey]: item }));
+      return;
+    }
+
+    if (!order._id || !item._id) return;
+    try {
+      setRevealingId(entryKey);
+      setRevealError("");
+      const data = await revealMarketplaceOrderDeliveredItem(order._id, item._id);
+      if (data?.deliveredItem) {
+        setRevealedItems((prev) => ({ ...prev, [entryKey]: data.deliveredItem }));
+      }
+    } catch (err) {
+      setRevealError(err.response?.data?.message || "Failed to reveal digital credential");
+    } finally {
+      setRevealingId("");
+    }
   };
 
   const showPendingDelivery =
@@ -74,7 +103,7 @@ function OrderDeliverablesCard({ order, isNodeExperience = false, compact = fals
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <KeyRound size={17} style={{ color: "#10b981" }} />
           <h2 className="ps-card-title" style={{ margin: 0 }}>
-            Delivered Access, Vouchers &amp; Fulfillment
+            Your Digital Products
           </h2>
         </div>
         {deliveryStatus !== "not_applicable" && (
@@ -147,19 +176,31 @@ function OrderDeliverablesCard({ order, isNodeExperience = false, compact = fals
         </div>
       )}
 
+      {revealError && (
+        <div className="ps-alert error" role="alert">
+          <span>{revealError}</span>
+        </div>
+      )}
+
       {deliveredItems.length > 0 && (
         <div style={{ display: "grid", gap: 12 }}>
           {deliveredItems.map((item, idx) => {
             const entryKey = item._id || `del_${idx}`;
-            const isRevealed = Boolean(revealedPasswords[entryKey]);
+            const revealedEntry = revealedItems[entryKey] || null;
+            const isRevealed = Boolean(revealedEntry);
+            const activeCode = isRevealed ? (revealedEntry.code || item.code || "") : "";
+            const activePassword = isRevealed ? (revealedEntry.loginPassword || item.loginPassword || "") : "";
+            const hasCode = Boolean(item.hasCode || item.code || item.codeMasked);
+            const hasPassword = Boolean(item.hasPassword || item.loginPassword || item.loginPasswordMasked);
             const safeUrl = getSafeExternalHref(item.accessUrl);
+            const isBusyReveal = revealingId === entryKey;
 
             return (
               <div
                 key={entryKey}
                 style={{
-                  border: "1px solid rgba(94, 234, 212, 0.25)",
-                  background: "rgba(15, 23, 42, 0.55)",
+                  border: "1px solid var(--ps-border-subtle)",
+                  background: "var(--ps-surface-card)",
                   borderRadius: 10,
                   padding: 14,
                   display: "grid",
@@ -167,49 +208,71 @@ function OrderDeliverablesCard({ order, isNodeExperience = false, compact = fals
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <Ticket size={15} style={{ color: "#5eead4" }} />
-                    <strong style={{ color: "#ffffff", fontSize: 14 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <Ticket size={15} style={{ color: "var(--ps-emerald)" }} />
+                    <strong style={{ color: "var(--ps-text-primary)", fontSize: 14 }}>
                       {item.label || item.productName}
                     </strong>
+                    {(item.isDemo || order.isDemoOrder) && (
+                      <span className="ps-badge pending">DEMO</span>
+                    )}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <span className="ps-badge completed">
                       {formatDeliveryTypeLabel(item.deliveryType)}
                     </span>
+                    {item.subscriptionReference && (
+                      <span style={{ fontFamily: "monospace", fontSize: 11.5, color: "var(--ps-text-muted)" }}>
+                        {item.subscriptionReference}
+                      </span>
+                    )}
                     {item.deliveredAt && (
-                      <span style={{ fontSize: 11.5, color: "#94a3b8" }}>
+                      <span style={{ fontSize: 11.5, color: "var(--ps-text-muted)" }}>
                         {new Date(item.deliveredAt).toLocaleString()}
                       </span>
                     )}
                   </div>
                 </div>
 
-                {item.code && (
+                {hasCode && (
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: "rgba(255,255,255,0.03)", padding: "8px 10px", borderRadius: 8 }}>
                     <div style={{ minWidth: 0 }}>
                       <div className="ps-meta-label">VOUCHER / LICENSE CODE</div>
-                      <code style={{ color: "#5eead4", fontSize: 13.5, wordBreak: "break-all" }}>
-                        {item.code}
+                      <code style={{ color: "var(--ps-emerald)", fontSize: 13.5, wordBreak: "break-all" }}>
+                        {isRevealed ? activeCode : (item.codeMasked || "••••••••••••")}
                       </code>
                     </div>
-                    <button
-                      type="button"
-                      className="ps-btn-dark"
-                      style={{ height: 30, padding: "0 10px", fontSize: 12, flexShrink: 0 }}
-                      onClick={() => copyValue(`${entryKey}:code`, item.code)}
-                    >
-                      {copiedKey === `${entryKey}:code` ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{copiedKey === `${entryKey}:code` ? "Copied" : "Copy"}</span>
-                    </button>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="ps-btn-dark"
+                        style={{ height: 30, padding: "0 10px", fontSize: 12 }}
+                        disabled={isBusyReveal}
+                        onClick={() => toggleRevealItem(item, entryKey)}
+                      >
+                        {isRevealed ? <EyeOff size={13} /> : <Eye size={13} />}
+                        <span>{isBusyReveal ? "..." : isRevealed ? "Hide" : "Reveal"}</span>
+                      </button>
+                      {isRevealed && activeCode && (
+                        <button
+                          type="button"
+                          className="ps-btn-dark"
+                          style={{ height: 30, padding: "0 10px", fontSize: 12 }}
+                          onClick={() => copyValue(`${entryKey}:code`, activeCode)}
+                        >
+                          {copiedKey === `${entryKey}:code` ? <Check size={13} /> : <Copy size={13} />}
+                          <span>{copiedKey === `${entryKey}:code` ? "Copied" : "Copy"}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
                 {item.loginEmail && (
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: "rgba(255,255,255,0.03)", padding: "8px 10px", borderRadius: 8 }}>
                     <div style={{ minWidth: 0 }}>
-                      <div className="ps-meta-label">LOGIN EMAIL / USERNAME</div>
-                      <code style={{ color: "#ffffff", fontSize: 13, wordBreak: "break-all" }}>
+                      <div className="ps-meta-label">USERNAME / EMAIL</div>
+                      <code style={{ color: "var(--ps-text-primary)", fontSize: 13, wordBreak: "break-all" }}>
                         {item.loginEmail}
                       </code>
                     </div>
@@ -220,17 +283,17 @@ function OrderDeliverablesCard({ order, isNodeExperience = false, compact = fals
                       onClick={() => copyValue(`${entryKey}:email`, item.loginEmail)}
                     >
                       {copiedKey === `${entryKey}:email` ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{copiedKey === `${entryKey}:email` ? "Copied" : "Copy"}</span>
+                      <span>{copiedKey === `${entryKey}:email` ? "Copied" : "Copy Username"}</span>
                     </button>
                   </div>
                 )}
 
-                {item.loginPassword && (
+                {hasPassword && (
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: "rgba(255,255,255,0.03)", padding: "8px 10px", borderRadius: 8 }}>
                     <div style={{ minWidth: 0 }}>
-                      <div className="ps-meta-label">PASSWORD / PIN</div>
-                      <code style={{ color: "#ffffff", fontSize: 13, wordBreak: "break-all" }}>
-                        {isRevealed ? item.loginPassword : "••••••••••••"}
+                      <div className="ps-meta-label">PASSWORD</div>
+                      <code style={{ color: "var(--ps-text-primary)", fontSize: 13, wordBreak: "break-all" }}>
+                        {isRevealed ? activePassword : (item.loginPasswordMasked || "••••••••••••")}
                       </code>
                     </div>
                     <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -238,27 +301,31 @@ function OrderDeliverablesCard({ order, isNodeExperience = false, compact = fals
                         type="button"
                         className="ps-btn-dark"
                         style={{ height: 30, padding: "0 10px", fontSize: 12 }}
-                        onClick={() => toggleReveal(entryKey)}
+                        disabled={isBusyReveal}
+                        onClick={() => toggleRevealItem(item, entryKey)}
                         aria-label={isRevealed ? "Hide password" : "Reveal password"}
                       >
                         {isRevealed ? <EyeOff size={13} /> : <Eye size={13} />}
+                        <span>{isBusyReveal ? "..." : isRevealed ? "Hide" : "Reveal"}</span>
                       </button>
-                      <button
-                        type="button"
-                        className="ps-btn-dark"
-                        style={{ height: 30, padding: "0 10px", fontSize: 12 }}
-                        onClick={() => copyValue(`${entryKey}:pw`, item.loginPassword)}
-                      >
-                        {copiedKey === `${entryKey}:pw` ? <Check size={13} /> : <Copy size={13} />}
-                        <span>{copiedKey === `${entryKey}:pw` ? "Copied" : "Copy"}</span>
-                      </button>
+                      {isRevealed && activePassword && (
+                        <button
+                          type="button"
+                          className="ps-btn-dark"
+                          style={{ height: 30, padding: "0 10px", fontSize: 12 }}
+                          onClick={() => copyValue(`${entryKey}:pw`, activePassword)}
+                        >
+                          {copiedKey === `${entryKey}:pw` ? <Check size={13} /> : <Copy size={13} />}
+                          <span>{copiedKey === `${entryKey}:pw` ? "Copied" : "Copy Password"}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
 
                 {safeUrl && (
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-                    <span style={{ fontSize: 12.5, color: "#94a3b8", wordBreak: "break-all" }}>
+                    <span style={{ fontSize: 12.5, color: "var(--ps-text-secondary)", wordBreak: "break-all" }}>
                       {safeUrl}
                     </span>
                     <a
@@ -274,9 +341,23 @@ function OrderDeliverablesCard({ order, isNodeExperience = false, compact = fals
                   </div>
                 )}
 
+                {item.expiryDate && (
+                  <div style={{ fontSize: 12, color: "var(--ps-text-muted)" }}>
+                    <strong style={{ color: "var(--ps-text-secondary)" }}>Valid Until: </strong>
+                    {new Date(item.expiryDate).toLocaleDateString()}
+                  </div>
+                )}
+
+                {item.licenseTerms && (
+                  <div style={{ fontSize: 12, color: "var(--ps-text-muted)" }}>
+                    <strong style={{ color: "var(--ps-text-secondary)" }}>License Terms: </strong>
+                    {item.licenseTerms}
+                  </div>
+                )}
+
                 {item.notes && (
-                  <div style={{ fontSize: 12.5, color: "#cbd5e1", lineHeight: 1.5 }}>
-                    <strong style={{ color: "#ffffff" }}>Instructions: </strong>
+                  <div style={{ fontSize: 12.5, color: "var(--ps-text-secondary)", lineHeight: 1.5 }}>
+                    <strong style={{ color: "var(--ps-text-primary)" }}>Instructions: </strong>
                     {item.notes}
                   </div>
                 )}

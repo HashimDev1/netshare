@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 import '../services/api_service.dart';
 import '../widgets/client_widgets.dart';
 
@@ -48,28 +48,31 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     return Scaffold(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: p.canvas,
       appBar: AppBar(
+        backgroundColor: p.canvas,
+        foregroundColor: p.textPrimary,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'NETSHARE  /  UPDATES',
               style: TextStyle(
-                color: AppColors.cyan.withValues(alpha: 0.8),
+                color: p.cyan.withValues(alpha: 0.85),
                 fontSize: 10,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1.2,
               ),
             ),
             const SizedBox(height: 2),
-            const Text(
+            Text(
               'Notifications',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w800,
-                color: AppColors.textPrimary,
+                color: p.textPrimary,
               ),
             ),
           ],
@@ -91,8 +94,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           final total = (data['total'] as num? ?? 0).toInt();
 
           return RefreshIndicator(
-            color: AppColors.cyan,
-            backgroundColor: AppColors.surface,
+            color: p.cyan,
+            backgroundColor: p.surface,
             onRefresh: () async => refresh(),
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
@@ -104,19 +107,19 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
                         color: unreadCount > 0
-                            ? AppColors.cyan.withValues(alpha: 0.12)
-                            : AppColors.surfaceElevated,
+                            ? p.cyan.withValues(alpha: 0.12)
+                            : p.surfaceElevated,
                         borderRadius: BorderRadius.circular(6),
                         border: Border.all(
                           color: unreadCount > 0
-                              ? AppColors.cyan.withValues(alpha: 0.3)
-                              : AppColors.border,
+                              ? p.cyan.withValues(alpha: 0.3)
+                              : p.border,
                         ),
                       ),
                       child: Text(
                         '$unreadCount Unread',
                         style: TextStyle(
-                          color: unreadCount > 0 ? AppColors.cyan : AppColors.textMuted,
+                          color: unreadCount > 0 ? p.cyan : p.textMuted,
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
                         ),
@@ -125,10 +128,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     if (unreadCount > 0)
                       TextButton(
                         onPressed: _busy ? null : () => read(),
-                        child: const Text(
+                        child: Text(
                           'Mark All Read',
                           style: TextStyle(
-                            color: AppColors.cyan,
+                            color: p.cyan,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                           ),
@@ -142,15 +145,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   Container(
                     padding: const EdgeInsets.all(28),
                     decoration: BoxDecoration(
-                      color: AppColors.surface,
+                      color: p.surface,
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.border),
+                      border: Border.all(color: p.border),
                     ),
-                    child: const Center(
+                    child: Center(
                       child: Text(
                         'No notifications at this time.',
                         style: TextStyle(
-                          color: AppColors.textMuted,
+                          color: p.textMuted,
                           fontSize: 13,
                         ),
                       ),
@@ -163,12 +166,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: AppColors.surface,
+                        color: p.surface,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
                           color: isUnread
-                              ? AppColors.cyan.withValues(alpha: 0.3)
-                              : AppColors.border,
+                              ? p.cyan.withValues(alpha: 0.35)
+                              : p.border,
                         ),
                       ),
                       child: Row(
@@ -180,8 +183,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                             margin: const EdgeInsets.only(top: 5),
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: isUnread ? AppColors.cyan : Colors.transparent,
-                              border: isUnread ? null : Border.all(color: AppColors.textMuted),
+                              color: isUnread ? p.cyan : Colors.transparent,
+                              border: isUnread ? null : Border.all(color: p.textMuted),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -192,7 +195,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 Text(
                                   '${item['message']}',
                                   style: TextStyle(
-                                    color: AppColors.textPrimary,
+                                    color: p.textPrimary,
                                     fontSize: 13,
                                     fontWeight: isUnread ? FontWeight.w700 : FontWeight.w500,
                                     height: 1.35,
@@ -201,8 +204,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 const SizedBox(height: 4),
                                 Text(
                                   '${item['createdAt']}',
-                                  style: const TextStyle(
-                                    color: AppColors.textMuted,
+                                  style: TextStyle(
+                                    color: p.textMuted,
                                     fontSize: 10.5,
                                   ),
                                 ),
@@ -216,14 +219,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                 decoration: BoxDecoration(
-                                  color: AppColors.surfaceElevated,
+                                  color: p.surfaceElevated,
                                   borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(color: AppColors.border),
+                                  border: Border.all(color: p.border),
                                 ),
-                                child: const Text(
+                                child: Text(
                                   'Mark read',
                                   style: TextStyle(
-                                    color: AppColors.cyan,
+                                    color: p.cyan,
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -249,10 +252,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 refresh();
                               },
                         style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: AppColors.border),
+                          side: BorderSide(color: p.border),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                        child: const Text('Previous', style: TextStyle(color: AppColors.textPrimary)),
+                        child: Text('Previous', style: TextStyle(color: p.textPrimary)),
                       ),
                       const SizedBox(width: 16),
                       OutlinedButton(
@@ -263,10 +266,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 refresh();
                               },
                         style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: AppColors.border),
+                          side: BorderSide(color: p.border),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                        child: const Text('Next', style: TextStyle(color: AppColors.textPrimary)),
+                        child: Text('Next', style: TextStyle(color: p.textPrimary)),
                       ),
                     ],
                   ),

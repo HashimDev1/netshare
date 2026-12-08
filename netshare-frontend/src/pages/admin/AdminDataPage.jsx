@@ -12,6 +12,7 @@ import {
 import AdminPagination from "./AdminPagination";
 import { formatVerifiedNodeRegion } from "../../utils/nodeCountry";
 import { downloadCsv } from "../client/monitorExport";
+import { useSocket } from "../../context/socketState";
 import "./AdminDataPage.css";
 
 const definitions = {
@@ -24,6 +25,7 @@ const definitions = {
       ["Node", (item) => item.deviceName || "Unnamed device", true],
       ["Participant", (item) => item.userId?.name || item.userId?.email || "—"],
       ["Region", (item) => formatVerifiedNodeRegion(item)],
+      ["Connection", (item) => item.splitTunnelDetected ? "Split-Tunnel (Rejected)" : item.externalVpnDetected ? "VPN" : (item.egressVerified ? "Direct" : "Unverified")],
       ["Status", (item) => item.status || "Unknown", false, "status"],
       ["Bandwidth", (item) => `${Number(item.usedBandwidthMB || 0).toFixed(1)} MB`],
       ["Last seen", (item) => (item.lastSeenAt || item.lastSeen) ? new Date(item.lastSeenAt || item.lastSeen).toLocaleString() : "—"],
@@ -62,6 +64,7 @@ const definitions = {
 
 export default function AdminDataPage({ kind }) {
   const config = definitions[kind];
+  const { socket } = useSocket();
   const [items, setItems] = useState([]);
   const [logs, setLogs] = useState([]);
   const [observability, setObservability] = useState(null);
@@ -100,6 +103,19 @@ export default function AdminDataPage({ kind }) {
     const timer = window.setTimeout(() => { void refresh(); }, 0);
     return () => window.clearTimeout(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    if (!socket || kind !== "nodes") return undefined;
+    const handleNodeChange = () => {
+      void refresh();
+    };
+    socket.on("node_status_change", handleNodeChange);
+    socket.on("global_node_status", handleNodeChange);
+    return () => {
+      socket.off("node_status_change", handleNodeChange);
+      socket.off("global_node_status", handleNodeChange);
+    };
+  }, [socket, kind, refresh]);
 
   const handleReloadGeoIp = async () => {
     setBusyMsg("Reloading GeoIP database...");

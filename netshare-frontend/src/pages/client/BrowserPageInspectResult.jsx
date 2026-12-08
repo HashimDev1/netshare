@@ -184,8 +184,8 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
     <section className="ps-card ps-browser-result-card" aria-labelledby="browser-result-title">
       <div className="ps-card-header-clean">
         <div>
-          <h2 className="ps-card-title" id="browser-result-title">Structured Page Inspection Report</h2>
-          <span className="ps-meta-label">LIVE WEBVIEW CAPTURE · VISUAL + EXTRACTED PAGE INTELLIGENCE</span>
+          <h2 className="ps-card-title" id="browser-result-title">Page Inspection Report</h2>
+          <span style={{ fontSize: 12.5, color: "var(--ps-text-secondary)" }}>Captured page structure, metadata, and extracted content.</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {view.state === "ready" && (

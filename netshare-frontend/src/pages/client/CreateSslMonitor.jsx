@@ -1,20 +1,36 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import axiosInstance from '../../api/axiosInstance';
-import ClientLayout from '../../layouts/ClientLayout';
-import { useRegionAvailability } from '../../hooks/useRegionAvailability';
-import { formatRegionOptionLabel, getAvailableCountries, pickLiveTargetRegion } from '../../utils/regionOptions';
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ArrowLeft } from "lucide-react";
+import axiosInstance from "../../api/axiosInstance";
+import ClientLayout from "../../layouts/ClientLayout";
+import { MonitorPageHeader } from "../../components/client/MonitorPagePrimitives";
+import { useRegionAvailability } from "../../hooks/useRegionAvailability";
+import {
+  formatRegionOptionLabel,
+  getAvailableCountries,
+  pickLiveTargetRegion,
+} from "../../utils/regionOptions";
 import {
   SSL_MONITOR_INTERVALS,
-  SSL_SERVICE_TAGLINE,
   isSslMonitorCreationEnabled,
   validateSslMonitorInput,
-} from './sslMonitorView';
-import './EcommerceMonitors.css';
+} from "./sslMonitorView";
+import "./EcommerceMonitors.css";
+
+const HELP_SECTIONS = [
+  {
+    heading: "What is checked",
+    body: "Live port 443 TLS handshakes from verified residential nodes in your chosen region validate hostname match, expiry date, issuer chain, and fingerprint.",
+  },
+  {
+    heading: "Billing & refunds",
+    body: "Credits are reserved up to your monitor budget and billed per check. Any unused credits return automatically when a monitor finishes or is cancelled.",
+  },
+];
 
 const initialForm = {
-  targetUrl: '',
-  targetRegion: '',
+  targetUrl: "",
+  targetRegion: "",
   warningDays: 30,
   intervalMinutes: 60,
   maxRuns: 24,
@@ -23,14 +39,22 @@ const initialForm = {
 
 export default function CreateSslMonitor() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const availability = useRegionAvailability();
-  const [form, setForm] = useState(initialForm);
+  const [form, setForm] = useState(() => ({
+    ...initialForm,
+    targetUrl: searchParams.get("targetUrl") || "",
+    targetRegion: searchParams.get("targetRegion") || "",
+    intervalMinutes: Number(searchParams.get("intervalMinutes")) || initialForm.intervalMinutes,
+    maxRuns: Number(searchParams.get("maxRuns")) || initialForm.maxRuns,
+    creditBudget: Number(searchParams.get("creditBudget")) || initialForm.creditBudget,
+  }));
   const [enabled, setEnabled] = useState(false);
   const [capabilityLoading, setCapabilityLoading] = useState(true);
-  const [capabilityError, setCapabilityError] = useState('');
+  const [capabilityError, setCapabilityError] = useState("");
   const [perRun, setPerRun] = useState(null);
   const [wallet, setWallet] = useState(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const fieldErrors = useMemo(() => validateSslMonitorInput(form), [form]);
@@ -41,59 +65,72 @@ export default function CreateSslMonitor() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([axiosInstance.get('/tasks/capabilities'), axiosInstance.get('/wallet')])
+    Promise.all([axiosInstance.get("/tasks/capabilities"), axiosInstance.get("/wallet")])
       .then(([cap, walletRes]) => {
         if (!active) return;
         setEnabled(isSslMonitorCreationEnabled(cap.data));
         const balance = walletRes.data?.wallet?.balance;
         setWallet(Number.isFinite(balance) ? balance : null);
       })
-      .catch(err => {
-        if (active) setCapabilityError(err.response?.data?.message || 'Could not verify SSL monitor capabilities.');
+      .catch((err) => {
+        if (active) setCapabilityError(err.response?.data?.message || "Could not verify SSL monitor availability.");
       })
-      .finally(() => { if (active) setCapabilityLoading(false); });
-    return () => { active = false; };
+      .finally(() => {
+        if (active) setCapabilityLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
     if (!activeRegion) return undefined;
     let active = true;
-    axiosInstance.post('/tasks/estimate', { targetRegion: activeRegion, executionLimit: 1 })
-      .then(response => {
+    axiosInstance
+      .post("/tasks/estimate", { targetRegion: activeRegion, executionLimit: 1 })
+      .then((response) => {
         const value = response.data?.quote?.totalCredits;
         if (active && Number.isInteger(value) && value > 0) {
           setPerRun(value);
-          setForm(prev => ({
+          setForm((prev) => ({
             ...prev,
             creditBudget: Math.max(value, Math.min(prev.creditBudget, value * prev.maxRuns)),
           }));
         }
       })
-      .catch(() => { if (active) setPerRun(null); });
-    return () => { active = false; };
+      .catch(() => {
+        if (active) setPerRun(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [activeRegion]);
 
-  const update = (key, value) => setForm(prev => {
-    const next = { ...prev, [key]: value };
-    if (key === 'maxRuns' && effectivePerRun) {
-      next.creditBudget = Math.max(effectivePerRun, Math.min(next.creditBudget, effectivePerRun * Number(value || 1)));
-    }
-    return next;
-  });
+  const update = (key, value) =>
+    setForm((prev) => {
+      const next = { ...prev, [key]: value };
+      if (key === "maxRuns" && effectivePerRun) {
+        next.creditBudget = Math.max(
+          effectivePerRun,
+          Math.min(next.creditBudget, effectivePerRun * Number(value || 1))
+        );
+      }
+      return next;
+    });
 
-  const submit = async event => {
+  const submit = async (event) => {
     event.preventDefault();
-    setError('');
+    setError("");
     if (Object.keys(fieldErrors).length) {
-      setError('Review the highlighted fields before submitting.');
+      setError("Review the highlighted fields before submitting.");
       return;
     }
     if (!enabled) {
-      setError('SSL monitor creation is currently disabled by the backend.');
+      setError("SSL monitor creation is currently unavailable.");
       return;
     }
     if (effectivePerRun == null || !activeRegion) {
-      setError('A current regional price estimate is required before creating an SSL monitor.');
+      setError("A current regional estimate is required before creating an SSL monitor.");
       return;
     }
     if (form.creditBudget < effectivePerRun || form.creditBudget > effectivePerRun * form.maxRuns) {
@@ -102,9 +139,11 @@ export default function CreateSslMonitor() {
     }
     setSubmitting(true);
     try {
-      const idempotencyKey = globalThis.crypto?.randomUUID?.() || `ssl-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const idempotencyKey =
+        globalThis.crypto?.randomUUID?.() ||
+        `ssl-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const response = await axiosInstance.post(
-        '/ssl-monitors',
+        "/ssl-monitors",
         {
           targetUrl: form.targetUrl.trim(),
           targetRegion: activeRegion,
@@ -113,86 +152,72 @@ export default function CreateSslMonitor() {
           maxRuns: Number(form.maxRuns),
           creditBudget: Number(form.creditBudget),
         },
-        { headers: { 'Idempotency-Key': idempotencyKey } }
+        { headers: { "Idempotency-Key": idempotencyKey } }
       );
       const id = response.data?.monitor?._id;
-      if (!id) throw new Error('The server response did not include the created SSL monitor.');
-      navigate(`/client/ssl-monitors/${id}`);
+      navigate(id ? `/client/ssl-monitors/${id}` : "/client/ssl-monitors");
     } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Could not create the SSL monitor.');
+      setError(err.response?.data?.message || err.message || "Could not create the SSL monitor.");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const change = key => event => update(key, event.target.value);
-  const field = (key, label, placeholder, type = 'text', hint = '') => (
-    <label className="ec-field">
-      <span>{label}</span>
-      <input
-        type={type}
-        value={form[key]}
-        placeholder={placeholder}
-        onChange={change(key)}
-        aria-invalid={Boolean(fieldErrors[key])}
-      />
-      {fieldErrors[key] && <small className="ec-field-error">{fieldErrors[key]}</small>}
-      {hint && <small>{hint}</small>}
-    </label>
-  );
+  const change = (key) => (event) => update(key, event.target.value);
+  const insufficientBalance = wallet != null && Number(form.creditBudget) > wallet;
 
   return (
-    <ClientLayout pageTitle="New SSL Monitor" pageSubtitle="Configure recurring regional TLS certificate checks">
-      <main className="ec-page">
-        <header className="ps-page-header ec-header">
-          <div>
-            <p className="ec-kicker">TLS SECURITY / SETUP</p>
-            <h1 className="ps-page-title">Create SSL Certificate Monitor</h1>
-            <p className="ps-page-subtitle">{SSL_SERVICE_TAGLINE}</p>
-          </div>
-          <Link className="ps-btn-dark" to="/client/ssl-monitors">Back to monitors</Link>
-        </header>
+    <ClientLayout pageTitle="New SSL Monitor" pageSubtitle="">
+      <div className="ps-monitor-page">
+        <MonitorPageHeader
+          title="New SSL Certificate Monitor"
+          subtitle="Monitor HTTPS certificate expiration, chain trust, and hostname matching."
+          helpTitle="SSL Monitor Setup"
+          helpSections={HELP_SECTIONS}
+          extraActions={
+            <Link className="ps-btn-dark" to="/client/ssl-monitors">
+              <ArrowLeft size={14} />
+              <span>Back to Monitors</span>
+            </Link>
+          }
+        />
 
-        {capabilityError && <div className="ps-alert error" role="alert">{capabilityError}</div>}
-        {!capabilityLoading && !enabled && (
-          <div className="ec-notice" role="status">
-            <strong>SSL monitor creation is disabled</strong>
-            <span>SSL_CERTIFICATE_MONITOR_ENABLED must be enabled on the backend to schedule new monitors.</span>
+        {capabilityError && (
+          <div className="ps-alert error" role="alert">
+            <span>{capabilityError}</span>
           </div>
         )}
-        {error && <div className="ps-alert error" role="alert">{error}</div>}
-
-        <section className="ec-guide-grid" aria-label="SSL monitor setup guide">
-          <article className="ec-guide-card">
-            <h3>What gets checked</h3>
-            <p>Hostname matching, certificate chain trust, expiration countdown, issuer authority, TLS protocol version, and SHA-256 fingerprint changes.</p>
-          </article>
-          <article className="ec-guide-card">
-            <h3>Real-time notifications</h3>
-            <p>Automatic alerts fire whenever a certificate expires, drops below your warning threshold, mismatches your domain, or fails a TLS handshake.</p>
-          </article>
-          <article className="ec-guide-card">
-            <h3>Transparent credit billing</h3>
-            <p>You only pay per scheduled TLS check. Unused credits return to your wallet automatically if you cancel early. Need more? <Link className="ec-inline-link" to="/client/marketplace">Visit Marketplace</Link>.</p>
-          </article>
-        </section>
+        {!capabilityLoading && !enabled && (
+          <div className="ps-alert error" role="status">
+            <span>SSL monitor scheduling is currently unavailable.</span>
+          </div>
+        )}
+        {error && (
+          <div className="ps-alert error" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
 
         <form className="ec-form-layout" onSubmit={submit} noValidate>
           <section className="ec-panel ec-form">
-            <div className="ec-panel-heading">
-              <div>
-                <p className="ec-kicker">MONITOR CONFIGURATION</p>
-                <h2>HTTPS Endpoint &amp; Thresholds</h2>
-              </div>
-              <span>HTTPS · Port 443 · X.509 + SHA-256</span>
-            </div>
             <div className="ec-form-grid">
-              {field('targetUrl', 'HTTPS URL to inspect', 'https://example.com', 'url', 'Public HTTPS host on port 443. Credentials and fragments are not accepted.')}
+              <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                <span>Target HTTPS URL</span>
+                <input
+                  type="url"
+                  value={form.targetUrl}
+                  placeholder="https://example.com"
+                  onChange={change("targetUrl")}
+                  aria-invalid={Boolean(fieldErrors.targetUrl)}
+                />
+                {fieldErrors.targetUrl && <small className="ec-field-error">{fieldErrors.targetUrl}</small>}
+              </label>
+
               <label className="ec-field">
-                <span>Target region</span>
-                <select value={activeRegion} onChange={change('targetRegion')} disabled={!hasAvailableCountry}>
+                <span>Execution region</span>
+                <select value={activeRegion} onChange={change("targetRegion")} disabled={!hasAvailableCountry}>
                   {availability.regions?.length ? (
-                    availability.regions.map(country => {
+                    availability.regions.map((country) => {
                       const value = country.countryName || country.region;
                       return (
                         <option key={country.countryCode || value} value={value} disabled={!country.available}>
@@ -202,56 +227,131 @@ export default function CreateSslMonitor() {
                     })
                   ) : (
                     <option value="">
-                      {availability.loading ? 'Checking live node countries...' : 'No verified node countries currently online'}
+                      {availability.loading ? "Checking live regions..." : "No active regions available"}
                     </option>
                   )}
                 </select>
               </label>
-              {field('warningDays', 'Expiry warning threshold (days)', '30', 'number', 'Trigger an alert when remaining certificate validity drops to this threshold (1–90 days).')}
+
               <label className="ec-field">
-                <span>Check interval</span>
-                <select value={form.intervalMinutes} onChange={change('intervalMinutes')}>
-                  {SSL_MONITOR_INTERVALS.map(minutes => (
+                <span>Check frequency</span>
+                <select value={form.intervalMinutes} onChange={change("intervalMinutes")}>
+                  {SSL_MONITOR_INTERVALS.map((minutes) => (
                     <option key={minutes} value={minutes}>
-                      {minutes < 60 ? `${minutes} minutes` : `${minutes / 60} hours`}
+                      {minutes < 60 ? `Every ${minutes} minutes` : `Every ${minutes / 60} hours`}
                     </option>
                   ))}
                 </select>
               </label>
-              {field('maxRuns', 'Maximum checks', '24', 'number', 'From 1 to 500 scheduled TLS checks.')}
-              {field('creditBudget', 'Credit budget', '24', 'number', 'Reserved upfront; unused credits refund cleanly on completion or cancellation.')}
+
+              <label className="ec-field">
+                <span>Expiry warning threshold (days)</span>
+                <input
+                  type="number"
+                  value={form.warningDays}
+                  min={1}
+                  max={90}
+                  onChange={change("warningDays")}
+                  aria-invalid={Boolean(fieldErrors.warningDays)}
+                />
+                {fieldErrors.warningDays && <small className="ec-field-error">{fieldErrors.warningDays}</small>}
+              </label>
+
+              <label className="ec-field">
+                <span>Credit budget</span>
+                <input
+                  type="number"
+                  value={form.creditBudget}
+                  min={1}
+                  max={50000}
+                  onChange={change("creditBudget")}
+                  aria-invalid={Boolean(fieldErrors.creditBudget)}
+                />
+                {fieldErrors.creditBudget && <small className="ec-field-error">{fieldErrors.creditBudget}</small>}
+              </label>
             </div>
-            <div className="ec-submit-row">
-              <p>All TLS handshakes execute directly inside residential Android VpnService TUN routes, never from backend servers.</p>
-              <button
-                type="submit"
-                className="ps-btn-white"
-                disabled={capabilityLoading || !enabled || !hasAvailableCountry || !activeRegion || submitting || effectivePerRun == null}
-              >
-                {submitting ? 'Creating…' : 'Create SSL monitor'}
-              </button>
-            </div>
+
+            <details style={{ marginTop: 16 }}>
+              <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--ps-text-secondary)", fontWeight: 500 }}>
+                Advanced Settings
+              </summary>
+              <div className="ec-form-grid" style={{ marginTop: 12 }}>
+                <label className="ec-field">
+                  <span>Maximum scheduled checks</span>
+                  <input
+                    type="number"
+                    value={form.maxRuns}
+                    min={1}
+                    max={500}
+                    onChange={change("maxRuns")}
+                    aria-invalid={Boolean(fieldErrors.maxRuns)}
+                  />
+                  {fieldErrors.maxRuns && <small className="ec-field-error">{fieldErrors.maxRuns}</small>}
+                  <small>Between 1 and 500 scheduled checks.</small>
+                </label>
+              </div>
+            </details>
           </section>
 
           <aside className="ec-panel ec-budget">
-            <p className="ec-kicker">CREDIT ESTIMATE</p>
-            <h2>Budget &amp; coverage</h2>
-            <strong className="ec-budget-total">{form.creditBudget || '—'} <small>credits</small></strong>
-            <dl>
-              <div><dt>Estimated price per check</dt><dd>{effectivePerRun == null ? 'Unavailable' : `${effectivePerRun} credits`}</dd></div>
-              <div><dt>Maximum checks</dt><dd>{form.maxRuns || '—'}</dd></div>
-              <div><dt>Estimated maximum cost</dt><dd>{effectivePerRun == null ? 'Unavailable' : `${effectivePerRun * Number(form.maxRuns || 0)} credits`}</dd></div>
-              <div><dt>Current wallet balance</dt><dd>{wallet == null ? 'Unavailable' : `${wallet} credits`}</dd></div>
-            </dl>
-            {wallet != null && Number(form.creditBudget) > wallet && (
-              <p style={{ color: '#fca5a5', marginBottom: 10 }}>
-                Your wallet balance ({wallet} credits) is below this budget. <Link className="ec-inline-link" to="/client/wallet">Top up wallet</Link> or <Link className="ec-inline-link" to="/client/marketplace">buy credits in Marketplace</Link>.
-              </p>
+            <h2 style={{ fontSize: 16, marginBottom: 14 }}>Estimated Cost</h2>
+            {effectivePerRun == null ? (
+              <>
+                <strong className="ec-budget-total is-muted">—</strong>
+                <span className="ec-budget-note">
+                  {activeRegion ? "Pricing estimate pending." : "Select an online region to calculate budget."}
+                </span>
+              </>
+            ) : (
+              <strong className="ec-budget-total">
+                {form.creditBudget || "—"}
+                <small> credits budget</small>
+              </strong>
             )}
-            <p>Final quote and reservation are validated atomically when submitted.</p>
+            <dl>
+              <div>
+                <dt>Estimated cost / check</dt>
+                <dd>{effectivePerRun == null ? "—" : `${effectivePerRun} credits`}</dd>
+              </div>
+              <div>
+                <dt>Wallet balance</dt>
+                <dd>{wallet == null ? "—" : `${wallet} credits`}</dd>
+              </div>
+              <div>
+                <dt>Selected region</dt>
+                <dd>{activeRegion || "None online"}</dd>
+              </div>
+              <div>
+                <dt>Max checks</dt>
+                <dd>{form.maxRuns || "—"}</dd>
+              </div>
+            </dl>
+            {insufficientBalance && (
+              <div className="ps-alert error" role="alert" style={{ marginBottom: 12 }}>
+                <span>
+                  Insufficient balance ({wallet} credits). <Link to="/client/wallet" style={{ color: "#ffffff", fontWeight: 600 }}>Add funds</Link>
+                </span>
+              </div>
+            )}
+            <button
+              type="submit"
+              className="ps-btn-white"
+              style={{ width: "100%", height: 42 }}
+              disabled={
+                capabilityLoading ||
+                !enabled ||
+                !hasAvailableCountry ||
+                !activeRegion ||
+                submitting ||
+                effectivePerRun == null ||
+                insufficientBalance
+              }
+            >
+              {submitting ? "Creating..." : "Create SSL Monitor"}
+            </button>
           </aside>
         </form>
-      </main>
+      </div>
     </ClientLayout>
   );
 }

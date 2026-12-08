@@ -48,6 +48,11 @@ import {
   resumeSslCertificateMonitor,
 } from '../services/sslCertificateMonitorService.js';
 import { emitToNode, updateConnectedNodeSnapshot, broadcastNodeStatus } from '../services/socketService.js';
+import { buildInfrastructureStatus } from '../services/infrastructureStatusService.js';
+import { verifyTurnConnectivity } from '../services/webrtcTurnService.js';
+import { getQueueDiagnostics } from '../services/taskQueueService.js';
+import { testMlRankingService } from '../services/taskAllocationService.js';
+import { sendAdminTestEmail, sendSecurityNotificationEmail, verifySmtpConnection } from '../services/emailService.js';
 
 export const getAdminDashboard = async (req, res) => {
   try {
@@ -373,6 +378,14 @@ export const blockUser = async (req, res) => {
       targetId: user._id,
     });
 
+    try {
+      await sendSecurityNotificationEmail(user.email, {
+        title: 'Account Suspended',
+        message: 'Your NetShare account has been suspended by an administrator. Active sessions have been disconnected.',
+        eventType: 'account_suspended',
+      });
+    } catch {}
+
     return res.json({
       message: "User blocked successfully",
       user: publicUser(user),
@@ -403,6 +416,14 @@ export const unblockUser = async (req, res) => {
       targetType: "user",
       targetId: user._id,
     });
+
+    try {
+      await sendSecurityNotificationEmail(user.email, {
+        title: 'Account Access Restored',
+        message: 'Your NetShare account suspension has been lifted by an administrator. You may now sign in normally.',
+        eventType: 'account_restored',
+      });
+    } catch {}
 
     return res.json({
       message: "User unblocked successfully",
@@ -455,6 +476,13 @@ export const restrictUser = async (req, res) => {
     const user = await restrictAccount(req.user._id, req.params.id, req.body?.note);
     const { disconnectAccountSockets } = await import('../services/socketService.js');
     disconnectAccountSockets(user._id);
+    try {
+      await sendSecurityNotificationEmail(user.email, {
+        title: 'Account Placed in Restricted Mode',
+        message: 'An administrator placed your NetShare account in read-only restricted mode. Task creation and withdrawals are temporarily paused.',
+        eventType: 'account_restricted',
+      });
+    } catch {}
     return res.json({ user: publicUser(user), message: 'Account restricted to read-only access' });
   } catch (error) { return res.status(error.status || 500).json({ message: error.status ? error.message : 'Restriction failed' }); }
 };
@@ -700,5 +728,87 @@ export const toggleAdminMonitorPause = (action) => async (req, res) => {
     return res.status(error.status || 500).json({
       message: error.status ? error.message : `Failed to ${action} monitor`,
     });
+  }
+};
+
+export const getAdminInfrastructureStatus = async (_req, res) => {
+  try {
+    const report = await buildInfrastructureStatus({ refresh: true, includeDetails: true });
+    return res.json(report);
+  } catch (error) {
+    return res.status(500).json({ message: 'Failed to inspect infrastructure status', error: error.message });
+  }
+};
+
+export const testAdminTurnRelay = async (req, res) => {
+  try {
+    const relayOnly = req.body?.relayOnly !== false;
+    const result = await verifyTurnConnectivity({ relayOnly });
+    const report = await buildInfrastructureStatus({ refresh: false, includeDetails: true });
+    return res.json({ verification: result, ...report });
+  } catch (error) {
+    return res.status(500).json({ message: 'TURN verification failed', error: error.message });
+  }
+};
+
+export const testAdminRedisQueue = async (_req, res) => {
+  try {
+    const redis = await getQueueDiagnostics({ refreshPing: true });
+    const report = await buildInfrastructureStatus({ refresh: false, includeDetails: true });
+    return res.json({ verification: { ok: redis.connected, ...redis }, ...report });
+  } catch (error) {
+    return res.status(500).json({ message: 'Redis queue test failed', error: error.message });
+  }
+};
+
+export const testAdminMlService = async (_req, res) => {
+  try {
+    const verification = await testMlRankingService();
+    const report = await buildInfrastructureStatus({ refresh: false, includeDetails: true });
+    return res.json({ verification, ...report });
+  } catch (error) {
+    return res.status(500).json({ message: 'ML service test failed', error: error.message });
+  }
+};
+
+export const testAdminSmtpEmail = async (req, res) => {
+  try {
+    const adminEmail = req.user?.email;
+    if (!adminEmail) {
+      return res.status(400).json({ message: 'Signed-in administrator account has no verified email address' });
+    }
+    const verifyRes = await verifySmtpConnection();
+    let dispatchRes = null;
+    let dispatchError = null;
+    if (verifyRes.ok) {
+      try {
+        dispatchRes = await sendAdminTestEmail(adminEmail);
+      } catch (err) {
+        dispatchError = err.message;
+      }
+    }
+    const ok = Boolean(verifyRes.ok && dispatchRes?.acceptedBySmtp);
+    const report = await buildInfrastructureStatus({ refresh: false, includeDetails: true });
+    const payload = {
+      verification: {
+        ok,
+        verify: verifyRes,
+        messageId: dispatchRes?.messageId || null,
+        acceptedBySmtp: Boolean(dispatchRes?.acceptedBySmtp),
+        mode: verifyRes.mode,
+        provider: verifyRes.provider || null,
+        error: dispatchError || verifyRes.error || null,
+      },
+      ...report,
+    };
+    if (!ok) {
+      return res.status(503).json({
+        message: dispatchError || verifyRes.error || 'SMTP verification failed',
+        ...payload,
+      });
+    }
+    return res.json(payload);
+  } catch (error) {
+    return res.status(500).json({ message: 'SMTP test failed', error: error.message });
   }
 };

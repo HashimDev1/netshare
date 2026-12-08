@@ -3,7 +3,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
-        android:label="netshare_node_app"
+        android:label="NetShare"
         android:name=".NetShareNodeApplication"
         android:icon="@mipmap/ic_launcher">
 

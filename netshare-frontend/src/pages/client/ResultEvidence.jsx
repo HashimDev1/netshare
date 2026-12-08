@@ -1,6 +1,7 @@
 import './ResultEvidence.css';
 
 import { displayMetric, displayDate } from './resultFormatting';
+import { formatSslExpiration } from './sslMonitorView';
 import JsonStructuredViewer from '../../components/client/JsonStructuredViewer';
 
 export function Metric({ label, value, note }) {
@@ -136,7 +137,7 @@ export function ResultEvidence({ task, evidence }) {
         )}
         <p className="ev-note" style={{ marginTop: 10 }}>Static HTTP header and HTML inspection only — does not evaluate client-side i18n bundles or translation quality.</p>
         <details style={{ marginTop: 10 }}>
-          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: '#94a3b8' }}>Advanced Details (Response Headers &amp; Localization Metadata)</summary>
+          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: 'var(--ps-text-secondary)' }}>Advanced Details (Response Headers &amp; Localization Metadata)</summary>
           <div style={{ marginTop: 10 }}>
             <JsonStructuredViewer
               title="Localization Headers"
@@ -160,7 +161,17 @@ export function ResultEvidence({ task, evidence }) {
         <div className="ev-panel-heading"><h2>SSL / TLS Certificate Evidence</h2><span>{evidence.sslCheck.tlsProtocol || 'TLS'} · {evidence.sslCheck.hostname}:{evidence.sslCheck.port || 443}</span></div>
         <div className="ev-metrics">
           <Metric label="Trust status" value={evidence.sslCheck.trusted ? 'Trusted' : 'Untrusted / Alert'} />
-          <Metric label="Days remaining" value={evidence.sslCheck.daysRemaining != null ? `${evidence.sslCheck.daysRemaining} days` : 'Not recorded'} />
+          <Metric
+            label="Validity"
+            value={formatSslExpiration({
+              lastCertificateStatus:
+                evidence.sslCheck.daysRemaining != null && evidence.sslCheck.daysRemaining < 0
+                  ? 'expired'
+                  : 'valid',
+              lastDaysRemaining: evidence.sslCheck.daysRemaining,
+              lastValidTo: evidence.sslCheck.validTo,
+            })}
+          />
           <Metric label="TLS handshake" value={displayMetric(evidence.sslCheck.tlsHandshakeMs, 'ms')} />
           <Metric label="Valid from" value={displayDate(evidence.sslCheck.validFrom)} />
           <Metric label="Valid until" value={displayDate(evidence.sslCheck.validTo)} />
@@ -169,7 +180,13 @@ export function ResultEvidence({ task, evidence }) {
           <div style={{ marginTop: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
               <span>Certificate Remaining Validity</span>
-              <strong>{evidence.sslCheck.daysRemaining} day(s)</strong>
+              <strong>
+                {formatSslExpiration({
+                  lastCertificateStatus: evidence.sslCheck.daysRemaining < 0 ? 'expired' : 'valid',
+                  lastDaysRemaining: evidence.sslCheck.daysRemaining,
+                  lastValidTo: evidence.sslCheck.validTo,
+                })}
+              </strong>
             </div>
             <progress max={365} value={Math.max(0, Math.min(365, Number(evidence.sslCheck.daysRemaining) || 0))} style={{ width: '100%' }} />
           </div>
@@ -186,7 +203,7 @@ export function ResultEvidence({ task, evidence }) {
           </table>
         </div>
         <details style={{ marginTop: 10 }}>
-          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: '#94a3b8' }}>Advanced Details (Certificate Technical Data)</summary>
+          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: 'var(--ps-text-secondary)' }}>Advanced Details (Certificate Technical Data)</summary>
           <div style={{ marginTop: 10 }}>
             <JsonStructuredViewer
               title="X.509 Certificate Metadata"

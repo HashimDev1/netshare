@@ -26,7 +26,7 @@ const collectionApprovalSchema = new mongoose.Schema(
     },
     actionType: {
       type: String,
-      enum: ['discover_links', 'collect_page', 'collect_selected_links', 'automatic_crawl', 'create_monitor', 'page_inspect', 'ssl_check'],
+      enum: ['discover_links', 'collect_page', 'collect_selected_links', 'automatic_crawl', 'create_monitor', 'page_inspect', 'ssl_check', 'service_audit'],
       required: true,
     },
     title: {

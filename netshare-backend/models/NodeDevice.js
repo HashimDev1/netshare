@@ -254,6 +254,38 @@ const nodeDeviceSchema = new mongoose.Schema(
       default: false,
     },
 
+    vpnRouted: {
+      type: Boolean,
+      default: false,
+    },
+
+    splitTunnelDetected: {
+      type: Boolean,
+      default: false,
+    },
+
+    egressConnectionClass: {
+      type: String,
+      enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'],
+      default: 'unknown',
+    },
+
+    verificationStatus: {
+      type: String,
+      enum: ['unverified', 'verifying', 'verified', 'failed'],
+      default: 'unverified',
+    },
+
+    verificationError: {
+      type: String,
+      default: "",
+    },
+
+    networkRevision: {
+      type: Number,
+      default: 0,
+    },
+
     lastNetworkType: {
       type: String,
       default: "unknown",

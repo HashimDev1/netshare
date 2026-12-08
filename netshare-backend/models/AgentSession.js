@@ -77,6 +77,7 @@ const messageSchema = new mongoose.Schema(
       coverageScore: { type: Number, default: null },
       limitations: { type: [String], default: [] },
       suggestedActions: { type: [mongoose.Schema.Types.Mixed], default: [] },
+      intentAnalysis: { type: mongoose.Schema.Types.Mixed, default: null },
     },
     toolCalls: { type: [messageToolCallSchema], default: [] },
     activityPhases: { type: [activityPhaseSchema], default: [] },
@@ -105,7 +106,24 @@ const agentSessionSchema = new mongoose.Schema(
     projectId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'ResearchProject',
-      required: true,
+      default: null,
+      index: true,
+    },
+    scope: {
+      type: String,
+      enum: ['project', 'global'],
+      default: 'project',
+      index: true,
+    },
+    importedProjectIds: {
+      type: [mongoose.Schema.Types.ObjectId],
+      ref: 'ResearchProject',
+      default: [],
+      index: true,
+    },
+    archivedAt: {
+      type: Date,
+      default: null,
       index: true,
     },
     clientId: {
@@ -143,6 +161,22 @@ const agentSessionSchema = new mongoose.Schema(
       type: [activityPhaseSchema],
       default: [],
     },
+    attachedResult: {
+      _id: false,
+      serviceType: { type: String, default: '' },
+      targetId: { type: String, default: '' },
+      label: { type: String, default: '', maxlength: 200 },
+    },
+    preferredProvider: {
+      type: String,
+      default: 'auto',
+      maxlength: 40,
+    },
+    preferredModel: {
+      type: String,
+      default: 'auto',
+      maxlength: 120,
+    },
     pendingResume: {
       _id: false,
       approvalId: { type: mongoose.Schema.Types.ObjectId, ref: 'CollectionApproval', default: null },
@@ -160,8 +194,10 @@ const agentSessionSchema = new mongoose.Schema(
           stepNumber: Number,
           title: String,
           action: String,
+          service: { type: String, default: '' },
           toolName: String,
           status: { type: String, enum: ['pending', 'awaiting_approval', 'completed', 'skipped', 'unavailable'], default: 'pending' },
+          requiresApproval: { type: Boolean, default: false },
           estimatedCredits: { type: Number, default: 0 },
           approvalId: { type: mongoose.Schema.Types.ObjectId, ref: 'CollectionApproval', default: null },
           notes: { type: String, default: '' },
@@ -200,6 +236,7 @@ const agentSessionSchema = new mongoose.Schema(
 );
 
 agentSessionSchema.index({ projectId: 1, updatedAt: -1 });
+agentSessionSchema.index({ clientId: 1, updatedAt: -1 });
 
 const AgentSession = mongoose.model('AgentSession', agentSessionSchema);
 export default AgentSession;

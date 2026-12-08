@@ -323,12 +323,14 @@ class IntelligenceDocumentFetchExecutor {
     final ipv4 = answers
         .where((ip) => ip.type == InternetAddressType.IPv4)
         .toList();
-    if (ipv4.isEmpty) {
-      throw const IntelligenceDocumentFetchFailure(
-        'Authorized host has no routed public IPv4 address',
-      );
-    }
-    return ipv4;
+    if (ipv4.isNotEmpty) return ipv4;
+    final ipv6 = answers
+        .where((ip) => ip.type == InternetAddressType.IPv6)
+        .toList();
+    if (ipv6.isNotEmpty) return ipv6;
+    throw const IntelligenceDocumentFetchFailure(
+      'Authorized host has no routed public IP address',
+    );
   }
 
   Future<IntelligenceDocumentFetchResult> execute(
@@ -400,8 +402,7 @@ class IntelligenceDocumentFetchExecutor {
       }, onError: (_) => cancellation.cancel());
 
       final before = await beforeDeadline(vpn.metrics());
-      if (before['state'] != 'connected' ||
-          before['routingSessionId'] != task.routingSessionId) {
+      if (!_activeMetrics(before, task.routingSessionId)) {
         throw const IntelligenceDocumentFetchFailure(
           'TUN session binding is unavailable',
         );
@@ -512,6 +513,21 @@ class IntelligenceDocumentFetchExecutor {
           }
 
           final after = await beforeDeadline(vpn.metrics());
+          if (!_activeMetrics(after, task.routingSessionId)) {
+            throw const IntelligenceDocumentFetchFailure(
+              'TUN session binding changed',
+            );
+          }
+          final passthrough =
+              _isPassthroughMetrics(before) &&
+              _isPassthroughMetrics(after) &&
+              before['executionMode'] == after['executionMode'];
+          if (!passthrough &&
+              (_isPassthroughMetrics(before) || _isPassthroughMetrics(after))) {
+            throw const IntelligenceDocumentFetchFailure(
+              'TUN session binding changed',
+            );
+          }
           final inBytes =
               ((after['bytesIn'] as num?)?.toInt() ?? 0) -
               ((before['bytesIn'] as num?)?.toInt() ?? 0);
@@ -524,7 +540,8 @@ class IntelligenceDocumentFetchExecutor {
           final outPkts =
               ((after['packetsOut'] as num?)?.toInt() ?? 0) -
               ((before['packetsOut'] as num?)?.toInt() ?? 0);
-          if (inBytes <= 0 || outBytes <= 0 || inPkts <= 0 || outPkts <= 0) {
+          if (!passthrough &&
+              (inBytes <= 0 || outBytes <= 0 || inPkts <= 0 || outPkts <= 0)) {
             throw const IntelligenceDocumentFetchFailure(
               'Authorized TUN forwarding not confirmed',
             );
@@ -599,8 +616,12 @@ class IntelligenceDocumentFetchExecutor {
             responseSizeBytes: bodyBytes.length,
             ttfbMs: ttfbMs.clamp(0, elapsed),
             totalTimeMs: elapsed,
-            downloadMB: outBytes / (1024 * 1024),
-            uploadMB: inBytes / (1024 * 1024),
+            downloadMB: passthrough
+                ? bodyBytes.length / (1024 * 1024)
+                : outBytes / (1024 * 1024),
+            uploadMB: passthrough
+                ? uri.toString().length / (1024 * 1024)
+                : inBytes / (1024 * 1024),
             error: null,
             executedAt: DateTime.now().toUtc(),
           );
@@ -625,6 +646,16 @@ class IntelligenceDocumentFetchExecutor {
       timer.stop();
     }
   }
+
+  static bool _isPassthroughMetrics(Map<String, dynamic> values) {
+    final mode = values['executionMode']?.toString();
+    return mode == 'direct' || mode == 'external_vpn_passthrough';
+  }
+
+  static bool _activeMetrics(Map<String, dynamic> values, String sessionId) =>
+      (values['state'] == 'connected' &&
+          values['routingSessionId'] == sessionId) ||
+      _isPassthroughMetrics(values);
 
   static Uint8List _decodeBounded(
     Uint8List compressed,

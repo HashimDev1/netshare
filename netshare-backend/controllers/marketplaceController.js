@@ -1,11 +1,16 @@
+import crypto from "node:crypto";
 import mongoose from "mongoose";
+import Cart from "../models/Cart.js";
+import Wallet from "../models/Wallet.js";
 import MarketplaceProduct from "../models/MarketplaceProduct.js";
 import MarketplaceOrder from "../models/MarketplaceOrder.js";
 import PaymentEvent from "../models/PaymentEvent.js";
 import CreditTransaction from "../models/CreditTransaction.js";
 import User from "../models/User.js";
 import AdminLog from "../models/AdminLog.js";
+import envConfig from "../config/env.js";
 import { deductCredits } from "../services/walletService.js";
+import { emitUserEvent, notifyAndPush } from "../services/notificationService.js";
 import { changeOrderStatus } from "../services/orderStatusService.js";
 import { runTransaction } from "../lib/mongoTransaction.js";
 import {
@@ -27,11 +32,23 @@ import {
 } from "../services/paymentProviders/safepayProvider.js";
 import {
   addProductDigitalInventory,
+  applyOrderDeliveryOutcome,
+  computeInventorySummary,
+  notifyAdminsPendingFulfillment,
+  recoverExistingPendingPaidOrders,
   removeProductDigitalInventoryItem,
+  retryOrderFulfillment,
+  revealAdminProductInventoryItem,
+  revealOrderDeliveredItem,
+  sanitizeOrderForResponse,
+  serializeInventoryItem,
+  updateProductDigitalInventoryStatus,
   adminDeliverOrderItems,
   assignInventoryDeliverablesForOrder,
   getAvailableDigitalCountsByProductIds,
 } from "../services/digitalDeliveryService.js";
+import { sendMarketplaceOrderEmail } from "../services/emailService.js";
+import { decryptVaultSecret, maskSecretValue } from "../lib/digitalVaultCrypto.js";
 
 const respondError = (res, fallbackMessage, error) =>
   res.status(error.status || 500).json({
@@ -43,11 +60,19 @@ const respondError = (res, fallbackMessage, error) =>
 const serializeProduct = (productDoc, { availableDigitalStock = 0, includeInventory = false } = {}) => {
   const obj = typeof productDoc.toObject === "function" ? productDoc.toObject() : { ...productDoc };
   const rawInventory = Array.isArray(obj.digitalInventory) ? obj.digitalInventory : null;
+  const inventorySummary = rawInventory ? computeInventorySummary(rawInventory) : null;
   if (!includeInventory) {
     delete obj.digitalInventory;
+  } else if (rawInventory) {
+    // Admin list/view NEVER receives plaintext secrets by default; explicit reveal endpoint is required.
+    obj.digitalInventory = rawInventory.map((entry) =>
+      serializeInventoryItem(entry, { includeSecrets: false })
+    );
   }
   const computedAvailable = rawInventory
-    ? rawInventory.filter((entry) => entry.status === "available").length
+    ? rawInventory.filter(
+        (entry) => entry.status === "available" && Boolean(entry.isDemo) === Boolean(obj.isDemo)
+      ).length
     : Number(availableDigitalStock || 0);
   return {
     ...obj,
@@ -57,7 +82,9 @@ const serializeProduct = (productDoc, { availableDigitalStock = 0, includeInvent
     maxQuantity: obj.maxQuantity ?? 20,
     fulfillmentType: obj.fulfillmentType || "digital_good",
     deliveryInstructions: obj.deliveryInstructions || "",
+    isDemo: Boolean(obj.isDemo),
     availableDigitalStock: computedAvailable,
+    ...(inventorySummary ? { inventorySummary } : {}),
   };
 };
 
@@ -174,6 +201,8 @@ export const checkoutCartWithSafepay = async (req, res) => {
       null;
     const result = await initiateSafepayCheckout(req.user._id, {
       idempotencyKey,
+      selectedItemIds: req.body?.selectedItemIds || null,
+      directItem: req.body?.directItem || null,
     });
     return res.status(result.deduplicated ? 200 : 201).json({
       message: result.deduplicated
@@ -186,88 +215,461 @@ export const checkoutCartWithSafepay = async (req, res) => {
   }
 };
 
-// Legacy credit-based single-item redemption (preserved for existing workflows/tests)
+// Direct single-item Buy Now credit redemption (preserves cart items!)
 // POST /api/marketplace/orders
 export const createMarketplaceOrder = async (req, res) => {
   try {
-    const { productId } = req.body;
+    const { productId, quantity: rawQty = 1, config = null } = req.body || {};
     if (!productId) {
       return res.status(400).json({ message: "productId is required" });
     }
+    const quantity = Number(rawQty);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
+      return res.status(400).json({ message: "Quantity must be an integer between 1 and 100" });
+    }
 
-    const order = await runTransaction(async (session) => {
+    const txResult = await runTransaction(async (session) => {
       const product = await MarketplaceProduct.findOneAndUpdate(
-        { _id: productId, status: "active", stock: { $gt: 0 } },
-        { $inc: { stock: -1 } },
+        { _id: productId, status: "active", stock: { $gte: quantity } },
+        { $inc: { stock: -quantity } },
         { new: true, session }
       );
       if (!product) {
         throw Object.assign(new Error("Product unavailable or out of stock"), { status: 409 });
       }
+      if (product.isDemo && (envConfig.isProduction || envConfig.safepay?.environment === "production")) {
+        throw Object.assign(new Error("Demonstration products cannot be purchased in production mode"), { status: 403 });
+      }
+      if (product.allowsQuantity === false && quantity > 1) {
+        throw Object.assign(new Error(`Quantity cannot exceed 1 for "${product.name}"`), { status: 400 });
+      }
+
+      const unitCredits = Number(product.requiredCredits || 0);
+      const totalCredits = unitCredits * quantity;
+      const unitPricePkr = getProductPricePkr(product);
+      const subtotalPkr = unitPricePkr * quantity;
+      const fType = product.fulfillmentType || "digital_good";
+      const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      const rand = crypto.randomBytes(3).toString("hex").toUpperCase();
+      const summaryName = quantity > 1 ? `${quantity}x ${product.name}` : product.name;
+
+      const lineItem = {
+        productId: product._id,
+        name: product.name,
+        description: product.description,
+        category: product.category || "other",
+        fulfillmentType: fType,
+        serviceType: product.serviceType || null,
+        creditGrant: Number(product.creditGrant || 0),
+        allowsQuantity: product.allowsQuantity !== false,
+        configSnapshot: config || null,
+        configKey: config ? "direct" : "default",
+        quantity,
+        unitPricePkr,
+        unitPriceMinor: Math.round(unitPricePkr * 100),
+        subtotalPkr,
+        subtotalMinor: Math.round(subtotalPkr * 100),
+      };
+
       const [created] = await MarketplaceOrder.create(
         [
           {
+            orderNumber: `NS-ORD-${datePart}-${rand}`,
             userId: req.user._id,
             productId: product._id,
-            productName: product.name,
-            creditsSpent: product.requiredCredits,
+            productName: summaryName,
+            items: [lineItem],
+            creditsSpent: totalCredits,
+            subtotalPkr,
+            totalPkr: subtotalPkr,
             currency: "CREDITS",
             paymentProvider: "credits",
             paymentStatus: "paid",
+            paidAt: new Date(),
             orderStatus: "confirmed",
             status: "pending",
-            deliveryStatus:
-              (product.fulfillmentType || "digital_good") === "digital_good"
-                ? "pending_delivery"
-                : "not_applicable",
+            deliveryStatus: fType === "digital_good" ? "pending_delivery" : "not_applicable",
+            checkoutSource: "direct_buy_now",
+            purchasedCartItemIds: [],
+            isDemoOrder: Boolean(product.isDemo),
+            customerSnapshot: {
+              name: req.user?.name || "",
+              email: req.user?.email || "",
+            },
           },
         ],
         { session }
       );
-      await deductCredits({
+      const updatedWallet = await deductCredits({
         userId: req.user._id,
         orderId: created._id,
         category: "marketplace_order",
-        amount: product.requiredCredits,
-        description: `Marketplace purchase: ${product.name}`,
+        amount: totalCredits,
+        description: `Marketplace purchase: ${summaryName}`,
         idempotencyKey: `marketplace-purchase:${created._id}`,
         session,
       });
 
-      if ((product.fulfillmentType || "digital_good") === "digital_good") {
+      let deliveryShortageProducts = [];
+      if (fType === "digital_good") {
         const deliverySummary = await assignInventoryDeliverablesForOrder({
           order: created,
-          lineItems: [
-            {
-              productId: product._id,
-              name: product.name,
-              quantity: 1,
-              fulfillmentType: product.fulfillmentType || "digital_good",
-            },
-          ],
+          lineItems: [lineItem],
           session,
         });
-        if (deliverySummary.pendingDeliveryUnits === 0 && created.deliveredItems.length > 0) {
-          created.orderStatus = "completed";
-          created.status = "fulfilled";
-          created.fulfilledAt = new Date();
-          created.fulfilmentNote =
-            "Digital vouchers/logins assigned automatically from stock vault.";
-        }
+        applyOrderDeliveryOutcome(created, deliverySummary, { creditsMode: true });
+        deliveryShortageProducts = deliverySummary.shortageProducts || [];
+        await created.save({ session });
+      } else {
         await created.save({ session });
       }
-      return created;
+      return { order: created, walletBalance: updatedWallet?.balance ?? null, deliveryShortageProducts };
     });
+
+    const { order, walletBalance, deliveryShortageProducts } = txResult;
+    emitUserEvent(req.user._id, "wallet:updated", { reason: "marketplace_direct_purchase" });
+
+    if (deliveryShortageProducts.length > 0) {
+      await notifyAdminsPendingFulfillment(order, deliveryShortageProducts);
+    }
+
+    await notifyAndPush({
+      userId: req.user._id,
+      eventKey: `order:paid:${order._id}`,
+      type: "order_status",
+      title: order.orderStatus === "completed"
+        ? "Marketplace Order Confirmed & Delivered"
+        : "Marketplace Order Confirmed",
+      relatedType: "order",
+      relatedId: order._id,
+      message: `Order ${order.orderNumber} (${order.productName}) was paid with ${order.creditsSpent} credits.`,
+      link: `/client/orders/${order._id}`,
+    }).catch(() => {});
+
+    if (req.user?.email) {
+      const hasDeliv = (order.deliveredItems?.length || 0) > 0;
+      const mailRes = await sendMarketplaceOrderEmail(req.user.email, {
+        eventKind: hasDeliv ? "digital_delivered" : "credits_redeemed",
+        order,
+      }).catch(() => null);
+      if (mailRes?.acceptedBySmtp) {
+        const setFields = { fulfillmentEmailSentAt: new Date() };
+        if (hasDeliv) setFields.digitalDeliveredEmailSentAt = new Date();
+        await MarketplaceOrder.updateOne({ _id: order._id }, { $set: setFields }).catch(() => {});
+      }
+    }
 
     return res.status(201).json({
       message: "Marketplace order created successfully",
-      order,
+      order: sanitizeOrderForResponse(order, { includeSecrets: false }),
+      walletBalance,
     });
   } catch (error) {
-    return res.status(500).json({
-      message: "Marketplace order failed",
-      error: error.message,
+    return respondError(res, "Marketplace order failed", error);
+  }
+};
+
+// POST /api/marketplace/checkout-credits
+export const checkoutCartWithCredits = async (req, res) => {
+  try {
+    if (req.body?.termsAccepted === false) {
+      return res.status(400).json({ message: "Please accept the checkout terms to proceed" });
+    }
+    const rawIdemKey =
+      req.headers["idempotency-key"] ||
+      req.body?.idempotencyKey ||
+      null;
+    const cleanIdemKey =
+      typeof rawIdemKey === "string" && rawIdemKey.trim()
+        ? rawIdemKey.trim().slice(0, 128)
+        : undefined;
+
+    const selectedItemIds = Array.isArray(req.body?.selectedItemIds)
+      ? req.body.selectedItemIds.map((id) => String(id))
+      : null;
+    const directItem = req.body?.directItem && req.body.directItem.productId
+      ? req.body.directItem
+      : null;
+
+    if (cleanIdemKey) {
+      const existingOrder = await MarketplaceOrder.findOne({
+        userId: req.user._id,
+        idempotencyKey: cleanIdemKey,
+      });
+      if (existingOrder) {
+        return res.status(200).json({
+          message: "Order already completed for this checkout request",
+          order: sanitizeOrderForResponse(existingOrder, { includeSecrets: false }),
+          deduplicated: true,
+        });
+      }
+    }
+
+    const result = await runTransaction(async (session) => {
+      let cart = null;
+      let sourceEntries = [];
+      let checkoutSource = "cart";
+      let purchasedCartItemIds = [];
+
+      if (directItem) {
+        checkoutSource = "direct_buy_now";
+        const directQty = Number(directItem.quantity || 1);
+        if (!Number.isInteger(directQty) || directQty < 1 || directQty > 100) {
+          throw Object.assign(new Error("Quantity must be an integer between 1 and 100"), { status: 400 });
+        }
+        sourceEntries = [
+          {
+            itemId: null,
+            productId: directItem.productId,
+            quantity: directQty,
+            configSnapshot: directItem.config || null,
+            configKey: directItem.config ? "direct" : "default",
+          },
+        ];
+      } else {
+        cart = await Cart.findOne({ userId: req.user._id }).session(session);
+        if (!cart || !Array.isArray(cart.items) || cart.items.length === 0) {
+          throw Object.assign(new Error("Your shopping cart is empty"), { status: 400 });
+        }
+        if (selectedItemIds && selectedItemIds.length > 0) {
+          const selectedSet = new Set(selectedItemIds);
+          sourceEntries = cart.items.filter((entry) => selectedSet.has(String(entry.itemId)));
+          if (sourceEntries.length === 0) {
+            throw Object.assign(new Error("None of the selected cart items were found in your cart"), { status: 400 });
+          }
+        } else {
+          sourceEntries = cart.items;
+        }
+        purchasedCartItemIds = sourceEntries.map((entry) => String(entry.itemId));
+      }
+
+      const lineItems = [];
+      let totalCredits = 0;
+      let totalPkr = 0;
+      let hasDigitalGood = false;
+      let anyDemoProduct = false;
+
+      for (const entry of sourceEntries) {
+        const product = await MarketplaceProduct.findById(entry.productId).session(session);
+        if (!product || product.status !== "active") {
+          throw Object.assign(
+            new Error(`Product "${product?.name || entry.productId}" is unavailable`),
+            { status: 409 }
+          );
+        }
+        if (product.isDemo) anyDemoProduct = true;
+        if (product.allowsQuantity === false && entry.quantity > 1) {
+          throw Object.assign(
+            new Error(`Quantity cannot exceed 1 for "${product.name}"`),
+            { status: 400 }
+          );
+        }
+        const updatedProduct = await MarketplaceProduct.findOneAndUpdate(
+          { _id: product._id, status: "active", stock: { $gte: entry.quantity } },
+          { $inc: { stock: -entry.quantity } },
+          { new: true, session }
+        );
+        if (!updatedProduct) {
+          throw Object.assign(
+            new Error(`Insufficient stock for "${product.name}"`),
+            { status: 409 }
+          );
+        }
+
+        const unitCredits = Number(product.requiredCredits || 0);
+        if (!Number.isFinite(unitCredits) || unitCredits <= 0) {
+          throw Object.assign(
+            new Error(`Product "${product.name}" does not have a valid credit price`),
+            { status: 409 }
+          );
+        }
+
+        const unitPricePkr = getProductPricePkr(product);
+        const subtotalPkr = unitPricePkr * entry.quantity;
+        totalCredits += unitCredits * entry.quantity;
+        totalPkr += subtotalPkr;
+
+        const fType = product.fulfillmentType || "digital_good";
+        if (fType === "digital_good") hasDigitalGood = true;
+
+        lineItems.push({
+          productId: product._id,
+          name: product.name,
+          description: product.description,
+          category: product.category || "other",
+          fulfillmentType: fType,
+          serviceType: product.serviceType || null,
+          creditGrant: Number(product.creditGrant || 0),
+          allowsQuantity: product.allowsQuantity !== false,
+          configSnapshot: entry.configSnapshot || null,
+          configKey: entry.configKey || "default",
+          quantity: entry.quantity,
+          unitPricePkr,
+          unitPriceMinor: Math.round(unitPricePkr * 100),
+          subtotalPkr,
+          subtotalMinor: Math.round(subtotalPkr * 100),
+        });
+      }
+
+      const requestHash = crypto
+        .createHash("sha256")
+        .update(
+          JSON.stringify(
+            lineItems.map((l) => ({
+              productId: String(l.productId),
+              quantity: l.quantity,
+              configKey: l.configKey,
+            }))
+          )
+        )
+        .digest("hex");
+
+      if (cleanIdemKey) {
+        const existing = await MarketplaceOrder.findOne({
+          userId: req.user._id,
+          idempotencyKey: cleanIdemKey,
+        }).session(session);
+        if (existing) {
+          if (existing.requestHash && existing.requestHash !== requestHash) {
+            throw Object.assign(
+              new Error("Idempotency-Key already used for different cart items"),
+              { status: 409 }
+            );
+          }
+          throw Object.assign(new Error("DUPLICATE_IDEMPOTENT_ORDER"), {
+            status: 200,
+            existingOrder: existing,
+          });
+        }
+      }
+
+      const wallet = await Wallet.findOne({ userId: req.user._id }).session(session);
+      if (!wallet || wallet.balance < totalCredits) {
+        throw Object.assign(new Error("Insufficient wallet credits for this purchase"), {
+          status: 409,
+          code: "INSUFFICIENT_FUNDS",
+        });
+      }
+
+      const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      const rand = crypto.randomBytes(3).toString("hex").toUpperCase();
+      const summaryName =
+        lineItems.length === 1
+          ? `${lineItems[0].quantity}x ${lineItems[0].name}`
+          : `${lineItems[0].quantity}x ${lineItems[0].name} (+${lineItems.length - 1} more)`;
+
+      const [created] = await MarketplaceOrder.create(
+        [
+          {
+            orderNumber: `NS-ORD-${datePart}-${rand}`,
+            userId: req.user._id,
+            productId: lineItems[0].productId,
+            productName: summaryName,
+            items: lineItems,
+            creditsSpent: totalCredits,
+            subtotalPkr: totalPkr,
+            totalPkr,
+            currency: "CREDITS",
+            paymentProvider: "credits",
+            paymentStatus: "paid",
+            paidAt: new Date(),
+            orderStatus: "confirmed",
+            status: "pending",
+            deliveryStatus: hasDigitalGood ? "pending_delivery" : "not_applicable",
+            checkoutSource,
+            purchasedCartItemIds,
+            isDemoOrder: anyDemoProduct,
+            customerSnapshot: {
+              name: req.user?.name || "",
+              email: req.user?.email || "",
+            },
+            idempotencyKey: cleanIdemKey,
+            requestHash,
+          },
+        ],
+        { session }
+      );
+
+      const updatedWallet = await deductCredits({
+        userId: req.user._id,
+        orderId: created._id,
+        category: "marketplace_order",
+        amount: totalCredits,
+        description: `Marketplace purchase: ${summaryName}`,
+        idempotencyKey: `marketplace-purchase:${created._id}`,
+        session,
+      });
+
+      let deliveryShortageProducts = [];
+      if (hasDigitalGood) {
+        const deliverySummary = await assignInventoryDeliverablesForOrder({
+          order: created,
+          lineItems,
+          session,
+        });
+        applyOrderDeliveryOutcome(created, deliverySummary, { creditsMode: true });
+        deliveryShortageProducts = deliverySummary.shortageProducts || [];
+        await created.save({ session });
+      } else {
+        await created.save({ session });
+      }
+
+      if (checkoutSource === "cart" && cart) {
+        const purchasedSet = new Set(purchasedCartItemIds);
+        cart.items = cart.items.filter((entry) => !purchasedSet.has(String(entry.itemId)));
+        await cart.save({ session });
+      }
+
+      return { order: created, walletBalance: updatedWallet?.balance ?? null, deliveryShortageProducts };
     });
+
+    const { order, walletBalance, deliveryShortageProducts } = result;
+    emitUserEvent(req.user._id, "wallet:updated", { reason: "marketplace_credit_purchase" });
+
+    if (deliveryShortageProducts.length > 0) {
+      await notifyAdminsPendingFulfillment(order, deliveryShortageProducts);
+    }
+
+    await notifyAndPush({
+      userId: req.user._id,
+      eventKey: `order:paid:${order._id}`,
+      type: "order_status",
+      title: order.orderStatus === "completed"
+        ? "Marketplace Order Confirmed & Delivered"
+        : "Marketplace Order Confirmed",
+      relatedType: "order",
+      relatedId: order._id,
+      message: `Order ${order.orderNumber} (${order.productName}) was paid with ${order.creditsSpent} credits.`,
+      link: `/client/orders/${order._id}`,
+    }).catch(() => {});
+
+    if (req.user?.email) {
+      const hasDeliv = (order.deliveredItems?.length || 0) > 0;
+      const mailRes = await sendMarketplaceOrderEmail(req.user.email, {
+        eventKind: hasDeliv ? "digital_delivered" : "credits_redeemed",
+        order,
+      }).catch(() => null);
+      if (mailRes?.acceptedBySmtp) {
+        const setFields = { fulfillmentEmailSentAt: new Date() };
+        if (hasDeliv) setFields.digitalDeliveredEmailSentAt = new Date();
+        await MarketplaceOrder.updateOne({ _id: order._id }, { $set: setFields }).catch(() => {});
+      }
+    }
+
+    return res.status(201).json({
+      message: "Marketplace order paid with wallet credits",
+      order: sanitizeOrderForResponse(order, { includeSecrets: false }),
+      walletBalance,
+    });
+  } catch (error) {
+    if (error.message === "DUPLICATE_IDEMPOTENT_ORDER" && error.existingOrder) {
+      return res.status(200).json({
+        message: "Order already completed for this checkout request",
+        order: sanitizeOrderForResponse(error.existingOrder, { includeSecrets: false }),
+        deduplicated: true,
+      });
+    }
+    return respondError(res, "Wallet credit checkout failed", error);
   }
 };
 
@@ -279,7 +681,10 @@ export const getMyOrders = async (req, res) => {
       .populate("activatedTasks", "_id status serviceType targetRegion targetUrl createdAt")
       .sort({ createdAt: -1 });
 
-    return res.json({ orders });
+    // List responses NEVER expose unmasked secrets; customers reveal secrets explicitly on Order Details
+    return res.json({
+      orders: orders.map((o) => sanitizeOrderForResponse(o, { includeSecrets: false })),
+    });
   } catch (error) {
     return respondError(res, "Failed to fetch marketplace orders", error);
   }
@@ -311,9 +716,31 @@ export const getMyOrderById = async (req, res) => {
           .sort({ createdAt: -1 })
           .lean();
 
-    return res.json({ order, transactions, events });
+    const includeSecrets = req.query?.masked !== "1" && req.query?.masked !== "true";
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    return res.json({
+      order: sanitizeOrderForResponse(order, { includeSecrets }),
+      transactions,
+      events,
+    });
   } catch (error) {
     return respondError(res, "Failed to fetch order details", error);
+  }
+};
+
+// POST /api/marketplace/orders/:id/delivered/:itemId/reveal
+export const revealMyOrderDeliveredItem = async (req, res) => {
+  try {
+    const deliveredItem = await revealOrderDeliveredItem(
+      req.params.id,
+      req.params.itemId,
+      req.user._id,
+      req.user.role === "admin"
+    );
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    return res.json({ deliveredItem });
+  } catch (error) {
+    return respondError(res, "Failed to reveal digital credential", error);
   }
 };
 
@@ -359,7 +786,16 @@ export const cancelMyUnpaidOrder = async (req, res) => {
     order.orderStatus = "cancelled";
     order.status = "cancelled";
     await order.save();
-    return res.json({ message: "Order cancelled", order });
+    if (req.user?.email) {
+      await sendMarketplaceOrderEmail(req.user.email, {
+        eventKind: "order_cancelled",
+        order,
+      }).catch(() => {});
+    }
+    return res.json({
+      message: "Order cancelled",
+      order: sanitizeOrderForResponse(order, { includeSecrets: false }),
+    });
   } catch (error) {
     return respondError(res, "Failed to cancel order", error);
   }
@@ -378,14 +814,17 @@ export const downloadOrderReceipt = async (req, res) => {
 
     const deliverableLines = [];
     if (Array.isArray(order.deliveredItems) && order.deliveredItems.length > 0) {
-      deliverableLines.push("", "Delivered Vouchers / Logins / Access:");
+      deliverableLines.push("", "Delivered Digital Products Summary (credentials masked for security):");
       order.deliveredItems.forEach((d, i) => {
+        const plainCode = d.code ? decryptVaultSecret(d.code) : "";
+        const maskedCode = plainCode ? maskSecretValue(plainCode) : "";
         deliverableLines.push(`${i + 1}. ${d.label || d.productName} [${d.deliveryType}]`);
-        if (d.code) deliverableLines.push(`   Code / Key: ${d.code}`);
-        if (d.loginEmail) deliverableLines.push(`   Login / Username: ${d.loginEmail}`);
-        if (d.loginPassword) deliverableLines.push(`   Password / PIN: ${d.loginPassword}`);
+        if (d.subscriptionReference) deliverableLines.push(`   Reference: ${d.subscriptionReference}`);
+        if (maskedCode) deliverableLines.push(`   Code / Key: ${maskedCode} (Reveal securely in Order Details)`);
+        if (d.loginEmail) deliverableLines.push("   Login / Username: [Protected - reveal and copy in Order Details]");
+        if (d.loginPassword) deliverableLines.push("   Password / PIN: [Hidden for security - reveal in NetShare Order Details]");
         if (d.accessUrl) deliverableLines.push(`   Access URL: ${d.accessUrl}`);
-        if (d.notes) deliverableLines.push(`   Notes: ${d.notes}`);
+        if (d.expiryDate) deliverableLines.push(`   Valid Until: ${new Date(d.expiryDate).toISOString().slice(0, 10)}`);
       });
     }
 
@@ -472,6 +911,7 @@ export const createProduct = async (req, res) => {
       stock,
       status,
       deliveryInstructions,
+      isDemo,
     } = req.body;
 
     if (!name || !description || !requiredCredits) {
@@ -498,6 +938,7 @@ export const createProduct = async (req, res) => {
       ...(deliveryInstructions !== undefined
         ? { deliveryInstructions: String(deliveryInstructions).trim() }
         : {}),
+      ...(isDemo !== undefined ? { isDemo: Boolean(isDemo) } : {}),
       imageUrl,
       stock,
       status,
@@ -545,6 +986,7 @@ export const updateProduct = async (req, res) => {
       "stock",
       "status",
       "deliveryInstructions",
+      "isDemo",
     ];
     for (const key of fields) {
       if (req.body[key] !== undefined) {
@@ -611,7 +1053,9 @@ export const getAllMarketplaceOrders = async (req, res) => {
       .sort({ createdAt: -1 })
       .limit(200);
 
-    return res.json({ orders });
+    return res.json({
+      orders: orders.map((o) => sanitizeOrderForResponse(o, { includeSecrets: false })),
+    });
   } catch (error) {
     return respondError(res, "Failed to fetch marketplace orders", error);
   }
@@ -764,9 +1208,43 @@ export const adminAddProductInventory = async (req, res) => {
     return res.status(201).json({
       message: "Digital inventory updated",
       ...result,
+      product: serializeProduct(result.product, { includeInventory: true }),
     });
   } catch (error) {
     return respondError(res, "Failed to update digital inventory", error);
+  }
+};
+
+// PATCH /api/marketplace/admin/products/:id/inventory/:itemId
+export const adminToggleProductInventoryStatus = async (req, res) => {
+  try {
+    const result = await updateProductDigitalInventoryStatus(
+      req.params.id,
+      req.params.itemId,
+      req.user._id,
+      req.body?.status
+    );
+    return res.json({
+      message: "Digital inventory status updated",
+      ...result,
+    });
+  } catch (error) {
+    return respondError(res, "Failed to update digital inventory status", error);
+  }
+};
+
+// POST /api/marketplace/admin/products/:id/inventory/:itemId/reveal
+export const adminRevealProductInventoryItem = async (req, res) => {
+  try {
+    const item = await revealAdminProductInventoryItem(
+      req.params.id,
+      req.params.itemId,
+      req.user._id
+    );
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    return res.json({ item });
+  } catch (error) {
+    return respondError(res, "Failed to reveal inventory credential", error);
   }
 };
 
@@ -802,5 +1280,37 @@ export const adminDeliverMarketplaceOrder = async (req, res) => {
     });
   } catch (error) {
     return respondError(res, "Failed to deliver order items", error);
+  }
+};
+
+// POST /api/marketplace/admin/orders/:id/retry-fulfillment
+export const adminRetryMarketplaceOrderFulfillment = async (req, res) => {
+  try {
+    const result = await retryOrderFulfillment(req.params.id, req.user._id, { isAdmin: true });
+    return res.json({
+      message:
+        result.assignedNowCount > 0
+          ? `Fulfilled ${result.assignedNowCount} digital deliverable(s) (${result.deliveryStatus}).`
+          : `No additional deliverable inventory was available (${result.deliveryStatus}).`,
+      ...result,
+    });
+  } catch (error) {
+    return respondError(res, "Failed to retry order fulfillment", error);
+  }
+};
+
+// POST /api/marketplace/admin/orders/recover-pending
+export const adminRecoverPendingFulfillments = async (req, res) => {
+  try {
+    const result = await recoverExistingPendingPaidOrders({
+      actorId: req.user._id,
+      allowEmail: Boolean(req.body?.sendEmails),
+    });
+    return res.json({
+      message: `Recovered ${result.recoveredCount} of ${result.scannedCount} paid order(s) awaiting digital delivery.`,
+      ...result,
+    });
+  } catch (error) {
+    return respondError(res, "Failed to recover pending paid orders", error);
   }
 };

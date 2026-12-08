@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import axiosInstance from '../../api/axiosInstance';
 import ClientLayout from '../../layouts/ClientLayout';
 import { useSocket } from '../../context/socketState';
@@ -14,6 +14,8 @@ import {
 } from './ecommerceMonitorView';
 import { downloadCsv, downloadJson } from './monitorExport';
 import ServiceAiInsightCard from '../../components/client/ServiceAiInsightCard';
+import ServiceResultActionsBar from '../../components/client/ServiceResultActionsBar';
+import ServiceResultShell from '../../components/client/ServiceResultShell';
 import './EcommerceMonitors.css';
 
 function PriceChart({ observations, currency, exponent }) {
@@ -66,6 +68,7 @@ export default function EcommerceMonitorDetails() {
   const [imgBroken, setImgBroken] = useState(false);
   const [competitorRows, setCompetitorRows] = useState([]);
   const [obsPage, setObsPage] = useState(1);
+  const [activeTab, setActiveTab] = useState('overview');
   useEffect(() => {
     void Promise.resolve().then(() => {
       setImgBroken(false);
@@ -84,114 +87,246 @@ export default function EcommerceMonitorDetails() {
     catch (err) { setCancelError(err.response?.data?.message || err.message || 'Cancellation failed.'); }
     finally { setCancelling(false); }
   };
-  return <ClientLayout pageTitle="Product Monitor Details" pageSubtitle=""><main className="ec-page">
-    <header className="ps-page-header ec-header"><div><p className="ec-kicker">PRODUCT INTELLIGENCE / OBSERVATION HISTORY</p><h1 className="ps-page-title">Product monitor details</h1><p className="ps-page-subtitle">Recorded price and stock evidence from the selected regional route.</p></div><div className="ec-actions"><Link className="ps-btn-dark" to="/client/ecommerce-monitors">Back to monitors</Link><button className="ps-btn-dark" disabled={loading} onClick={() => setRevision(value => value + 1)}>Refresh</button>{monitor && <><button type="button" className="ps-btn-dark" onClick={() => downloadCsv(`ecommerce-monitor-${monitor._id}.csv`, ['Sequence', 'Status', 'Observed Price', 'Currency', 'Direction', 'Change %', 'Stock Available', 'Region', 'HTTP Status', 'Latency (ms)', 'Timestamp', 'Error'], observations.map(o => [o.sequence, o.status, observedPrice(o, monitor.currency, monitor.currencyFractionDigits), monitor.currency, o.direction || '', o.priceChangePercent ?? '', o.stockAvailable === true ? 'In Stock' : o.stockAvailable === false ? 'Out of Stock' : '', o.nodeRegion || monitor.targetRegion || '', o.httpStatus ?? '', o.responseLatencyMs ?? '', o.completedAt || o.scheduledAt || '', o.errorReason || '']))}>Export CSV</button><button type="button" className="ps-btn-dark" onClick={() => downloadJson(`ecommerce-monitor-${monitor._id}.json`, data)}>Export JSON</button></>}{canPause && <button className="ps-btn-dark" disabled={stateBusy} onClick={() => togglePause('pause')}>{stateBusy ? 'Pausing…' : 'Pause'}</button>}{canResume && <button className="ps-btn-white" disabled={stateBusy} onClick={() => togglePause('resume')}>{stateBusy ? 'Resuming…' : 'Resume'}</button>}{canCancel && <button className="ps-btn-danger" onClick={() => setShowConfirm(true)}>Cancel monitor</button>}</div></header>
-    {error && <div className="ps-alert error" role="alert">{error}{!monitor && <button className="ps-btn-dark" onClick={() => setRevision(value => value + 1)}>Retry</button>}</div>}{cancelError && <div className="ps-alert error" role="alert">{cancelError}</div>}
-    {loading && !monitor && <div className="ec-empty">Loading persisted product observations…</div>}
-    {monitor && <>
-      <section className="ec-panel ec-product-heading">
-        <div className="ec-product-identity">
-          {monitor.productImageUrl && !imgBroken && (
-            <img
-              className="ec-product-thumb"
-              src={monitor.productImageUrl}
-              alt={monitor.extractedTitle || monitor.productName}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              onError={() => setImgBroken(true)}
-            />
-          )}
-          <div>
-            <span className={`ec-status ${monitor.status}`}>{monitor.status?.replaceAll('_', ' ')}</span>
-            {monitor.descriptionChanged && <span className="ec-discount-badge" style={{ marginLeft: 8 }}>Description updated</span>}
-            <h2>{monitor.productName}</h2>
-            {monitor.extractedTitle && monitor.extractedTitle !== monitor.productName && (
-              <p style={{ margin: '0 0 4px', color: '#cbd5e1' }}>Page title: {monitor.extractedTitle}</p>
+  return <ClientLayout pageTitle="E-commerce Intelligence" pageSubtitle="Product pricing, stock & comparison">
+    <main className="ec-page">
+      {error && <div className="ps-alert error" role="alert">{error}{!monitor && <button className="ps-btn-dark" onClick={() => setRevision(value => value + 1)}>Retry</button>}</div>}
+      {cancelError && <div className="ps-alert error" role="alert">{cancelError}</div>}
+      {loading && !monitor && <div className="ec-empty">Loading persisted product observations…</div>}
+
+      {monitor && (() => {
+        const currentPrice = monitor.currentPriceMinorUnits == null
+          ? 'Not recorded'
+          : formatMinorUnits(monitor.currentPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits);
+        const stockText = monitor.stockAvailable === true ? 'In Stock' : monitor.stockAvailable === false ? 'Out of Stock' : 'Unknown';
+        const stockTone = monitor.stockAvailable === true ? 'good' : monitor.stockAvailable === false ? 'bad' : 'neutral';
+
+        return (
+          <ServiceResultShell
+            backTo="/client/ecommerce-monitors"
+            backLabel="E-commerce Monitors"
+            serviceTitle="E-commerce Intelligence"
+            targetTitle={monitor.productName}
+            targetUrl={monitor.productUrl}
+            statusLabel={monitor.status?.replaceAll('_', ' ') || 'Active'}
+            statusTone={monitor.status === 'active' ? 'good' : monitor.status === 'budget_exhausted' ? 'warn' : 'neutral'}
+            scheduleNotice={monitor.status === 'budget_exhausted' ? 'New checks are paused because the monitor credit budget has been exhausted.' : null}
+            lastExecutedAt={monitor.lastObservedAt ? displayTimestamp(monitor.lastObservedAt) : 'Pending'}
+            region={monitor.targetRegion}
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
+            headerActions={
+              <>
+                <button type="button" className="ps-btn-dark" disabled={loading} onClick={() => setRevision(value => value + 1)}>Refresh</button>
+                {canPause && <button type="button" className="ps-btn-dark" disabled={stateBusy} onClick={() => togglePause('pause')}>{stateBusy ? 'Pausing…' : 'Pause'}</button>}
+                {canResume && <button type="button" className="ps-btn-white" disabled={stateBusy} onClick={() => togglePause('resume')}>{stateBusy ? 'Resuming…' : 'Resume'}</button>}
+                {canCancel && <button type="button" className="ps-btn-danger" onClick={() => setShowConfirm(true)}>Cancel</button>}
+              </>
+            }
+            metrics={[
+              { label: 'Current Price', value: currentPrice },
+              { label: 'Availability', value: stockText, tone: stockTone },
+              { label: 'Completed Checks', value: summary.completedObservations ?? 0 },
+              { label: 'Discount', value: monitor.discountPercent != null ? `-${monitor.discountPercent}%` : 'None' },
+            ]}
+            actionsBar={
+              <ServiceResultActionsBar
+                serviceType="ECOMMERCE_MONITOR"
+                targetId={id}
+                title={`Product Intelligence: ${monitor.productName}`}
+                objective={`Analyze price history, stock availability, discounts, and competitor pricing for ${monitor.productName} (${monitor.productUrl}).`}
+                askAiPrompt={`Which competitor has better pricing for ${monitor.productName}, and what do the stored price trends show?`}
+                executedAt={monitor.lastObservedAt || monitor.updatedAt}
+                region={monitor.targetRegion}
+                nodeEvidence={`${summary?.completedObservations || 0} price observation(s)`}
+                onExport={() => downloadJson(`ecommerce-monitor-${monitor._id}.json`, data)}
+                exportLabel="Export JSON"
+                limitations={[
+                  ...(monitor.currentPriceMinorUnits == null ? ['Current product price has not been extracted yet.'] : []),
+                  'Compare currencies or product variants carefully—never rank mismatched currencies without conversion.',
+                ]}
+              />
+            }
+          >
+            {activeTab === 'overview' && (
+              <div style={{ display: 'grid', gap: 16 }}>
+                {diagnostic && (
+                  <section className={`ec-health-banner is-${diagnostic.severity}`} role="status" style={{ marginBottom: 0 }}>
+                    <strong>{diagnostic.headline}</strong>
+                    <p>{diagnostic.detail}</p>
+                    <div className="ec-health-action">
+                      <strong>Guidance:</strong> {diagnostic.action}
+                    </div>
+                  </section>
+                )}
+
+                <ServiceAiInsightCard
+                  serviceType="ECOMMERCE_MONITOR"
+                  targetId={id}
+                  targetLabel={monitor.productName}
+                  onInsightLoaded={ins => {
+                    if (Array.isArray(ins?.competitorComparison)) setCompetitorRows(ins.competitorComparison);
+                  }}
+                />
+
+                <section className="ec-panel ec-product-heading" style={{ marginBottom: 0 }}>
+                  <div className="ec-product-identity">
+                    {monitor.productImageUrl && !imgBroken && (
+                      <img
+                        className="ec-product-thumb"
+                        src={monitor.productImageUrl}
+                        alt={monitor.extractedTitle || monitor.productName}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={() => setImgBroken(true)}
+                      />
+                    )}
+                    <div>
+                      <h2 style={{ marginTop: 0 }}>{monitor.productName}</h2>
+                      {monitor.extractedTitle && monitor.extractedTitle !== monitor.productName && (
+                        <p style={{ margin: '0 0 4px', color: 'var(--ps-text-primary)' }}>Listing title: {monitor.extractedTitle}</p>
+                      )}
+                      {(monitor.brand || monitor.model || monitor.variant || monitor.seller || monitor.deliveryInfo || monitor.warrantyInfo) && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 12.5, color: 'var(--ps-text-secondary)', margin: '4px 0 8px' }}>
+                          {monitor.brand && <span><strong>Brand:</strong> {monitor.brand}</span>}
+                          {monitor.model && <span><strong>Model/SKU:</strong> {monitor.model}</span>}
+                          {monitor.variant && <span><strong>Variant:</strong> {monitor.variant}</span>}
+                          {monitor.seller && <span><strong>Seller:</strong> {monitor.seller}</span>}
+                          {monitor.deliveryInfo && <span><strong>Delivery:</strong> {monitor.deliveryInfo}</span>}
+                          {monitor.warrantyInfo && <span><strong>Warranty:</strong> {monitor.warrantyInfo}</span>}
+                        </div>
+                      )}
+                      {monitor.productDescription && (
+                        <p className="ec-product-desc">{monitor.productDescription}</p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="ec-current-price">
+                    <small>LATEST VALID PRICE</small>
+                    <strong>{currentPrice}</strong>
+                    {monitor.originalPriceMinorUnits != null && (
+                      <span className="ec-compare-price">
+                        {formatMinorUnits(monitor.originalPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}
+                      </span>
+                    )}
+                    <span className={`ec-direction ${monitor.priceDirection || 'unknown'}`}>
+                      {monitor.priceDirection === 'increase' ? '↑ Price increased' : monitor.priceDirection === 'decrease' ? '↓ Price decreased' : monitor.priceDirection === 'unchanged' ? 'No change' : monitor.priceDirection === 'initial' ? 'Initial observation' : 'Pending change'}
+                      {monitor.previousPriceMinorUnits != null && monitor.priceDirection !== 'initial' ? ` (${formatPriceDelta(monitor.currentPriceMinorUnits, monitor.previousPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)})` : ''}
+                    </span>
+                  </div>
+                </section>
+              </div>
             )}
-            <a href={monitor.productUrl} target="_blank" rel="noreferrer">{monitor.websiteDomain ? `${monitor.websiteDomain} · ` : ''}{monitor.productUrl}</a>
-            <p>{monitor.targetRegion} · every {monitor.intervalMinutes} minutes · {monitor.scheduledRuns} / {monitor.maxRuns} scheduled checks{monitor.nextRunAt ? ` · next check: ${displayTimestamp(monitor.nextRunAt)}` : ''}</p>
-            {monitor.productDescription && (
-              <p className="ec-product-desc">{monitor.productDescription}</p>
+
+            {activeTab === 'details' && (
+              <div style={{ display: 'grid', gap: 16 }}>
+                {competitorRows.length > 1 ? (
+                  <section className="ec-panel">
+                    <div className="ec-panel-heading">
+                      <div><h2>Tracked Products ({competitorRows.length})</h2></div>
+                    </div>
+                    <div className="ec-table-wrap">
+                      <table className="ec-table">
+                        <thead><tr><th>Product</th><th>Store</th><th>Price</th><th>Original</th><th>Discount</th><th>Stock</th></tr></thead>
+                        <tbody>
+                          {competitorRows.map(row => (
+                            <tr key={row.monitorId} style={row.isCurrentTarget ? { background: 'rgba(16, 185, 129, 0.08)' } : undefined}>
+                              <td><strong>{row.productName}</strong>{row.currencyCompatible === false && <small style={{ color: '#fbbf24' }}> ({row.currency})</small>}</td>
+                              <td>{row.domain || '—'}</td>
+                              <td><strong>{row.currentPriceFormatted || 'Pending'}</strong></td>
+                              <td>{row.originalPriceFormatted || '—'}</td>
+                              <td>{row.discountPercent != null ? `-${row.discountPercent}%` : '—'}</td>
+                              <td>{row.stockAvailable === true ? 'In Stock' : row.stockAvailable === false ? 'Out of Stock' : 'Unknown'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                ) : (
+                  <section className="ec-panel">
+                    <div className="ec-empty">Add additional competitor product monitors to compare sellers side by side.</div>
+                  </section>
+                )}
+
+                <section className="ec-panel ec-budget-progress">
+                  <div className="ec-panel-heading">
+                    <div><h2>Monitor Configuration</h2></div>
+                    <span>{monitor.scheduledRuns} / {monitor.maxRuns} checks</span>
+                  </div>
+                  <div className="ec-progress-row">
+                    <div><span>Credits consumed</span><strong>{monitor.spentCredits} / {monitor.creditBudget} credits</strong></div>
+                    <progress max={Math.max(1, monitor.creditBudget || 0)} value={Math.min(monitor.spentCredits || 0, monitor.creditBudget || 0)} />
+                  </div>
+                </section>
+              </div>
             )}
-          </div>
-        </div>
-        <div className="ec-current-price">
-          <small>LATEST VALID PRICE</small>
-          <strong>{monitor.currentPriceMinorUnits == null ? 'Not recorded' : formatMinorUnits(monitor.currentPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}</strong>
-          {(monitor.originalPriceMinorUnits != null || monitor.discountPercent != null || monitor.promotionText) && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-              {monitor.originalPriceMinorUnits != null && (
-                <span className="ec-compare-price">
-                  {formatMinorUnits(monitor.originalPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}
-                </span>
-              )}
-              {monitor.discountPercent != null && (
-                <span className="ec-discount-badge">-{monitor.discountPercent}% OFF</span>
-              )}
-              {monitor.promotionText && (
-                <span className="ec-discount-badge">{monitor.promotionText}</span>
-              )}
-            </div>
-          )}
-          <span className={`ec-direction ${monitor.priceDirection || 'unknown'}`}>
-            {monitor.priceDirection === 'increase' ? '↑ Price increased' : monitor.priceDirection === 'decrease' ? '↓ Price decreased' : monitor.priceDirection === 'unchanged' ? 'No change' : monitor.priceDirection === 'initial' ? 'Initial observation' : 'No valid change recorded'}
-            {monitor.priceChangePercent != null && monitor.priceDirection !== 'initial' ? ` · ${monitor.priceDirection === 'decrease' ? String(monitor.priceChangePercent).replace(/^-/, '') : monitor.priceChangePercent}%` : ''}
-            {monitor.previousPriceMinorUnits != null && monitor.priceDirection !== 'initial' ? ` (${formatPriceDelta(monitor.currentPriceMinorUnits, monitor.previousPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)})` : ''}
-          </span>
-          <span className={`ec-stock ${monitor.stockAvailable === true ? 'in' : monitor.stockAvailable === false ? 'out' : 'unknown'}`}>
-            {monitor.stockAvailable === true ? 'In stock' : monitor.stockAvailable === false ? 'Out of stock' : 'Stock unknown'}
-          </span>
-        </div>
-      </section>
-      {diagnostic && (
-        <section className={`ec-health-banner is-${diagnostic.severity}`} role="status">
-          <strong>{diagnostic.headline}</strong>
-          <p>{diagnostic.detail}</p>
-          <div className="ec-health-action">
-            <strong>Guidance:</strong> {diagnostic.action}
-          </div>
-        </section>
-      )}
-      <ServiceAiInsightCard
-        serviceType="ECOMMERCE_MONITOR"
-        targetId={id}
-        title="AI Market, Price & Competitor Findings"
-        placeholder="Ask about discounts, price volatility, stock changes, or competitor pricing..."
-        onInsightLoaded={ins => {
-          if (Array.isArray(ins?.competitorComparison)) setCompetitorRows(ins.competitorComparison);
-        }}
-      />
-      {competitorRows.length > 1 && (
-        <section className="ec-panel">
-          <div className="ec-panel-heading">
-            <div><p className="ec-kicker">MARKET BENCHMARK</p><h2>Competitor Comparison ({competitorRows.length} tracked products)</h2></div>
-            <span>Prices across your monitored product catalog</span>
-          </div>
-          <div className="ec-table-wrap">
-            <table className="ec-table">
-              <thead><tr><th>Product</th><th>Store / Domain</th><th>Current Price</th><th>Original</th><th>Discount</th><th>Stock</th></tr></thead>
-              <tbody>
-                {competitorRows.map(row => (
-                  <tr key={row.monitorId} style={row.isCurrentTarget ? { background: 'rgba(56, 189, 248, 0.08)' } : undefined}>
-                    <td><strong>{row.productName}</strong>{row.isCurrentTarget && <small style={{ color: '#38bdf8' }}>Current product</small>}{row.currencyCompatible === false && <small style={{ color: '#fbbf24' }}>Different currency ({row.currency}) — not ranked against {monitor.currency}</small>}</td>
-                    <td>{row.domain || '—'}</td>
-                    <td><strong>{row.currentPriceFormatted || 'Pending'}</strong></td>
-                    <td>{row.originalPriceFormatted || '—'}</td>
-                    <td>{row.discountPercent != null ? `-${row.discountPercent}%` : '—'}</td>
-                    <td>{row.stockAvailable === true ? 'In Stock' : row.stockAvailable === false ? 'Out of Stock' : 'Unknown'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-      <section className="ec-metrics ec-detail-metrics">{[['Completed checks', summary.completedObservations], ['Failed checks', summary.failedObservations], ['Price increases', summary.priceIncreases], ['Price decreases', summary.priceDecreases], ['Credits consumed', monitor.spentCredits], ['Credits refunded', monitor.refundedCredits]].map(([label, value]) => <article key={label} className="ec-metric"><span>{label}</span><strong>{Number.isFinite(value) ? value : 'Not recorded'}</strong><small>Persisted monitor data</small></article>)}</section>
-      <section className="ec-panel ec-budget-progress"><div className="ec-panel-heading"><div><p className="ec-kicker">RESERVATION &amp; SCHEDULE</p><h2>Budget and check progress</h2></div><span>{monitor.status?.replaceAll('_', ' ')}</span></div><div className="ec-progress-row"><div><span>Credits consumed</span><strong>{monitor.spentCredits} / {monitor.creditBudget} credits</strong></div><progress max={Math.max(1, monitor.creditBudget || 0)} value={Math.min(monitor.spentCredits || 0, monitor.creditBudget || 0)} /></div><div className="ec-progress-breakdown"><span>Available <strong>{monitor.availableCredits}</strong></span><span>In flight <strong>{monitor.inFlightCredits}</strong></span><span>Refunded <strong>{monitor.refundedCredits}</strong></span><span>Checks scheduled <strong>{monitor.scheduledRuns} / {monitor.maxRuns}</strong></span></div></section>
-      <section className="ec-panel"><div className="ec-panel-heading"><div><p className="ec-kicker">PRICE HISTORY</p><h2>Observed price trend</h2></div><span>{summary.completedObservations} valid observations</span></div><PriceChart observations={observations} currency={monitor.currency} exponent={monitor.currencyFractionDigits}/></section>
-      {monitor.stockFieldPath && <section className="ec-panel"><div className="ec-panel-heading"><div><p className="ec-kicker">AVAILABILITY HISTORY</p><h2>Stock observations</h2></div><span>{summary.availabilitySamples} recorded stock checks ({stockRows.filter(r => r.stockAvailable).length} in stock · {stockRows.filter(r => !r.stockAvailable).length} out)</span></div>{stockRows.length ? <><div style={{ display: 'flex', gap: 3, height: 10, borderRadius: 99, overflow: 'hidden', marginBottom: 12, background: '#111827' }} aria-label="Product stock availability ratio">{stockRows.slice(-60).map(row => <span key={row.sequence} title={`Check #${row.sequence}: ${row.stockAvailable ? 'In stock' : 'Out of stock'}`} style={{ flex: 1, background: row.stockAvailable ? '#10b981' : '#ef4444' }} />)}</div><div className="ec-stock-timeline">{stockRows.slice(-25).map(row => <div key={row.sequence} className="ec-stock-event"><i className={row.stockAvailable ? 'in' : 'out'} /><strong>{row.stockAvailable ? 'In stock' : 'Out of stock'}</strong><span>Check {row.sequence}</span><time>{displayTimestamp(row.completedAt)}</time></div>)}</div></> : <div className="ec-empty">Stock availability has not been recorded. Failed and unknown checks do not count as stock changes.</div>}</section>}
-      <section className="ec-panel"><div className="ec-panel-heading"><div><p className="ec-kicker">EXECUTION EVIDENCE</p><h2>Observation history</h2></div><span>Newest observations are shown last</span></div>{observations.length ? <><div className="ec-table-wrap"><table className="ec-table ec-observations"><thead><tr><th>Check</th><th>Observed at</th><th>Region</th><th>Price</th><th>Change</th><th>Stock</th><th>HTTP</th><th>Latency</th><th>State / details</th></tr></thead><tbody>{observations.slice((obsPage - 1) * 25, obsPage * 25).map(row => <tr key={`${row.sequence}-${row.status}`}><td>#{row.sequence}</td><td>{displayTimestamp(row.completedAt || row.scheduledAt)}</td><td>{row.nodeRegion || monitor.targetRegion || '—'}</td><td>{observedPrice(row, monitor.currency, monitor.currencyFractionDigits)}{row.discountPercent != null && <small><span className="ec-discount-badge">-{row.discountPercent}%</span></small>}</td><td>{row.status !== 'observed' ? '—' : row.direction === 'increase' ? `↑ ${row.priceChangePercent ?? '—'}%` : row.direction === 'decrease' ? `↓ ${row.priceChangePercent != null ? String(row.priceChangePercent).replace(/^-/, '') : '—'}%` : row.direction === 'initial' ? 'Initial' : row.direction === 'unchanged' ? 'Unchanged' : 'Unknown'}</td><td>{observedStock(row)}{row.stockChanged && <small style={{ color: '#fbbf24' }}>Availability changed</small>}</td><td>{row.httpStatus ?? '—'}</td><td>{Number.isFinite(row.responseLatencyMs) ? `${row.responseLatencyMs} ms` : '—'}</td><td><span className={`ec-status ${row.status}`}>{row.status}</span>{row.descriptionChanged && <small style={{ color: '#38d6a0' }}>Description changed</small>}{row.errorReason && <small className="ec-observation-error">{row.errorReason}</small>}</td></tr>)}</tbody></table></div>{observations.length > 25 && <div className="ev-pagination" style={{ marginTop: 12 }}><button type="button" className="ps-btn-dark" disabled={obsPage <= 1} onClick={() => setObsPage(p => p - 1)}>Previous</button><span>Page {obsPage} of {Math.ceil(observations.length / 25)} ({observations.length} observations)</span><button type="button" className="ps-btn-dark" disabled={obsPage >= Math.ceil(observations.length / 25)} onClick={() => setObsPage(p => p + 1)}>Next</button></div>}</> : <div className="ec-empty">No observations have been persisted yet.</div>}<p className="ec-footnote">Failed, CAPTCHA-blocked, JS-rendered, or malformed responses never overwrite previously validated price or availability history.</p></section>
-      {showConfirm && <div className="ec-modal-backdrop" role="presentation"><section className="ec-confirm" role="dialog" aria-modal="true" aria-labelledby="ec-cancel-title"><p className="ec-kicker">CANCEL MONITOR</p><h2 id="ec-cancel-title">Stop future product checks?</h2><p>Queued work may be cancelled. Any refund is determined by the backend and shown from the updated monitor record.</p><div className="ec-actions"><button className="ps-btn-dark" disabled={cancelling} onClick={() => setShowConfirm(false)}>Keep monitor</button><button className="ps-btn-danger" disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Confirm cancellation'}</button></div></section></div>}
-    </>}
-  </main></ClientLayout>;
+
+            {activeTab === 'history' && (
+              <div style={{ display: 'grid', gap: 16 }}>
+                <section className="ec-panel">
+                  <div className="ec-panel-heading">
+                    <div><h2>Observed Price Trend</h2></div>
+                    <span>{summary.completedObservations} valid observation(s)</span>
+                  </div>
+                  <PriceChart observations={observations} currency={monitor.currency} exponent={monitor.currencyFractionDigits} />
+                </section>
+
+                {monitor.stockFieldPath && (
+                  <section className="ec-panel">
+                    <div className="ec-panel-heading">
+                      <div><h2>Stock Timeline</h2></div>
+                      <span>{summary.availabilitySamples} sample(s)</span>
+                    </div>
+                    {stockRows.length ? (
+                      <>
+                        <div style={{ display: 'flex', gap: 3, height: 10, borderRadius: 99, overflow: 'hidden', marginBottom: 12, background: '#18181b' }}>
+                          {stockRows.slice(-60).map(row => <span key={row.sequence} title={`Check #${row.sequence}: ${row.stockAvailable ? 'In stock' : 'Out of stock'}`} style={{ flex: 1, background: row.stockAvailable ? '#10b981' : '#ef4444' }} />)}
+                        </div>
+                        <div className="ec-stock-timeline">{stockRows.slice(-25).map(row => <div key={row.sequence} className="ec-stock-event"><i className={row.stockAvailable ? 'in' : 'out'} /><strong>{row.stockAvailable ? 'In stock' : 'Out of stock'}</strong><span>Check {row.sequence}</span><time>{displayTimestamp(row.completedAt)}</time></div>)}</div>
+                      </>
+                    ) : <div className="ec-empty">Stock availability has not been recorded yet.</div>}
+                  </section>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'evidence' && (
+              <section className="ec-panel">
+                <div className="ec-panel-heading">
+                  <div><h2>Observation Log</h2></div>
+                  <button type="button" className="ps-btn-dark" onClick={() => downloadCsv(`ecommerce-monitor-${monitor._id}.csv`, ['Sequence', 'Status', 'Observed Price', 'Currency', 'Direction', 'Change %', 'Stock Available', 'Region', 'HTTP Status', 'Latency (ms)', 'Timestamp', 'Error'], observations.map(o => [o.sequence, o.status, observedPrice(o, monitor.currency, monitor.currencyFractionDigits), monitor.currency, o.direction || '', o.priceChangePercent ?? '', o.stockAvailable === true ? 'In Stock' : o.stockAvailable === false ? 'Out of Stock' : '', o.nodeRegion || monitor.targetRegion || '', o.httpStatus ?? '', o.responseLatencyMs ?? '', o.completedAt || o.scheduledAt || '', o.errorReason || '']))}>Export CSV</button>
+                </div>
+                {observations.length ? <>
+                  <div className="ec-table-wrap">
+                    <table className="ec-table ec-observations">
+                      <thead><tr><th>Check</th><th>Observed at</th><th>Region</th><th>Price</th><th>Change</th><th>Stock</th><th>HTTP</th><th>Latency</th><th>State</th></tr></thead>
+                      <tbody>
+                        {observations.slice((obsPage - 1) * 25, obsPage * 25).map(row => (
+                          <tr key={`${row.sequence}-${row.status}`}>
+                            <td>#{row.sequence}</td>
+                            <td>{displayTimestamp(row.completedAt || row.scheduledAt)}</td>
+                            <td>{row.nodeRegion || monitor.targetRegion || '—'}</td>
+                            <td>{observedPrice(row, monitor.currency, monitor.currencyFractionDigits)}{row.discountPercent != null && <small><span className="ec-discount-badge">-{row.discountPercent}%</span></small>}</td>
+                            <td>{row.status !== 'observed' ? '—' : row.direction === 'increase' ? `↑ ${row.priceChangePercent ?? '—'}%` : row.direction === 'decrease' ? `↓ ${row.priceChangePercent != null ? String(row.priceChangePercent).replace(/^-/, '') : '—'}%` : row.direction === 'initial' ? 'Initial' : row.direction === 'unchanged' ? 'Unchanged' : 'Unknown'}</td>
+                            <td>{observedStock(row)}</td>
+                            <td>{row.httpStatus ?? '—'}</td>
+                            <td>{Number.isFinite(row.responseLatencyMs) ? `${row.responseLatencyMs} ms` : '—'}</td>
+                            <td><span className={`ec-status ${row.status}`}>{row.status}</span>{row.errorReason && <small className="ec-observation-error">{row.errorReason}</small>}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {observations.length > 25 && <div className="ev-pagination" style={{ marginTop: 12 }}><button type="button" className="ps-btn-dark" disabled={obsPage <= 1} onClick={() => setObsPage(p => p - 1)}>Previous</button><span>Page {obsPage} of {Math.ceil(observations.length / 25)}</span><button type="button" className="ps-btn-dark" disabled={obsPage >= Math.ceil(observations.length / 25)} onClick={() => setObsPage(p => p + 1)}>Next</button></div>}
+                </> : <div className="ec-empty">No observations recorded yet.</div>}
+                <p className="ec-footnote">Failed, CAPTCHA-blocked, or malformed checks never overwrite previously validated price history.</p>
+              </section>
+            )}
+
+            {showConfirm && <div className="ec-modal-backdrop" role="presentation"><section className="ec-confirm" role="dialog" aria-modal="true" aria-labelledby="ec-cancel-title"><h2 id="ec-cancel-title">Stop future product checks?</h2><p>Queued checks will be cancelled and unspent reserved budget will be refunded.</p><div className="ec-actions"><button className="ps-btn-dark" disabled={cancelling} onClick={() => setShowConfirm(false)}>Keep monitor</button><button className="ps-btn-danger" disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Confirm cancellation'}</button></div></section></div>}
+          </ServiceResultShell>
+        );
+      })()}
+    </main>
+  </ClientLayout>;
 }

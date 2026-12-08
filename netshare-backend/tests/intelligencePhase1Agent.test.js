@@ -51,6 +51,7 @@ import {
   getAiProviderHealth,
   checkAiProviderConnection,
   runExternalLlmToolTurn,
+  runStructuredJsonTurn,
   sanitizeUntrustedWebContent,
 } from '../services/aiProviderService.js';
 import {
@@ -68,7 +69,9 @@ import {
 import { createResearchProject } from '../services/intelligenceCollectionService.js';
 import {
   ALLOWED_AGENT_TOOLS,
+  analyzeResearchIntent,
   askResearchAgent,
+  createResearchPlanForObjective,
   invokeAgentTool,
   resumeAgentSessionAfterCollection,
   cancelAgentRun,
@@ -630,9 +633,9 @@ describe('NetShare Phase 1 AI Research Agent — Complete Regression Suite', () 
     expect(postCancelSession?.runStatus).toBe('cancelled');
   });
 
-  it('10 & 13 & 14 & 15 & 16. enforces strict schemas on all 33 tools, sanitizes untrusted HTML, enforces timeout+abort, wires GetUptimeIntelligence citations, rejects mixed currencies, and blocks prompt injection redirects', async () => {
-    // 10. All 33 tools strictly reject unknown parameters and match ALLOWED_AGENT_TOOLS
-    expect(REGISTERED_TOOL_NAMES).toHaveLength(33);
+  it('10 & 13 & 14 & 15 & 16. enforces strict schemas on all 37 tools, sanitizes untrusted HTML, enforces timeout+abort, wires GetUptimeIntelligence citations, rejects mixed currencies, and blocks prompt injection redirects', async () => {
+    // 10. All 37 tools strictly reject unknown parameters and match ALLOWED_AGENT_TOOLS
+    expect(REGISTERED_TOOL_NAMES).toHaveLength(37);
     expect(REGISTERED_TOOL_NAMES).toEqual(ALLOWED_AGENT_TOOLS);
     for (const tool of getToolCatalog()) {
       expect(tool.inputSchema.additionalProperties).not.toBe(true);
@@ -788,5 +791,97 @@ describe('NetShare Phase 1 AI Research Agent — Complete Regression Suite', () 
     expect(shieldOut.blocked).toBe(true);
     await CollectedDocument.deleteOne({ _id: maliciousDoc._id });
     await cancelAgentRun({ projectId: project._id, clientId: owner._id }).catch(() => {});
+  });
+
+  it('17. extracts multi-service intent & regions, generates global structured research plans, answers NetShare capability questions, and discloses Gemini unavailability', async () => {
+    const intent = analyzeResearchIntent({
+      question: 'Compare competitor prices and check website accessibility from the UK and USA for https://shop.example/laptop',
+    });
+    expect(intent.intents).toContain('ecommerce_intelligence');
+    expect(intent.intents).toContain('regional_uptime_check');
+    expect(intent.targetRegions.map(r => r.countryCode)).toEqual(expect.arrayContaining(['GB', 'US']));
+    expect(intent.targetUrls).toContain('https://shop.example/laptop');
+    expect(intent.selectedServices.map(s => s.service)).toEqual(
+      expect.arrayContaining(['ECOMMERCE_MONITOR', 'REGIONAL_UPTIME_MONITOR', 'PUBLIC_DATA_FETCH'])
+    );
+
+    // Follow-up intent carries prior URL context
+    const followIntent = analyzeResearchIntent({
+      question: 'Why did this regional request fail?',
+      priorMessages: [
+        { role: 'user', content: 'Check uptime for https://shop.example/laptop' },
+        { role: 'assistant', content: 'Checked https://shop.example/laptop', citations: [{ url: 'https://shop.example/laptop' }] },
+      ],
+    });
+    expect(followIntent.isFollowUp).toBe(true);
+    expect(followIntent.followUpType).toBe('why_failed');
+    expect(followIntent.targetUrls).toContain('https://shop.example/laptop');
+
+    // Global research planning via API
+    const planRes = await request(app)
+      .post('/api/intelligence/agent/plan')
+      .set(ownerHeaders)
+      .send({ objective: 'Compare competitor prices and check website accessibility from the UK and USA' });
+    expect(planRes.status).toBe(200);
+    expect(planRes.body.session.scope).toBe('global');
+    expect(planRes.body.session.researchPlan.length).toBeGreaterThanOrEqual(2);
+    expect(planRes.body.session.researchPlan.some(s => s.toolName === 'CheckRegionalAvailability')).toBe(true);
+
+    // General conversation about NetShare capabilities
+    const capRes = await askResearchAgent({
+      clientId: owner._id,
+      allowGlobal: true,
+      question: 'What services does NetShare support and how do approvals work?',
+    });
+    expect(capRes.aiUnavailable).toBe(true);
+    expect(capRes.deterministicFallback).toBe(true);
+    expect(capRes.reply.providerMode).toBe('local_deterministic');
+    expect(capRes.reply.content).toContain('Public Data Intelligence');
+    expect(capRes.reply.content).toContain('Regional Website Intelligence');
+    expect(capRes.reply.content).toContain('SSL Certificate Intelligence');
+    expect(capRes.intentAnalysis.primaryIntent).toBe('general_capabilities');
+
+    // Gemini structured JSON turn validates output & sends responseMimeType=application/json
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, init) => {
+      const parsedBody = JSON.parse(init.body);
+      expect(parsedBody.generationConfig?.responseMimeType).toBe('application/json');
+      return new Response(
+        JSON.stringify({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  steps: [
+                    { stepNumber: 1, title: 'Check UK/USA Nodes', action: 'Verify live nodes', service: 'REGIONAL_UPTIME_MONITOR', toolName: 'CheckRegionalAvailability', estimatedCredits: 0, notes: 'Free' },
+                    { stepNumber: 2, title: 'Analyze Prices', action: 'Compare stored prices', service: 'ECOMMERCE_MONITOR', toolName: 'GetEcommerceIntelligence', estimatedCredits: 0, notes: 'Free' },
+                  ],
+                }),
+              }],
+            },
+          }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+    try {
+      const jsonTurn = await runStructuredJsonTurn({
+        systemPrompt: 'Return structured plan JSON.',
+        messages: [{ role: 'user', content: 'Plan UK/USA check' }],
+        overrideConfig: { provider: 'gemini', model: 'gemini-3.5-flash-lite', apiKey: 'AIzaTestFakeKey1234567890' },
+      });
+      expect(jsonTurn.ok).toBe(true);
+      expect(jsonTurn.data.steps).toHaveLength(2);
+
+      const geminiPlanSession = await createResearchPlanForObjective({
+        clientId: owner._id,
+        objectiveOverride: 'Check UK uptime and ecommerce pricing',
+        overrideAiConfig: { provider: 'gemini', model: 'gemini-3.5-flash-lite', apiKey: 'AIzaTestFakeKey1234567890' },
+      });
+      expect(geminiPlanSession.researchPlan).toHaveLength(2);
+      expect(geminiPlanSession.researchPlan[0].toolName).toBe('CheckRegionalAvailability');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

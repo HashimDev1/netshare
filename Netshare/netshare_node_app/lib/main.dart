@@ -2,10 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'core/theme/app_theme.dart';
+import 'core/theme/theme_controller.dart';
 import 'screens/splash_screen.dart';
+import 'services/backend_connectivity_service.dart';
 import 'services/foreground_node_service.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await ThemeController.load();
   runApp(const NetShareNodeApp());
 }
 
@@ -22,6 +26,7 @@ class _NetShareNodeAppState extends State<NetShareNodeApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(ThemeController.load());
     unawaited(ForegroundNodeService.initBridge());
   }
 
@@ -34,17 +39,25 @@ class _NetShareNodeAppState extends State<NetShareNodeApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(BackendConnectivityService.instance.check(retry: false));
       unawaited(ForegroundNodeService.handleAppResume());
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'NetShare',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.lightTheme,
-      home: const SplashScreen(),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: ThemeController.mode,
+      builder: (context, themeMode, _) {
+        return MaterialApp(
+          title: 'NetShare',
+          debugShowCheckedModeBanner: false,
+          theme: NetSharePalette.buildLightTheme(),
+          darkTheme: AppTheme.darkTheme,
+          themeMode: themeMode,
+          home: const SplashScreen(),
+        );
+      },
     );
   }
 }

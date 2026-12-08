@@ -23,6 +23,9 @@ export default function AdminIntelligence() {
   const [checkingAi, setCheckingAi] = useState(false);
   const [aiCheckResult, setAiCheckResult] = useState(null);
   const [aiHealthError, setAiHealthError] = useState("");
+  const [testingProviderKey, setTestingProviderKey] = useState("");
+  const [selectedTestModels, setSelectedTestModels] = useState({});
+  const [providerTestResults, setProviderTestResults] = useState({});
   const [busyId, setBusyId] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -93,17 +96,28 @@ export default function AdminIntelligence() {
     return () => { active = false; };
   }, []);
 
-  const handleRunAiCheck = async () => {
-    setCheckingAi(true);
+  const handleRunAiCheck = async (providerId = null, modelId = null) => {
+    if (providerId) setTestingProviderKey(providerId);
+    else setCheckingAi(true);
     setAiHealthError("");
     try {
-      const res = await runAdminAiHealthCheck();
-      setAiCheckResult(res);
-      await loadAiHealth();
+      const payload = providerId ? { provider: providerId, ...(modelId ? { model: modelId } : {}) } : {};
+      const res = await runAdminAiHealthCheck(payload);
+      if (providerId) {
+        setProviderTestResults((prev) => ({ ...prev, [providerId]: res }));
+      } else {
+        setAiCheckResult(res);
+      }
+      if (res?.health) {
+        setAiHealthData((prev) => ({ ...(prev || {}), health: res.health }));
+      } else {
+        await loadAiHealth();
+      }
     } catch (err) {
       setAiHealthError(extractIntelligenceApiError(err, "Connection check failed."));
     } finally {
-      setCheckingAi(false);
+      if (providerId) setTestingProviderKey("");
+      else setCheckingAi(false);
     }
   };
 
@@ -208,7 +222,7 @@ export default function AdminIntelligence() {
                     <span className={`ns-ai-chip ${statusTone}`}>{status}</span>
                   </div>
                   <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                    <button type="button" className="ps-btn-dark" onClick={handleRunAiCheck} disabled={checkingAi || aiHealthLoading}>
+                    <button type="button" className="ps-btn-dark" onClick={() => handleRunAiCheck()} disabled={checkingAi || aiHealthLoading}>
                       {checkingAi ? "Checking..." : "Run connection check"}
                     </button>
                   </div>
@@ -253,6 +267,39 @@ export default function AdminIntelligence() {
                   </div>
                 </div>
 
+                {health.diagnostics && (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "10px", fontSize: "13px" }}>
+                    <div style={{ padding: "10px 12px", borderRadius: "10px", background: "#0d0d0d", border: "1px solid rgba(255,255,255,0.08)" }}>
+                      <div style={{ color: "var(--admin-muted)", fontSize: "11px" }}>NODE MEMORY (RSS / HEAP)</div>
+                      <strong>{health.diagnostics.memory?.rssMb ?? 0} / {health.diagnostics.memory?.heapUsedMb ?? 0} MB</strong>
+                      <div style={{ color: "var(--admin-muted)", fontSize: "12px" }}>Event Loop p95: {health.diagnostics.eventLoop?.p95Ms ?? 0} ms</div>
+                    </div>
+                    <div style={{ padding: "10px 12px", borderRadius: "10px", background: "#0d0d0d", border: "1px solid rgba(255,255,255,0.08)" }}>
+                      <div style={{ color: "var(--admin-muted)", fontSize: "11px" }}>AI CONCURRENCY</div>
+                      <strong>
+                        {health.diagnostics.concurrency?.activeAiRequests ?? 0} active / {health.diagnostics.concurrency?.queuedAiRequests ?? 0} queued
+                      </strong>
+                      <div style={{ color: "var(--admin-muted)", fontSize: "12px" }}>
+                        Cap: {health.diagnostics.concurrency?.maxConcurrentRequests ?? 2} · Rejected busy: {health.diagnostics.concurrency?.rejectedBusyRequests ?? 0}
+                      </div>
+                    </div>
+                    <div style={{ padding: "10px 12px", borderRadius: "10px", background: "#0d0d0d", border: "1px solid rgba(255,255,255,0.08)" }}>
+                      <div style={{ color: "var(--admin-muted)", fontSize: "11px" }}>TTFT &amp; CANCELLATIONS</div>
+                      <strong>{health.diagnostics.latency?.avgTtftMs != null ? `${health.diagnostics.latency.avgTtftMs} ms avg TTFT` : "No TTFT sample"}</strong>
+                      <div style={{ color: "var(--admin-muted)", fontSize: "12px" }}>
+                        Cancelled: {health.diagnostics.latency?.cancelledCount ?? 0} · DB avg: {health.diagnostics.database?.avgQueryMs ?? 0} ms
+                      </div>
+                    </div>
+                    <div style={{ padding: "10px 12px", borderRadius: "10px", background: "#0d0d0d", border: "1px solid rgba(255,255,255,0.08)" }}>
+                      <div style={{ color: "var(--admin-muted)", fontSize: "11px" }}>LOCAL LIMITS &amp; SAFETY</div>
+                      <strong>Ollama: {health.diagnostics.localInference?.ollamaEnabled ? "On" : "Off"}</strong>
+                      <div style={{ color: "var(--admin-muted)", fontSize: "12px" }}>
+                        Browser cap: {health.diagnostics.concurrency?.browserMaxConcurrency ?? 1} · Bg tests: {health.diagnostics.localInference?.backgroundProviderTesting ? "On" : "Off"}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {(health.capabilities?.limitation || stats.lastError) && (
                   <div style={{ fontSize: "12.5px", color: "var(--admin-muted)" }}>
                     {health.capabilities?.limitation && <div>{health.capabilities.limitation}</div>}
@@ -261,6 +308,109 @@ export default function AdminIntelligence() {
                         Last Error ({stats.lastErrorCode || "unknown"}): {stats.lastError}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {health.providers && (
+                  <div style={{ overflowX: "auto" }}>
+                    <table className="ps-data-table">
+                      <thead>
+                        <tr>
+                          <th>Provider</th>
+                          <th>Status &amp; Rate Limit</th>
+                          <th>Requests (OK / Fail / 429)</th>
+                          <th>Quota &amp; Tier Restrictions</th>
+                          <th>Last Verified</th>
+                          <th>Test Provider</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {["gemini", "groq", "cloudflare", "cohere"].map((pid) => {
+                          const p = health.providers?.[pid];
+                          if (!p) return null;
+                          const models = Array.isArray(p.models) ? p.models : [];
+                          const chosenModel = selectedTestModels[pid] || models[0]?.id || "";
+                          const testOut = providerTestResults[pid];
+                          const isTesting = testingProviderKey === pid;
+                          return (
+                            <tr key={pid}>
+                              <td>
+                                <strong>{p.label}</strong>
+                                <div style={{ fontSize: "11.5px", color: "var(--admin-muted)" }}>
+                                  {p.baseUrlHost || "default"} · {models.length} models
+                                </div>
+                              </td>
+                              <td>
+                                <span className={`ps-badge ${p.status === "healthy" ? "completed" : ["auth_failed", "quota_exhausted", "degraded"].includes(p.status) ? "failed" : "pending"}`}>
+                                  {p.status}
+                                </span>
+                                <div style={{ fontSize: "11.5px", color: "var(--admin-muted)", marginTop: 4 }}>
+                                  Limit: {p.rateLimitState || "ok"}
+                                </div>
+                              </td>
+                              <td>
+                                <strong>{p.stats?.successCount ?? 0} / {p.stats?.failureCount ?? 0} / {p.stats?.rateLimitedCount ?? 0}</strong>
+                                <div style={{ fontSize: "11.5px", color: "var(--admin-muted)" }}>
+                                  Fallback hits: {p.stats?.fallbackCount ?? 0}
+                                </div>
+                              </td>
+                              <td style={{ maxWidth: 280 }}>
+                                {p.usage?.type === "daily_neurons" && (
+                                  <div style={{ fontSize: "12px", fontWeight: 600 }}>
+                                    Neurons ({p.usage.dateUtc}): {(p.usage.neuronsUsed ?? 0).toLocaleString()} / {(p.usage.dailyNeuronLimit ?? 10000).toLocaleString()}
+                                  </div>
+                                )}
+                                {p.usage?.type === "monthly_requests" && (
+                                  <div style={{ fontSize: "12px", fontWeight: 600 }}>
+                                    Monthly ({p.usage.monthUtc}): {(p.usage.requestsUsed ?? 0).toLocaleString()} / {(p.usage.monthlyRequestLimit ?? 1000).toLocaleString()}
+                                  </div>
+                                )}
+                                <div style={{ fontSize: "11.5px", color: "var(--admin-muted)" }}>
+                                  {p.restrictionNote}
+                                </div>
+                              </td>
+                              <td>
+                                <span style={{ fontSize: "12px" }}>
+                                  {p.lastVerifiedAt ? new Date(p.lastVerifiedAt).toLocaleString() : "Never"}
+                                </span>
+                                {testOut && (
+                                  <div style={{ fontSize: "11px", color: testOut.ok ? "#34d399" : "#fca5a5", marginTop: 3 }}>
+                                    {testOut.ok ? `OK (${testOut.latencyMs ?? 0}ms)` : (testOut.error?.code || testOut.status)}
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                                  {models.length > 0 && (
+                                    <select
+                                      aria-label={`Select ${p.label} model to test`}
+                                      className="ps-select"
+                                      style={{ height: 32, minWidth: 150, fontSize: 12 }}
+                                      value={chosenModel}
+                                      onChange={(e) => setSelectedTestModels((prev) => ({ ...prev, [pid]: e.target.value }))}
+                                    >
+                                      {models.map((m) => (
+                                        <option key={m.id} value={m.id}>
+                                          {m.label}{m.verified === true ? " ✓" : m.deprecated ? " (deprecated)" : ""}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="ps-btn-dark"
+                                    disabled={!p.configured || isTesting}
+                                    onClick={() => handleRunAiCheck(pid, chosenModel)}
+                                  >
+                                    {isTesting ? "Testing..." : "Test Provider"}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 )}
 

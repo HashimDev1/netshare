@@ -13,6 +13,7 @@ import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import config from '../config/env.js';
+import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
 import { notifyOnce } from './notificationService.js';
 
@@ -66,7 +67,7 @@ export const validateEcommerceFieldPath = (value, { optional = false } = {}) => 
     return `meta:${trimmed.slice(5).toLowerCase()}`;
   }
   if (/^css:[A-Za-z0-9_.*#\[\]="' :,-]{1,120}$/.test(trimmed) &&
-      !/(?:__proto__|prototype|constructor|<|>|javascript:|\$)/i.test(trimmed)) {
+    !/(?:__proto__|prototype|constructor|<|>|javascript:|\$)/i.test(trimmed)) {
     return `css:${trimmed.slice(4).trim()}`;
   }
   const path = trimmed.replace(/\[(0|[1-9]\d*)\]/g, '.$1');
@@ -329,8 +330,15 @@ export const validateEcommerceMonitorSubmission = input => {
   if (typeof input.productUrl !== 'string' || !input.productUrl.trim() || input.productUrl.length > 2048) throw failRun('Product URL is required and must not exceed 2048 characters');
   let parsed;
   try { parsed = new URL(input.productUrl); } catch { throw failRun('Product URL is malformed'); }
-  if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443') || parsed.username || parsed.password || parsed.hash) {
+  if (parsed.username || parsed.password || parsed.hash) {
+    throw failRun('Product URL must be a URL without credentials or fragments');
+  }
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  if (!devLocalhost && (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443'))) {
     throw failRun('Product URL must be a public HTTPS URL on port 443 without credentials or fragments');
+  }
+  if (devLocalhost && !['http:', 'https:'].includes(parsed.protocol)) {
+    throw failRun('Product URL must use http:// or https:// protocol');
   }
   if (typeof input.targetRegion !== 'string') throw failRun('Target region is required');
   const country = resolveSupportedCountry(input.targetRegion);
@@ -361,7 +369,9 @@ export const validateEcommerceMonitorSubmission = input => {
 };
 
 export const validateEcommerceMonitorTarget = async productUrl => {
-  const result = await validateTarget(productUrl, { allowedPorts: [443] });
+  const parsed = new URL(productUrl);
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  const result = await validateTarget(productUrl, devLocalhost ? {} : { allowedPorts: [443] });
   if (!result.valid) throw failRun(`Product URL rejected: ${result.reason}`, 400, 'TARGET_REJECTED');
   return result;
 };
@@ -680,6 +690,12 @@ const pickJsonMetadata = (document, baseUrl) => {
   const descCandidates = ['description', 'summary', 'product.description', 'data.description'];
   const origPriceCandidates = ['originalPrice', 'compareAtPrice', 'compare_at_price', 'listPrice', 'list_price', 'mrp', 'regularPrice', 'product.originalPrice', 'product.compareAtPrice'];
   const promoCandidates = ['promotion', 'promoLabel', 'promotionText', 'discountLabel', 'badge', 'product.promotion'];
+  const brandCandidates = ['brand', 'brand.name', 'manufacturer', 'product.brand', 'product.brand.name', 'data.brand'];
+  const modelCandidates = ['model', 'sku', 'mpn', 'product.model', 'product.sku', 'data.model'];
+  const variantCandidates = ['variant', 'color', 'size', 'configuration', 'edition', 'product.variant', 'data.variant'];
+  const sellerCandidates = ['seller', 'seller.name', 'merchant', 'vendor', 'offeredBy', 'product.seller'];
+  const warrantyCandidates = ['warranty', 'warrantyInfo', 'warrantyText', 'product.warranty'];
+  const deliveryCandidates = ['delivery', 'deliveryInfo', 'shipping', 'shippingText', 'product.delivery'];
 
   const firstStr = paths => {
     for (const p of paths) {
@@ -701,12 +717,35 @@ const pickJsonMetadata = (document, baseUrl) => {
     const r = readOwnPath(document, p);
     if (r.found && r.value != null) { originalPriceCandidate = r.value; break; }
   }
+  let specifications = null;
+  for (const specPath of ['specifications', 'specs', 'attributes', 'product.specifications', 'data.specifications']) {
+    const r = readOwnPath(document, specPath);
+    if (r.found && r.value && typeof r.value === 'object' && !Array.isArray(r.value)) {
+      const cleanSpecs = {};
+      for (const [k, v] of Object.entries(r.value).slice(0, 20)) {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          cleanSpecs[String(k).slice(0, 60)] = String(v).slice(0, 140);
+        }
+      }
+      if (Object.keys(cleanSpecs).length > 0) {
+        specifications = cleanSpecs;
+        break;
+      }
+    }
+  }
   return {
     extractedTitle: shortOptionalText(firstStr(titleCandidates), 240),
     productImageUrl,
     productDescription: shortOptionalText(firstStr(descCandidates), 600),
     originalPriceCandidate,
     promotionText: shortOptionalText(firstStr(promoCandidates), 160),
+    brand: shortOptionalText(firstStr(brandCandidates), 120),
+    model: shortOptionalText(firstStr(modelCandidates), 120),
+    variant: shortOptionalText(firstStr(variantCandidates), 160),
+    seller: shortOptionalText(firstStr(sellerCandidates), 160),
+    warrantyInfo: shortOptionalText(firstStr(warrantyCandidates), 240),
+    deliveryInfo: shortOptionalText(firstStr(deliveryCandidates), 240),
+    specifications,
   };
 };
 
@@ -718,13 +757,36 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
   let originalPriceCandidate = meta['product:original_price:amount'] || meta['og:price:standard_amount'] || meta['price:original'] || null;
   let promotionText = meta['product:sale'] || meta.discount || null;
   let declaredCurrency = meta['product:price:currency'] || meta['og:price:currency'] || null;
+  let brand = meta['product:brand'] || meta['og:brand'] || meta.brand || null;
+  let model = meta['product:retailer_item_id'] || meta.sku || meta.model || null;
+  let variant = meta['product:color'] || meta['product:size'] || null;
+  let seller = meta['og:site_name'] || null;
+  let warrantyInfo = null;
+  let deliveryInfo = null;
+  const specifications = {};
 
   for (const prod of products) {
     if (!extractedTitle && typeof prod.name === 'string') extractedTitle = prod.name;
     if (!productImageUrl) productImageUrl = pickImageFromValue(prod.image, baseUrl);
     if (!productDescription && typeof prod.description === 'string') productDescription = prod.description;
+    if (!brand) brand = typeof prod.brand === 'string' ? prod.brand : prod.brand?.name || null;
+    if (!model) model = prod.model || prod.sku || prod.mpn || null;
+    if (!variant) variant = prod.color || prod.size || prod.pattern || null;
+    if (Array.isArray(prod.additionalProperty)) {
+      for (const prop of prod.additionalProperty.slice(0, 20)) {
+        if (prop?.name && prop?.value != null) {
+          specifications[String(prop.name).slice(0, 60)] = String(prop.value).slice(0, 140);
+        }
+      }
+    }
     const offer = Array.isArray(prod.offers) ? prod.offers[0] : prod.offers;
     if (!declaredCurrency && typeof offer?.priceCurrency === 'string') declaredCurrency = offer.priceCurrency;
+    if (!seller) seller = typeof offer?.seller === 'string' ? offer.seller : offer?.seller?.name || null;
+    if (!warrantyInfo && offer?.warranty) warrantyInfo = typeof offer.warranty === 'string' ? offer.warranty : offer.warranty?.name || null;
+    if (!deliveryInfo && offer?.shippingDetails) {
+      const sd = Array.isArray(offer.shippingDetails) ? offer.shippingDetails[0] : offer.shippingDetails;
+      deliveryInfo = sd?.deliveryTime?.businessDays ? `Delivery ${sd.deliveryTime.businessDays.minValue ?? ''}-${sd.deliveryTime.businessDays.maxValue ?? ''} business days` : (sd?.shippingRate?.value != null ? `Shipping ${sd.shippingRate.value} ${sd.shippingRate.currency || ''}` : null);
+    }
     if (originalPriceCandidate == null && offer?.highPrice != null) originalPriceCandidate = offer.highPrice;
     const spec = Array.isArray(offer?.priceSpecification) ? offer.priceSpecification : offer?.priceSpecification ? [offer.priceSpecification] : [];
     for (const entry of spec) {
@@ -739,6 +801,32 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
   }
   if (!productDescription) productDescription = querySimpleCssValue(html, '[itemprop=description]');
   if (!promotionText) promotionText = querySimpleCssValue(html, '[itemprop=discount]');
+  if (!brand) brand = querySimpleCssValue(html, '[itemprop=brand]');
+  if (!model) model = querySimpleCssValue(html, '[itemprop=sku]') || querySimpleCssValue(html, '[itemprop=model]');
+
+  // Extract visible specification table key-values and stated warranty/delivery lines if absent
+  try {
+    const $ = cheerio.load(html);
+    $('table tr').slice(0, 20).each((_, tr) => {
+      if (Object.keys(specifications).length >= 20) return false;
+      const cells = $(tr).children('th, td');
+      if (cells.length >= 2) {
+        const k = shortOptionalText(cells.eq(0).text(), 60);
+        const v = shortOptionalText(cells.eq(1).text(), 140);
+        if (k && v && k !== v) specifications[k] = v;
+      }
+    });
+    const plainLines = shortOptionalText($('body').text(), 4000) || '';
+    if (!warrantyInfo) {
+      const wm = plainLines.match(/(?:warranty|guarantee)\s*[:\-]?\s*([^.;\n]{4,100})/i);
+      if (wm?.[0]) warrantyInfo = shortOptionalText(wm[0], 200);
+    }
+    if (!deliveryInfo) {
+      const dm = plainLines.match(/(?:free\s+shipping|free\s+delivery|estimated\s+delivery|ships\s+within|delivery\s+in)\s*[^.;\n]{0,100}/i);
+      if (dm?.[0]) deliveryInfo = shortOptionalText(dm[0], 200);
+    }
+  } catch { /* ignore */ }
+
   return {
     extractedTitle: shortOptionalText(extractedTitle, 240),
     productImageUrl,
@@ -746,6 +834,13 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
     originalPriceCandidate,
     promotionText: shortOptionalText(promotionText, 160),
     declaredCurrency: typeof declaredCurrency === 'string' ? declaredCurrency.trim().toUpperCase() : null,
+    brand: shortOptionalText(brand, 120),
+    model: shortOptionalText(model, 120),
+    variant: shortOptionalText(variant, 160),
+    seller: shortOptionalText(seller, 160),
+    warrantyInfo: shortOptionalText(warrantyInfo, 240),
+    deliveryInfo: shortOptionalText(deliveryInfo, 240),
+    specifications: Object.keys(specifications).length > 0 ? specifications : null,
   };
 };
 
@@ -871,6 +966,13 @@ const parseObservation = ({ monitor, publicFetch }) => {
     extractedTitle: metaDetails.extractedTitle || null,
     productImageUrl: metaDetails.productImageUrl || null,
     productDescription: metaDetails.productDescription || null,
+    brand: metaDetails.brand || null,
+    model: metaDetails.model || null,
+    variant: metaDetails.variant || null,
+    seller: metaDetails.seller || null,
+    warrantyInfo: metaDetails.warrantyInfo || null,
+    deliveryInfo: metaDetails.deliveryInfo || null,
+    specifications: metaDetails.specifications || null,
     responseLatencyMs: Number.isFinite(publicFetch.totalTimeMs) ? publicFetch.totalTimeMs : null,
     responseSizeBytes: Buffer.byteLength(publicFetch.content, 'utf8')
   };
@@ -884,7 +986,16 @@ const setFailedObservation = async ({ observation, monitor, reason, failureCateg
   observation.httpStatus = Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null;
   observation.responseLatencyMs = Number.isFinite(latency) ? latency : null;
   observation.responseSizeBytes = Number.isInteger(responseSizeBytes) ? responseSizeBytes : null;
-  observation.nodeRegion = node?.region || null;
+  observation.nodeRegion = (node?.egressVerified && node?.egressCountryName && node.egressCountryName !== 'Unknown')
+    ? node.egressCountryName
+    : (node?.region || null);
+  observation.observedExitCountryCode = (node?.egressVerified && node?.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+    ? node.egressCountryCode
+    : 'UNKNOWN';
+  observation.observedConnectionClass = node?.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+    ? node.egressConnectionClass
+    : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : 'unknown'));
+  observation.observedExternalVpn = Boolean(node?.externalVpnDetected);
   observation.completedAt = new Date();
   await observation.save({ session });
   monitor.inFlightRuns = Math.max(0, monitor.inFlightRuns - 1);
@@ -962,12 +1073,28 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   observation.extractedTitle = parsed.extractedTitle;
   observation.productImageUrl = parsed.productImageUrl;
   observation.productDescription = parsed.productDescription;
+  observation.brand = parsed.brand;
+  observation.model = parsed.model;
+  observation.variant = parsed.variant;
+  observation.seller = parsed.seller;
+  observation.warrantyInfo = parsed.warrantyInfo;
+  observation.deliveryInfo = parsed.deliveryInfo;
+  observation.specifications = parsed.specifications;
   observation.descriptionChanged = descriptionChanged;
   observation.failureCategory = null;
   observation.httpStatus = parsed.httpStatus;
   observation.responseLatencyMs = parsed.responseLatencyMs;
   observation.responseSizeBytes = parsed.responseSizeBytes;
-  observation.nodeRegion = node?.region || null;
+  observation.nodeRegion = (node?.egressVerified && node?.egressCountryName && node.egressCountryName !== 'Unknown')
+    ? node.egressCountryName
+    : (node?.region || null);
+  observation.observedExitCountryCode = (node?.egressVerified && node?.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+    ? node.egressCountryCode
+    : 'UNKNOWN';
+  observation.observedConnectionClass = node?.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+    ? node.egressConnectionClass
+    : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : 'unknown'));
+  observation.observedExternalVpn = Boolean(node?.externalVpnDetected);
   observation.completedAt = new Date();
   await observation.save({ session });
 
@@ -982,6 +1109,13 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   monitor.stockAvailable = parsed.stockAvailable;
   if (parsed.extractedTitle) monitor.extractedTitle = parsed.extractedTitle;
   if (parsed.productImageUrl) monitor.productImageUrl = parsed.productImageUrl;
+  if (parsed.brand) monitor.brand = parsed.brand;
+  if (parsed.model) monitor.model = parsed.model;
+  if (parsed.variant) monitor.variant = parsed.variant;
+  if (parsed.seller) monitor.seller = parsed.seller;
+  if (parsed.warrantyInfo) monitor.warrantyInfo = parsed.warrantyInfo;
+  if (parsed.deliveryInfo) monitor.deliveryInfo = parsed.deliveryInfo;
+  if (parsed.specifications) monitor.specifications = parsed.specifications;
   if (parsed.productDescription) {
     monitor.productDescription = parsed.productDescription;
     monitor.lastDescriptionHash = newDescHash;
@@ -999,6 +1133,31 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   monitor.spentCredits += observation.costCredits;
   monitor.lastRunAt = observation.completedAt;
   await maybeFinishMonitor(monitor, session);
+
+  if (priceDirection === 'decrease') {
+    const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
+    const oldPriceStr = `${monitor.currency} ${minorUnitsToDecimal(previousPriceMinorUnits, monitor.currencyFractionDigits)}`;
+    await notifyOnce({
+      userId: monitor.clientId,
+      eventKey: `ecommerce_monitor:${monitor._id}:price_drop:${observation._id}`,
+      type: 'monitor_alert',
+      title: 'Price Drop Detected',
+      relatedType: 'ecommerce_monitor',
+      relatedId: monitor._id,
+      message: `${monitor.extractedTitle || monitor.productName} dropped from ${oldPriceStr} to ${newPriceStr}.`,
+    }, session).catch(() => {});
+  }
+  if (stockChanged) {
+    await notifyOnce({
+      userId: monitor.clientId,
+      eventKey: `ecommerce_monitor:${monitor._id}:stock_change:${observation._id}`,
+      type: 'monitor_alert',
+      title: parsed.stockAvailable ? 'Product Back In Stock' : 'Product Out of Stock',
+      relatedType: 'ecommerce_monitor',
+      relatedId: monitor._id,
+      message: `${monitor.extractedTitle || monitor.productName} is now ${parsed.stockAvailable ? 'in stock' : 'out of stock'}.`,
+    }, session).catch(() => {});
+  }
   return observation;
 };
 
@@ -1020,7 +1179,7 @@ export const failEcommerceObservation = async ({ task, reason, session }) => {
     relatedType: 'ecommerce_monitor',
     relatedId: monitor._id,
     message: `${monitor.productName}: ${safeError(reason)}`,
-  }, session).catch(() => {});
+  }, session).catch(() => { });
   return true;
 };
 

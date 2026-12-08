@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 import '../services/vpn_service.dart';
 import '../services/api_service.dart';
 
@@ -64,13 +64,19 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
       ? '${(_tun[key] as num).toStringAsFixed(3)} Mbps'
       : 'Not measured';
 
-  Widget _metric(String label, String value, IconData icon, Color color) =>
+  Widget _metric(
+    NetSharePalette p,
+    String label,
+    String value,
+    IconData icon,
+    Color color,
+  ) =>
       Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: AppColors.surfaceElevated,
+          color: p.surfaceElevated,
           borderRadius: BorderRadius.circular(13),
-          border: Border.all(color: AppColors.borderSubtle),
+          border: Border.all(color: p.borderSubtle),
         ),
         child: Row(
           children: [
@@ -82,8 +88,8 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
                 children: [
                   Text(
                     label,
-                    style: const TextStyle(
-                      color: AppColors.textMuted,
+                    style: TextStyle(
+                      color: p.textMuted,
                       fontSize: 10,
                       fontWeight: FontWeight.w600,
                     ),
@@ -93,8 +99,8 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
                     value,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
+                    style: TextStyle(
+                      color: p.textPrimary,
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
                     ),
@@ -108,13 +114,14 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     final tunnelConnected = _tun['state'] == 'connected';
     final tunnelState = _tun['state'];
     final tunnelColor = tunnelConnected
-        ? AppColors.emerald
+        ? p.emerald
         : tunnelState == null
-        ? AppColors.amber
-        : AppColors.textMuted;
+        ? p.amber
+        : p.textMuted;
     final tunnelLabel = tunnelState == null
         ? 'CHECKING ROUTE'
         : tunnelConnected
@@ -126,9 +133,9 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
 
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: p.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.border),
+        border: Border.all(color: p.border),
       ),
       child: Column(
         children: [
@@ -139,11 +146,11 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
               children: [
                 Row(
                   children: [
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         'Live network stats',
                         style: TextStyle(
-                          color: AppColors.textPrimary,
+                          color: p.textPrimary,
                           fontSize: 15,
                           fontWeight: FontWeight.w800,
                         ),
@@ -183,16 +190,16 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
                   ],
                 ),
                 const SizedBox(height: 5),
-                const Text(
+                Text(
                   'Secure routing tunnel status',
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 11),
+                  style: TextStyle(color: p.textMuted, fontSize: 11),
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 10),
                   Text(
                     _error!,
-                    style: const TextStyle(
-                      color: AppColors.amber,
+                    style: TextStyle(
+                      color: p.amber,
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
                     ),
@@ -203,19 +210,21 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
                   children: [
                     Expanded(
                       child: _metric(
+                        p,
                         'Upload',
                         rate('uploadSpeedMbps'),
                         Icons.north_rounded,
-                        AppColors.cyan,
+                        p.cyan,
                       ),
                     ),
                     const SizedBox(width: 9),
                     Expanded(
                       child: _metric(
+                        p,
                         'Download',
                         rate('downloadSpeedMbps'),
                         Icons.south_rounded,
-                        AppColors.violet,
+                        p.emerald,
                       ),
                     ),
                   ],
@@ -225,23 +234,25 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
                   children: [
                     Expanded(
                       child: _metric(
+                        p,
                         'Latency',
                         _session['latency'] == null
                             ? 'Not measured'
                             : '${_session['latency']} ms',
                         Icons.speed_rounded,
-                        AppColors.emerald,
+                        p.emerald,
                       ),
                     ),
                     const SizedBox(width: 9),
                     Expanded(
                       child: _metric(
+                        p,
                         'Packet loss',
                         _session['packetLoss'] == null
                             ? 'Not measured'
                             : '${_session['packetLoss']}%',
                         Icons.signal_cellular_alt_rounded,
-                        AppColors.amber,
+                        p.amber,
                       ),
                     ),
                   ],
@@ -249,7 +260,7 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
               ],
             ),
           ),
-          const Divider(height: 1),
+          Divider(height: 1, color: p.borderSubtle),
           InkWell(
             onTap: () => setState(() => _showDetails = !_showDetails),
             borderRadius: const BorderRadius.vertical(
@@ -259,11 +270,11 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'Connection details',
                       style: TextStyle(
-                        color: AppColors.textSecondary,
+                        color: p.textSecondary,
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                       ),
@@ -273,7 +284,7 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
                     _showDetails
                         ? Icons.keyboard_arrow_up_rounded
                         : Icons.keyboard_arrow_down_rounded,
-                    color: AppColors.textMuted,
+                    color: p.textMuted,
                   ),
                 ],
               ),
@@ -285,37 +296,39 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _detailRow('Participation session', sessionId),
-                  _detailRow('Routing session', routingSession),
-                  _detailRow('Node region', region),
+                  _detailRow(p, 'Participation session', sessionId),
+                  _detailRow(p, 'Routing session', routingSession),
+                  _detailRow(p, 'Node region', region),
                   _detailRow(
+                    p,
                     'Accounted bandwidth',
                     '${_session['bandwidthConsumedMB'] ?? 0} MB',
                   ),
                   _detailRow(
+                    p,
                     'Connection stability',
                     _session['stabilityJitterMs'] == null
                         ? 'Not measured'
                         : '${_session['stabilityJitterMs']} ms probe jitter',
                   ),
                   if (_session['packetLossSource'] != null)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
                       child: Text(
                         'Packet loss is estimated from four STUN probes. It is not the HTTP task failure rate.',
                         style: TextStyle(
-                          color: AppColors.textMuted,
+                          color: p.textMuted,
                           fontSize: 10,
                           height: 1.4,
                         ),
                       ),
                     ),
-                  const Padding(
-                    padding: EdgeInsets.only(top: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
                     child: Text(
                       'Updated every 5 seconds. Throughput comes from routing counters, not the configured speed cap.',
                       style: TextStyle(
-                        color: AppColors.textMuted,
+                        color: p.textMuted,
                         fontSize: 10,
                         height: 1.4,
                       ),
@@ -329,7 +342,7 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
     );
   }
 
-  Widget _detailRow(String label, String value) => Padding(
+  Widget _detailRow(NetSharePalette p, String label, String value) => Padding(
     padding: const EdgeInsets.only(top: 9),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -338,14 +351,14 @@ class _LiveNodeMetricsState extends State<LiveNodeMetrics> {
           width: 130,
           child: Text(
             label,
-            style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
+            style: TextStyle(color: p.textMuted, fontSize: 11),
           ),
         ),
         Expanded(
           child: SelectableText(
             value,
-            style: const TextStyle(
-              color: AppColors.textSecondary,
+            style: TextStyle(
+              color: p.textSecondary,
               fontSize: 11,
             ),
           ),

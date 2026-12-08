@@ -2,159 +2,143 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { Sun, ArrowUpRight, CheckCircle2, RotateCw } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
+import OtpCodeInput, { OTP_LENGTH } from "../../components/auth/OtpCodeInput";
+import {
+  clearPendingVerification,
+  getRemainingCooldownSeconds,
+  loadPendingVerification,
+  savePendingVerification,
+} from "../../context/authSessionHelpers";
 import "./Register.css";
 
-const OTP_LENGTH = 6;
 const RESEND_COOLDOWN_SECONDS = 60;
 
 function VerifyResetOtp() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const [digits, setDigits] = useState(["", "", "", "", "", ""]);
+  const initialPending = loadPendingVerification("reset");
+  const email = location.state?.email || initialPending?.email || "";
+
+  const [otp, setOtp] = useState("");
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
   const [error, setError] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
+  const [successMessage, setSuccessMessage] = useState(() => initialPending?.deliveryMessage || "");
   const [isVerified, setIsVerified] = useState(false);
-  const [cooldown, setCooldown] = useState(0);
+  const [cooldown, setCooldown] = useState(() => getRemainingCooldownSeconds(initialPending));
+  const submittingRef = useRef(false);
 
-  // In development mode, devOtp might be provided by backend for testing
-  const [devOtp, setDevOtp] = useState(() => (import.meta.env.DEV ? location.state?.devOtp : undefined));
+  useEffect(() => {
+    if (location.state?.email) {
+      savePendingVerification("reset", { email: location.state.email });
+    }
+  }, [location.state]);
 
-  const inputRefs = useRef([]);
-  const email = location.state?.email || "";
-
-  // Guard: if no email in state, redirect back to forgot-password
   useEffect(() => {
     if (!email) {
       navigate("/forgot-password", { replace: true });
     }
   }, [email, navigate]);
 
-  // Focus the first input on load
   useEffect(() => {
-    inputRefs.current[0]?.focus();
-  }, []);
-
-  // Cooldown countdown
-  useEffect(() => {
-    if (cooldown <= 0) return;
+    if (cooldown <= 0) return undefined;
     const timer = setInterval(() => {
       setCooldown((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => clearInterval(timer);
   }, [cooldown]);
 
-  const handleDigitChange = (index, value) => {
-    const char = value.replace(/\D/g, "").slice(-1);
-    const newDigits = [...digits];
-    newDigits[index] = char;
-    setDigits(newDigits);
-    setError("");
-
-    if (char && index < OTP_LENGTH - 1) {
-      inputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handleKeyDown = (index, e) => {
-    if (e.key === "Backspace") {
-      if (digits[index] === "" && index > 0) {
-        inputRefs.current[index - 1]?.focus();
-      }
-    } else if (e.key === "ArrowLeft" && index > 0) {
-      inputRefs.current[index - 1]?.focus();
-    } else if (e.key === "ArrowRight" && index < OTP_LENGTH - 1) {
-      inputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handlePaste = (e) => {
-    e.preventDefault();
-    const pastedText = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, OTP_LENGTH);
-    if (!pastedText) return;
-
-    const newDigits = [...digits];
-    for (let i = 0; i < OTP_LENGTH; i++) {
-      newDigits[i] = pastedText[i] || "";
-    }
-    setDigits(newDigits);
-    setError("");
-
-    const nextIndex = Math.min(pastedText.length, OTP_LENGTH - 1);
-    inputRefs.current[nextIndex]?.focus();
-  };
-
-  const fullOtp = digits.join("");
-
   const submitVerification = useCallback(
     async (codeToVerify) => {
-      const otpCode = codeToVerify || fullOtp;
-      if (otpCode.length < OTP_LENGTH) {
-        setError("Please enter the complete 6-digit reset code.");
+      const otpCode = String(codeToVerify || otp).replace(/\D/g, "");
+      if (otpCode.length < OTP_LENGTH || submittingRef.current || isVerified) {
+        if (otpCode.length < OTP_LENGTH) {
+          setError("Please enter the complete 6-digit verification code.");
+        }
         return;
       }
 
+      submittingRef.current = true;
       setError("");
+      setSuccessMessage("");
       setLoading(true);
 
       try {
-        await axiosInstance.post("/auth/verify-reset-otp", {
+        const res = await axiosInstance.post("/auth/verify-reset-otp", {
           email,
           otp: otpCode,
         });
 
         setIsVerified(true);
-        setSuccessMessage("Code verified successfully! Proceeding to set new password...");
+        setSuccessMessage("Code verified! Redirecting to set your new password...");
+        savePendingVerification("reset", {
+          email,
+          resetToken: res.data?.resetToken || null,
+          otp: otpCode,
+        });
 
         setTimeout(() => {
           navigate("/reset-password", {
             state: {
               email,
+              resetToken: res.data?.resetToken || null,
               otp: otpCode,
             },
           });
-        }, 1000);
+        }, 700);
       } catch (err) {
         setError(err.response?.data?.message || "Invalid or expired reset code.");
       } finally {
+        submittingRef.current = false;
         setLoading(false);
       }
     },
-    [email, fullOtp, navigate]
+    [email, otp, isVerified, navigate]
   );
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    submitVerification();
+    void submitVerification();
   };
 
   const handleResend = async () => {
-    if (cooldown > 0 || resending) return;
+    if (cooldown > 0 || resending || loading || isVerified) return;
     setError("");
     setSuccessMessage("");
     setResending(true);
 
     try {
       const res = await axiosInstance.post("/auth/forgot-password", { email });
-      setCooldown(RESEND_COOLDOWN_SECONDS);
-
-      if (import.meta.env.DEV && res.data.devOtp) {
-        setDevOtp(res.data.devOtp);
-      }
-
-      setSuccessMessage("A fresh verification code has been dispatched.");
+      const nextCooldown = Number(res.data?.resendCooldownSeconds || RESEND_COOLDOWN_SECONDS);
+      setCooldown(nextCooldown);
+      savePendingVerification("reset", {
+        email,
+        cooldownSeconds: nextCooldown,
+        deliveryMessage: res.data?.message || "Check your email for your verification code, including your Spam folder.",
+      });
+      setSuccessMessage(
+        res.data?.message || "Check your email for your verification code, including your Spam folder."
+      );
     } catch (err) {
-      setError(err.response?.data?.message || "Failed to resend code. Please try again shortly.");
+      const data = err.response?.data;
+      const retrySec = Number(data?.retryAfterSeconds || data?.error?.retryAfterSeconds || 0);
+      if (retrySec > 0) {
+        setCooldown(retrySec);
+      }
+      setError(data?.message || "We couldn't send your verification code. Please try again.");
     } finally {
       setResending(false);
     }
   };
 
+  const handleChangeEmail = () => {
+    clearPendingVerification("reset");
+    navigate("/forgot-password");
+  };
+
   return (
     <div className="ps-auth-page">
-      {/* Top Header */}
       <header className="ps-header">
         <div className="ps-header-inner">
           <Link to="/" className="ps-brand">
@@ -184,7 +168,7 @@ function VerifyResetOtp() {
             <span className="ps-brand-name">NetShare</span>
           </Link>
 
-          <Link to="/login" className="ps-nav-link">
+          <Link to="/login" onClick={() => clearPendingVerification("reset")} className="ps-nav-link">
             <Sun size={14} className="ps-nav-sun" />
             <span>Back to Login</span>
             <ArrowUpRight size={13} className="ps-nav-arrow" />
@@ -192,18 +176,17 @@ function VerifyResetOtp() {
         </div>
       </header>
 
-      {/* Main Centered View */}
       <main className="ps-main-container">
         <div className="ps-otp-wrapper">
           <div className="ps-card ps-otp-card">
             <div className="ps-eyebrow">
               <span className="ps-eyebrow-dot" />
-              <span>CODE VERIFICATION</span>
+              <span>PASSWORD RECOVERY</span>
             </div>
 
-            <h1 className="ps-card-title">Verify reset code.</h1>
+            <h1 className="ps-card-title">Verify your email.</h1>
             <p className="ps-card-subtitle">
-              Enter the 6-digit confirmation code sent to{" "}
+              Enter the 6-digit password reset code sent to{" "}
               <strong className="ps-target-email">{email}</strong>
             </p>
 
@@ -220,83 +203,54 @@ function VerifyResetOtp() {
               </div>
             )}
 
-            {/* Development OTP Banner (Local Dev Only) */}
-            {import.meta.env.DEV && devOtp && (
-              <div className="ps-alert-dev" role="note">
-                <span className="ps-dev-badge">DEV ONLY</span>
-                <span>Reset OTP: <strong>{devOtp}</strong></span>
-                <button
-                  type="button"
-                  className="ps-dev-fill-btn"
-                  onClick={() => {
-                    const chars = String(devOtp).split("").slice(0, OTP_LENGTH);
-                    setDigits(chars);
-                    submitVerification(String(devOtp));
-                  }}
-                >
-                  Auto-fill
-                </button>
-              </div>
-            )}
-
             <form className="ps-form" onSubmit={handleSubmit}>
-              <div className="ps-otp-inputs" onPaste={handlePaste}>
-                {digits.map((digit, index) => (
-                  <input
-                    key={index}
-                    ref={(el) => (inputRefs.current[index] = el)}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={1}
-                    value={digit}
-                    onChange={(e) => handleDigitChange(index, e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(index, e)}
-                    className={`ps-otp-digit ${digit ? "has-value" : ""}`}
-                    aria-label={`Digit ${index + 1}`}
-                    disabled={loading || isVerified}
-                  />
-                ))}
-              </div>
+              <OtpCodeInput
+                value={otp}
+                onChange={(nextOtp) => {
+                  setOtp(nextOtp);
+                  if (error) setError("");
+                }}
+                disabled={loading || isVerified}
+              />
 
               <button
                 className="ps-submit-btn"
                 type="submit"
-                disabled={loading || fullOtp.length < OTP_LENGTH || isVerified}
+                disabled={loading || otp.length < OTP_LENGTH || isVerified}
               >
                 {loading ? "Verifying..." : isVerified ? "Verified!" : "Verify Code"}
               </button>
 
               <div className="ps-otp-resend-row">
-                <span className="ps-link-muted">Didn't receive the code?</span>
+                <span className="ps-link-muted">Didn&apos;t receive the code?</span>
                 <button
                   type="button"
                   className="ps-resend-btn"
                   onClick={handleResend}
-                  disabled={cooldown > 0 || resending || loading}
+                  disabled={cooldown > 0 || resending || loading || isVerified}
                 >
                   {resending ? (
                     <>
                       <RotateCw size={13} className="ps-spin" />
-                      <span>Resending...</span>
+                      <span>Sending...</span>
                     </>
                   ) : cooldown > 0 ? (
                     <span>Resend in {cooldown}s</span>
                   ) : (
-                    <span>Resend code</span>
+                    <span>Resend Code</span>
                   )}
                 </button>
               </div>
 
               <div className="ps-card-footer-links">
                 <p className="ps-link-line">
-                  <Link to="/login" className="ps-link-action">
-                    Back to Login &raquo;
-                  </Link>
+                  <button type="button" onClick={handleChangeEmail} className="ps-resend-btn">
+                    Change email
+                  </button>
                 </p>
                 <p className="ps-link-line">
-                  <Link to="/forgot-password" className="ps-link-muted">
-                    Request code for another email
+                  <Link to="/login" onClick={() => clearPendingVerification("reset")} className="ps-link-action">
+                    Back to Login &raquo;
                   </Link>
                 </p>
               </div>
@@ -305,7 +259,6 @@ function VerifyResetOtp() {
         </div>
       </main>
 
-      {/* Footer */}
       <footer className="ps-footer">
         <div className="ps-footer-inner">
           <span className="ps-footer-copy">© 2026 NetShare Inc.</span>

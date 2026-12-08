@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/theme/theme_controller.dart';
 
 class StatusBadge extends StatelessWidget {
   final String text;
@@ -12,7 +13,7 @@ class StatusBadge extends StatelessWidget {
     this.showDot = true,
   });
 
-  _StatusColors _resolveColors() {
+  _StatusColors _resolveColors(NetSharePalette p) {
     final value = text.toLowerCase().trim();
 
     if (value == 'active' ||
@@ -21,11 +22,11 @@ class StatusBadge extends StatelessWidget {
         value == 'settled' ||
         value == 'verified' ||
         value == 'live') {
-      return const _StatusColors(
-        bg: Color(0x2610B981), // rgba(16, 185, 129, 0.15)
-        text: Color(0xFF34D399),
-        border: Color(0x4D10B981), // rgba(16, 185, 129, 0.3)
-        dot: Color(0xFF10B981),
+      return _StatusColors(
+        bg: p.emerald.withValues(alpha: 0.14),
+        text: p.emerald,
+        border: p.emerald.withValues(alpha: 0.3),
+        dot: p.emerald,
       );
     }
 
@@ -34,20 +35,20 @@ class StatusBadge extends StatelessWidget {
         value == 'assigned' ||
         value == 'approved' ||
         value == 'draining') {
-      return const _StatusColors(
-        bg: Color(0x26F59E0B), // rgba(245, 158, 11, 0.15)
-        text: Color(0xFFFBBF24),
-        border: Color(0x4DF59E0B),
-        dot: Color(0xFFF59E0B),
+      return _StatusColors(
+        bg: p.amber.withValues(alpha: 0.14),
+        text: p.amber,
+        border: p.amber.withValues(alpha: 0.3),
+        dot: p.amber,
       );
     }
 
     if (value == 'paused') {
-      return const _StatusColors(
-        bg: Color(0x268B5CF6),
-        text: Color(0xFFA78BFA),
-        border: Color(0x4D8B5CF6),
-        dot: Color(0xFF8B5CF6),
+      return _StatusColors(
+        bg: p.textSecondary.withValues(alpha: 0.12),
+        text: p.textSecondary,
+        border: p.textSecondary.withValues(alpha: 0.25),
+        dot: p.textSecondary,
       );
     }
 
@@ -55,26 +56,27 @@ class StatusBadge extends StatelessWidget {
         value == 'cancelled' ||
         value == 'rejected' ||
         value == 'error') {
-      return const _StatusColors(
-        bg: Color(0x26EF4444), // rgba(239, 68, 68, 0.15)
-        text: Color(0xFFF87171),
-        border: Color(0x4DEF4444),
-        dot: Color(0xFFEF4444),
+      return _StatusColors(
+        bg: p.rose.withValues(alpha: 0.14),
+        text: p.rose,
+        border: p.rose.withValues(alpha: 0.3),
+        dot: p.rose,
       );
     }
 
     // Inactive / Standby / Stopped default
-    return const _StatusColors(
-      bg: Color(0x2694A3B8), // rgba(148, 163, 184, 0.15)
-      text: Color(0xFFA2A6AB),
-      border: Color(0x4D94A3B8),
-      dot: Color(0xFFA2A6AB),
+    return _StatusColors(
+      bg: p.textMuted.withValues(alpha: 0.14),
+      text: p.textSecondary,
+      border: p.textMuted.withValues(alpha: 0.28),
+      dot: p.textMuted,
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final styles = _resolveColors();
+    final p = NetSharePalette.of(context);
+    final styles = _resolveColors(p);
     final badgeColor = color ?? styles.text;
 
     return Container(

@@ -1,14 +1,21 @@
 import 'package:flutter/material.dart';
 
-import '../../core/theme/app_theme.dart';
+import '../../core/theme/theme_controller.dart';
 import '../../services/auth_service.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/custom_text_field.dart';
 
 class ResetPasswordScreen extends StatefulWidget {
   final String email;
+  final String? resetToken;
+  final String? otpFallback;
 
-  const ResetPasswordScreen({super.key, required this.email});
+  const ResetPasswordScreen({
+    super.key,
+    required this.email,
+    this.resetToken,
+    this.otpFallback,
+  });
 
   @override
   State<ResetPasswordScreen> createState() => _ResetPasswordScreenState();
@@ -19,6 +26,14 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   final passwordController = TextEditingController();
   final confirmPasswordController = TextEditingController();
   bool isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.otpFallback != null) {
+      otpController.text = widget.otpFallback!;
+    }
+  }
 
   @override
   void dispose() {
@@ -32,8 +47,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     final otp = otpController.text.trim();
     final password = passwordController.text.trim();
     final confirmPassword = confirmPasswordController.text.trim();
+    final hasResetToken = widget.resetToken != null && widget.resetToken!.isNotEmpty;
 
-    if (otp.isEmpty || password.isEmpty || confirmPassword.isEmpty) {
+    if ((!hasResetToken && otp.isEmpty) || password.isEmpty || confirmPassword.isEmpty) {
       showMessage('All fields are required');
       return;
     }
@@ -43,8 +59,11 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       return;
     }
 
-    if (password.length < 8) {
-      showMessage('Password must be at least 8 characters');
+    if (password.length < 8 ||
+        !RegExp(r'[A-Z]').hasMatch(password) ||
+        !RegExp(r'[a-z]').hasMatch(password) ||
+        !RegExp(r'\d').hasMatch(password)) {
+      showMessage('Password must be 8+ chars with uppercase, lowercase, and a number');
       return;
     }
 
@@ -53,15 +72,14 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     try {
       await AuthService.resetPassword(
         email: widget.email,
-        otp: otp,
+        resetToken: widget.resetToken,
+        otp: hasResetToken ? null : otp,
         newPassword: password,
       );
 
       if (!mounted) return;
 
       showMessage('Password reset successfully. You can now sign in.');
-
-      // Go back to login screen
       Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (e) {
       showMessage(e.toString().replaceAll('Exception:', '').trim());
@@ -77,28 +95,32 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
+    final hasResetToken = widget.resetToken != null && widget.resetToken!.isNotEmpty;
     return Scaffold(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: p.canvas,
       appBar: AppBar(
+        backgroundColor: p.canvas,
+        foregroundColor: p.textPrimary,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'NETSHARE  /  SECURITY',
               style: TextStyle(
-                color: AppColors.cyan.withValues(alpha: 0.8),
+                color: p.cyan.withValues(alpha: 0.85),
                 fontSize: 10,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1.2,
               ),
             ),
             const SizedBox(height: 2),
-            const Text(
+            Text(
               'Set New Password',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w800,
-                color: AppColors.textPrimary,
+                color: p.textPrimary,
               ),
             ),
           ],
@@ -110,20 +132,20 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Enter Verification Code & Password',
+              Text(
+                'Create New Password',
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w900,
-                  color: AppColors.textPrimary,
+                  color: p.textPrimary,
                   letterSpacing: -0.4,
                 ),
               ),
               const SizedBox(height: 6),
               Text(
-                'Enter the 6-digit OTP dispatched to ${widget.email} and specify your new secure password.',
-                style: const TextStyle(
-                  color: AppColors.textSecondary,
+                'Set a strong new password for ${widget.email}. Active sessions will be signed out.',
+                style: TextStyle(
+                  color: p.textSecondary,
                   fontSize: 13,
                   height: 1.4,
                 ),
@@ -132,24 +154,26 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
               Container(
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
-                  color: AppColors.surface,
+                  color: p.surface,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.border),
+                  border: Border.all(color: p.border),
                 ),
                 child: Column(
                   children: [
-                    CustomTextField(
-                      controller: otpController,
-                      label: '6-Digit Verification Code',
-                      hint: '000000',
-                      icon: Icons.pin_outlined,
-                      keyboardType: TextInputType.number,
-                    ),
-                    const SizedBox(height: 14),
+                    if (!hasResetToken) ...[
+                      CustomTextField(
+                        controller: otpController,
+                        label: '6-Digit Verification Code',
+                        hint: '000000',
+                        icon: Icons.pin_outlined,
+                        keyboardType: TextInputType.number,
+                      ),
+                      const SizedBox(height: 14),
+                    ],
                     CustomTextField(
                       controller: passwordController,
                       label: 'New Account Password',
-                      hint: 'At least 8 characters',
+                      hint: 'Min 8 chars, 1 uppercase, 1 number',
                       icon: Icons.lock_outline_rounded,
                       obscureText: true,
                     ),
@@ -163,8 +187,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                     ),
                     const SizedBox(height: 20),
                     CustomButton(
-                      text: 'Reset Password & Proceed',
-                      icon: Icons.check_circle_outline_rounded,
+                      text: 'Update Password',
+                      icon: Icons.lock_reset_rounded,
                       isLoading: isLoading,
                       onPressed: submit,
                     ),

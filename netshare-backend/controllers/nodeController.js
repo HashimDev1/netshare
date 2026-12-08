@@ -20,11 +20,18 @@ import {
   isPrivateOrLocalIp,
   normalizeCountry,
   anonymizeIp,
+  getCountryFlag,
+  classifyEgressConnection,
+  issueEgressChallenge,
+  verifyEgressChallenge,
 } from "../services/geoIpService.js";
+import { abortAndroidRoutesForNode } from "../services/secureTaskRoutingService.js";
 import { broadcastNodeStatus, updateConnectedNodeSnapshot } from "../services/socketService.js";
 import logger from '../lib/logger.js';
 import config from '../config/env.js';
 import TaskResult from '../models/TaskResult.js';
+import { fromSubunits, normalizeCredits, toSubunits } from '../services/creditPrecision.js';
+import { getActivePricingPolicy } from '../services/pricingService.js';
 
 // A configured/default node score is not a measured task outcome rate.
 const recordedOutcomeRate = async nodeId => {
@@ -79,6 +86,7 @@ export const getAvailableRegions = async (req, res) => {
         totalBusyNodes: summary.totalBusyNodes,
         totalOfflineNodes: summary.totalOfflineNodes,
         countriesWithAvailableNodes: summary.countriesWithAvailableNodes,
+        devLocalhostTestingActive: Boolean(summary.devLocalhostTestingActive),
         lastRefreshedAt: summary.lastRefreshedAt,
       },
       countries: regions,
@@ -204,13 +212,12 @@ export const getNodeDashboard = async (req, res) => {
       userId: req.user._id,
       type: "credit",
       status: 'completed',
-      idempotencyKey: /^task-reward:/,
+      $or: [{ idempotencyKey: /^task-reward:/ }, { category: "node_reward" }],
       createdAt: { $gte: startOfToday },
     });
 
-    const creditsEarnedToday = todayTransactions.reduce(
-      (sum, tx) => sum + (tx.amount || 0),
-      0
+    const creditsEarnedToday = fromSubunits(
+      todayTransactions.reduce((sum, tx) => sum + toSubunits(tx.amount || 0), 0)
     );
 
     // Fetch active session if any
@@ -219,8 +226,11 @@ export const getNodeDashboard = async (req, res) => {
       status: "active",
     }).sort({ createdAt: -1 });
 
-    const wallet = await Wallet.findOne({ userId: req.user._id });
-    const outcome = await recordedOutcomeRate(node._id);
+    const [wallet, outcome, activePolicy] = await Promise.all([
+      Wallet.findOne({ userId: req.user._id }),
+      recordedOutcomeRate(node._id),
+      getActivePricingPolicy(),
+    ]);
 
     return res.json({
       status: node.status,
@@ -230,8 +240,10 @@ export const getNodeDashboard = async (req, res) => {
       downloadSpeedCap: node.downloadSpeedCapMbps || 10,
       activeTasks: node.currentActiveTasks || 0,
       creditsEarned: creditsEarnedToday,
-      lifetimeCredits: wallet?.earnedCredits || wallet?.balance || 0,
-      walletBalance: wallet?.balance || 0,
+      lifetimeCredits: normalizeCredits(wallet?.earnedCredits ?? wallet?.balance ?? 0),
+      walletBalance: normalizeCredits(wallet?.balance ?? 0),
+      withdrawableCredits: normalizeCredits(Math.min(wallet?.balance ?? 0, wallet?.withdrawableCredits ?? 0)),
+      pkrPerCredit: Number(activePolicy.pkrPerCredit || 1),
       reliabilityScore: outcome.rate,
       successRate: outcome.rate,
       reliabilitySampleCount: outcome.samples,
@@ -242,6 +254,18 @@ export const getNodeDashboard = async (req, res) => {
         deviceId: node.deviceId,
         deviceFingerprint: node.deviceFingerprint,
         region: node.region,
+        countryCode: node.egressCountryCode || node.countryCode || 'UNKNOWN',
+        countryName: node.egressCountryName || node.countryName || 'Unknown',
+        flag: getCountryFlag(node.egressCountryCode || node.countryCode),
+        egressVerified: Boolean(node.egressVerified),
+        verificationStatus: node.verificationStatus || (node.egressVerified ? 'verified' : 'unverified'),
+        egressConnectionClass: node.egressConnectionClass || 'unknown',
+        externalVpnDetected: Boolean(node.externalVpnDetected),
+        vpnRouted: Boolean(node.vpnRouted),
+        splitTunnelDetected: Boolean(node.splitTunnelDetected),
+        networkType: node.lastNetworkType || 'unknown',
+        networkRevision: node.networkRevision || 0,
+        egressDetectedAt: node.egressDetectedAt || null,
         maxConcurrentTasks: node.maxConcurrentTasks,
         lastSeenAt: node.lastSeenAt,
       },
@@ -981,20 +1005,27 @@ export const getEgressEcho = async (req, res) => {
     const geo = resolveIpLocation(directIp);
     const ipVerified = !geo.isPrivate;
     const countryResolved = ipVerified && geo.countryCode !== 'UNKNOWN' && geo.confidence === 'high';
+    const countryCode = countryResolved ? geo.countryCode : 'UNKNOWN';
+    const egressChallengeToken = issueEgressChallenge({
+      userId: req.user._id,
+      observedIp: directIp || '',
+    });
     res.set("Cache-Control", "no-store");
     return res.json({
       isPrivate: geo.isPrivate,
       verified: ipVerified,
       ipVerified,
       countryResolved,
-      countryCode: countryResolved ? geo.countryCode : 'UNKNOWN',
+      countryCode,
       countryName: countryResolved ? geo.countryName : 'Unknown',
+      flag: getCountryFlag(countryCode),
       confidence: countryResolved ? geo.confidence : 'none',
       maskedIp: anonymizeIp(directIp),
       detectionMethod: ipVerified ? 'backend_http_egress' : (geo.detectionMethod || 'local_loopback'),
       geoDetectionMethod: geo.detectionMethod || 'none',
       geoProvider: geo.provider || null,
       geoDatabaseVersion: geo.databaseVersion || null,
+      egressChallengeToken,
       observedAt: new Date().toISOString(),
     });
   } catch (error) {
@@ -1031,7 +1062,46 @@ export const verifyNodeEgress = async (req, res) => {
     }
 
     const directIp = extractClientIp(req, config.trustProxy, config.trustedProxyIps);
+
+    // Reject replayed, expired, cross-user, or IP-mismatched challenge tokens when supplied.
+    const challengeToken = typeof req.body?.egressChallengeToken === 'string'
+      ? req.body.egressChallengeToken.trim()
+      : '';
+    if (challengeToken) {
+      const challengeCheck = verifyEgressChallenge(challengeToken, {
+        userId: req.user._id,
+        nodeId: node._id,
+        currentIp: directIp || '',
+      });
+      if (!challengeCheck.valid) {
+        return res.status(403).json({
+          message: `Egress challenge rejected: ${challengeCheck.reason}`,
+          code: 'EGRESS_CHALLENGE_REJECTED',
+        });
+      }
+    }
+
+    // Reject stale verification updates carrying an older networkRevision.
+    const submittedRevision = Number(req.body?.networkRevision);
+    if (Number.isInteger(submittedRevision) && submittedRevision < (node.networkRevision || 0)) {
+      return res.status(409).json({
+        message: 'Stale network revision; fresh re-verification is required',
+        code: 'STALE_NETWORK_REVISION',
+        currentNetworkRevision: node.networkRevision || 0,
+      });
+    }
+
     const egress = resolveEgressFromRequest({ directIp });
+
+    // Log rejected spoofing attempts without ever trusting client-claimed country/region fields
+    if (req.body?.countryCode || req.body?.countryName || req.body?.region || req.body?.egressVerified !== undefined) {
+      logger.warn({
+        nodeId: node._id,
+        userId: req.user._id,
+        claimedCountryCode: req.body?.countryCode || null,
+        claimedRegion: req.body?.region || null,
+      }, 'Ignored untrusted client-supplied region/country fields in verify-egress');
+    }
 
     // Optional unverified device-side diagnostic IP (stored strictly apart; never authoritative)
     const reportedProbeIp = typeof req.body?.observedPublicIp === 'string' ? req.body.observedPublicIp.trim() : null;
@@ -1041,8 +1111,26 @@ export const verifyNodeEgress = async (req, res) => {
       ? req.body.networkType.trim().slice(0, 32) || 'unknown'
       : 'unknown';
     const externalVpnDetected = Boolean(req.body?.externalVpnActive);
+    const hasVpnRoutedField = typeof req.body?.vpnRouted === 'boolean';
+    const vpnRouted = hasVpnRoutedField ? req.body.vpnRouted : externalVpnDetected;
+
+    // Detect split tunneling:
+    // 1. OS reports external VPN app active, yet default app route lacks TRANSPORT_VPN; OR
+    // 2. Both backend HTTP peer and device task HTTP probe are resolved to DIFFERENT countries.
+    const crossPathCountryConflict = Boolean(
+      egress.verified &&
+      egress.countryResolved &&
+      deviceObserved.countryCode &&
+      deviceObserved.countryCode !== 'UNKNOWN' &&
+      deviceObserved.countryCode !== egress.countryCode
+    );
+    const splitTunnelDetected = Boolean(
+      (externalVpnDetected && hasVpnRoutedField && req.body.vpnRouted === false) ||
+      crossPathCountryConflict
+    );
+
     const now = new Date();
-    const countryResolved = Boolean(egress.verified && egress.countryResolved);
+    const countryResolved = Boolean(egress.verified && egress.countryResolved && !splitTunnelDetected);
     const expiresAt = countryResolved
       ? new Date(now.getTime() + config.egressCountryMaxAgeMs)
       : null;
@@ -1061,8 +1149,22 @@ export const verifyNodeEgress = async (req, res) => {
     node.egressDetectedAt = now;
     node.egressExpiresAt = expiresAt;
     node.egressDetectionMethod = egress.method;
-    node.egressVerified = Boolean(egress.verified);
+    node.egressVerified = Boolean(countryResolved);
+    node.taskEgressVerified = Boolean(countryResolved);
     node.externalVpnDetected = externalVpnDetected;
+    node.vpnRouted = vpnRouted;
+    node.splitTunnelDetected = splitTunnelDetected;
+    node.egressConnectionClass = classifyEgressConnection({
+      externalVpnDetected,
+      vpnRouted,
+      splitTunnelDetected,
+      verified: countryResolved,
+    });
+    node.verificationStatus = countryResolved ? 'verified' : (egress.isPrivate ? 'unverified' : 'failed');
+    node.verificationError = splitTunnelDetected
+      ? 'Split-tunnel routing mismatch detected between VPN and task HTTP path'
+      : (countryResolved ? '' : (egress.isPrivate ? 'Backend saw local/private peer' : 'GeoIP lookup did not resolve country'));
+    node.networkRevision = (node.networkRevision || 0) + 1;
     node.lastNetworkType = networkType;
     node.lastSeenAt = now;
 
@@ -1080,9 +1182,9 @@ export const verifyNodeEgress = async (req, res) => {
       node.countryName = 'Unknown';
       node.region = 'UNKNOWN';
       node.geoConfidence = 'none';
-      node.geoDetectionMethod = egress.isPrivate
-        ? 'local_loopback'
-        : (egress.geoDetectionMethod || 'geoip_unmapped');
+      node.geoDetectionMethod = splitTunnelDetected
+        ? 'split_tunnel_rejected'
+        : (egress.isPrivate ? 'local_loopback' : (egress.geoDetectionMethod || 'geoip_unmapped'));
       node.geoProvider = egress.geoProvider || '';
       node.geoDatabaseVersion = egress.geoDatabaseVersion || '';
       node.geoDetectedAt = now;
@@ -1091,16 +1193,23 @@ export const verifyNodeEgress = async (req, res) => {
     await node.save();
     updateConnectedNodeSnapshot(node);
 
+    const flag = getCountryFlag(node.egressCountryCode);
     broadcastNodeStatus(node._id.toString(), {
       status: node.status,
       online: node.status === 'active',
       countryCode: node.egressCountryCode,
       countryName: node.egressCountryName,
+      flag,
       egressVerified: node.egressVerified,
+      verificationStatus: node.verificationStatus,
+      egressConnectionClass: node.egressConnectionClass,
       countryResolved,
       geoConfidence: node.geoConfidence,
       externalVpnDetected: node.externalVpnDetected,
+      vpnRouted: node.vpnRouted,
+      splitTunnelDetected: node.splitTunnelDetected,
       networkType: node.lastNetworkType,
+      networkRevision: node.networkRevision,
       observedIp: node.egressIp,
       expiresAt: expiresAt ? expiresAt.toISOString() : null,
       lastSeenAt: now,
@@ -1109,11 +1218,15 @@ export const verifyNodeEgress = async (req, res) => {
     res.set("Cache-Control", "no-store");
     return res.json({
       verified: node.egressVerified,
-      ipVerified: node.egressVerified,
+      ipVerified: egress.verified,
       countryResolved,
       confidence: node.geoConfidence,
       countryCode: node.egressCountryCode,
       countryName: node.egressCountryName,
+      flag,
+      verificationStatus: node.verificationStatus,
+      verificationError: node.verificationError || null,
+      egressConnectionClass: node.egressConnectionClass,
       maskedIp: node.egressIp,
       deviceObservedIp: node.deviceObservedIp || '',
       deviceObservedCountryCode: node.deviceObservedCountryCode || 'UNKNOWN',
@@ -1123,7 +1236,10 @@ export const verifyNodeEgress = async (req, res) => {
       geoDatabaseVersion: node.geoDatabaseVersion || null,
       source: egress.source,
       externalVpnDetected: node.externalVpnDetected,
+      vpnRouted: node.vpnRouted,
+      splitTunnelDetected: node.splitTunnelDetected,
       networkType: node.lastNetworkType,
+      networkRevision: node.networkRevision,
       expiresAt: expiresAt ? expiresAt.toISOString() : null,
       node,
     });
@@ -1163,14 +1279,22 @@ export const reportNetworkState = async (req, res) => {
       ? req.body.networkType.trim().slice(0, 32) || 'unknown'
       : 'unknown';
     const externalVpnDetected = Boolean(req.body?.externalVpnActive);
+    const vpnRouted = Boolean(req.body?.vpnRouted ?? externalVpnDetected);
     const now = new Date();
 
     node.lastNetworkType = networkType;
     node.externalVpnDetected = externalVpnDetected;
+    node.vpnRouted = vpnRouted;
+    node.splitTunnelDetected = false;
+    node.egressConnectionClass = 'unknown';
+    node.verificationStatus = 'verifying';
+    node.verificationError = '';
+    node.networkRevision = (node.networkRevision || 0) + 1;
     node.lastSeenAt = now;
 
     // Unconditionally clear previously verified egress state across any network/VPN transition
     node.egressVerified = false;
+    node.taskEgressVerified = false;
     node.egressIp = '';
     node.egressCountryCode = 'UNKNOWN';
     node.egressCountryName = 'Unknown';
@@ -1186,24 +1310,34 @@ export const reportNetworkState = async (req, res) => {
     await node.save();
     updateConnectedNodeSnapshot(node);
 
+    await abortAndroidRoutesForNode(node._id.toString(), 'network_changed_during_task').catch(() => {});
+
     broadcastNodeStatus(node._id.toString(), {
       status: node.status,
       online: node.status === 'active',
       countryCode: node.countryCode,
       countryName: node.countryName,
+      flag: '',
       egressVerified: node.egressVerified,
+      verificationStatus: node.verificationStatus,
+      egressConnectionClass: node.egressConnectionClass,
       externalVpnDetected: node.externalVpnDetected,
+      vpnRouted: node.vpnRouted,
       networkType: node.lastNetworkType,
+      networkRevision: node.networkRevision,
       lastSeenAt: now,
     });
 
     return res.json({
       invalidated: true,
       egressVerified: node.egressVerified,
+      verificationStatus: node.verificationStatus,
       countryCode: node.countryCode,
       countryName: node.countryName,
       externalVpnDetected: node.externalVpnDetected,
+      vpnRouted: node.vpnRouted,
       networkType: node.lastNetworkType,
+      networkRevision: node.networkRevision,
     });
   } catch (error) {
     return res.status(500).json({

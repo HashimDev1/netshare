@@ -36,9 +36,22 @@ const digitalInventoryItemSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    expiryDate: {
+      type: Date,
+      default: null,
+    },
+    licenseTerms: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    isDemo: {
+      type: Boolean,
+      default: false,
+    },
     status: {
       type: String,
-      enum: ["available", "assigned", "revoked"],
+      enum: ["available", "reserved", "assigned", "disabled", "revoked"],
       default: "available",
     },
     assignedOrderId: {
@@ -166,6 +179,11 @@ const marketplaceProductSchema = new mongoose.Schema(
       type: String,
       default: "",
       trim: true,
+    },
+
+    isDemo: {
+      type: Boolean,
+      default: false,
     },
 
     digitalInventory: {

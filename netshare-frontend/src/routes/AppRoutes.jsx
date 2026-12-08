@@ -20,6 +20,7 @@ import Marketplace from "../pages/client/Marketplace";
 import CartPage from "../pages/client/CartPage";
 import CheckoutPage from "../pages/client/CheckoutPage";
 import PaymentResultPage from "../pages/client/PaymentResultPage";
+import TopUpResultPage from "../pages/client/TopUpResultPage";
 import MyOrders from "../pages/client/MyOrders";
 import OrderDetails from "../pages/client/OrderDetails";
 import UptimeMonitors from "../pages/client/UptimeMonitors";
@@ -36,6 +37,7 @@ import CreateSslMonitor from "../pages/client/CreateSslMonitor";
 import SslMonitorDetails from "../pages/client/SslMonitorDetails";
 import IntelligenceDashboard from "../pages/client/IntelligenceDashboard";
 import IntelligenceWorkspace from "../pages/client/IntelligenceWorkspace";
+import UniversalAgentWorkspace from "../pages/client/UniversalAgentWorkspace";
 
 import NodeDashboard from "../pages/node/NodeDashboard";
 import NodeParticipation from "../pages/node/NodeParticipation";
@@ -48,7 +50,9 @@ import ManageNodes from "../pages/admin/ManageNodes";
 import ManageTasks from "../pages/admin/ManageTasks";
 import ManageMonitors from "../pages/admin/ManageMonitors";
 import AdminIntelligence from "../pages/admin/AdminIntelligence";
+import AdminInfrastructure from "../pages/admin/AdminInfrastructure";
 import Transactions from "../pages/admin/Transactions";
+import AdminBilling from "../pages/admin/AdminBilling";
 import Payments from "../pages/admin/Payments";
 import Operations from '../pages/admin/Operations';
 import Disputes from '../pages/common/Disputes';
@@ -124,6 +128,7 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+      <Route path="/node/wallet/topup/result" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both", "admin"]}><TopUpResultPage /></RoleRoute></ProtectedRoute>} />
 
       <Route path="/node/orders" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><MyOrders /></RoleRoute></ProtectedRoute>} />
       <Route path="/node/marketplace" element={<ProtectedRoute><RoleRoute allowedRoles={["node_participant", "both"]}><Marketplace /></RoleRoute></ProtectedRoute>} />
@@ -176,6 +181,28 @@ function AppRoutes() {
           <ProtectedRoute>
             <RoleRoute allowedRoles={["platform_client", "both"]}>
               <IntelligenceWorkspace mode="detail" />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/agent"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <UniversalAgentWorkspace />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/client/agent/:sessionId"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <UniversalAgentWorkspace />
             </RoleRoute>
           </ProtectedRoute>
         }
@@ -303,6 +330,7 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+      <Route path="/client/wallet/topup/result" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><TopUpResultPage /></RoleRoute></ProtectedRoute>} />
 
       <Route
         path="/client/notifications"
@@ -424,11 +452,33 @@ function AppRoutes() {
       />
 
       <Route
+        path="/admin/infrastructure"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["admin"]}>
+              <AdminInfrastructure />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
         path="/admin/transactions"
         element={
           <ProtectedRoute>
             <RoleRoute allowedRoles={["admin"]}>
               <Transactions />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/admin/billing"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["admin"]}>
+              <AdminBilling />
             </RoleRoute>
           </ProtectedRoute>
         }

@@ -9,6 +9,7 @@ import Wallet from "../models/Wallet.js";
 import User from "../models/User.js";
 import AdminLog from "../models/AdminLog.js";
 import CreditTransaction from "../models/CreditTransaction.js";
+import ExecutionSettlement from "../models/ExecutionSettlement.js";
 import Notification from "../models/Notification.js";
 import RegionalUptimeMonitor from "../models/RegionalUptimeMonitor.js";
 import ContentChangeMonitor from "../models/ContentChangeMonitor.js";
@@ -20,13 +21,16 @@ import { failSslCertificateRun } from "../services/sslCertificateMonitorService.
 import generateSessionToken from "../utils/generateSessionToken.js";
 import { findAvailableNode } from "../services/taskAllocationService.js";
 import { deductCredits, addCredits, refundFailedTaskCredits } from "../services/walletService.js";
-import { enqueueTask, getIsRedisAvailable } from "../services/taskQueueService.js";
+import { enqueueTask } from "../services/taskQueueService.js";
+import { buildInfrastructureStatus } from "../services/infrastructureStatusService.js";
 import { getConnectedNodesList } from "../services/socketService.js";
-import { getCircuitBreakerState } from "../lib/mlCircuitBreaker.js";
-import { getGeoIpMetadata } from "../services/geoIpService.js";
+import { getGeoIpMetadata, resolveSupportedCountry } from "../services/geoIpService.js";
+import { getDevLocalhostDeviceRegion, isEligibleDevLocalhostNode } from "../config/localhostDevHelper.js";
+import { getGlobalAvailabilitySummary } from "../services/regionAvailabilityService.js";
 import { calculateReward } from "../services/rewardService.js";
 import BandwidthUsage from "../models/BandwidthUsage.js";
 import { estimateTaskPrice, PRICING_VERSION } from "../services/pricingService.js";
+import { getAiProviderHealth } from "../services/aiProviderService.js";
 import { runTransaction, supportsMongoTransactions } from '../lib/mongoTransaction.js';
 import { validateTarget } from '../services/targetValidationService.js';
 import logger from '../lib/logger.js';
@@ -34,38 +38,12 @@ import config from '../config/env.js';
 import { summarizeResult } from '../services/resultEvidenceService.js';
 import { notifyAndPush, emitUserEvent } from '../services/notificationService.js';
 import { PUBLIC_DATA_FETCH, validatePublicDataFetchSubmission, validatePublicDataFetchTarget } from '../services/publicDataFetchService.js';
-import { safepayProvider } from '../services/paymentProviders/safepayProvider.js';
 import {
   BROWSER_PAGE_INSPECT, isBrowserPageInspectAvailable, validateBrowserPageInspectSubmission,
   validateBrowserPageInspectTarget,
 } from '../services/browserPageInspectService.js';
 import SslCertificateMonitor from "../models/SslCertificateMonitor.js";
 import { SSL_CERTIFICATE_CHECK, validateSslCheckSubmission, validateSslCheckTarget } from "../services/sslCheckService.js";
-
-/**
- * Probes the local ML ranking microservice /ready endpoint with a tight timeout
- * so service status reporting reflects live model readiness without blocking.
- */
-const probeMlReadiness = async (mlServiceUrl) => {
-  if (!mlServiceUrl) return { reachable: false, ready: false, modelVersion: null };
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), Math.min(500, config.mlTimeoutMs || 500));
-  try {
-    const base = String(mlServiceUrl).replace(/\/+$/, "");
-    const response = await fetch(`${base}/ready`, { signal: controller.signal });
-    if (!response.ok) return { reachable: true, ready: false, modelVersion: null };
-    const payload = await response.json();
-    return {
-      reachable: true,
-      ready: payload?.ready === true && payload?.modelLoaded === true,
-      modelVersion: payload?.modelVersion || null,
-    };
-  } catch {
-    return { reachable: false, ready: false, modelVersion: null };
-  } finally {
-    clearTimeout(timeout);
-  }
-};
 
 const TRANSACTIONS_UNAVAILABLE_MESSAGE =
   'Task submission is unavailable until MongoDB is configured as a replica set.';
@@ -192,196 +170,152 @@ export const getClientDashboard = async (req, res) => {
 };
 
 export const getTaskCapabilities = (req, res) => res.json(
-  req?.query?.includeMeta === "1" ? buildCapabilitiesPayload() : buildBasicCapabilitiesPayload()
+  req?.query?.includeMeta === "1" && req.user?.role === "admin"
+    ? buildCapabilitiesPayload()
+    : buildBasicCapabilitiesPayload()
 );
 
 export const getServiceStatus = async (req, res) => {
   try {
-    const turnConfigured =
-      config.webrtc?.turnCapabilities?.configured === true ||
-      config.turnCapabilities?.configured === true;
-    const redisActive = getIsRedisAvailable() === true;
-    const smtpEnabled = process.env.SMTP_ENABLED === "true";
-    const smtpConfigured = Boolean(smtpEnabled && config.smtp?.host && config.smtp?.user);
+    const isAdmin = req.user?.role === "admin";
+    const isRestricted = req.user?.status === "restricted";
     const connectedNodesCount = getConnectedNodesList().length;
-    const mlEnabled = config.enableMlAllocation === true;
-    const mlBreaker = getCircuitBreakerState();
-    const mlProbe = mlEnabled
-      ? await probeMlReadiness(config.mlServiceUrl)
-      : { reachable: false, ready: false, modelVersion: null };
-    const mlLiveActive = mlEnabled && mlProbe.ready && mlBreaker.state !== "OPEN";
-    const safepayStatus = safepayProvider.getConfigStatus();
-    const geoMeta = getGeoIpMetadata();
-
-    const coreExecStatus = connectedNodesCount > 0 ? "available" : "operational_limited";
-    const coreExecLabel = connectedNodesCount > 0 ? "Available" : "Awaiting Live Node";
-    const coreExecDetail = connectedNodesCount > 0
-      ? `Active with ${connectedNodesCount} live connected node(s). ${turnConfigured ? "TURN relay configured." : "Direct/STUN peers active (external TURN not configured)."}`
-      : "Ready in control plane; 0 live Android nodes connected right now (connect mobile app via USB/Wi-Fi to execute tasks).";
-
+    const availSummary = await getGlobalAvailabilitySummary();
+    const eligibleNodesCount = Number(availSummary?.totalEligibleNodes || 0);
+    const hasEligibleNode = eligibleNodesCount > 0;
     const browserInspectAvailable = isBrowserPageInspectAvailable(config.browserPageInspectEnabled);
+
+    const resolveDistributedState = (
+      enabled,
+      disabledStatus = "configuration_required",
+      disabledLabel = "Configuration required",
+      disabledDetail = "This service is disabled in platform settings."
+    ) => {
+      if (!enabled) {
+        return { status: disabledStatus, statusLabel: disabledLabel, detail: disabledDetail };
+      }
+      if (isRestricted) {
+        return {
+          status: "restricted",
+          statusLabel: "Restricted",
+          detail: "Account is in read-only restricted mode.",
+        };
+      }
+      if (hasEligibleNode) {
+        return {
+          status: "available",
+          statusLabel: "Available now",
+          detail: `${eligibleNodesCount} eligible regional node${eligibleNodesCount === 1 ? "" : "s"} ready for execution.`,
+        };
+      }
+      return {
+        status: "awaiting_node",
+        statusLabel: "Awaiting eligible node",
+        detail: connectedNodesCount > 0
+          ? "Connected nodes are completing region verification or busy on active tasks."
+          : "No eligible nodes are currently online. Tasks queue until an eligible node connects.",
+      };
+    };
+
+    const perfState = resolveDistributedState(true);
+    const a11yState = resolveDistributedState(true);
+    const locState = resolveDistributedState(true);
+    const fetchState = resolveDistributedState(
+      config.publicDataFetchEnabled === true,
+      "temporarily_unavailable",
+      "Temporarily unavailable",
+      "Public data collection is currently disabled."
+    );
+    const uptimeState = resolveDistributedState(
+      config.regionalUptimeMonitorEnabled === true,
+      "configuration_required",
+      "Configuration required",
+      "Regional uptime monitoring is not currently enabled."
+    );
+    const contentState = resolveDistributedState(
+      config.contentChangeMonitorEnabled === true && config.publicDataFetchEnabled === true,
+      "configuration_required",
+      "Configuration required",
+      "Content change monitoring is not currently enabled."
+    );
+    const ecomState = resolveDistributedState(
+      config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true,
+      "configuration_required",
+      "Configuration required",
+      "E-commerce monitoring is not currently enabled."
+    );
+    const inspectState = resolveDistributedState(
+      browserInspectAvailable,
+      "temporarily_unavailable",
+      "Temporarily unavailable",
+      "Browser page inspection is currently disabled."
+    );
+    const sslState = resolveDistributedState(
+      config.sslCertificateMonitorEnabled === true,
+      "configuration_required",
+      "Configuration required",
+      "SSL certificate monitoring is not currently enabled."
+    );
+
+    const hasAiProvider = getAiProviderHealth().externalConfigured;
+    const aiState = config.intelligenceEnabled !== true
+      ? {
+          status: "configuration_required",
+          statusLabel: "Configuration required",
+          detail: "AI Research workspace is currently disabled.",
+        }
+      : hasEligibleNode
+        ? {
+            status: "available",
+            statusLabel: "Available now",
+            detail: hasAiProvider
+              ? "Live regional collection, AI research assistant, and stored project analysis are active."
+              : "Live regional collection and stored project analysis are active.",
+          }
+        : {
+            status: "stored_analysis",
+            statusLabel: "Available for stored analysis",
+            detail: hasAiProvider
+              ? "AI research assistant and saved project analysis are ready; new live web collection awaits an eligible node."
+              : "Saved project analysis and structured AI workspace are ready; new live web collection awaits an eligible node.",
+          };
+
     const services = [
-      {
-        id: "performance_testing",
-        name: "Performance Testing",
-        status: coreExecStatus,
-        statusLabel: coreExecLabel,
-        summary: "Real HTTP GET timing (latency, TTFB, response size, verified TUN counters) over WebRTC DataChannel.",
-        limitation: connectedNodesCount > 0 && turnConfigured ? null : coreExecDetail,
-      },
-      {
-        id: "accessibility_testing",
-        name: "Accessibility Testing",
-        status: coreExecStatus,
-        statusLabel: coreExecLabel,
-        summary: "Audits regional HTTP reachability and real HTML structural checks (<html lang>, <title>, <main>, <h1>, viewport meta, <img alt>).",
-        limitation: connectedNodesCount > 0
-          ? null
-          : coreExecDetail,
-      },
-      {
-        id: "localization_testing",
-        name: "Localization Testing",
-        status: coreExecStatus,
-        statusLabel: coreExecLabel,
-        summary: "Audits regional HTTP Content-Language, HTML lang/dir attributes, hreflang links, and localization headers from verified exit countries.",
-        limitation: connectedNodesCount > 0
-          ? (browserInspectAvailable ? null : "Evaluates HTTP headers and HTML lang attributes (visual UI screenshots require browser inspection).")
-          : coreExecDetail,
-      },
-      {
-        id: "PUBLIC_DATA_FETCH",
-        name: "Public Data Fetching",
-        status: config.publicDataFetchEnabled === true ? "available" : "temporarily_unavailable",
-        statusLabel: config.publicDataFetchEnabled === true ? "Available" : "Temporarily unavailable",
-        summary: "Single-request HTTPS (port 443, <= 1 MiB JSON/HTML/text) with SSRF protection and TUN IPv4 pinning.",
-        limitation: config.publicDataFetchEnabled === true
-          ? (turnConfigured ? null : "Direct/STUN peers only unless an external TURN server is configured.")
-          : "Disabled by backend feature flag (PUBLIC_DATA_FETCH_ENABLED=false).",
-      },
-      {
-        id: "REGIONAL_UPTIME_MONITOR",
-        name: "Regional Uptime Monitoring",
-        status: config.regionalUptimeMonitorEnabled === true ? "available" : "configuration_required",
-        statusLabel: config.regionalUptimeMonitorEnabled === true ? "Available" : "Configuration required",
-        summary: "Scheduled HTTPS uptime checks, latency percentiles, outage/recovery incident tracking, pause/resume/cancel.",
-        limitation: config.regionalUptimeMonitorEnabled === true ? null : "Disabled in backend environment (REGIONAL_UPTIME_MONITOR_ENABLED=false).",
-      },
-      {
-        id: "CONTENT_CHANGE_MONITOR",
-        name: "Content Change Monitoring",
-        status: config.contentChangeMonitorEnabled === true && config.publicDataFetchEnabled === true ? "available" : "configuration_required",
-        statusLabel: config.contentChangeMonitorEnabled === true && config.publicDataFetchEnabled === true ? "Available" : "Configuration required",
-        summary: "Scheduled SHA-256 content change tracking with bounded baseline/latest snippet comparison.",
-        limitation: config.contentChangeMonitorEnabled === true && config.publicDataFetchEnabled === true
-          ? null
-          : "Requires both CONTENT_CHANGE_MONITOR_ENABLED=true and PUBLIC_DATA_FETCH_ENABLED=true.",
-      },
-      {
-        id: "ECOMMERCE_MONITOR",
-        name: "E-Commerce Monitoring",
-        status: config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true ? "available" : "configuration_required",
-        statusLabel: config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true ? "Available" : "Configuration required",
-        summary: "Scheduled price & stock tracking for public HTTPS JSON APIs and HTML product pages (JSON-LD, OpenGraph/meta, CSS selectors).",
-        limitation: config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true
-          ? null
-          : "Requires both ECOMMERCE_MONITOR_ENABLED=true and PUBLIC_DATA_FETCH_ENABLED=true.",
-      },
-      {
-        id: "BROWSER_PAGE_INSPECT",
-        name: "Browser Page Inspection",
-        status: browserInspectAvailable ? "available" : "coming_soon",
-        statusLabel: browserInspectAvailable ? "Available" : "Coming soon",
-        summary: "Full rendered DOM inspection, same-origin TUN-pinned subresource auditing, and PNG screenshot capture.",
-        limitation: browserInspectAvailable
-          ? null
-          : "Disabled in backend environment (BROWSER_PAGE_INSPECT_ENABLED=false).",
-      },
-      {
-        id: "SSL_CERTIFICATE_MONITOR",
-        name: "SSL Certificate & TLS Monitoring",
-        status: config.sslCertificateMonitorEnabled === true ? "available" : "configuration_required",
-        statusLabel: config.sslCertificateMonitorEnabled === true ? "Available" : "Configuration required",
-        summary: "Inspects live X.509 certificate chains, SHA-256 fingerprints, expiry countdowns, and TLS handshake latency from regional Android exits.",
-        limitation: config.sslCertificateMonitorEnabled === true
-          ? null
-          : "Disabled in backend environment (SSL_CERTIFICATE_MONITOR_ENABLED=false).",
-      },
-      {
-        id: "NETSHARE_INTELLIGENCE",
-        name: "NetShare Intelligence & AI Research",
-        status: config.intelligenceEnabled === true ? "available" : "configuration_required",
-        statusLabel: config.intelligenceEnabled === true ? "Available" : "Configuration required",
-        summary: "Multi-page collection, document extraction (HTML, PDF, CSV, JSON, Markdown), multi-format exports, and cited AI/deterministic analysis.",
-        limitation: config.aiProvider?.apiKey
-          ? null
-          : "External LLM provider key is not configured; local deterministic search, extraction, comparison, and planning are active.",
-      },
+      { id: "performance_testing", name: "Performance Testing", actionRoute: "/client/submit-task?serviceType=performance_testing", ...perfState },
+      { id: "accessibility_testing", name: "Accessibility Testing", actionRoute: "/client/submit-task?serviceType=accessibility_testing", ...a11yState },
+      { id: "localization_testing", name: "Localization Testing", actionRoute: "/client/submit-task?serviceType=localization_testing", ...locState },
+      { id: "PUBLIC_DATA_FETCH", name: "Public Data Intelligence", actionRoute: "/client/submit-task?serviceType=PUBLIC_DATA_FETCH", ...fetchState },
+      { id: "REGIONAL_UPTIME_MONITOR", name: "Regional Uptime Monitoring", actionRoute: "/client/uptime-monitors", ...uptimeState },
+      { id: "CONTENT_CHANGE_MONITOR", name: "Content Change Monitoring", actionRoute: "/client/content-monitors", ...contentState },
+      { id: "ECOMMERCE_MONITOR", name: "E-commerce Intelligence", actionRoute: "/client/ecommerce-monitors", ...ecomState },
+      { id: "BROWSER_PAGE_INSPECT", name: "Browser Page Inspection", actionRoute: "/client/submit-task?serviceType=BROWSER_PAGE_INSPECT", ...inspectState },
+      { id: "SSL_CERTIFICATE_MONITOR", name: "SSL Certificate Monitoring", actionRoute: "/client/ssl-monitors", ...sslState },
+      { id: "NETSHARE_INTELLIGENCE", name: "AI Research and Analysis", actionRoute: "/client/agent", ...aiState },
     ];
 
-    const infrastructure = [
-      {
-        id: "webrtc_turn",
-        name: "WebRTC TURN Relay",
-        status: turnConfigured ? "available" : "configuration_required",
-        statusLabel: turnConfigured ? "Available (UDP)" : "Configuration required",
-        detail: turnConfigured
-          ? "TURN UDP relay configured (note: backend libjuice is UDP-only)."
-          : "STUN/TURN parsing implemented (same-Wi-Fi/STUN works without TURN; external TURN credentials optional for strict CGNAT).",
-      },
-      {
-        id: "task_queue",
-        name: "Task Queue",
-        status: redisActive ? "available" : "operational_limited",
-        statusLabel: redisActive ? "Available (Redis BullMQ)" : "Operational (In-Memory Queue)",
-        detail: redisActive
-          ? "Connected to Redis BullMQ distributed queue."
-          : "Redis is not running locally; resilient in-memory queue fallback is active for single-node execution.",
-      },
-      {
-        id: "ml_allocation",
-        name: "Node Ranking / ML",
-        status: mlLiveActive ? "available" : "operational_limited",
-        statusLabel: mlLiveActive ? "Available (ML Model Connected)" : "Operational (Analytical Fallback)",
-        detail: mlLiveActive
-          ? `Python ML ranking service connected (${mlProbe.modelVersion || "active"}, circuit breaker: ${mlBreaker.state}).`
-          : mlEnabled
-            ? `ML allocation enabled but microservice readiness is ${mlProbe.reachable ? "not ready" : "unreachable"} (circuit breaker: ${mlBreaker.state}); deterministic analytical JS fallback active.`
-            : "External ML ranking is inactive; deterministic weighted analytical JS fallback selects verified eligible nodes.",
-      },
-      {
-        id: "email_smtp",
-        name: "Email Delivery (SMTP)",
-        status: smtpConfigured ? "available" : "operational_limited",
-        statusLabel: smtpConfigured ? "Available" : "Disabled (Until Production)",
-        detail: smtpConfigured
-          ? "SMTP email transport enabled and configured."
-          : "Email SMTP is disabled until enabled for production (SMTP_ENABLED=false).",
-      },
-      {
-        id: "payments",
-        name: "Payment & Checkout Gateway",
-        status: safepayStatus.configured ? "available" : "operational_limited",
-        statusLabel: safepayStatus.configured
-          ? `Available (Safepay ${safepayStatus.environment === "production" ? "Live" : "Sandbox"} + Manual)`
-          : "Manual Verification Only",
-        detail: safepayStatus.configured
-          ? `Safepay ${safepayStatus.environment} hosted checkout is active for Marketplace orders, alongside manual wallet top-up review.`
-          : "Bank Transfer, EasyPaisa, and JazzCash top-ups require receipt upload and admin approval. No live payment gateway connected.",
-      },
-    ];
-
-    return res.json({
+    const payload = {
       source: "live_backend_config",
       connectedNodesCount,
-      geoIpDatabase: {
+      eligibleNodesCount,
+      services,
+    };
+
+    if (isAdmin) {
+      const geoMeta = getGeoIpMetadata();
+      const infraReport = await buildInfrastructureStatus({
+        refresh: true,
+        includeDetails: true,
+      });
+      payload.geoIpDatabase = {
         provider: geoMeta?.provider || "Unknown",
         versionId: geoMeta?.versionId || "",
-      },
-      capabilities: buildCapabilitiesPayload(),
-      services,
-      infrastructure,
-    });
+      };
+      payload.capabilities = buildCapabilitiesPayload();
+      payload.infrastructure = infraReport.infrastructure;
+      payload.infrastructureSummary = infraReport.summary;
+    }
+
+    return res.json(payload);
   } catch (error) {
     return res.status(500).json({ message: "Failed to inspect service availability", error: error.message });
   }
@@ -469,8 +403,15 @@ export const createTask = async (req, res) => {
     const pricing = await estimateTaskPrice({
       targetRegion,
       executionLimit: Number(executionLimit),
+      serviceType,
+      estimatedBandwidthMB: Number(req.body?.estimatedBandwidthMB || 0),
     });
     const estimatedCost = pricing.quote.totalCredits;
+    const isMultiNodePool =
+      req.body?.distributionMode === "multi_node" &&
+      Number(executionLimit) > 1 &&
+      ["performance_testing", "accessibility_testing", "localization_testing"].includes(serviceType);
+    const executionGroupId = isMultiNodePool ? new mongoose.Types.ObjectId() : null;
 
     const wallet = await Wallet.findOne({ userId: req.user._id });
 
@@ -480,39 +421,83 @@ export const createTask = async (req, res) => {
       });
     }
 
-    const task = await runTransaction(async session => {
-    const owner = await User.findOneAndUpdate({ _id: req.user._id, status: 'active', isVerified: true,
-      role: { $in: ['platform_client', 'both'] } }, { $set: { updatedAt: new Date() } }, { session });
-    if (!owner) throw Object.assign(new Error('Account cannot submit tasks'), { status: 403 });
-    const [task] = await TestingTask.create([{
-      clientId: req.user._id,
-      ...(clientRequestKey ? { clientRequestKey, requestHash } : {}),
-      targetUrl,
-      method: 'GET',
-      serviceType,
-      ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
-      targetRegion,
-      executionLimit,
-      estimatedCost,
-      pricingSnapshot: pricing.quote,
-      status: "pending",
-    }], { session });
-    await deductCredits({
-      userId: req.user._id,
-      taskId: task._id,
-      category: "task_charge",
-      amount: estimatedCost,
-      description: `Task submission cost deducted for ${serviceType}`,
-      idempotencyKey: `task-submission:${task._id}`,
-      session,
-    });
-    return task;
-    });
+    const createdTasks = await runTransaction(async session => {
+      const owner = await User.findOneAndUpdate({ _id: req.user._id, status: 'active', isVerified: true,
+        role: { $in: ['platform_client', 'both'] } }, { $set: { updatedAt: new Date() } }, { session });
+      if (!owner) throw Object.assign(new Error('Account cannot submit tasks'), { status: 403 });
 
-    // Enqueue task into Redis/in-memory Task Queue for real-time allocation
+      if (isMultiNodePool) {
+        const limit = Number(executionLimit);
+        const perExecCost = pricing.quote.perExecutionCredits;
+        const children = [];
+        for (let idx = 0; idx < limit; idx++) {
+          const childSnapshot = {
+            ...pricing.quote,
+            executionLimit: 1,
+            totalCredits: perExecCost,
+            groupTotalCredits: estimatedCost,
+            groupExecutionLimit: limit,
+            executionIndex: idx + 1,
+          };
+          const [child] = await TestingTask.create([{
+            clientId: req.user._id,
+            ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
+            targetUrl,
+            method: 'GET',
+            serviceType,
+            targetRegion,
+            executionLimit: 1,
+            executionGroupId,
+            estimatedCost: perExecCost,
+            pricingSnapshot: childSnapshot,
+            status: "pending",
+          }], { session });
+          await deductCredits({
+            userId: req.user._id,
+            taskId: child._id,
+            category: "task_charge",
+            amount: perExecCost,
+            description: `Task submission cost deducted for ${serviceType} (${idx + 1}/${limit})`,
+            idempotencyKey: `task-submission:${child._id}`,
+            session,
+          });
+          children.push(child);
+        }
+        return children;
+      }
+
+      const [singleTask] = await TestingTask.create([{
+        clientId: req.user._id,
+        ...(clientRequestKey ? { clientRequestKey, requestHash } : {}),
+        targetUrl,
+        method: 'GET',
+        serviceType,
+        ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
+        targetRegion,
+        executionLimit,
+        estimatedCost,
+        pricingSnapshot: pricing.quote,
+        status: "pending",
+      }], { session });
+      await deductCredits({
+        userId: req.user._id,
+        taskId: singleTask._id,
+        category: "task_charge",
+        amount: estimatedCost,
+        description: `Task submission cost deducted for ${serviceType}`,
+        idempotencyKey: `task-submission:${singleTask._id}`,
+        session,
+      });
+      return [singleTask];
+    });
+    const task = createdTasks[0];
+
+    // Enqueue task(s) into Redis/in-memory Task Queue for real-time allocation
     let queueResult;
-    try { queueResult = await enqueueTask(task); }
-    catch { queueResult = { queueType: 'persistent-pending', jobId: null }; }
+    try {
+      const enqueued = await Promise.all(createdTasks.map((t) => enqueueTask(t)));
+      queueResult = enqueued[0];
+    } catch { queueResult = { queueType: 'persistent-pending', jobId: null }; }
 
     // Log audit record
     try {
@@ -541,6 +526,7 @@ export const createTask = async (req, res) => {
     return res.status(201).json({
       message: "Task submitted and queued for real-time edge node execution",
       task,
+      ...(isMultiNodePool ? { tasks: createdTasks, executionGroupId } : {}),
       queue: queueResult,
       pricing,
     });
@@ -571,7 +557,7 @@ export const createTask = async (req, res) => {
 
 export const estimateTaskCost = async (req, res) => {
   try {
-    const { targetRegion, executionLimit } = req.body;
+    const { targetRegion, executionLimit, serviceType, estimatedBandwidthMB } = req.body;
     const limit = Number(executionLimit);
 
     if (typeof targetRegion !== "string" || !targetRegion.trim() || targetRegion.length > 80) {
@@ -588,6 +574,8 @@ export const estimateTaskCost = async (req, res) => {
     const pricing = await estimateTaskPrice({
       targetRegion: targetRegion.trim(),
       executionLimit: limit,
+      serviceType: typeof serviceType === "string" && serviceType.trim() ? serviceType.trim() : null,
+      estimatedBandwidthMB: Number(estimatedBandwidthMB || 0),
     });
     return res.json(pricing);
   } catch (error) {
@@ -642,7 +630,10 @@ export const getTaskById = async (req, res) => {
   try {
     const task = await TestingTask.findById(req.params.id)
       .populate("clientId", "name email")
-      .populate("assignedNodeId", "userId deviceName region egressCountryName egressCountryCode status ratingAverage ratingCount");
+      .populate(
+        "assignedNodeId",
+        "userId deviceName region countryName countryCode egressCountryName egressCountryCode deviceObservedCountryName deviceObservedCountryCode geoDetectionMethod egressDetectionMethod verificationStatus egressVerified egressConnectionClass status ratingAverage ratingCount"
+      );
 
     if (!task) {
       return res.status(404).json({ message: "Task not found" });
@@ -659,12 +650,15 @@ export const getTaskById = async (req, res) => {
       return res.status(403).json({ message: "Access denied" });
     }
 
-    const [resultDoc, sessionDoc, routingSessionDoc, billingTransactions] = await Promise.all([
+    const [resultDoc, sessionDoc, routingSessionDoc, billingTransactions, settlements] = await Promise.all([
       TaskResult.findOne({ taskId: task._id }).lean(),
       TaskSession.findOne({ taskId: task._id }).select("status bandwidthUsedMB latencyMs logs createdAt updatedAt").lean(),
       RoutingSession.findOne({ taskId: task._id }).select("status startedAt endedAt closeReason failureDetail stateHistory createdAt updatedAt").sort({ createdAt: -1 }).lean(),
       (isOwner || isAdmin)
-        ? CreditTransaction.find({ userId: task.clientId._id, taskId: task._id }).select("type amount description status createdAt").sort({ createdAt: 1 }).lean()
+        ? CreditTransaction.find({ userId: task.clientId._id, taskId: task._id }).select("type amount category description status createdAt").sort({ createdAt: 1 }).lean()
+        : Promise.resolve([]),
+      (isOwner || isAdmin || isNode)
+        ? ExecutionSettlement.find({ taskId: task._id }).sort({ executionIndex: 1 }).lean()
         : Promise.resolve([]),
     ]);
 
@@ -673,13 +667,41 @@ export const getTaskById = async (req, res) => {
       ? (({ observedNodeIp: _omit, ...rest }) => rest)(resultDoc)
       : resultDoc;
 
+    const assignedNode = task.assignedNodeId && typeof task.assignedNodeId === 'object' ? task.assignedNodeId : null;
+    let assignedNodeRegion = null;
+    if (assignedNode) {
+      if (assignedNode.egressVerified && assignedNode.egressCountryName && assignedNode.egressCountryName !== 'Unknown') {
+        assignedNodeRegion = assignedNode.egressCountryName;
+      } else if (isEligibleDevLocalhostNode(assignedNode)) {
+        assignedNodeRegion = (assignedNode.deviceObservedCountryName && assignedNode.deviceObservedCountryName !== 'Unknown')
+          ? assignedNode.deviceObservedCountryName
+          : getDevLocalhostDeviceRegion(resolveSupportedCountry).countryName;
+      } else if (assignedNode.countryName && assignedNode.countryName !== 'Unknown') {
+        assignedNodeRegion = assignedNode.countryName;
+      } else if (assignedNode.region && assignedNode.region !== 'Unknown') {
+        assignedNodeRegion = assignedNode.region;
+      } else {
+        assignedNodeRegion = 'Unknown';
+      }
+    }
+    const verifiedExitRegion = (result?.observedExitCountry && result.observedExitCountry !== 'Unknown')
+      ? result.observedExitCountry
+      : null;
+
     return res.json({
       task,
       result,
       evidence: summarizeResult(task, result, { includeObservedNodeIp }),
+      regionAttribution: {
+        requestedRegion: task.targetRegion || null,
+        assignedNodeRegion,
+        verifiedExitRegion,
+        connectionClass: result?.observedConnectionClass || assignedNode?.egressConnectionClass || null,
+      },
       timeline: {
         taskCreatedAt: task.createdAt,
         taskUpdatedAt: task.updatedAt,
+        executionCompletedAt: result?.executedAt || result?.completedAt || null,
         sessionStatus: sessionDoc?.status || null,
         sessionLogs: sessionDoc?.logs || [],
         routingStatus: routingSessionDoc?.status || null,
@@ -694,6 +716,7 @@ export const getTaskById = async (req, res) => {
             estimatedCost: task.estimatedCost,
             pricingSnapshot: task.pricingSnapshot || null,
             transactions: billingTransactions,
+            settlements,
           }
         : null,
     });

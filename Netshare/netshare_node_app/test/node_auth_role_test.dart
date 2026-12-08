@@ -79,17 +79,18 @@ void main() {
     });
   });
 
-  group('Node Dashboard 4-Tab Navigation Structure', () {
-    testWidgets('NodeDashboardScreen has Home, Activity, Earnings, Profile tabs and no client views', (tester) async {
+  group('Node Dashboard 5-Tab Navigation Structure', () {
+    testWidgets('NodeDashboardScreen has Home, Activity, Marketplace, Wallet, Profile tabs and no client views', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(home: NodeDashboardScreen()),
       );
       await tester.pumpAndSettle();
 
-      // Check BottomNavigationBar items
+      // Check 5-tab bar items
       expect(find.text('Home'), findsOneWidget);
       expect(find.text('Activity'), findsOneWidget);
-      expect(find.text('Earnings'), findsOneWidget);
+      expect(find.text('Marketplace'), findsOneWidget);
+      expect(find.text('Wallet'), findsOneWidget);
       expect(find.text('Profile'), findsOneWidget);
 
       // Verify no client or market tabs in the 4-tab bar

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../core/config/ice_server_config.dart';
+import 'egress_probe_service.dart';
 import 'secure_routing_protocol.dart';
 import 'browser_page_inspect_executor.dart';
 import 'public_data_fetch_executor.dart';
@@ -50,8 +51,10 @@ class AndroidWebRtcService {
     }
 
     unawaited(StunDiagnostics.update(iceServers));
+    final requestedPolicy = offer['iceTransportPolicy']?.toString().trim().toLowerCase();
     final peerConnection = await createPeerConnection({
       'iceServers': iceServers,
+      if (requestedPolicy == 'relay') 'iceTransportPolicy': 'relay',
       'sdpSemantics': 'unified-plan',
     });
     final peer = _AndroidRoutePeer(
@@ -177,8 +180,10 @@ class AndroidWebRtcService {
   static bool markTaskForExecution(String taskId) =>
       _executedTaskIds.add(taskId);
 
-  static const int maxChunkChars = 48 * 1024;
-  static const int maxChunks = 64;
+  static const int maxChunkChars = 12 * 1024;
+  static const int maxChunks = 256;
+  static const int maxAssembledChars = 2 * 1024 * 1024;
+  static const int maxConcurrentChunkGroups = 8;
 
   /// Encodes a routing envelope and splits payloads exceeding SCTP-safe chunk
   /// limits into sequential `chunk` envelopes matching backend reassembly.
@@ -275,12 +280,67 @@ class _AndroidRoutePeer {
     };
   }
 
+  final Map<String, Map<String, dynamic>> _inboundChunks = {};
+
   Future<void> _handleMessage(String raw) async {
     final message = SecureRoutingMessage.parse(
       raw,
       expectedSessionId: sessionId,
     );
     if (message == null || !protocol.acceptOnce(message.messageId)) return;
+
+    if (message.type == 'chunk') {
+      final p = message.payload;
+      final groupId = (p['groupId'] is String) ? (p['groupId'] as String).trim() : '';
+      final index = p['index'];
+      final total = p['total'];
+      final data = p['data'];
+      if (groupId.isEmpty ||
+          groupId.length > 80 ||
+          total is! int ||
+          total < 1 ||
+          total > AndroidWebRtcService.maxChunks ||
+          index is! int ||
+          index < 0 ||
+          index >= total ||
+          data is! String ||
+          data.length > 16 * 1024) {
+        return;
+      }
+      var slot = _inboundChunks[groupId];
+      if (slot == null) {
+        if (_inboundChunks.length >= AndroidWebRtcService.maxConcurrentChunkGroups) {
+          return;
+        }
+        slot = {
+          'total': total,
+          'received': 0,
+          'chars': 0,
+          'parts': List<String?>.filled(total, null),
+        };
+        _inboundChunks[groupId] = slot;
+      }
+      if (slot['total'] != total) {
+        _inboundChunks.remove(groupId);
+        return;
+      }
+      final parts = slot['parts'] as List<String?>;
+      if (parts[index] != null) return;
+      final nextChars = (slot['chars'] as int) + data.length;
+      if (nextChars > AndroidWebRtcService.maxAssembledChars) {
+        _inboundChunks.remove(groupId);
+        return;
+      }
+      parts[index] = data;
+      slot['received'] = (slot['received'] as int) + 1;
+      slot['chars'] = nextChars;
+      if (slot['received'] == total) {
+        _inboundChunks.remove(groupId);
+        final assembled = parts.map((e) => e ?? '').join('');
+        await _handleMessage(assembled);
+      }
+      return;
+    }
 
     if (message.type == 'ping') {
       await send('pong', {'echo': message.messageId});
@@ -337,8 +397,44 @@ class _AndroidRoutePeer {
     taskInProgress = true;
     lifecycle.transition(SecureRouteState.executing);
 
+    ExternalVpnPassthroughFetchVpn? externalVpnAdapter;
+    DirectPassthroughFetchVpn? directPassthroughAdapter;
+    VoidCallback? midTaskEgressWatcher;
+    var usingExternalVpnPassthrough = false;
+    var usingInternalTun = false;
+    final startRevision = EgressProbeService.current.networkRevision;
+    final startCountryCode = EgressProbeService.current.countryCode;
+
+    bool hasEgressTransitionedMidTask() {
+      final now = EgressProbeService.current;
+      if (now.networkRevision != startRevision) return true;
+      if (startCountryCode.isNotEmpty &&
+          startCountryCode != 'UNKNOWN' &&
+          now.countryCode != startCountryCode) {
+        return true;
+      }
+      return false;
+    }
+
+    Future<Map<String, dynamic>> readLatestNetwork() async {
+      if (EgressProbeService.networkStateReader != null) {
+        return EgressProbeService.networkStateReader!();
+      }
+      return NetShareVpnBridge.readNativeNetworkState();
+    }
+
     try {
       await send('ack', {'receivedMsgId': message.messageId});
+      final netSnapshot = await readLatestNetwork();
+      final decision = NetworkExecutionPolicy.resolve(
+        nativeNetwork: netSnapshot,
+        egressExternalVpnActive: EgressProbeService.current.externalVpnActive,
+        verificationStatus: EgressProbeService.current.verificationStatus,
+        verified: EgressProbeService.current.verified,
+      );
+      usingExternalVpnPassthrough =
+          decision.mode == NetworkExecutionMode.externalVpnPassthrough;
+
       final isFetch = task.serviceType == 'PUBLIC_DATA_FETCH';
       final isIntelDocFetch =
           task.serviceType ==
@@ -348,7 +444,56 @@ class _AndroidRoutePeer {
       final isSslCheck = task.serviceType == SslCheckAuthorization.serviceType;
       final isRestrictedHttpsTunTask =
           isFetch || isBrowserInspect || isSslCheck || isIntelDocFetch;
-      final fetchExecutor = PublicDataFetchExecutor();
+
+      if (decision.mode == NetworkExecutionMode.unavailable ||
+          decision.mode == NetworkExecutionMode.verifying) {
+        await send(
+          'task_result',
+          _taskFailure(task, decision.reason, legacyStatus: 503),
+        );
+        lifecycle.transition(SecureRouteState.resultSent);
+        return;
+      }
+
+      if (usingExternalVpnPassthrough) {
+        externalVpnAdapter = ExternalVpnPassthroughFetchVpn(
+          expectedRevision: startRevision,
+          expectedCountryCode: startCountryCode,
+        );
+      } else if (!isBrowserInspect) {
+        directPassthroughAdapter = DirectPassthroughFetchVpn(
+          expectedRevision: startRevision,
+          expectedCountryCode: startCountryCode,
+        );
+      }
+
+      final PublicFetchVpn? activePassthroughVpn =
+          externalVpnAdapter ?? directPassthroughAdapter;
+
+      final fetchExecutor = PublicDataFetchExecutor(
+        vpn: activePassthroughVpn,
+      );
+
+      final bool hasInternalPerm = isBrowserInspect && !usingExternalVpnPassthrough
+          ? await NetShareVpnBridge.checkPermission()
+          : true;
+      final unsupportedReason = NetworkExecutionPolicy.unsupportedReason(
+        decision: decision,
+        serviceType: task.serviceType,
+        trafficPolicy: task.trafficPolicy,
+        hasInternalVpnPermission: hasInternalPerm,
+      );
+      if (unsupportedReason != null) {
+        await send(
+          'task_result',
+          _taskFailure(task, unsupportedReason, legacyStatus: 503),
+        );
+        lifecycle.transition(SecureRouteState.resultSent);
+        return;
+      }
+
+      usingInternalTun = isBrowserInspect && !usingExternalVpnPassthrough;
+
       if (!isRestrictedHttpsTunTask) {
         final targetError = await TaskExecutorService.validateTarget(
           task.targetUrl,
@@ -366,20 +511,9 @@ class _AndroidRoutePeer {
         }
       }
 
-      if (!await NetShareVpnBridge.checkPermission()) {
-        await send(
-          'task_result',
-          _taskFailure(
-            task,
-            'Android VPN permission is not granted',
-            legacyStatus: 503,
-          ),
-        );
-        lifecycle.transition(SecureRouteState.resultSent);
-        return;
-      }
-
-      final intelExecutor = IntelligenceDocumentFetchExecutor();
+      final intelExecutor = IntelligenceDocumentFetchExecutor(
+        vpn: activePassthroughVpn,
+      );
       final authorizedIps = isRestrictedHttpsTunTask
           ? (isIntelDocFetch
               ? (await intelExecutor.resolveRouteIps(
@@ -393,6 +527,7 @@ class _AndroidRoutePeer {
                   authorizedHost: task.authorizedHost,
                   authorizedPort: task.authorizedPort,
                   timeout: Duration(milliseconds: task.timeoutMs),
+                  allowIpv6: usingExternalVpnPassthrough,
                 )).map((ip) => ip.address).toList())
           : await TaskExecutorService.resolveAuthorizedIpv4(
               task.targetUrl,
@@ -404,23 +539,47 @@ class _AndroidRoutePeer {
       if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) {
         throw StateError('Routing session closed');
       }
-      await NetShareVpnBridge.stopService().catchError(
-        (_) => <String, dynamic>{},
-      );
-      await _waitForVpnStopped();
-      if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) {
-        throw StateError('Routing session closed');
+      if (usingInternalTun) {
+        // Re-check live native network state right before touching NetShareVpnService
+        // so external VPN bring-up in this window can never be interrupted.
+        final preStartNet = await readLatestNetwork();
+        final preStartDecision = NetworkExecutionPolicy.resolve(
+          nativeNetwork: preStartNet,
+          egressExternalVpnActive: EgressProbeService.current.externalVpnActive,
+          verificationStatus: EgressProbeService.current.verificationStatus,
+          verified: EgressProbeService.current.verified,
+        );
+        if (!preStartDecision.canAcquireInternalVpn) {
+          throw StateError(
+            'External VPN became active; aborted internal TUN startup',
+          );
+        }
+        await NetShareVpnBridge.stopService().catchError(
+          (_) => <String, dynamic>{},
+        );
+        await _waitForVpnStopped();
+        if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) {
+          throw StateError('Routing session closed');
+        }
+        await NetShareVpnBridge.startService(
+          trafficPolicy: task.trafficPolicy,
+          sessionName: 'NetShare-$sessionId',
+          routingSessionId: sessionId,
+          authorizedHost: task.authorizedHost,
+          authorizedPort: task.authorizedPort,
+          authorizedMethod: task.authorizedMethod,
+          authorizedIps: authorizedIps,
+        );
+        await _waitForVpn(sessionId);
       }
-      await NetShareVpnBridge.startService(
-        trafficPolicy: task.trafficPolicy,
-        sessionName: 'NetShare-$sessionId',
-        routingSessionId: sessionId,
-        authorizedHost: task.authorizedHost,
-        authorizedPort: task.authorizedPort,
-        authorizedMethod: task.authorizedMethod,
-        authorizedIps: authorizedIps,
-      );
-      await _waitForVpn(sessionId);
+
+      midTaskEgressWatcher = () {
+        if (hasEgressTransitionedMidTask()) {
+          fetchCancellation?.cancel();
+          browserCancellation?.cancel();
+        }
+      };
+      EgressProbeService.statusNotifier.addListener(midTaskEgressWatcher);
 
       if (isBrowserInspect) {
         final cancellation = BrowserPageInspectCancellation();
@@ -437,6 +596,9 @@ class _AndroidRoutePeer {
           cancellation: cancellation,
         );
         if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) return;
+        if (hasEgressTransitionedMidTask()) {
+          throw StateError('Node network or region changed during task execution');
+        }
         await send(
           'task_result',
           result.toPayload(
@@ -453,13 +615,18 @@ class _AndroidRoutePeer {
       if (isSslCheck) {
         final cancellation = PublicFetchCancellation();
         fetchCancellation = cancellation;
-        final result = await SslCheckExecutor().execute(
+        final result = await SslCheckExecutor(
+          vpn: activePassthroughVpn,
+        ).execute(
           task,
           nodeId: nodeId,
           installedIps: authorizedIps,
           cancellation: cancellation,
         );
         if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) return;
+        if (hasEgressTransitionedMidTask()) {
+          throw StateError('Node network or region changed during task execution');
+        }
         await send(
           'task_result',
           result.toPayload(
@@ -483,6 +650,9 @@ class _AndroidRoutePeer {
           cancellation: cancellation,
         );
         if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) return;
+        if (hasEgressTransitionedMidTask()) {
+          throw StateError('Node network or region changed during task execution');
+        }
         await send(
           'task_result',
           result.toPayload(
@@ -506,6 +676,9 @@ class _AndroidRoutePeer {
           cancellation: cancellation,
         );
         if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) return;
+        if (hasEgressTransitionedMidTask()) {
+          throw StateError('Node network or region changed during task execution');
+        }
         await send(
           'task_result',
           result.toPayload(
@@ -530,10 +703,13 @@ class _AndroidRoutePeer {
               authorizedHost: task.authorizedHost,
               authorizedPort: task.authorizedPort,
               authorizedMethod: task.authorizedMethod,
-              requireTunForwarding: true,
+              requireTunForwarding: false,
               installedIps: authorizedIps,
             ),
       );
+      if (hasEgressTransitionedMidTask()) {
+        throw StateError('Node network or region changed during task execution');
+      }
       final payload = result.toMap(task.taskId)
         ..['routingSessionId'] = sessionId
         ..['targetRegion'] = task.targetRegion;
@@ -547,11 +723,20 @@ class _AndroidRoutePeer {
         lifecycle.transition(SecureRouteState.resultSent);
       }
     } finally {
+      if (midTaskEgressWatcher != null) {
+        EgressProbeService.statusNotifier.removeListener(midTaskEgressWatcher);
+      }
+      externalVpnAdapter?.dispose();
+      directPassthroughAdapter?.dispose();
       fetchCancellation?.cancel();
       fetchCancellation = null;
       browserCancellation?.cancel();
       browserCancellation = null;
-      await releaseVpn();
+      if (usingInternalTun) {
+        await releaseVpn();
+      } else {
+        AndroidWebRtcService.vpnLease.release(sessionId, () async {});
+      }
       taskInProgress = false;
     }
   }

@@ -98,8 +98,8 @@ export const getAdminAiHealth = async () => {
   return res.data;
 };
 
-export const runAdminAiHealthCheck = async () => {
-  const res = await axiosInstance.post("/admin/intelligence/ai-health/check");
+export const runAdminAiHealthCheck = async (payload = {}) => {
+  const res = await axiosInstance.post("/admin/intelligence/ai-health/check", payload);
   return res.data;
 };
 
@@ -112,3 +112,18 @@ export const getAdminTelemetryObservability = async () => {
   const res = await axiosInstance.get("/admin/telemetry/observability");
   return res.data;
 };
+
+export const getAdminPricingPolicy = async () =>
+  (await axiosInstance.get("/admin/billing/pricing-policy")).data;
+
+export const updateAdminPricingPolicy = async (payload) =>
+  (await axiosInstance.put("/admin/billing/pricing-policy", payload)).data;
+
+export const getAdminFinancialReport = async (params = {}) =>
+  (await axiosInstance.get("/admin/billing/financial-report", { params })).data;
+
+export const getAdminReconciliationDryRun = async (params = {}) =>
+  (await axiosInstance.get("/admin/billing/reconciliation", { params })).data;
+
+export const applyAdminReconciliation = async (payload) =>
+  (await axiosInstance.post("/admin/billing/reconciliation/apply", payload)).data;

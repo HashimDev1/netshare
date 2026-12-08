@@ -1,101 +1,870 @@
+import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
-import config from '../config/env.js';
+import config, { normalizeSmtpPassword, parseSmtpFrom } from '../config/env.js';
 import logger from '../lib/logger.js';
 
 let transporter = null;
+let transporterKey = null;
+
+const MAX_RECENT_DELIVERIES = 25;
+const emailDiagnostics = {
+  acceptedCount: 0,
+  failedCount: 0,
+  lastVerifiedAt: null,
+  lastVerificationOk: null,
+  lastVerificationError: null,
+  lastAcceptedAt: null,
+  lastError: null,
+  recentDeliveries: [],
+};
+
+const maskRecipient = (email) => {
+  const clean = String(email || '').trim();
+  const at = clean.indexOf('@');
+  if (at <= 1) return clean ? '***' : 'unknown';
+  return `${clean.slice(0, 2)}***${clean.slice(at)}`;
+};
+
+const escapeHtml = (value) =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+const resolveDashboardUrl = (link) => {
+  const base = String(config.frontendUrl || 'http://localhost:5173').replace(/\/+$/, '');
+  if (!link) return base;
+  if (/^https?:\/\//i.test(link)) return link;
+  const path = String(link).startsWith('/') ? link : `/${link}`;
+  return `${base}${path}`;
+};
+
+const recordDelivery = ({ templateType, to, subject, mode, status, messageId = null, error = null }) => {
+  const at = new Date().toISOString();
+  if (status === 'accepted') {
+    emailDiagnostics.acceptedCount += 1;
+    emailDiagnostics.lastAcceptedAt = at;
+    emailDiagnostics.lastError = null;
+  } else if (status === 'failed') {
+    emailDiagnostics.failedCount += 1;
+    emailDiagnostics.lastError = error || 'SMTP dispatch failed';
+  }
+  emailDiagnostics.recentDeliveries.unshift({
+    templateType,
+    recipient: maskRecipient(to),
+    subject: String(subject || '').slice(0, 120),
+    mode,
+    status,
+    messageId,
+    error,
+    at,
+  });
+  if (emailDiagnostics.recentDeliveries.length > MAX_RECENT_DELIVERIES) {
+    emailDiagnostics.recentDeliveries.length = MAX_RECENT_DELIVERIES;
+  }
+};
+
+const TONE_BADGES = {
+  emerald: { bg: '#ecfdf5', text: '#047857', border: '#a7f3d0' },
+  amber: { bg: '#fffbeb', text: '#b45309', border: '#fde68a' },
+  rose: { bg: '#fff1f2', text: '#be123c', border: '#fecdd3' },
+  slate: { bg: '#f4f4f5', text: '#27272a', border: '#e4e4e7' },
+};
 
 /**
- * Initialize the email transporter.
- * In development without SMTP config, logs emails to console.
+ * Renders a unified NetShare-branded HTML email alongside a clean plain-text body.
+ */
+const renderNetShareEmail = ({
+  badgeText = 'NetShare Platform',
+  badgeTone = 'emerald',
+  title,
+  subtitle = '',
+  paragraphs = [],
+  otpCode = null,
+  details = [],
+  actionLabel = '',
+  actionUrl = '',
+  footerNote = 'NetShare Distributed Web Intelligence Platform',
+}) => {
+  const badge = TONE_BADGES[badgeTone] || TONE_BADGES.slate;
+  const bodyParagraphsHtml = paragraphs
+    .filter(Boolean)
+    .map((p) => `<p style="margin:0 0 14px;color:#3f3f46;font-size:15px;line-height:1.6;">${escapeHtml(p)}</p>`)
+    .join('');
+
+  const otpBlockHtml = otpCode
+    ? `
+      <div style="margin:20px 0;padding:18px 20px;background:#f4f4f5;border:1px solid #d4d4d8;border-radius:10px;text-align:center;">
+        <div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#71717a;margin-bottom:8px;">One-Time Verification Code</div>
+        <div style="font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#09090b;">${escapeHtml(otpCode)}</div>
+        <div style="margin-top:8px;font-size:12px;color:#52525b;">Expires in <strong>10 minutes</strong></div>
+      </div>
+    `
+    : '';
+
+  const detailsRows = (details || []).filter((item) => item && item.label && item.value !== undefined && item.value !== null && item.value !== '');
+  const detailsHtml = detailsRows.length > 0
+    ? `
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:18px 0;border-collapse:collapse;border:1px solid #e4e4e7;border-radius:8px;overflow:hidden;">
+        ${detailsRows
+          .map(
+            (row, idx) => `
+            <tr style="background:${idx % 2 === 0 ? '#fafafa' : '#ffffff'};">
+              <td style="padding:10px 14px;font-size:13px;font-weight:600;color:#52525b;width:36%;border-bottom:1px solid #e4e4e7;">${escapeHtml(row.label)}</td>
+              <td style="padding:10px 14px;font-size:13px;color:#18181b;border-bottom:1px solid #e4e4e7;">${escapeHtml(row.value)}</td>
+            </tr>
+          `
+          )
+          .join('')}
+      </table>
+    `
+    : '';
+
+  const safeActionUrl = actionUrl ? resolveDashboardUrl(actionUrl) : '';
+  const ctaHtml = actionLabel && safeActionUrl
+    ? `
+      <div style="margin:24px 0 8px;">
+        <a href="${escapeHtml(safeActionUrl)}" style="display:inline-block;padding:11px 20px;background:#111317;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;border-radius:8px;">
+          ${escapeHtml(actionLabel)}
+        </a>
+      </div>
+    `
+    : '';
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+<body style="margin:0;padding:24px 12px;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#18181b;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e4e4e7;border-radius:12px;overflow:hidden;">
+    <tr>
+      <td style="background:#0a0b0d;padding:18px 24px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+            <td style="color:#f4f4f5;font-size:18px;font-weight:700;letter-spacing:-0.01em;">NetShare</td>
+            <td align="right">
+              <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:600;background:${badge.bg};color:${badge.text};border:1px solid ${badge.border};">${escapeHtml(badgeText)}</span>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:26px 24px 22px;">
+        <h1 style="margin:0 0 8px;font-size:21px;font-weight:700;line-height:1.3;color:#09090b;">${escapeHtml(title)}</h1>
+        ${subtitle ? `<p style="margin:0 0 18px;font-size:13px;color:#71717a;">${escapeHtml(subtitle)}</p>` : ''}
+        ${bodyParagraphsHtml}
+        ${otpBlockHtml}
+        ${detailsHtml}
+        ${ctaHtml}
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 24px;background:#fafafa;border-top:1px solid #e4e4e7;font-size:12px;color:#71717a;line-height:1.5;">
+        ${escapeHtml(footerNote)}
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const textLines = [
+    `NetShare — ${title}`,
+    subtitle ? subtitle : '',
+    '',
+    ...paragraphs.filter(Boolean),
+  ];
+  if (otpCode) {
+    textLines.push('', `Verification Code: ${otpCode} (expires in 10 minutes)`);
+  }
+  if (detailsRows.length > 0) {
+    textLines.push('', ...detailsRows.map((row) => `${row.label}: ${row.value}`));
+  }
+  if (actionLabel && safeActionUrl) {
+    textLines.push('', `${actionLabel}: ${safeActionUrl}`);
+  }
+  textLines.push('', footerNote);
+
+  return {
+    html,
+    text: textLines.filter((line, idx, arr) => !(line === '' && arr[idx - 1] === '')).join('\n'),
+  };
+};
+
+export const getEffectiveSmtpSettings = () => {
+  const enabled = process.env.SMTP_ENABLED !== undefined
+    ? process.env.SMTP_ENABLED === 'true'
+    : config.smtp?.enabled === true;
+  const host = String(process.env.SMTP_HOST ?? config.smtp?.host ?? '').trim();
+  const port = Number.parseInt(String(process.env.SMTP_PORT ?? config.smtp?.port ?? '587'), 10) || 587;
+  const user = String(process.env.SMTP_USER ?? config.smtp?.user ?? '').trim();
+  const rawPass = process.env.SMTP_PASS !== undefined ? process.env.SMTP_PASS : (config.smtp?.pass ?? '');
+  const pass = normalizeSmtpPassword(host, rawPass);
+  const rawFrom = String(process.env.SMTP_FROM ?? config.smtp?.formattedFrom ?? config.smtp?.from ?? user ?? 'noreply@netshare.io').trim();
+  const rawFromName = String(process.env.SMTP_FROM_NAME ?? config.smtp?.fromName ?? 'NetShare').trim();
+  const parsedFrom = parseSmtpFrom(rawFrom, rawFromName);
+
+  const isProd = process.env.NODE_ENV === 'production';
+  const localDevHost = ['127.0.0.1', 'localhost', '::1', 'mailpit'].includes(host.toLowerCase());
+  const developmentCapture = !isProd && enabled && localDevHost;
+  const configured = Boolean(enabled && host && (developmentCapture || (user && pass)));
+  const secure = process.env.SMTP_SECURE !== undefined
+    ? process.env.SMTP_SECURE === 'true' || port === 465
+    : port === 465;
+  const requireTls = !developmentCapture && (
+    process.env.SMTP_REQUIRE_TLS !== undefined
+      ? process.env.SMTP_REQUIRE_TLS === 'true'
+      : !secure
+  );
+  const mode = !enabled || !configured
+    ? 'disabled'
+    : (developmentCapture ? 'development_capture' : 'smtp_provider');
+  const provider = !enabled || !configured
+    ? 'disabled'
+    : (developmentCapture ? 'mailpit' : (host.toLowerCase().includes('gmail.com') ? 'gmail' : 'smtp'));
+
+  return {
+    enabled,
+    configured,
+    mode,
+    provider,
+    host,
+    port,
+    user,
+    pass,
+    from: parsedFrom.formattedFrom,
+    fromEmail: parsedFrom.fromEmail,
+    fromName: parsedFrom.fromName,
+    secure,
+    requireTls,
+    developmentCapture,
+  };
+};
+
+/**
+ * Initialize or reuse nodemailer transporter without ever bypassing TLS certificate validation.
  */
 const getTransporter = () => {
-  const smtpEnabled = process.env.SMTP_ENABLED === 'true' || config.smtp?.enabled === true;
-  if (smtpEnabled && config.smtp.host && config.smtp.user) {
-    if (transporter && !transporter.isFallback) return transporter;
-    transporter = nodemailer.createTransport({
-      host: config.smtp.host,
-      port: config.smtp.port,
-      secure: config.smtp.port === 465,
-      auth: {
-        user: config.smtp.user,
-        pass: config.smtp.pass,
-      },
-    });
-    logger.info({ host: config.smtp.host, port: config.smtp.port }, 'SMTP transporter initialized');
-  } else {
-    if (transporter?.isFallback) return transporter;
+  const smtp = getEffectiveSmtpSettings();
+  const passHash = smtp.pass
+    ? crypto.createHash('sha256').update(smtp.pass).digest('hex').slice(0, 8)
+    : 'none';
+  const key = `${smtp.mode}|${smtp.provider}|${smtp.host}|${smtp.port}|${smtp.user}|${smtp.secure}|${smtp.requireTls}|${passHash}`;
+
+  if (smtp.configured) {
+    if (transporter && !transporter.isFallback && transporterKey === key) return { transport: transporter, smtp };
+    const transportOpts = {
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.secure,
+      connectionTimeout: smtp.developmentCapture ? 4000 : 10000,
+      greetingTimeout: smtp.developmentCapture ? 4000 : 10000,
+      socketTimeout: smtp.developmentCapture ? 5000 : 15000,
+      ...(smtp.requireTls ? { requireTLS: true } : {}),
+      ...(smtp.user && smtp.pass ? { auth: { user: smtp.user, pass: smtp.pass } } : {}),
+      ...(smtp.developmentCapture ? {} : { tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' } }),
+    };
+    transporter = nodemailer.createTransport(transportOpts);
+    transporterKey = key;
+    logger.info({ host: smtp.host, port: smtp.port, mode: smtp.mode, provider: smtp.provider }, 'SMTP transporter initialized');
+    return { transport: transporter, smtp };
+  }
+
+  if (!transporter?.isFallback) {
     transporter = {
       isFallback: true,
       sendMail: async (options) => {
-        logger.info({
-          to: options.to,
+        logger.warn({
+          to: maskRecipient(options.to),
           subject: options.subject,
-          // Do NOT log OTP content
-        }, '[DevEmail] Email SMTP disabled until production — logged only');
-        return { messageId: `dev_${Date.now()}` };
+        }, '[DevEmail] SMTP is disabled — email was NOT dispatched');
+        return { messageId: null, disabledFallback: true };
       },
     };
-    logger.info('SMTP is disabled until enabled for production — emails will not be dispatched');
+    transporterKey = 'disabled';
+  }
+  return { transport: transporter, smtp };
+};
+
+export const verifySmtpConnection = async () => {
+  const { transport, smtp } = getTransporter();
+  const checkedAt = new Date().toISOString();
+  if (!smtp.configured || transport.isFallback) {
+    emailDiagnostics.lastVerifiedAt = checkedAt;
+    emailDiagnostics.lastVerificationOk = false;
+    emailDiagnostics.lastVerificationError = 'SMTP is disabled or missing host/credentials.';
+    return {
+      ok: false,
+      mode: smtp.mode,
+      provider: smtp.provider,
+      checkedAt,
+      error: emailDiagnostics.lastVerificationError,
+    };
   }
 
-  return transporter;
+  try {
+    await transport.verify();
+    emailDiagnostics.lastVerifiedAt = checkedAt;
+    emailDiagnostics.lastVerificationOk = true;
+    emailDiagnostics.lastVerificationError = null;
+    return {
+      ok: true,
+      mode: smtp.mode,
+      provider: smtp.provider,
+      host: smtp.host,
+      port: smtp.port,
+      checkedAt,
+    };
+  } catch (err) {
+    emailDiagnostics.lastVerifiedAt = checkedAt;
+    emailDiagnostics.lastVerificationOk = false;
+    emailDiagnostics.lastVerificationError = err.message;
+    return {
+      ok: false,
+      mode: smtp.mode,
+      provider: smtp.provider,
+      host: smtp.host,
+      port: smtp.port,
+      checkedAt,
+      error: err.message,
+    };
+  }
+};
+
+export const sendEmailMessage = async ({
+  to,
+  subject,
+  html,
+  text,
+  templateType = 'notification',
+  strictDelivery = false,
+}) => {
+  const { transport, smtp } = getTransporter();
+  const isVitest = process.env.VITEST === 'true';
+
+  if (!smtp.configured || transport.isFallback) {
+    const mustFailClosed = strictDelivery
+      || ((process.env.NODE_ENV === 'production' || smtp.enabled) && !isVitest);
+    if (mustFailClosed) {
+      const reason = smtp.enabled
+        ? 'SMTP is enabled but host, sender, or authentication credentials are incomplete.'
+        : 'SMTP email delivery is currently disabled.';
+      recordDelivery({
+        templateType,
+        to,
+        subject,
+        mode: smtp.mode,
+        status: 'failed',
+        error: reason,
+      });
+      throw Object.assign(new Error(reason), { code: 'SMTP_NOT_CONFIGURED', status: 503 });
+    }
+    const res = await transport.sendMail({ from: smtp.from, to, subject, html, text });
+    return { ...res, acceptedBySmtp: false, disabledFallback: true, mode: smtp.mode, provider: smtp.provider };
+  }
+
+  try {
+    const result = await transport.sendMail({
+      from: smtp.from,
+      to,
+      subject,
+      html,
+      ...(text ? { text } : {}),
+    });
+    const hasAccepted = Array.isArray(result?.accepted) ? result.accepted.length > 0 : Boolean(result?.messageId);
+    const hasRejected = Array.isArray(result?.rejected) && result.rejected.length > 0;
+    const accepted = hasAccepted && !hasRejected;
+
+    if (!accepted) {
+      const reason = 'SMTP server did not accept the recipient address.';
+      recordDelivery({
+        templateType,
+        to,
+        subject,
+        mode: smtp.mode,
+        status: 'failed',
+        messageId: result?.messageId || null,
+        error: reason,
+      });
+      throw Object.assign(new Error(reason), { code: 'SMTP_RECIPIENT_REJECTED', status: 502 });
+    }
+
+    recordDelivery({
+      templateType,
+      to,
+      subject,
+      mode: smtp.mode,
+      status: 'accepted',
+      messageId: result?.messageId || null,
+      error: null,
+    });
+    return {
+      ...result,
+      acceptedBySmtp: true,
+      mode: smtp.mode,
+      provider: smtp.provider,
+    };
+  } catch (err) {
+    if (err.code !== 'SMTP_RECIPIENT_REJECTED') {
+      recordDelivery({
+        templateType,
+        to,
+        subject,
+        mode: smtp.mode,
+        status: 'failed',
+        error: err.message,
+      });
+    }
+    logger.warn({ err: err.message, templateType, recipient: maskRecipient(to) }, 'SMTP send failed');
+    throw err;
+  }
 };
 
 /**
  * Send OTP email for signup verification or password reset.
- * @param {string} to - Recipient email
- * @param {string} otp - The OTP code (plaintext, for email body only)
- * @param {'signup'|'reset'} purpose - OTP purpose
+ * OTP code is never written to logs or diagnostics.
  */
-export const sendOtpEmail = async (to, otp, purpose = 'signup') => {
-  const transport = getTransporter();
-  
-  const subjects = {
-    signup: 'NetShare — Verify Your Email',
-    reset: 'NetShare — Password Reset OTP',
-    resend: 'NetShare — Your New Verification Code',
+export const sendOtpEmail = async (to, otp, purpose = 'signup', options = {}) => {
+  const templates = {
+    signup: {
+      subject: 'NetShare — Verify Your Email',
+      badgeText: 'Email Verification',
+      badgeTone: 'emerald',
+      title: 'Verify your NetShare email',
+      subtitle: 'Account Registration Security Check',
+      paragraphs: [
+        'Use the verification code below to activate your NetShare account.',
+        'If you did not create a NetShare account, you can safely ignore this message.',
+      ],
+    },
+    resend: {
+      subject: 'NetShare — Your New Verification Code',
+      badgeText: 'New Verification Code',
+      badgeTone: 'emerald',
+      title: 'Your new verification code',
+      subtitle: 'Previous verification codes are now invalid',
+      paragraphs: [
+        'A fresh verification code was requested for your NetShare account.',
+        'Enter this code in the verification prompt to finish setup.',
+      ],
+    },
+    reset: {
+      subject: 'NetShare — Password Reset OTP',
+      badgeText: 'Password Recovery',
+      badgeTone: 'amber',
+      title: 'Password reset request',
+      subtitle: 'Account Security Verification',
+      paragraphs: [
+        'We received a request to reset your NetShare account password.',
+        'Enter this one-time code to continue. If you did not request a reset, ignore this message and review your account security.',
+      ],
+    },
   };
-  
-  const bodies = {
-    signup: `
-      <h2>Welcome to NetShare!</h2>
-      <p>Your email verification code is:</p>
-      <h1 style="font-size: 32px; letter-spacing: 8px; color: #2563eb;">${otp}</h1>
-      <p>This code expires in <strong>10 minutes</strong>.</p>
-      <p>If you did not create a NetShare account, please ignore this email.</p>
-      <hr/>
-      <p style="color: #666; font-size: 12px;">NetShare — Managed Distributed Internet Testing Platform</p>
-    `,
-    reset: `
-      <h2>Password Reset Request</h2>
-      <p>Your password reset code is:</p>
-      <h1 style="font-size: 32px; letter-spacing: 8px; color: #dc2626;">${otp}</h1>
-      <p>This code expires in <strong>10 minutes</strong>.</p>
-      <p>If you did not request a password reset, please ignore this email and ensure your account is secure.</p>
-      <hr/>
-      <p style="color: #666; font-size: 12px;">NetShare — Managed Distributed Internet Testing Platform</p>
-    `,
-    resend: `
-      <h2>New Verification Code</h2>
-      <p>Your new email verification code is:</p>
-      <h1 style="font-size: 32px; letter-spacing: 8px; color: #2563eb;">${otp}</h1>
-      <p>This code expires in <strong>10 minutes</strong>.</p>
-      <p>Any previously sent codes are now invalid.</p>
-      <hr/>
-      <p style="color: #666; font-size: 12px;">NetShare — Managed Distributed Internet Testing Platform</p>
-    `,
-  };
-  
-  const mailOptions = {
-    from: config.smtp.from,
+
+  const tpl = templates[purpose] || templates.signup;
+  const rendered = renderNetShareEmail({
+    badgeText: tpl.badgeText,
+    badgeTone: tpl.badgeTone,
+    title: tpl.title,
+    subtitle: tpl.subtitle,
+    paragraphs: tpl.paragraphs,
+    otpCode: String(otp),
+    footerNote: 'Never share your NetShare OTP with anyone. NetShare support will never ask for this code.',
+  });
+
+  const result = await sendEmailMessage({
     to,
-    subject: subjects[purpose] || subjects.signup,
-    html: bodies[purpose] || bodies.signup,
-  };
-  
-  const result = await transport.sendMail(mailOptions);
-  logger.info({ to, purpose, messageId: result.messageId }, 'OTP email sent');
+    subject: tpl.subject,
+    html: rendered.html,
+    text: rendered.text,
+    templateType: `otp_${purpose}`,
+    strictDelivery: Boolean(options.strictDelivery),
+  });
+
+  if (result.acceptedBySmtp) {
+    logger.info({ to: maskRecipient(to), purpose, mode: result.mode, provider: result.provider, messageId: result.messageId }, 'OTP email accepted by SMTP');
+  } else {
+    logger.warn({ to: maskRecipient(to), purpose, mode: result.mode }, 'OTP email skipped because SMTP is disabled');
+  }
   return result;
 };
 
-export default { sendOtpEmail };
+export const sendSecurityNotificationEmail = async (
+  to,
+  { title, message, eventType = 'account_security', actionAt = new Date().toISOString(), link = '/client/settings' }
+) => {
+  const safeTitle = title || 'Account Security Notice';
+  const rendered = renderNetShareEmail({
+    badgeText: 'Security Alert',
+    badgeTone: 'rose',
+    title: safeTitle,
+    subtitle: 'NetShare Account Protection',
+    paragraphs: [
+      message || 'A security-sensitive action occurred on your NetShare account.',
+      'If you did not initiate this change, contact a NetShare administrator immediately and reset your password.',
+    ],
+    details: [
+      { label: 'Security Event', value: eventType.replace(/_/g, ' ') },
+      { label: 'Recorded At', value: actionAt },
+    ],
+    actionLabel: 'Open Account Settings',
+    actionUrl: link,
+    footerNote: 'Automated security notification from NetShare Identity Protection.',
+  });
+
+  return sendEmailMessage({
+    to,
+    subject: `NetShare Security — ${safeTitle}`,
+    html: rendered.html,
+    text: rendered.text,
+    templateType: 'security',
+  });
+};
+
+const CATEGORY_CONFIG = {
+  withdrawal: { badgeText: 'Payout & Withdrawal', badgeTone: 'emerald', actionLabel: 'View Wallet History', actionUrl: '/client/wallet' },
+  topup: { badgeText: 'Wallet Top-Up', badgeTone: 'emerald', actionLabel: 'Open Wallet', actionUrl: '/client/wallet' },
+  order: { badgeText: 'Marketplace Order', badgeTone: 'emerald', actionLabel: 'View Marketplace Orders', actionUrl: '/client/orders' },
+  intelligence_project: { badgeText: 'Research Complete', badgeTone: 'emerald', actionLabel: 'Open Research Workspace', actionUrl: '/client/agent' },
+  intelligence: { badgeText: 'Web Intelligence', badgeTone: 'emerald', actionLabel: 'View Intelligence Results', actionUrl: '/client/agent' },
+  uptime_monitor: { badgeText: 'Uptime Alert', badgeTone: 'amber', actionLabel: 'Inspect Uptime Monitor', actionUrl: '/client/uptime-monitors' },
+  content_monitor: { badgeText: 'Content Change Alert', badgeTone: 'amber', actionLabel: 'Inspect Content Monitor', actionUrl: '/client/content-monitors' },
+  ecommerce_monitor: { badgeText: 'E-commerce Alert', badgeTone: 'amber', actionLabel: 'Inspect Price Monitor', actionUrl: '/client/ecommerce-monitors' },
+  ssl_monitor: { badgeText: 'SSL / TLS Alert', badgeTone: 'rose', actionLabel: 'Inspect SSL Monitor', actionUrl: '/client/ssl-monitors' },
+  task: { badgeText: 'Task Update', badgeTone: 'slate', actionLabel: 'View Task Details', actionUrl: '/client/tasks' },
+  admin_alert: { badgeText: 'Platform Anomaly Alert', badgeTone: 'rose', actionLabel: 'Open Admin Console', actionUrl: '/admin' },
+  node_warning: { badgeText: 'Node Health Warning', badgeTone: 'amber', actionLabel: 'Open Node Dashboard', actionUrl: '/node' },
+  dispute: { badgeText: 'Dispute Update', badgeTone: 'amber', actionLabel: 'View Disputes', actionUrl: '/disputes' },
+  security: { badgeText: 'Security Notice', badgeTone: 'rose', actionLabel: 'Review Security Settings', actionUrl: '/client/settings' },
+};
+
+export const renderMarketplaceOrderEmail = ({
+  eventKind = 'order_confirmed',
+  order = null,
+  extraMessage = '',
+} = {}) => {
+  const orderRef = order?.orderNumber || String(order?._id || '');
+  const isSafepay = order?.paymentProvider === 'safepay';
+  const totalDisplay = isSafepay
+    ? `${order?.totalPkr || 0} ${order?.currency || 'PKR'}`
+    : `${order?.creditsSpent || 0} Wallet Credits`;
+
+  const itemsList = Array.isArray(order?.items) && order.items.length > 0
+    ? order.items.map((i) => `${i.quantity || 1}x ${i.name}`).join(', ')
+    : (order?.productName || 'NetShare Marketplace Order');
+
+  const eventMeta = {
+    credits_redeemed: {
+      badgeText: 'Credit Redemption',
+      badgeTone: 'emerald',
+      subject: `NetShare Order Confirmed (${orderRef})`,
+      title: 'Marketplace order paid with wallet credits',
+      intro: 'Your wallet credits were redeemed and your marketplace order has been recorded.',
+    },
+    safepay_paid: {
+      badgeText: 'Safepay Verified',
+      badgeTone: 'emerald',
+      subject: `NetShare Payment Confirmed (${orderRef})`,
+      title: 'Safepay payment verified & order confirmed',
+      intro: 'Your Safepay payment has been verified with the gateway and recorded in your NetShare account.',
+    },
+    digital_delivered: {
+      badgeText: 'Digital Delivery Ready',
+      badgeTone: 'emerald',
+      subject: `NetShare Digital Products Ready (${orderRef})`,
+      title: 'Your digital products are ready',
+      intro: 'Your purchased digital access, vouchers, or license details are ready inside your secure NetShare Order Details page.',
+    },
+    manual_fulfilled: {
+      badgeText: 'Order Fulfilled',
+      badgeTone: 'emerald',
+      subject: `NetShare Order Fulfilled (${orderRef})`,
+      title: 'Administrator completed your order delivery',
+      intro: 'An administrator has fulfilled your order. Sign in to NetShare and open Order Details to reveal and copy your credentials securely.',
+    },
+    order_cancelled: {
+      badgeText: 'Order Cancelled',
+      badgeTone: 'amber',
+      subject: `NetShare Order Cancelled (${orderRef})`,
+      title: 'Marketplace order cancelled',
+      intro: 'Your marketplace order has been cancelled.',
+    },
+    order_refunded: {
+      badgeText: 'Order Refunded',
+      badgeTone: 'amber',
+      subject: `NetShare Refund Issued (${orderRef})`,
+      title: 'Marketplace order refunded',
+      intro: 'Your marketplace order refund has been processed.',
+    },
+    order_confirmed: {
+      badgeText: 'Marketplace Order',
+      badgeTone: 'emerald',
+      subject: `NetShare Order Update (${orderRef})`,
+      title: 'Marketplace order confirmation',
+      intro: 'Your NetShare marketplace order has been updated.',
+    },
+  };
+
+  const meta = eventMeta[eventKind] || eventMeta.order_confirmed;
+  const securityNotice =
+    'For your account protection, passwords, voucher codes, and license keys are never included in emails. View and reveal them securely from your Order Details screen.';
+
+  const orderPath = order?._id ? `/client/orders/${order._id}` : '/client/orders';
+  const rendered = renderNetShareEmail({
+    badgeText: meta.badgeText,
+    badgeTone: meta.badgeTone,
+    title: meta.title,
+    subtitle: `Order Reference: ${orderRef}`,
+    paragraphs: [meta.intro, extraMessage, securityNotice].filter(Boolean),
+    details: [
+      { label: 'Order Number', value: orderRef },
+      { label: 'Items', value: itemsList },
+      { label: 'Payment Method', value: isSafepay ? 'Safepay (PKR)' : 'Wallet Credits' },
+      { label: 'Total Paid', value: totalDisplay },
+      { label: 'Payment Status', value: String(order?.paymentStatus || 'paid') },
+      { label: 'Delivery Status', value: String(order?.deliveryStatus || 'not_applicable').replace(/_/g, ' ') },
+      ...(order?.isDemoOrder ? [{ label: 'Environment', value: 'Demo Test Order' }] : []),
+    ],
+    actionLabel: 'Open Order Details',
+    actionUrl: orderPath,
+    footerNote: 'Never share your NetShare digital credentials or passwords. This notification intentionally omits secret values.',
+  });
+
+  return {
+    subject: meta.subject,
+    html: rendered.html,
+    text: rendered.text,
+  };
+};
+
+export const renderWalletTopUpEmail = ({
+  eventKind = 'topup_completed',
+  topUp = null,
+  extraMessage = '',
+} = {}) => {
+  const ref = topUp?.topUpReference || String(topUp?._id || '');
+  const creditsTotal = topUp?.totalCreditsToReceive ?? topUp?.creditsRequested ?? topUp?.amount ?? 0;
+  const amountPkr = topUp?.verifiedAmountPkr ?? topUp?.expectedAmountPkr ?? 0;
+  const methodLabel = topUp?.paymentMethod === 'safepay'
+    ? 'Safepay Online Payment'
+    : String(topUp?.paymentMethod || 'bank_transfer').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+  const eventMeta = {
+    safepay_completed: {
+      badgeText: 'Funds Added',
+      badgeTone: 'emerald',
+      subject: `NetShare Wallet Top-Up Confirmed (${ref})`,
+      title: 'Wallet funds added via Safepay',
+      intro: 'Your Safepay payment has been verified and purchased credits have been added to your NetShare wallet.',
+    },
+    manual_submitted: {
+      badgeText: 'Pending Verification',
+      badgeTone: 'amber',
+      subject: `NetShare Top-Up Request Received (${ref})`,
+      title: 'Manual bank transfer submitted for verification',
+      intro: 'We have received your manual transfer details and receipt. An administrator will verify funds before crediting your wallet.',
+    },
+    manual_approved: {
+      badgeText: 'Top-Up Approved',
+      badgeTone: 'emerald',
+      subject: `NetShare Top-Up Approved (${ref})`,
+      title: 'Manual bank transfer verified & approved',
+      intro: 'Your bank transfer has been verified by an administrator and your purchased credits are now available.',
+    },
+    manual_rejected: {
+      badgeText: 'Top-Up Rejected',
+      badgeTone: 'rose',
+      subject: `NetShare Top-Up Rejected (${ref})`,
+      title: 'Manual top-up request rejected',
+      intro: 'Your manual top-up request could not be verified and was rejected. No credits were added.',
+    },
+    manual_info_requested: {
+      badgeText: 'Action Required',
+      badgeTone: 'amber',
+      subject: `Additional Info Needed for Top-Up (${ref})`,
+      title: 'Administrator requested additional top-up details',
+      intro: 'An administrator reviewed your manual top-up request and requested clarification or supporting details.',
+    },
+    topup_refunded: {
+      badgeText: 'Top-Up Refunded',
+      badgeTone: 'amber',
+      subject: `NetShare Top-Up Refunded (${ref})`,
+      title: 'Wallet top-up payment refunded',
+      intro: 'Your wallet top-up payment has been marked refunded according to NetShare billing policy.',
+    },
+  };
+
+  const meta = eventMeta[eventKind] || eventMeta.safepay_completed;
+  const rendered = renderNetShareEmail({
+    badgeText: meta.badgeText,
+    badgeTone: meta.badgeTone,
+    title: meta.title,
+    subtitle: `Top-Up Reference: ${ref}`,
+    paragraphs: [meta.intro, extraMessage].filter(Boolean),
+    details: [
+      { label: 'Top-Up Reference', value: ref },
+      { label: 'Payment Method', value: methodLabel },
+      ...(amountPkr ? [{ label: 'Payment Amount', value: `${amountPkr} ${topUp?.currency || 'PKR'}` }] : []),
+      { label: 'Credits Purchased', value: `${creditsTotal} credits` },
+      ...(Number(topUp?.bonusCredits || 0) > 0 ? [{ label: 'Bonus Credits', value: `${topUp.bonusCredits} credits` }] : []),
+      { label: 'Current Status', value: String(topUp?.status || 'pending_verification').replace(/_/g, ' ') },
+      ...(topUp?.isSandbox ? [{ label: 'Environment', value: 'Safepay Sandbox (Demo)' }] : []),
+    ],
+    actionLabel: 'Open NetShare Wallet',
+    actionUrl: '/client/wallet',
+    footerNote: 'For security, sensitive banking details are never sent in notification emails.',
+  });
+
+  return {
+    subject: meta.subject,
+    html: rendered.html,
+    text: rendered.text,
+  };
+};
+
+export const sendWalletTopUpEmail = async (
+  to,
+  { eventKind = 'safepay_completed', topUp = null, extraMessage = '' } = {}
+) => {
+  if (!to || !topUp) return { acceptedBySmtp: false, skipped: true };
+  const rendered = renderWalletTopUpEmail({ eventKind, topUp, extraMessage });
+  return sendEmailMessage({
+    to,
+    subject: rendered.subject,
+    html: rendered.html,
+    text: rendered.text,
+    templateType: `wallet_topup_${eventKind}`,
+  });
+};
+
+export const sendMarketplaceOrderEmail = async (
+  to,
+  { eventKind = 'order_confirmed', order = null, extraMessage = '' } = {}
+) => {
+  if (!to || !order) return { acceptedBySmtp: false, skipped: true };
+  const rendered = renderMarketplaceOrderEmail({ eventKind, order, extraMessage });
+  return sendEmailMessage({
+    to,
+    subject: rendered.subject,
+    html: rendered.html,
+    text: rendered.text,
+    templateType: `marketplace_${eventKind}`,
+  });
+};
+
+export const sendNotificationEmail = async (to, notification) => {
+  const title = notification?.title || 'NetShare Update';
+  const msg = notification?.message || '';
+  const relatedType = notification?.relatedType || 'system';
+  const cfg = CATEGORY_CONFIG[relatedType] || {
+    badgeText: 'Platform Update',
+    badgeTone: 'slate',
+    actionLabel: 'Open NetShare Dashboard',
+    actionUrl: '/client/notifications',
+  };
+
+  const rendered = renderNetShareEmail({
+    badgeText: cfg.badgeText,
+    badgeTone: cfg.badgeTone,
+    title,
+    subtitle: 'NetShare Automated Delivery Notification',
+    paragraphs: [msg],
+    details: [
+      { label: 'Category', value: cfg.badgeText },
+      ...(notification?.relatedId ? [{ label: 'Reference ID', value: String(notification.relatedId) }] : []),
+      { label: 'Timestamp', value: (notification?.createdAt ? new Date(notification.createdAt) : new Date()).toISOString() },
+    ],
+    actionLabel: cfg.actionLabel,
+    actionUrl: notification?.link || cfg.actionUrl,
+    footerNote: 'Manage alert preferences in your NetShare account settings. Critical financial and security emails are always delivered.',
+  });
+
+  return sendEmailMessage({
+    to,
+    subject: `NetShare — ${title}`,
+    html: rendered.html,
+    text: rendered.text,
+    templateType: relatedType,
+  });
+};
+
+export const sendAdminTestEmail = async (to) => {
+  const smtp = getEffectiveSmtpSettings();
+  const timestamp = new Date().toISOString();
+  const modeLabel = smtp.provider === 'gmail'
+    ? 'Gmail SMTP (STARTTLS)'
+    : (smtp.mode === 'development_capture' ? 'Development Email Capture (Mailpit)' : 'Authenticated SMTP Provider');
+
+  const rendered = renderNetShareEmail({
+    badgeText: 'SMTP Verification',
+    badgeTone: 'emerald',
+    title: 'NetShare SMTP delivery verified',
+    subtitle: 'Administrator Infrastructure Check',
+    paragraphs: [
+      'This verification message confirms that NetShare can authenticate and submit transactional emails through the active SMTP provider.',
+    ],
+    details: [
+      { label: 'Transport Mode', value: modeLabel },
+      { label: 'SMTP Host', value: `${smtp.host || 'n/a'}:${smtp.port}` },
+      { label: 'TLS Policy', value: smtp.developmentCapture ? 'Local Capture (Plain)' : (smtp.requireTls ? 'Required STARTTLS' : 'Implicit TLS') },
+      { label: 'Sender', value: smtp.fromEmail },
+      { label: 'Verified At', value: timestamp },
+    ],
+    actionLabel: 'Open Admin Dashboard',
+    actionUrl: '/admin',
+  });
+
+  const result = await sendEmailMessage({
+    to,
+    subject: `NetShare SMTP Verification (${modeLabel})`,
+    html: rendered.html,
+    text: rendered.text,
+    templateType: 'admin_test',
+    strictDelivery: true,
+  });
+
+  if (result.acceptedBySmtp) {
+    emailDiagnostics.lastVerifiedAt = timestamp;
+    emailDiagnostics.lastVerificationOk = true;
+    emailDiagnostics.lastVerificationError = null;
+  }
+  return result;
+};
+
+export const getEmailDiagnostics = () => {
+  const smtp = getEffectiveSmtpSettings();
+  return {
+    enabled: smtp.enabled,
+    configured: smtp.configured,
+    mode: smtp.mode,
+    provider: smtp.provider,
+    developmentCapture: smtp.developmentCapture,
+    requireTls: smtp.requireTls,
+    host: smtp.host || null,
+    port: smtp.configured ? smtp.port : null,
+    from: smtp.fromEmail,
+    acceptedCount: emailDiagnostics.acceptedCount,
+    failedCount: emailDiagnostics.failedCount,
+    lastVerifiedAt: emailDiagnostics.lastVerifiedAt,
+    lastVerificationOk: emailDiagnostics.lastVerificationOk,
+    lastVerificationError: emailDiagnostics.lastVerificationError,
+    lastAcceptedAt: emailDiagnostics.lastAcceptedAt,
+    lastError: emailDiagnostics.lastError,
+    recentDeliveries: emailDiagnostics.recentDeliveries,
+  };
+};
+
+export default {
+  getEffectiveSmtpSettings,
+  getEmailDiagnostics,
+  sendAdminTestEmail,
+  sendEmailMessage,
+  renderMarketplaceOrderEmail,
+  sendMarketplaceOrderEmail,
+  renderWalletTopUpEmail,
+  sendWalletTopUpEmail,
+  sendNotificationEmail,
+  sendOtpEmail,
+  sendSecurityNotificationEmail,
+  verifySmtpConnection,
+};

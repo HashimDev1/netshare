@@ -7,8 +7,12 @@ import BandwidthUsage from '../models/BandwidthUsage.js';
 import ParticipationSession from '../models/ParticipationSession.js';
 import MlShadowEvaluation from '../models/MlShadowEvaluation.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
-import { addCredits, refundFailedTaskCredits } from './walletService.js';
-import { calculateReward } from './rewardService.js';
+import { addCredits, refundCredits, refundFailedTaskCredits } from './walletService.js';
+import { calculateExecutionSettlement } from './rewardService.js';
+import PricingPolicy from '../models/PricingPolicy.js';
+import { formatCredits } from './creditPrecision.js';
+import ExecutionSettlement from '../models/ExecutionSettlement.js';
+import CreditTransaction from '../models/CreditTransaction.js';
 import { closePeer } from './webrtcPeerService.js';
 import config from '../config/env.js';
 import { recordAlert } from './anomalyService.js';
@@ -45,7 +49,9 @@ import {
 } from './intelligenceCollectionService.js';
 import { resolveTrustedTaskProvenance } from '../lib/dataProvenance.js';
 import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
-import { notifyAndPush, emitUserEvent } from './notificationService.js';
+import { notifyAndPush, emitUserEvent, emitNodeAvailabilityUpdate } from './notificationService.js';
+import { resolveSupportedCountry } from './geoIpService.js';
+import { getDevLocalhostDeviceRegion, isEligibleDevLocalhostNode } from '../config/localhostDevHelper.js';
 
 const invalid = (message, code = 'INVALID_RESULT') => Object.assign(new Error(message), { code });
 
@@ -132,11 +138,11 @@ const validatedResultData = (task, node, data) => {
           : {}),
         ...(Array.isArray(evidence.hreflangLocales) && evidence.hreflangLocales.length > 0
           ? {
-              hreflangLocales: evidence.hreflangLocales
-                .map(locale => shortText(locale, 32))
-                .filter(Boolean)
-                .slice(0, 25),
-            }
+            hreflangLocales: evidence.hreflangLocales
+              .map(locale => shortText(locale, 32))
+              .filter(Boolean)
+              .slice(0, 25),
+          }
           : {}),
         responseHeaders: evidence.responseHeaders && typeof evidence.responseHeaders === 'object'
           ? Object.fromEntries(['content-language', 'content-type', 'vary'].filter(key => typeof evidence.responseHeaders[key] === 'string')
@@ -214,11 +220,12 @@ export const settleTaskResult = async (routingSessionId, payload) => {
     if (name === 'packetLoss' && value === null) continue;
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > max) throw invalid(`Invalid ${name}`);
   }
-      const isSslCertObservation = Boolean(payload.success && payload.resultData?.fingerprintSha256 && payload.statusCode === 0);
-      if (!Number.isInteger(statusCode) || (payload.success && !isSslCertObservation && (statusCode < 200 || statusCode >= 400))) {
-        throw invalid('Successful result must contain a successful HTTP status');
-      }
+  const isSslCertObservation = Boolean(payload.success && payload.resultData?.fingerprintSha256 && payload.statusCode === 0);
+  if (!Number.isInteger(statusCode) || (payload.success && !isSslCertObservation && (statusCode < 200 || statusCode >= 400))) {
+    throw invalid('Successful result must contain a successful HTTP status');
+  }
 
+  const activePolicy = await PricingPolicy.findOne({ isActive: true }).sort({ updatedAt: -1 }).lean();
   let outcome;
   try {
     outcome = await runTransaction(async transaction => {
@@ -246,6 +253,43 @@ export const settleTaskResult = async (routingSessionId, payload) => {
       }
       const node = await NodeDevice.findById(route.nodeId).session(transaction);
       if (!node) throw invalid('Node not found', 'NODE_NOT_FOUND');
+
+      // Guard against mid-task network/VPN transitions (Phase 8): never attribute
+      // a Pakistan or transitioned-network execution to an earlier requested region.
+      const revisionAtDispatch = Number(route.networkRevisionAtDispatch || 0);
+      const currentRevision = Number(node.networkRevision || 0);
+      if (revisionAtDispatch > 0 && currentRevision > revisionAtDispatch) {
+        throw invalid('Node network changed during task execution', 'REGION_CHANGED_DURING_TASK');
+      }
+      const devLocalhostFallback = isEligibleDevLocalhostNode(node)
+        ? (node.deviceObservedCountryCode && node.deviceObservedCountryCode !== 'UNKNOWN' &&
+          node.deviceObservedCountryName && node.deviceObservedCountryName !== 'Unknown'
+          ? {
+            countryCode: String(node.deviceObservedCountryCode).toUpperCase(),
+            countryName: node.deviceObservedCountryName,
+          }
+          : getDevLocalhostDeviceRegion(resolveSupportedCountry))
+        : null;
+      const freshVerifiedEgress = Boolean(
+        node.egressVerified &&
+        node.egressCountryCode &&
+        node.egressCountryCode !== 'UNKNOWN' &&
+        (!node.egressExpiresAt || new Date(node.egressExpiresAt).getTime() > Date.now())
+      );
+      const regionMatchesVerified = node.egressVerified === true &&
+        (!node.egressCountryCode || node.egressCountryCode === route.expectedCountryCode);
+      const regionMatchesDevLocalhost = Boolean(
+        devLocalhostFallback && devLocalhostFallback.countryCode === route.expectedCountryCode
+      );
+      if (
+        route.expectedCountryCode &&
+        route.expectedCountryCode !== 'UNKNOWN' &&
+        !regionMatchesVerified &&
+        !regionMatchesDevLocalhost
+      ) {
+        throw invalid('Node region changed or became unverified during task execution', 'REGION_CHANGED_DURING_TASK');
+      }
+
       if (bandwidth + upload > Math.max(0, node.bandwidthLimitMB - node.usedBandwidthMB)) throw invalid('Bandwidth limit exceeded');
       const publicFetch = task.serviceType === PUBLIC_DATA_FETCH
         ? await validatePublicDataFetchResult(task, route, payload) : null;
@@ -255,11 +299,24 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         ? await validateBrowserPageInspectResult(task, route, payload, { verifyScreenshotArtifact }) : null;
       const sslCheck = task.serviceType === SSL_CERTIFICATE_CHECK
         ? await validateSslCheckResult(task, route, payload) : null;
+      const resolvedObservedCountry = freshVerifiedEgress
+        ? node.egressCountryName
+        : (devLocalhostFallback?.countryName || 'Unknown');
+      const resolvedObservedCode = freshVerifiedEgress
+        ? node.egressCountryCode
+        : (devLocalhostFallback?.countryCode || 'UNKNOWN');
+      const resolvedConnClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+        ? node.egressConnectionClass
+        : (node.externalVpnDetected ? 'vpn' : ((freshVerifiedEgress || devLocalhostFallback) ? 'direct' : 'unknown'));
+
       const resultData = sslCheck ? {
         schemaVersion: SSL_CERTIFICATE_CHECK_VERSION,
         serviceType: SSL_CERTIFICATE_CHECK,
         targetRegion: task.targetRegion,
         nodeRegion: node.region,
+        observedExitCountry: resolvedObservedCountry,
+        observedExitCountryCode: resolvedObservedCode,
+        observedConnectionClass: resolvedConnClass,
         finalUrl: sslCheck.finalUrl,
         hostname: sslCheck.hostname,
         port: sslCheck.port,
@@ -281,6 +338,9 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         serviceType: BROWSER_PAGE_INSPECT,
         targetRegion: task.targetRegion,
         nodeRegion: node.region,
+        observedExitCountry: resolvedObservedCountry,
+        observedExitCountryCode: resolvedObservedCode,
+        observedConnectionClass: resolvedConnClass,
         finalUrl: browserInspect.finalUrl,
         httpStatus: browserInspect.httpStatus,
         pageTitle: browserInspect.pageTitle,
@@ -300,6 +360,9 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         serviceType: INTELLIGENCE_DOCUMENT_FETCH,
         targetRegion: task.targetRegion,
         nodeRegion: node.region,
+        observedExitCountry: resolvedObservedCountry,
+        observedExitCountryCode: resolvedObservedCode,
+        observedConnectionClass: resolvedConnClass,
         finalUrl: intelligenceFetch.finalUrl,
         contentType: intelligenceFetch.contentType,
         responseSizeBytes: intelligenceFetch.responseSizeBytes,
@@ -313,6 +376,9 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         serviceType: PUBLIC_DATA_FETCH,
         targetRegion: task.targetRegion,
         nodeRegion: node.region,
+        observedExitCountry: resolvedObservedCountry,
+        observedExitCountryCode: resolvedObservedCode,
+        observedConnectionClass: resolvedConnClass,
         finalUrl: publicFetch.finalUrl,
         contentType: publicFetch.contentType,
         responseSizeBytes: publicFetch.responseSizeBytes,
@@ -329,28 +395,29 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         throw invalid('Result summary does not match execution records');
       }
 
+      const resolvedProvenance = resolveTrustedTaskProvenance({
+        node,
+        tunEvidence: (sslCheck?.tunForwarding?.confirmed ? sslCheck.tunForwarding : null) ||
+          (Array.isArray(resultData?.executions) ? resultData.executions.find(e => e.tunForwarding?.confirmed)?.tunForwarding : null),
+        publicFetch,
+        intelligenceFetch,
+        browserInspect,
+        sslCheck,
+      });
+
       const [result] = await TaskResult.create([{
         taskId: task._id, clientId: task.clientId, nodeId: node._id, nodeUserId: node.userId,
         serviceType: task.serviceType, targetUrl: task.targetUrl, success: payload.success,
         successRate, latencyMs: latency, packetLoss, bandwidthUsedMB: bandwidth,
         statusCode, resultData, completedAt: new Date(),
         targetRegion: task.targetRegion,
-        observedExitCountry: (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN' && (!node.egressExpiresAt || new Date(node.egressExpiresAt).getTime() > Date.now()))
-          ? node.egressCountryName
-          : 'Unknown',
-        observedExitCountryCode: (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN' && (!node.egressExpiresAt || new Date(node.egressExpiresAt).getTime() > Date.now()))
-          ? node.egressCountryCode
-          : 'UNKNOWN',
+        observedExitCountry: resolvedObservedCountry,
+        observedExitCountryCode: resolvedObservedCode,
+        observedNetworkType: node.lastNetworkType || 'unknown',
+        observedConnectionClass: resolvedConnClass,
+        observedExternalVpn: Boolean(node.externalVpnDetected),
         observedNodeIp: (node.egressVerified ? node.egressIp : '') || node.observedIp || '',
-        provenance: resolveTrustedTaskProvenance({
-          node,
-          tunEvidence: (sslCheck?.tunForwarding?.confirmed ? sslCheck.tunForwarding : null) ||
-            (Array.isArray(resultData?.executions) ? resultData.executions.find(e => e.tunForwarding?.confirmed)?.tunForwarding : null),
-          publicFetch,
-          intelligenceFetch,
-          browserInspect,
-          sslCheck,
-        }),
+        provenance: resolvedProvenance,
         ...(publicFetch ? {
           publicFetch: {
             contractVersion: PUBLIC_DATA_FETCH_VERSION,
@@ -452,22 +519,22 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         : null;
       const contentChangeRun = task.contentChangeRunId
         ? await settleContentChangeRun({
-            task,
-            node,
-            payload: publicFetch ? {
-              ...payload,
-              statusCode: publicFetch.httpStatus,
-              latencyMs: publicFetch.totalTimeMs,
-              resultData: {
-                ...(payload.resultData || {}),
-                content: publicFetch.content,
-                contentType: publicFetch.contentType,
-                responseSizeBytes: publicFetch.responseSizeBytes,
-                error: publicFetch.error,
-              },
-            } : payload,
-            session: transaction,
-          })
+          task,
+          node,
+          payload: publicFetch ? {
+            ...payload,
+            statusCode: publicFetch.httpStatus,
+            latencyMs: publicFetch.totalTimeMs,
+            resultData: {
+              ...(payload.resultData || {}),
+              content: publicFetch.content,
+              contentType: publicFetch.contentType,
+              responseSizeBytes: publicFetch.responseSizeBytes,
+              error: publicFetch.error,
+            },
+          } : payload,
+          session: transaction,
+        })
         : null;
       const ecommerceObservation = task.ecommerceObservationId
         ? await settleEcommerceObservation({ task, node, publicFetch, session: transaction })
@@ -477,24 +544,144 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         : null;
       const intelligenceCollection = task.intelligenceProjectId
         ? await settleIntelligenceTaskTransaction({
-            task,
-            taskWorkCompleted: Boolean(payload.success),
-            session: transaction,
-          })
+          task,
+          taskWorkCompleted: Boolean(payload.success),
+          session: transaction,
+        })
         : null;
-      // Uptime probes measure unexpected HTTP codes as useful completed samples.
-      // Only a real HTTP response counts as completed node work; transport failures
-      // remain failed and release the reserved monitor unit.
-      const taskWorkCompleted = Boolean(payload.success || (regionalUptimeRun &&
-        Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599));
+      // Uptime probes and SSL certificate checks measure target availability/cert defects
+      // as valid completed observations when real target telemetry was collected.
+      const sslCertificateObserved = Boolean(
+        sslCheck &&
+        sslCheck.fingerprintSha256 &&
+        sslCheck.validFrom &&
+        sslCheck.validTo
+      );
+      const taskWorkCompleted = Boolean(
+        payload.success ||
+        (regionalUptimeRun && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599) ||
+        (sslCertificateRun && sslCertificateObserved) ||
+        (task.serviceType === SSL_CERTIFICATE_CHECK && sslCertificateObserved)
+      );
       let reward = 0;
+      let platformAllocation = 0;
+      let settlementSummary = null;
+      const isMonitorTask = Boolean(
+        task.regionalUptimeRunId ||
+        task.contentChangeRunId ||
+        task.ecommerceObservationId ||
+        task.sslCertificateRunId ||
+        task.intelligenceProjectId
+      );
+      const isSelfFunded = String(node.userId) === String(task.clientId);
+
       if (taskWorkCompleted) {
-        reward = Math.max(1, calculateReward({ bandwidthUsedMB: bandwidth, node, targetRegion: task.targetRegion }).reward);
-        await addCredits({
-          userId: node.userId, taskId: task._id, category: 'node_reward', amount: reward,
-          description: `Secure task reward: ${task._id}`, idempotencyKey: `task-reward:${task._id}`,
-          withdrawable: true, session: transaction
+        if (isSelfFunded && config.isProduction) {
+          throw invalid('Self-funded execution reward is forbidden', 'SELF_REWARD_FORBIDDEN');
+        }
+        const multiExecCompleted = Array.isArray(resultData?.executions) && task.executionLimit > 1
+          ? Math.max(1, Number(resultData.completedExecutions || resultData.executions.filter(r => r.success).length || 1))
+          : 1;
+        settlementSummary = calculateExecutionSettlement({
+          task,
+          completedExecutions: multiExecCompleted,
+          activePolicy,
+          bandwidthUsedMB: bandwidth,
         });
+        reward = settlementSummary.nodeRewardCredits;
+        platformAllocation = settlementSummary.platformAllocationCredits;
+        const allowWithdrawableReward = !isSelfFunded;
+
+        let rewardTxDoc = null;
+        if (reward > 0) {
+          await addCredits({
+            userId: node.userId,
+            taskId: task._id,
+            category: 'node_reward',
+            amount: reward,
+            description: `Task reward (${settlementSummary.nodeRevenueSharePercent}% of ${formatCredits(settlementSummary.eligibleChargeCredits)} credits): ${task._id}`,
+            idempotencyKey: `task-reward:${task._id}`,
+            withdrawable: allowWithdrawableReward,
+            metadata: {
+              policyVersion: settlementSummary.policyVersion,
+              eligibleExecutionChargeCredits: settlementSummary.eligibleChargeCredits,
+              nodeRevenueSharePercent: settlementSummary.nodeRevenueSharePercent,
+              platformRevenueSharePercent: settlementSummary.platformRevenueSharePercent,
+              platformAllocationCredits: platformAllocation,
+              serviceType: task.serviceType,
+              executionLimit: task.executionLimit,
+              completedExecutions: settlementSummary.completedExecutions,
+              withdrawable: allowWithdrawableReward,
+            },
+            session: transaction,
+          });
+          rewardTxDoc = await CreditTransaction.findOne({ idempotencyKey: `task-reward:${task._id}` })
+            .select('_id')
+            .session(transaction);
+        }
+
+        if (settlementSummary.refundSubunits > 0 && !isMonitorTask) {
+          await refundCredits({
+            userId: task.clientId,
+            taskId: task._id,
+            amount: settlementSummary.refundCredits,
+            description: `Partial execution refund for task ${task._id} (${settlementSummary.requestedExecutions - settlementSummary.completedExecutions} uncompleted execution(s))`,
+            idempotencyKey: `task-partial-refund:${task._id}`,
+            session: transaction,
+          });
+        }
+
+        const settlementKind = (
+          task.regionalUptimeRunId ||
+          task.contentChangeRunId ||
+          task.ecommerceObservationId ||
+          task.sslCertificateRunId
+        ) ? 'monitor_run' : 'task_execution';
+
+        for (const share of settlementSummary.perExecutionShares) {
+          const settlementKey = `settlement:${task._id}:${share.executionIndex}`;
+          if (await ExecutionSettlement.exists({ idempotencyKey: settlementKey }).session(transaction)) {
+            continue;
+          }
+          await ExecutionSettlement.create([{
+            taskId: task._id,
+            executionId: `${String(route._id)}:${share.executionIndex}`,
+            executionIndex: share.executionIndex,
+            clientId: task.clientId,
+            nodeUserId: node.userId,
+            nodeId: node._id,
+            taskResultId: result._id,
+            rewardTransactionId: rewardTxDoc?._id || null,
+            serviceType: task.serviceType,
+            targetRegion: task.targetRegion,
+            observedExitCountry: resolvedObservedCountry,
+            originalQuoteCredits: settlementSummary.authorizedQuoteCredits,
+            eligibleExecutionChargeCredits: share.eligibleChargeCredits,
+            clientDebitCredits: share.eligibleChargeCredits,
+            nodeRewardCredits: share.nodeRewardCredits,
+            platformAllocationCredits: share.platformAllocationCredits,
+            eligibleExecutionChargeSubunits: share.eligibleChargeSubunits,
+            nodeRewardSubunits: share.nodeRewardSubunits,
+            platformAllocationSubunits: share.platformAllocationSubunits,
+            nodeRevenueSharePercent: settlementSummary.nodeRevenueSharePercent,
+            platformRevenueSharePercent: settlementSummary.platformRevenueSharePercent,
+            policyVersion: settlementSummary.policyVersion,
+            settlementKind,
+            settlementStatus: 'settled',
+            withdrawable: allowWithdrawableReward,
+            selfFunded: isSelfFunded,
+            evidenceSummary: {
+              statusCode: Number(statusCode ?? 0),
+              latencyMs: latency ?? null,
+              bandwidthUsedMB: bandwidth,
+              uploadBandwidthMB: upload,
+              connectionClass: resolvedConnClass,
+              provenance: resolvedProvenance,
+            },
+            settledAt: new Date(),
+            idempotencyKey: settlementKey,
+          }], { session: transaction });
+        }
       } else {
         await refundFailedTaskCredits(task, {
           reason: resultData?.error || 'Secure task execution failed',
@@ -507,9 +694,14 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         networkAvailability: 'available', timestamp: new Date()
       }], { session: transaction });
       task.status = taskWorkCompleted ? 'settled' : 'failed';
+      task.settlementStatus = taskWorkCompleted
+        ? (settlementSummary?.refundSubunits > 0 ? 'partial' : 'settled')
+        : 'refunded';
       task.resultSummary = {
         successRate, averageResponseTimeMs: latency, bandwidthConsumedMB: bandwidth,
-        message: taskWorkCompleted ? `Secure task completed. Reward: ${reward} credits.` : (resultData?.error || 'Secure task failed')
+        message: taskWorkCompleted
+          ? `Secure task completed. Eligible charge: ${formatCredits(settlementSummary.eligibleChargeCredits)} credits. Node reward: ${formatCredits(reward)} credits (${settlementSummary.nodeRevenueSharePercent}%).`
+          : (resultData?.error || 'Secure task failed')
       };
       await task.save({ session: transaction });
       await TaskSession.updateOne({ taskId: task._id }, {
@@ -537,9 +729,19 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         taskResult: result,
         settled: taskWorkCompleted,
         clientId: String(task.clientId),
+        nodeUserId: String(node.userId),
         taskId: String(task._id),
         taskServiceType: task.serviceType,
         estimatedCost: task.estimatedCost || 0,
+        nodeRewardCredits: reward,
+        platformAllocationCredits: platformAllocation,
+        partialRefundCredits: settlementSummary?.refundCredits || 0,
+        nodeUpdate: {
+          _id: String(node._id),
+          status: node.status,
+          currentActiveTasks: node.currentActiveTasks,
+          maxConcurrentTasks: node.maxConcurrentTasks || 1,
+        },
         isMonitor: Boolean(task.regionalUptimeRunId || task.contentChangeRunId || task.ecommerceObservationId || task.sslCertificateRunId),
         regionalUptimeRun: regionalUptimeRun ? {
           _id: String(regionalUptimeRun._id),
@@ -630,7 +832,19 @@ export const settleTaskResult = async (routingSessionId, payload) => {
       }));
       emitUserEvent(outcome.clientId, 'wallet:updated', { reason: 'task_refund' });
     }
+    if (outcome.settled && outcome.nodeUserId && outcome.nodeRewardCredits > 0) {
+      emitUserEvent(outcome.nodeUserId, 'wallet:updated', {
+        reason: 'task_reward',
+        taskId: outcome.taskId,
+        amount: outcome.nodeRewardCredits,
+      });
+    } else if (outcome.settled && outcome.partialRefundCredits > 0) {
+      emitUserEvent(outcome.clientId, 'wallet:updated', { reason: 'partial_task_refund' });
+    }
     emitUserEvent(outcome.clientId, 'task:status', { taskId: outcome.taskId, status: outcome.settled ? 'settled' : 'failed' });
+    if (outcome.nodeUpdate) {
+      emitNodeAvailabilityUpdate(outcome.nodeUpdate);
+    }
 
     if (outcome.regionalUptimeRun) {
       const r = outcome.regionalUptimeRun;

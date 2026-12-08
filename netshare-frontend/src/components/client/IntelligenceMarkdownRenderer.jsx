@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { parseInlineTokens, parseMarkdownBlocks } from "../../pages/client/intelligenceMarkdown";
 
-function InlineSegments({ text, onCitationClick }) {
+const InlineSegments = memo(function InlineSegments({ text, onCitationClick }) {
   const tokens = useMemo(() => parseInlineTokens(text), [text]);
   return (
     <>
@@ -57,47 +57,59 @@ function InlineSegments({ text, onCitationClick }) {
       })}
     </>
   );
-}
+});
 
-function CodeBlock({ lang, code }) {
+const CodeBlock = memo(function CodeBlock({ lang, code }) {
   const [copied, setCopied] = useState(false);
+  const lineCount = String(code || "").split("\n").length;
   const handleCopy = () => {
     navigator.clipboard?.writeText(code).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
+  const blockContent = <pre className="ns-ai-code-pre"><code>{code}</code></pre>;
   return (
     <div className="ns-ai-code-wrap">
       <div className="ns-ai-code-bar">
-        <span>{lang || "text"}</span>
+        <span>{lang || "text"} ({lineCount} lines)</span>
         <button type="button" className="ns-ai-code-copy" onClick={handleCopy}>
           {copied ? <Check size={12} /> : <Copy size={12} />}
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="ns-ai-code-pre"><code>{code}</code></pre>
+      {lineCount > 35 ? (
+        <details>
+          <summary style={{ cursor: "pointer", padding: "6px 10px", fontSize: "0.78rem", color: "#94a3b8" }}>
+            Expand code block ({lineCount} lines)
+          </summary>
+          {blockContent}
+        </details>
+      ) : (
+        blockContent
+      )}
     </div>
   );
-}
+});
 
-export function ChartSpecCard({ chart }) {
-  if (!chart || !Array.isArray(chart.items) || chart.items.length === 0) return null;
-  const maxVal = Math.max(1, ...chart.items.map((x) => Math.abs(Number(x.value || 0))));
+export const ChartSpecCard = memo(function ChartSpecCard({ chart, spec }) {
+  const activeChart = chart || spec;
+  if (!activeChart || !Array.isArray(activeChart.items) || activeChart.items.length === 0) return null;
+  const maxVal = Math.max(1, ...activeChart.items.map((x) => Math.abs(Number(x.value || 0))));
   return (
     <div className="ns-ai-chart-card">
       <div className="ns-ai-chart-head">
-        <strong>{chart.title || "Comparison Chart"}</strong>
-        {chart.unit && <span className="ns-ai-chip">{chart.unit}</span>}
+        <strong>{activeChart.title || "Comparison Chart"}</strong>
+        {activeChart.unit && <span className="ns-ai-chip">{activeChart.unit}</span>}
       </div>
       <div className="ns-ai-chart-bars">
-        {chart.items.map((item, idx) => {
+        {activeChart.items.map((item, idx) => {
           const val = Number(item.value || 0);
           const pct = Math.max(6, Math.min(100, Math.round((Math.abs(val) / maxVal) * 100)));
           return (
             <div key={idx} className="ns-ai-bar-row">
               <div className="ns-ai-bar-label" title={item.label}>
                 <span>{item.label}</span>
-                <span className="ns-ai-bar-val">{val.toLocaleString()}{chart.unit ? ` ${chart.unit}` : ""}</span>
+                <span className="ns-ai-bar-val">{val.toLocaleString()}{activeChart.unit ? ` ${activeChart.unit}` : ""}</span>
               </div>
               <div className="ns-ai-bar-track">
                 <div className="ns-ai-bar-fill" style={{ width: `${pct}%` }} />
@@ -108,9 +120,9 @@ export function ChartSpecCard({ chart }) {
       </div>
     </div>
   );
-}
+});
 
-export default function IntelligenceMarkdownRenderer({ content, onCitationClick = null }) {
+const IntelligenceMarkdownRenderer = memo(function IntelligenceMarkdownRenderer({ content, onCitationClick = null }) {
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
   return (
     <div className="ns-ai-md">
@@ -193,4 +205,6 @@ export default function IntelligenceMarkdownRenderer({ content, onCitationClick 
       })}
     </div>
   );
-}
+});
+
+export default IntelligenceMarkdownRenderer;

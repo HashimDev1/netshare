@@ -13,9 +13,17 @@ const regionalUptimeRunSchema = new mongoose.Schema({
   status: { type: String, enum: ['queued', 'running', 'completed', 'failed', 'cancelled'], default: 'queued', index: true },
   httpStatus: { type: Number, min: 0, max: 599, default: null },
   responseLatencyMs: { type: Number, min: 0, max: 300000, default: null },
+  dnsLookupMs: { type: Number, min: 0, max: 120000, default: null },
+  tcpConnectMs: { type: Number, min: 0, max: 120000, default: null },
+  tlsHandshakeMs: { type: Number, min: 0, max: 120000, default: null },
+  ttfbMs: { type: Number, min: 0, max: 300000, default: null },
+  failureCategory: { type: String, maxlength: 64, default: null },
   availabilitySuccess: { type: Boolean, default: null },
   errorReason: { type: String, maxlength: 1000, default: null },
   nodeRegion: { type: String, maxlength: 80, default: null },
+  observedExitCountryCode: { type: String, maxlength: 16, default: 'UNKNOWN' },
+  observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'], default: 'unknown' },
+  observedExternalVpn: { type: Boolean, default: false },
 }, { timestamps: true });
 
 regionalUptimeRunSchema.index({ monitorId: 1, sequence: 1 }, { unique: true });

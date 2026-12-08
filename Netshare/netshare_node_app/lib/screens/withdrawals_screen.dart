@@ -1,7 +1,8 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 
-import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
+import '../models/wallet_model.dart';
 import '../services/wallet_service.dart';
 import '../widgets/client_widgets.dart';
 import '../widgets/custom_button.dart';
@@ -96,28 +97,31 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = NetSharePalette.of(context);
     return Scaffold(
-      backgroundColor: AppColors.canvas,
+      backgroundColor: p.canvas,
       appBar: AppBar(
+        backgroundColor: p.canvas,
+        foregroundColor: p.textPrimary,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'NETSHARE  /  WITHDRAWALS',
               style: TextStyle(
-                color: AppColors.cyan.withValues(alpha: 0.8),
+                color: p.cyan.withValues(alpha: 0.85),
                 fontSize: 10,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1.2,
               ),
             ),
             const SizedBox(height: 2),
-            const Text(
+            Text(
               'Withdraw Earnings',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w800,
-                color: AppColors.textPrimary,
+                color: p.textPrimary,
               ),
             ),
           ],
@@ -147,8 +151,8 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
               0;
 
           return RefreshIndicator(
-            color: AppColors.cyan,
-            backgroundColor: AppColors.surface,
+            color: p.cyan,
+            backgroundColor: p.surface,
             onRefresh: () async => refresh(),
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -157,9 +161,9 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   decoration: BoxDecoration(
-                    color: AppColors.surface,
+                    color: p.surface,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.border),
+                    border: Border.all(color: p.border),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -167,10 +171,10 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
+                          Text(
                             'ELIGIBLE WITHDRAWAL BALANCE',
                             style: TextStyle(
-                              color: AppColors.textMuted,
+                              color: p.textMuted,
                               fontSize: 9.5,
                               fontWeight: FontWeight.w800,
                               letterSpacing: 0.8,
@@ -182,19 +186,19 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                             textBaseline: TextBaseline.alphabetic,
                             children: [
                               Text(
-                                '$eligible',
-                                style: const TextStyle(
-                                  color: AppColors.textPrimary,
+                                formatCredits(eligible as num?),
+                                style: TextStyle(
+                                  color: p.textPrimary,
                                   fontSize: 22,
                                   fontWeight: FontWeight.w900,
                                   letterSpacing: -0.5,
                                 ),
                               ),
                               const SizedBox(width: 4),
-                              const Text(
+                              Text(
                                 'credits',
                                 style: TextStyle(
-                                  color: AppColors.textSecondary,
+                                  color: p.textSecondary,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -208,10 +212,10 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                   ),
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   'Manual admin processing only (separate from Safepay client checkout). Top-up credits cannot be withdrawn.',
                   style: TextStyle(
-                    color: AppColors.textMuted,
+                    color: p.textMuted,
                     fontSize: 11,
                   ),
                 ),
@@ -221,9 +225,9 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   decoration: BoxDecoration(
-                    color: AppColors.surface,
+                    color: p.surface,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.border),
+                    border: Border.all(color: p.border),
                   ),
                   child: Form(
                     key: _form,
@@ -234,28 +238,28 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                           controller: _amount,
                           enabled: !_busy,
                           keyboardType: TextInputType.number,
-                          style: const TextStyle(
-                            color: AppColors.textPrimary,
+                          style: TextStyle(
+                            color: p.textPrimary,
                             fontSize: 13.5,
                             fontWeight: FontWeight.w500,
                           ),
                           decoration: InputDecoration(
                             labelText: 'Amount',
-                            labelStyle: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                            labelStyle: TextStyle(color: p.textSecondary, fontSize: 12),
                             isDense: true,
                             filled: true,
-                            fillColor: AppColors.surfaceElevated,
+                            fillColor: p.surfaceElevated,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.border)),
-                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.border)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.cyan, width: 1.5)),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: p.border)),
+                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: p.border)),
+                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: p.cyan, width: 1.5)),
                           ),
                           validator: (value) {
                             final amount = int.tryParse(value ?? '');
                             if (amount == null || amount < 1 || amount > 1000000) {
                               return 'Enter a whole amount from 1 to 1000000.';
                             }
-                            if (amount > (walletData['eligibleWithdrawalBalance'] as num? ?? (eligible as num? ?? 0))) {
+                            if (amount > (walletData['eligibleWithdrawalBalance'] as num? ?? (eligible ?? 0))) {
                               return 'Insufficient eligible earnings.';
                             }
                             return null;
@@ -265,22 +269,22 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                         DropdownButtonFormField<String>(
                           initialValue: _method,
                           isDense: true,
-                          dropdownColor: AppColors.surfaceElevated,
-                          style: const TextStyle(
-                            color: AppColors.textPrimary,
+                          dropdownColor: p.surfaceElevated,
+                          style: TextStyle(
+                            color: p.textPrimary,
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
                           ),
                           decoration: InputDecoration(
                             labelText: 'Withdrawal channel',
-                            labelStyle: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                            labelStyle: TextStyle(color: p.textSecondary, fontSize: 12),
                             isDense: true,
                             filled: true,
-                            fillColor: AppColors.surfaceElevated,
+                            fillColor: p.surfaceElevated,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.border)),
-                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.border)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.cyan, width: 1.5)),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: p.border)),
+                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: p.border)),
+                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: p.cyan, width: 1.5)),
                           ),
                           items: const [
                             DropdownMenuItem(
@@ -304,21 +308,21 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                           enabled: !_busy,
                           maxLength: 120,
                           buildCounter: (context, {required currentLength, required isFocused, maxLength}) => null,
-                          style: const TextStyle(
-                            color: AppColors.textPrimary,
+                          style: TextStyle(
+                            color: p.textPrimary,
                             fontSize: 13.5,
                             fontWeight: FontWeight.w500,
                           ),
                           decoration: InputDecoration(
                             labelText: 'Account holder and account number',
-                            labelStyle: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                            labelStyle: TextStyle(color: p.textSecondary, fontSize: 12),
                             isDense: true,
                             filled: true,
-                            fillColor: AppColors.surfaceElevated,
+                            fillColor: p.surfaceElevated,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.border)),
-                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.border)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.cyan, width: 1.5)),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: p.border)),
+                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: p.border)),
+                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: p.cyan, width: 1.5)),
                           ),
                           validator: (value) =>
                               (value ?? '').trim().length < 5 ||
@@ -330,7 +334,7 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                           const SizedBox(height: 6),
                           Text(
                             _error!,
-                            style: const TextStyle(color: AppColors.rose, fontSize: 11.5),
+                            style: TextStyle(color: p.rose, fontSize: 11.5),
                           ),
                         ],
                         const SizedBox(height: 10),
@@ -354,7 +358,7 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                     Text(
                       'WITHDRAWAL HISTORY (${withdrawals.length})',
                       style: TextStyle(
-                        color: AppColors.textMuted.withValues(alpha: 0.8),
+                        color: p.textMuted.withValues(alpha: 0.85),
                         fontSize: 10,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.8,
@@ -368,15 +372,15 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: AppColors.surface,
+                      color: p.surface,
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.border),
+                      border: Border.all(color: p.border),
                     ),
-                    child: const Center(
+                    child: Center(
                       child: Text(
                         'No withdrawal requests submitted.',
                         style: TextStyle(
-                          color: AppColors.textMuted,
+                          color: p.textMuted,
                           fontSize: 12,
                         ),
                       ),
@@ -390,9 +394,9 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: AppColors.surface,
+                        color: p.surface,
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.border),
+                        border: Border.all(color: p.border),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -402,8 +406,8 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                             children: [
                               Text(
                                 '${map['amount'] ?? 0} credits — $status',
-                                style: const TextStyle(
-                                  color: AppColors.textPrimary,
+                                style: TextStyle(
+                                  color: p.textPrimary,
                                   fontWeight: FontWeight.w700,
                                   fontSize: 13.5,
                                 ),
@@ -416,8 +420,8 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                           const SizedBox(height: 4),
                           Text(
                             'Channel: ${(map['method'] ?? 'bank').toString().replaceAll('_', ' ').toUpperCase()}',
-                            style: const TextStyle(
-                              color: AppColors.textSecondary,
+                            style: TextStyle(
+                              color: p.textSecondary,
                               fontSize: 11.5,
                             ),
                           ),
@@ -425,8 +429,8 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                             const SizedBox(height: 2),
                             Text(
                               'Account: ${map['accountDetails']}',
-                              style: const TextStyle(
-                                color: AppColors.textMuted,
+                              style: TextStyle(
+                                color: p.textMuted,
                                 fontSize: 11,
                               ),
                             ),
@@ -435,8 +439,8 @@ class _WithdrawalsScreenState extends State<WithdrawalsScreen> {
                             const SizedBox(height: 4),
                             Text(
                               'Note: ${map['adminNote']}',
-                              style: const TextStyle(
-                                color: AppColors.textSecondary,
+                              style: TextStyle(
+                                color: p.textSecondary,
                                 fontSize: 11,
                               ),
                             ),

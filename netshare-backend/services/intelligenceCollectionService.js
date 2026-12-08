@@ -27,7 +27,7 @@ import { INTELLIGENCE_DOCUMENT_FETCH } from './intelligenceDocumentFetchService.
 import config from '../config/env.js';
 import { readDocumentArtifact } from './documentArtifactService.js';
 import { getIntelligenceObjectStore } from './storageAdapterService.js';
-import { extractCollectedDocument } from './intelligenceExtractionService.js';
+import { extractCollectedDocument, prioritizeLinksForObjective } from './intelligenceExtractionService.js';
 import {
   canonicalizeUrl,
   categorizeDiscoveredLink,
@@ -722,7 +722,8 @@ export const queueAndDispatchProjectServiceTask = async ({
   targetRegion = null,
   browserPageInspect = null,
 }) => {
-  if (![BROWSER_PAGE_INSPECT, SSL_CERTIFICATE_CHECK].includes(serviceType)) {
+  const ALLOWED_SERVICE_AUDIT_TYPES = ['performance_testing', 'accessibility_testing', 'localization_testing'];
+  if (![BROWSER_PAGE_INSPECT, SSL_CERTIFICATE_CHECK, ...ALLOWED_SERVICE_AUDIT_TYPES].includes(serviceType)) {
     const err = new Error(`Unsupported project service task type '${serviceType}'.`);
     err.status = 400;
     err.code = 'UNSUPPORTED_SERVICE_TYPE';
@@ -744,7 +745,7 @@ export const queueAndDispatchProjectServiceTask = async ({
   }
 
   const urlCheck = await validatePublicCollectionUrl(targetUrl || project.startUrl, {
-    allowHttp: serviceType === BROWSER_PAGE_INSPECT,
+    allowHttp: serviceType === BROWSER_PAGE_INSPECT || ALLOWED_SERVICE_AUDIT_TYPES.includes(serviceType),
   });
   if (!urlCheck.valid) {
     const err = new Error(urlCheck.reason || 'Target URL rejected.');
@@ -1206,6 +1207,8 @@ export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, f
       nodeExecutionStatus: task.status || 'settled',
       observedExitCountry: taskResult.observedExitCountry || 'Unknown',
       observedExitCountryCode: taskResult.observedExitCountryCode || 'UNKNOWN',
+      observedConnectionClass: taskResult.observedConnectionClass || 'unknown',
+      observedExternalVpn: Boolean(taskResult.observedExternalVpn),
       collectionSource: task.serviceType === INTELLIGENCE_DOCUMENT_FETCH ? 'INTELLIGENCE_DOCUMENT_FETCH' : 'PUBLIC_DATA_FETCH',
       executedAt: fetchData.executedAt || taskResult.completedAt || new Date(),
       freshUntil: new Date(Date.now() + COLLECTION_LIMITS.freshnessWindowMs),
@@ -1235,7 +1238,13 @@ export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, f
       const quoteRes = await estimateTaskPrice({ targetRegion: project.targetRegion, executionLimit: 1 }).catch(() => ({ quote: { totalCredits: 8 } }));
       const discoveredUnitCost = Math.max(1, Number(quoteRes?.quote?.totalCredits ?? 8));
 
-      for (const link of extracted.links) {
+      const prioritizedLinks = prioritizeLinksForObjective(
+        extracted.links,
+        project.objective || project.title || '',
+        project.category || 'general'
+      );
+
+      for (const link of prioritizedLinks) {
         if (room <= 0) break;
         const canon = canonicalizeUrl(link.url, fetchData.finalUrl || item.url);
         if (!canon) continue;

@@ -12,6 +12,43 @@ body,
   overflow-x: hidden;
 }
 
+html {
+  color-scheme: dark;
+}
+
+/* Sleek global scrollbars matching NetShare dark surfaces */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+input[type="range"] {
+  accent-color: #10b981;
+  cursor: pointer;
+}
+
 body {
   background: #f8fafc;
   color: #0f172a;
@@ -52,18 +89,18 @@ video {
   min-width: 720px;
 }
 
-/* Optional: nicer mobile table scrollbar */
+/* Subtle horizontal table scrollbar */
 .table-responsive::-webkit-scrollbar {
   height: 6px;
 }
 
 .table-responsive::-webkit-scrollbar-track {
-  background: #f1f5f9;
+  background: transparent;
   border-radius: 999px;
 }
 
 .table-responsive::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: rgba(255, 255, 255, 0.18);
   border-radius: 999px;
 }
 

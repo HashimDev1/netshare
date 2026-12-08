@@ -21,7 +21,7 @@ const loginFailureBuckets = new Map();
 
 const getClientIp = (req) => req.ip || req.socket?.remoteAddress || "global";
 
-const createWindowLimiter = ({ windowMs, max, message, skipInTest = false }) => {
+export const createWindowLimiter = ({ windowMs, max, message, skipInTest = false }) => {
   const buckets = new Map();
   rateLimitStores.push(buckets);
   return (req, res, next) => {

@@ -42,7 +42,9 @@ function AdminLayout({ children }) {
           "/admin/tasks": ["Tasks", "Review execution activity and task outcomes."],
           "/admin/monitors": ["Monitors", "Review and moderate scheduled client monitors across regions."],
           "/admin/intelligence": ["Intelligence Oversight", "Inspect research projects, node provenance, AI provider telemetry, approvals, and exports."],
+          "/admin/infrastructure": ["Infrastructure & Integrations", "Inspect live TURN relay, Redis queue, ML service, and SMTP delivery status."],
           "/admin/transactions": ["Transactions", "Audit credit movements across the platform."],
+          "/admin/billing": ["Billing & Revenue", "Configure revenue sharing, service pricing, financial reports, and reconciliation."],
           "/admin/payments": ["Payments", "Review top ups and withdrawal requests."],
           "/admin/operations": ["Operations", "Review alerts, reports, and dispute cases."],
           "/admin/profile": ["Account Profile", "Manage your administrator profile and security settings."],
@@ -117,6 +119,11 @@ function AdminLayout({ children }) {
             Transactions
           </NavLink>
 
+          <NavLink to="/admin/billing">
+            <Wallet size={18} />
+            Billing &amp; Policy
+          </NavLink>
+
           <NavLink to="/admin/payments">
             <Wallet size={18} />
             Payments
@@ -136,6 +143,11 @@ function AdminLayout({ children }) {
           <NavLink to="/admin/operations">
             <ListChecks size={18} />
             Alerts &amp; Disputes
+          </NavLink>
+
+          <NavLink to="/admin/infrastructure">
+            <Server size={18} />
+            Infrastructure
           </NavLink>
         </nav>
 

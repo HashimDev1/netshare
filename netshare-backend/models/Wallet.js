@@ -30,6 +30,52 @@ const walletSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+
+    purchasedCredits: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    promotionalCredits: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // Exact integer centicredit subunits (1 credit = 100 subunits) to eliminate floating-point drift.
+    balanceSubunits: {
+      type: Number,
+      default: null,
+    },
+
+    earnedSubunits: {
+      type: Number,
+      default: null,
+    },
+
+    withdrawableSubunits: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
+
+    spentSubunits: {
+      type: Number,
+      default: null,
+    },
+
+    purchasedSubunits: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
+
+    promotionalSubunits: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
   },
   { timestamps: true }
 );

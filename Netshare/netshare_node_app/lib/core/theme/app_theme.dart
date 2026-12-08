@@ -1,36 +1,40 @@
 import 'package:flutter/material.dart';
 
 class AppColors {
-  // --- NetShare Web UI Dark Identity (matching netshare-frontend/src/styles/clientShared.css) ---
-  static const canvas = Color(0xFF000000); // --ps-canvas: #000000
-  static const sidebarBg = Color(0xFF070809); // --ps-sidebar-bg: #050505 / #070809
-  static const surface = Color(0xFF101217); // --ps-surface-card: #101217
-  static const surfaceElevated = Color(0xFF16181C); // --ps-input / card elevated: #16181c
-  static const surfaceHighlight = Color(0xFF1E2128);
+  // --- NetShare Pure Neutral Obsidian Identity (zero blue/navy tint) ---
+  static const canvas = Color(0xFF000000);
+  static const sidebarBg = Color(0xFF050505);
+  static const surface = Color(0xFF0A0A0B);
+  static const surfaceElevated = Color(0xFF141416);
+  static const surfaceHighlight = Color(0xFF1C1C1F);
 
-  static const border = Color(0x14FFFFFF); // rgba(255, 255, 255, 0.08)
-  static const borderSubtle = Color(0x0FFFFFFF); // rgba(255, 255, 255, 0.06)
-  static const borderGlow = Color(0x4006B6D4); // rgba(6, 182, 212, 0.25)
+  static const border = Color(0x16FFFFFF);
+  static const borderSubtle = Color(0x10FFFFFF);
+  static const borderGlow = Color(0x3306B6D4);
   static const hairlineBorder = border;
 
-  // Accents matching web UI exactly
-  static const cyan = Color(0xFF06B6D4); // --ps-cyan: #06b6d4 / #28c3d4
+  // Brand & semantic accents
+  static const cyan = Color(0xFF06B6D4);
   static const cyanDark = Color(0xFF0891A2);
-  static const cyanGlow = Color(0x2006B6D4); // subtle glow, not neon
-  static const emerald = Color(0xFF10B981); // --ps-emerald: #10b981
-  static const emeraldGlow = Color(0x2010B981);
-  static const violet = Color(0xFFA855F7); // --ps-purple: #a855f7
-  static const violetGlow = Color(0x20A855F7);
-  static const amber = Color(0xFFF59E0B); // --ps-amber: #f59e0b
-  static const rose = Color(0xFFF43F5E); // --ps-rose: #f43f5e
+  static const cyanGlow = Color(0x1806B6D4);
+  static const emerald = Color(0xFF10B981);
+  static const emeraldGlow = Color(0x1810B981);
+  static const amber = Color(0xFFF59E0B);
+  static const rose = Color(0xFFF43F5E);
+  static const violet = Color(0xFF71717A);
+  static const violetGlow = Color(0x1471717A);
 
-  // Typography tokens matching web
-  static const textPrimary = Color(0xFFF8FAFC); // --ps-text-white / --ps-text-primary
-  static const textSecondary = Color(0xFF92979D); // --ps-text-secondary: #92979d
-  static const textMuted = Color(0xFF777D84); // --ps-text-muted: #777d84
-  static const textDim = Color(0xFF5A6068);
+  // Crisp neutral typography tokens
+  static const textPrimary = Color(0xFFFAFAFA);
+  static const textSecondary = Color(0xFFA1A1AA);
+  static const textMuted = Color(0xFF71717A);
+  static const textDim = Color(0xFF52525B);
 
-  // --- Semantic & Backward-Compatible Aliases ---
+  // Neutral high-contrast CTA buttons matching NetShare web `.ps-btn-white`
+  static const buttonPrimaryBg = Color(0xFFF4F4F5);
+  static const buttonPrimaryFg = Color(0xFF09090B);
+
+  // Backward-compatible semantic aliases
   static const primaryBlue = cyan;
   static const darkNavy = surface;
   static const lightBackground = canvas;
@@ -49,16 +53,19 @@ class AppTheme {
     useMaterial3: true,
     brightness: Brightness.dark,
     scaffoldBackgroundColor: AppColors.canvas,
+    canvasColor: AppColors.canvas,
     primaryColor: AppColors.cyan,
     colorScheme: const ColorScheme.dark(
       primary: AppColors.cyan,
-      onPrimary: Colors.black,
-      primaryContainer: Color(0xFF083344),
-      onPrimaryContainer: Color(0xFF67E8F9),
-      secondary: AppColors.violet,
-      onSecondary: Colors.white,
+      onPrimary: Color(0xFF09090B),
+      primaryContainer: AppColors.surfaceElevated,
+      onPrimaryContainer: AppColors.textPrimary,
+      secondary: AppColors.cyan,
+      onSecondary: Color(0xFF09090B),
       surface: AppColors.surface,
       onSurface: AppColors.textPrimary,
+      surfaceContainerHighest: AppColors.surfaceElevated,
+      outline: AppColors.border,
       error: AppColors.rose,
       onError: Colors.white,
     ),
@@ -69,12 +76,12 @@ class AppTheme {
       scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
       centerTitle: false,
-      toolbarHeight: 68,
+      toolbarHeight: 60,
       shape: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
       titleTextStyle: TextStyle(
         color: AppColors.textPrimary,
         fontSize: 18,
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
         letterSpacing: -0.3,
       ),
       iconTheme: IconThemeData(color: AppColors.textPrimary),
@@ -88,12 +95,27 @@ class AppTheme {
         side: const BorderSide(color: AppColors.border),
       ),
     ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: AppColors.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: AppColors.border),
+      ),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: AppColors.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+    ),
     textTheme: const TextTheme(
       headlineSmall: TextStyle(
         color: AppColors.textPrimary,
         fontSize: 24,
         fontWeight: FontWeight.w800,
-        letterSpacing: -0.5,
+        letterSpacing: -0.4,
       ),
       titleLarge: TextStyle(
         color: AppColors.textPrimary,
@@ -103,25 +125,36 @@ class AppTheme {
       titleMedium: TextStyle(
         color: AppColors.textPrimary,
         fontSize: 15,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w600,
       ),
       bodyLarge: TextStyle(color: AppColors.textPrimary, fontSize: 14),
       bodyMedium: TextStyle(color: AppColors.textSecondary, fontSize: 13),
-      bodySmall: TextStyle(color: AppColors.textMuted, fontSize: 11),
+      bodySmall: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: AppColors.buttonPrimaryBg,
+        foregroundColor: AppColors.buttonPrimaryFg,
+        elevation: 0,
+        shadowColor: Colors.transparent,
+        minimumSize: const Size(0, 46),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: ButtonStyle(
-        minimumSize: const WidgetStatePropertyAll(Size(0, 48)),
+        minimumSize: const WidgetStatePropertyAll(Size(0, 46)),
         padding: const WidgetStatePropertyAll(
           EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         ),
-        backgroundColor: const WidgetStatePropertyAll(AppColors.cyan),
-        foregroundColor: const WidgetStatePropertyAll(Color(0xFF061014)),
+        backgroundColor: const WidgetStatePropertyAll(AppColors.buttonPrimaryBg),
+        foregroundColor: const WidgetStatePropertyAll(AppColors.buttonPrimaryFg),
         textStyle: const WidgetStatePropertyAll(
-          TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+          TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
         shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         ),
       ),
     ),
@@ -129,12 +162,13 @@ class AppTheme {
       style: ButtonStyle(
         minimumSize: const WidgetStatePropertyAll(Size(0, 46)),
         foregroundColor: const WidgetStatePropertyAll(AppColors.textPrimary),
+        backgroundColor: const WidgetStatePropertyAll(AppColors.surfaceElevated),
         side: const WidgetStatePropertyAll(BorderSide(color: AppColors.border)),
         textStyle: const WidgetStatePropertyAll(
-          TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
         shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         ),
       ),
     ),
@@ -142,7 +176,7 @@ class AppTheme {
       style: ButtonStyle(
         foregroundColor: const WidgetStatePropertyAll(AppColors.cyan),
         textStyle: const WidgetStatePropertyAll(
-          TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
         ),
       ),
     ),
@@ -160,47 +194,44 @@ class AppTheme {
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: AppColors.surfaceElevated,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       hintStyle: const TextStyle(
         color: AppColors.textMuted,
-        fontSize: 14,
+        fontSize: 13.5,
         fontWeight: FontWeight.w400,
       ),
       labelStyle: const TextStyle(
         color: AppColors.textSecondary,
-        fontSize: 14,
+        fontSize: 13,
         fontWeight: FontWeight.w600,
       ),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: AppColors.border),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: AppColors.border),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: AppColors.cyan, width: 1.5),
       ),
       errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: AppColors.rose),
       ),
       focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: AppColors.rose, width: 1.5),
       ),
     ),
     bottomNavigationBarTheme: const BottomNavigationBarThemeData(
-      backgroundColor: AppColors.surface,
-      selectedItemColor: AppColors.cyan,
+      backgroundColor: AppColors.canvas,
+      selectedItemColor: AppColors.textPrimary,
       unselectedItemColor: AppColors.textMuted,
-      selectedLabelStyle: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-      unselectedLabelStyle: TextStyle(
-        fontSize: 11,
-        fontWeight: FontWeight.w500,
-      ),
+      selectedLabelStyle: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600),
+      unselectedLabelStyle: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w500),
       type: BottomNavigationBarType.fixed,
       elevation: 0,
     ),
@@ -213,32 +244,10 @@ class AppTheme {
       backgroundColor: AppColors.surfaceHighlight,
       contentTextStyle: const TextStyle(color: AppColors.textPrimary),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         side: const BorderSide(color: AppColors.border),
       ),
       behavior: SnackBarBehavior.floating,
-    ),
-    segmentedButtonTheme: SegmentedButtonThemeData(
-      style: ButtonStyle(
-        backgroundColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return AppColors.cyan.withValues(alpha: 0.18);
-          }
-          return AppColors.surfaceElevated;
-        }),
-        foregroundColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return AppColors.cyan;
-          }
-          return AppColors.textSecondary;
-        }),
-        side: WidgetStateProperty.all(
-          const BorderSide(color: AppColors.border),
-        ),
-        shape: WidgetStateProperty.all(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-      ),
     ),
   );
 }

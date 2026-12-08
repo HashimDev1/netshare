@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import AdminLayout from "../../layouts/AdminLayout";
+import InfrastructureIntegrationsPanel from "../../components/admin/InfrastructureIntegrationsPanel";
 import {
   getAdminDashboard,
   getAdminUsers,
@@ -395,6 +396,10 @@ function AdminDashboard() {
                   </div>
                 )}
               </div>
+            </div>
+
+            <div className="admin-panel" style={{ marginTop: "1rem" }}>
+              <InfrastructureIntegrationsPanel isAdmin />
             </div>
           </>
         )}

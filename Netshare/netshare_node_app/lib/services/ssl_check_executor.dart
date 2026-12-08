@@ -384,7 +384,17 @@ class SslCheckExecutor {
       final uploadMB = (bytesInDelta ?? 0) / (1024 * 1024);
       final downloadMB = (bytesOutDelta ?? 0) / (1024 * 1024);
       final afterActive = _activeMetrics(after, task.routingSessionId);
-      final tunConfirmed = afterActive &&
+      final passthrough =
+          _isPassthroughMetrics(before) &&
+          _isPassthroughMetrics(after) &&
+          before['executionMode'] == after['executionMode'];
+      if (!passthrough &&
+          (_isPassthroughMetrics(before) || _isPassthroughMetrics(after))) {
+        throw const PublicFetchFailure('TUN session binding changed');
+      }
+      final tunConfirmed =
+          !passthrough &&
+          afterActive &&
           ((bytesInDelta ?? 0) > 0 ||
               (bytesOutDelta ?? 0) > 0 ||
               (packetsInDelta ?? 0) > 0 ||
@@ -409,8 +419,10 @@ class SslCheckExecutor {
         downloadMB: downloadMB,
         uploadMB: uploadMB,
         tunForwarding: {
-          'active': afterActive,
+          'active': passthrough ? false : afterActive,
           'confirmed': tunConfirmed,
+          if (passthrough)
+            'executionMode': after['executionMode']?.toString() ?? 'direct',
           'bytesInDelta': bytesInDelta,
           'bytesOutDelta': bytesOutDelta,
           'packetsInDelta': packetsInDelta,
@@ -432,9 +444,15 @@ class SslCheckExecutor {
     }
   }
 
+  static bool _isPassthroughMetrics(Map<String, dynamic> values) {
+    final mode = values['executionMode']?.toString();
+    return mode == 'direct' || mode == 'external_vpn_passthrough';
+  }
+
   static bool _activeMetrics(Map<String, dynamic> values, String sessionId) =>
-      (values['state'] == 'connected' || values['active'] == true) &&
-      values['routingSessionId'] == sessionId;
+      ((values['state'] == 'connected' || values['active'] == true) &&
+          values['routingSessionId'] == sessionId) ||
+      _isPassthroughMetrics(values);
 }
 
 String _buildTrustError(
