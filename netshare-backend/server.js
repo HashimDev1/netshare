@@ -228,12 +228,13 @@ const io = await initSocketServer(httpServer);
 // ─── Start Server ──────────────────────────────────────────────────────────────
 
 if (config.nodeEnv !== 'test') {
-  httpServer.listen(config.port, () => {
+  httpServer.listen(config.port, '0.0.0.0', () => {
     logger.info({
       port: config.port,
+      host: '0.0.0.0',
       env: config.nodeEnv,
       mongo: config.mongoUri.replace(/\/\/.*@/, '//***@'),
-    }, `[NetShare] Server running on http://localhost:${config.port}`);
+    }, `[NetShare] Server running on http://0.0.0.0:${config.port}`);
   });
 }
 

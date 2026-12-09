@@ -191,17 +191,71 @@ const renderNetShareEmail = ({
   };
 };
 
-export const getEffectiveSmtpSettings = () => {
-  const enabled = process.env.SMTP_ENABLED !== undefined
-    ? process.env.SMTP_ENABLED === 'true'
-    : config.smtp?.enabled === true;
+export const getEffectiveEmailSettings = () => {
+  const requestedProvider = String(process.env.EMAIL_PROVIDER || 'auto').trim().toLowerCase();
+  const resendKey = String(process.env.RESEND_API_KEY || '').trim();
+  const brevoKey = String(process.env.BREVO_API_KEY || '').trim();
+  const genericApiKey = String(process.env.EMAIL_API_KEY || '').trim();
+
+  const rawFromBase = String(
+    process.env.EMAIL_FROM ?? process.env.SMTP_FROM ?? process.env.SMTP_USER ?? config.smtp?.formattedFrom ?? 'noreply@netshare.io'
+  ).trim();
+  const rawFromName = String(process.env.EMAIL_FROM_NAME ?? process.env.SMTP_FROM_NAME ?? config.smtp?.fromName ?? 'NetShare').trim();
+  const parsedApiFrom = parseSmtpFrom(rawFromBase, rawFromName);
+
+  const resolveHttpsProvider = () => {
+    if (requestedProvider === 'disabled' || requestedProvider === 'smtp') return null;
+    if (requestedProvider === 'resend') {
+      return { provider: 'resend', apiKey: resendKey || genericApiKey };
+    }
+    if (requestedProvider === 'brevo') {
+      return { provider: 'brevo', apiKey: brevoKey || genericApiKey };
+    }
+    if (resendKey) return { provider: 'resend', apiKey: resendKey };
+    if (brevoKey) return { provider: 'brevo', apiKey: brevoKey };
+    if (genericApiKey) {
+      return {
+        provider: genericApiKey.startsWith('xkeysib-') ? 'brevo' : 'resend',
+        apiKey: genericApiKey,
+      };
+    }
+    return null;
+  };
+
+  const httpsCfg = resolveHttpsProvider();
+  if (httpsCfg) {
+    const configured = Boolean(httpsCfg.apiKey && parsedApiFrom.fromEmail);
+    return {
+      enabled: true,
+      configured,
+      transportType: 'https_api',
+      mode: configured ? 'https_api' : 'disabled',
+      provider: httpsCfg.provider,
+      apiKey: httpsCfg.apiKey,
+      host: httpsCfg.provider === 'brevo' ? 'api.brevo.com' : 'api.resend.com',
+      port: 443,
+      user: '',
+      pass: '',
+      from: parsedApiFrom.formattedFrom,
+      fromEmail: parsedApiFrom.fromEmail,
+      fromName: parsedApiFrom.fromName,
+      secure: true,
+      requireTls: true,
+      developmentCapture: false,
+    };
+  }
+
+  const enabled = requestedProvider !== 'disabled' && (
+    process.env.SMTP_ENABLED !== undefined
+      ? process.env.SMTP_ENABLED === 'true'
+      : config.smtp?.enabled === true
+  );
   const host = String(process.env.SMTP_HOST ?? config.smtp?.host ?? '').trim();
   const port = Number.parseInt(String(process.env.SMTP_PORT ?? config.smtp?.port ?? '587'), 10) || 587;
   const user = String(process.env.SMTP_USER ?? config.smtp?.user ?? '').trim();
   const rawPass = process.env.SMTP_PASS !== undefined ? process.env.SMTP_PASS : (config.smtp?.pass ?? '');
   const pass = normalizeSmtpPassword(host, rawPass);
   const rawFrom = String(process.env.SMTP_FROM ?? config.smtp?.formattedFrom ?? config.smtp?.from ?? user ?? 'noreply@netshare.io').trim();
-  const rawFromName = String(process.env.SMTP_FROM_NAME ?? config.smtp?.fromName ?? 'NetShare').trim();
   const parsedFrom = parseSmtpFrom(rawFrom, rawFromName);
 
   const isProd = process.env.NODE_ENV === 'production';
@@ -226,8 +280,10 @@ export const getEffectiveSmtpSettings = () => {
   return {
     enabled,
     configured,
+    transportType: 'smtp',
     mode,
     provider,
+    apiKey: '',
     host,
     port,
     user,
@@ -240,6 +296,8 @@ export const getEffectiveSmtpSettings = () => {
     developmentCapture,
   };
 };
+
+export const getEffectiveSmtpSettings = getEffectiveEmailSettings;
 
 /**
  * Initialize or reuse nodemailer transporter without ever bypassing TLS certificate validation.
@@ -286,9 +344,76 @@ const getTransporter = () => {
   return { transport: transporter, smtp };
 };
 
+const sendViaHttpsApi = async (settings, { to, subject, html, text }) => {
+  if (settings.provider === 'brevo') {
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-key': settings.apiKey,
+      },
+      body: JSON.stringify({
+        sender: { name: settings.fromName || 'NetShare', email: settings.fromEmail },
+        to: [{ email: to }],
+        subject,
+        htmlContent: html,
+        ...(text ? { textContent: text } : {}),
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw Object.assign(new Error(body?.message || `Brevo API error (${response.status})`), {
+        code: 'HTTPS_EMAIL_FAILED',
+        status: response.status >= 500 ? 502 : 400,
+      });
+    }
+    return { messageId: body?.messageId || null };
+  }
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${settings.apiKey}`,
+    },
+    body: JSON.stringify({
+      from: settings.from,
+      to: [to],
+      subject,
+      html,
+      ...(text ? { text } : {}),
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw Object.assign(new Error(body?.message || `Resend API error (${response.status})`), {
+      code: 'HTTPS_EMAIL_FAILED',
+      status: response.status >= 500 ? 502 : 400,
+    });
+  }
+  return { messageId: body?.id || null };
+};
+
 export const verifySmtpConnection = async () => {
-  const { transport, smtp } = getTransporter();
+  const email = getEffectiveEmailSettings();
   const checkedAt = new Date().toISOString();
+  if (email.transportType === 'https_api') {
+    emailDiagnostics.lastVerifiedAt = checkedAt;
+    emailDiagnostics.lastVerificationOk = email.configured;
+    emailDiagnostics.lastVerificationError = email.configured ? null : 'HTTPS email API key or sender address missing.';
+    return {
+      ok: email.configured,
+      mode: email.mode,
+      provider: email.provider,
+      host: email.host,
+      port: 443,
+      checkedAt,
+      ...(email.configured ? {} : { error: emailDiagnostics.lastVerificationError }),
+    };
+  }
+  const { transport, smtp } = getTransporter();
   if (!smtp.configured || transport.isFallback) {
     emailDiagnostics.lastVerifiedAt = checkedAt;
     emailDiagnostics.lastVerificationOk = false;
@@ -339,8 +464,48 @@ export const sendEmailMessage = async ({
   templateType = 'notification',
   strictDelivery = false,
 }) => {
-  const { transport, smtp } = getTransporter();
+  const effective = getEffectiveEmailSettings();
   const isVitest = process.env.VITEST === 'true';
+
+  if (effective.transportType === 'https_api') {
+    if (!effective.configured) {
+      const reason = 'HTTPS email API credentials or sender address are incomplete.';
+      recordDelivery({ templateType, to, subject, mode: 'https_api', status: 'failed', error: reason });
+      throw Object.assign(new Error(reason), { code: 'SMTP_NOT_CONFIGURED', status: 503 });
+    }
+    try {
+      const result = await sendViaHttpsApi(effective, { to, subject, html, text });
+      recordDelivery({
+        templateType,
+        to,
+        subject,
+        mode: effective.mode,
+        status: 'accepted',
+        messageId: result?.messageId || null,
+        error: null,
+      });
+      return {
+        ...result,
+        acceptedBySmtp: true,
+        acceptedByEmailProvider: true,
+        mode: effective.mode,
+        provider: effective.provider,
+      };
+    } catch (err) {
+      recordDelivery({
+        templateType,
+        to,
+        subject,
+        mode: effective.mode,
+        status: 'failed',
+        error: err.message,
+      });
+      logger.warn({ err: err.message, provider: effective.provider, templateType, recipient: maskRecipient(to) }, 'HTTPS email delivery failed');
+      throw err;
+    }
+  }
+
+  const { transport, smtp } = getTransporter();
 
   if (!smtp.configured || transport.isFallback) {
     const mustFailClosed = strictDelivery
@@ -789,24 +954,26 @@ export const sendNotificationEmail = async (to, notification) => {
 };
 
 export const sendAdminTestEmail = async (to) => {
-  const smtp = getEffectiveSmtpSettings();
+  const smtp = getEffectiveEmailSettings();
   const timestamp = new Date().toISOString();
-  const modeLabel = smtp.provider === 'gmail'
-    ? 'Gmail SMTP (STARTTLS)'
-    : (smtp.mode === 'development_capture' ? 'Development Email Capture (Mailpit)' : 'Authenticated SMTP Provider');
+  const modeLabel = smtp.transportType === 'https_api'
+    ? `${smtp.provider === 'brevo' ? 'Brevo' : 'Resend'} HTTPS API (Port 443)`
+    : smtp.provider === 'gmail'
+      ? 'Gmail SMTP (STARTTLS)'
+      : (smtp.mode === 'development_capture' ? 'Development Email Capture (Mailpit)' : 'Authenticated SMTP Provider');
 
   const rendered = renderNetShareEmail({
-    badgeText: 'SMTP Verification',
+    badgeText: 'Email Verification',
     badgeTone: 'emerald',
-    title: 'NetShare SMTP delivery verified',
+    title: 'NetShare email delivery verified',
     subtitle: 'Administrator Infrastructure Check',
     paragraphs: [
-      'This verification message confirms that NetShare can authenticate and submit transactional emails through the active SMTP provider.',
+      'This verification message confirms that NetShare can authenticate and submit transactional emails through the active delivery provider.',
     ],
     details: [
       { label: 'Transport Mode', value: modeLabel },
-      { label: 'SMTP Host', value: `${smtp.host || 'n/a'}:${smtp.port}` },
-      { label: 'TLS Policy', value: smtp.developmentCapture ? 'Local Capture (Plain)' : (smtp.requireTls ? 'Required STARTTLS' : 'Implicit TLS') },
+      { label: 'Endpoint', value: `${smtp.host || 'n/a'}:${smtp.port}` },
+      { label: 'TLS Policy', value: smtp.developmentCapture ? 'Local Capture (Plain)' : (smtp.transportType === 'https_api' ? 'HTTPS TLS' : (smtp.requireTls ? 'Required STARTTLS' : 'Implicit TLS')) },
       { label: 'Sender', value: smtp.fromEmail },
       { label: 'Verified At', value: timestamp },
     ],
@@ -816,7 +983,7 @@ export const sendAdminTestEmail = async (to) => {
 
   const result = await sendEmailMessage({
     to,
-    subject: `NetShare SMTP Verification (${modeLabel})`,
+    subject: `NetShare Email Verification (${modeLabel})`,
     html: rendered.html,
     text: rendered.text,
     templateType: 'admin_test',

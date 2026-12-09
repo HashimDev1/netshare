@@ -372,9 +372,9 @@ describe('Phase 1-7 Live & Regression Infrastructure Integrations', () => {
         process.env.SMTP_ENABLED = 'true';
         process.env.SMTP_HOST = 'smtp.gmail.com';
         process.env.SMTP_PORT = '587';
-        process.env.SMTP_USER = 'mh7142809@gmail.com';
+        process.env.SMTP_USER = 'sender@example.com';
         process.env.SMTP_PASS = 'abcd efgh ijkl mnop';
-        process.env.SMTP_FROM = '"NetShare <mh7142809@gmail.com>"';
+        process.env.SMTP_FROM = '"NetShare <sender@example.com>"';
         process.env.SMTP_FROM_NAME = 'NetShare';
         process.env.SMTP_SECURE = 'false';
         process.env.SMTP_REQUIRE_TLS = 'true';
@@ -385,8 +385,8 @@ describe('Phase 1-7 Live & Regression Infrastructure Integrations', () => {
         expect(settings.secure).toBe(false);
         expect(settings.requireTls).toBe(true);
         expect(settings.pass).toBe('abcdefghijklmnop');
-        expect(settings.from).toBe('"NetShare" <mh7142809@gmail.com>');
-        expect(settings.fromEmail).toBe('mh7142809@gmail.com');
+        expect(settings.from).toBe('"NetShare" <sender@example.com>');
+        expect(settings.fromEmail).toBe('sender@example.com');
 
         const { getEmailDiagnostics } = await import('../services/emailService.js');
         const diag = getEmailDiagnostics();
@@ -544,6 +544,48 @@ describe('Phase 1-7 Live & Regression Infrastructure Integrations', () => {
       expect(adminRes.status).toBe(200);
       expect(adminRes.body.infrastructure).toHaveLength(5);
       expect(JSON.stringify(adminRes.body)).not.toContain('cf-secret');
+    });
+
+    it('supports HTTPS Email API (Resend/Brevo) for PaaS environments without SMTP ports', async () => {
+      const prevProvider = process.env.EMAIL_PROVIDER;
+      const prevKey = process.env.EMAIL_API_KEY;
+      const prevFrom = process.env.EMAIL_FROM;
+      const origFetch = globalThis.fetch;
+      try {
+        process.env.EMAIL_PROVIDER = 'resend';
+        process.env.EMAIL_API_KEY = 're_test_key_placeholder';
+        process.env.EMAIL_FROM = 'NetShare <noreply@example.com>';
+
+        const settings = getEffectiveSmtpSettings();
+        expect(settings.transportType).toBe('https_api');
+        expect(settings.provider).toBe('resend');
+        expect(settings.configured).toBe(true);
+        expect(settings.port).toBe(443);
+
+        const calls = [];
+        globalThis.fetch = async (url, init) => {
+          calls.push({ url, init });
+          return new Response(JSON.stringify({ id: 'msg_resend_123' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        };
+
+        const { sendOtpEmail } = await import('../services/emailService.js');
+        const sent = await sendOtpEmail('user@example.com', '654321', 'signup', { strictDelivery: true });
+        expect(sent.acceptedBySmtp).toBe(true);
+        expect(sent.provider).toBe('resend');
+        expect(calls).toHaveLength(1);
+        expect(calls[0].url).toBe('https://api.resend.com/emails');
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevProvider === undefined) delete process.env.EMAIL_PROVIDER;
+        else process.env.EMAIL_PROVIDER = prevProvider;
+        if (prevKey === undefined) delete process.env.EMAIL_API_KEY;
+        else process.env.EMAIL_API_KEY = prevKey;
+        if (prevFrom === undefined) delete process.env.EMAIL_FROM;
+        else process.env.EMAIL_FROM = prevFrom;
+      }
     });
   });
 });

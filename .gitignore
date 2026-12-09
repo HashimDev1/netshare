@@ -3,8 +3,19 @@ node_modules/
 
 # Environment files
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.*.example
+!.env.staging.example
+netshare-backend/.env
+netshare-backend/.env.*
+!netshare-backend/.env.example
+netshare-frontend/.env
+netshare-frontend/.env.*
+!netshare-frontend/.env.example
+netshare-agent/.env
+netshare-agent/.env.*
+!netshare-agent/.env.example
 
 # Logs
 logs/
@@ -14,6 +25,13 @@ npm-debug.log*
 # Build output
 dist/
 build/
+**/build/
+Netshare/netshare_node_app/build/
+Netshare/netshare_node_app/.dart_tool/
+Netshare/netshare_node_app/.flutter-plugins
+Netshare/netshare_node_app/.flutter-plugins-dependencies
+Netshare/netshare_node_app/android/.gradle/
+Netshare/netshare_node_app/android/local.properties
 
 # OS files
 .DS_Store
@@ -25,10 +43,17 @@ Thumbs.db
 *.swp
 *.swo
 
-# Docker volumes
+# Private runtime storage, payment receipts, database backups & Redis dumps
 secrets/
+private/
+netshare-backend/private/
+uploads/
 mongo_data/
 local-backups/
+backups/
+dumps/
+*.bson
+dump.rdb
 .phase9-mongo/
 .phase10b-mongo/
 .phase10b-screen.png
@@ -38,11 +63,15 @@ redis_data/
 coverage/
 
 # ML model & Python caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
 ml-service/__pycache__/
 ml-service/**/__pycache__/
 ml-service/*.pyc
 ml-service/.venv/
 .pytest_cache/
+ml-service/.pytest_cache/
 
 # Local developer binaries & runtime pids (Memurai, Mailpit)
 local-tools/
@@ -50,12 +79,11 @@ local-tools/
 # Browser debug temp profiles
 .chrome_temp_*/
 
-# Uploads
-uploads/
-
 # Android release signing secrets
 key.properties
 *.keystore
 *.jks
 *.p12
 *.pfx
+*.pem
+*.key

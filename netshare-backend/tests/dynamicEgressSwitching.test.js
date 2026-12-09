@@ -321,4 +321,101 @@ describe('Dynamic Egress Switching, External VPN & Mid-Task Invalidation', () =>
     const validOk = verifyEgressChallenge(token, { userId: nodeUser._id, currentIp: '23.227.142.10', consume: true });
     expect(validOk.valid).toBe(true);
   });
+
+  it('preserves networkRevision and allows settlement across same-country periodic rechecks and Wi-Fi/Cellular switches', async () => {
+    const echo1 = await request(app)
+      .get('/api/nodes/egress-echo')
+      .set('Authorization', `Bearer ${nodeToken}`)
+      .set('CF-Connecting-IP', '111.119.187.1');
+    const ver1 = await request(app)
+      .post('/api/nodes/verify-egress')
+      .set('Authorization', `Bearer ${nodeToken}`)
+      .set('CF-Connecting-IP', '111.119.187.1')
+      .send({
+        networkType: 'wifi',
+        externalVpnActive: false,
+        vpnRouted: false,
+        egressChallengeToken: echo1.body.egressChallengeToken,
+      });
+    expect(ver1.status).toBe(200);
+    expect(ver1.body.countryCode).toBe('PK');
+    const baselineRevision = ver1.body.networkRevision;
+
+    // Periodic recheck on the same country must NOT bump networkRevision
+    const echo2 = await request(app)
+      .get('/api/nodes/egress-echo')
+      .set('Authorization', `Bearer ${nodeToken}`)
+      .set('CF-Connecting-IP', '111.119.187.1');
+    const ver2 = await request(app)
+      .post('/api/nodes/verify-egress')
+      .set('Authorization', `Bearer ${nodeToken}`)
+      .set('CF-Connecting-IP', '111.119.187.1')
+      .send({
+        networkType: 'wifi',
+        externalVpnActive: false,
+        vpnRouted: false,
+        egressChallengeToken: echo2.body.egressChallengeToken,
+      });
+    expect(ver2.status).toBe(200);
+    expect(ver2.body.networkRevision).toBe(baselineRevision);
+
+    const task = await TestingTask.create({
+      clientId: clientUser._id,
+      assignedNodeId: nodeDoc._id,
+      targetUrl: 'https://example.com',
+      method: 'GET',
+      serviceType: 'performance_testing',
+      targetRegion: 'Pakistan',
+      executionLimit: 1,
+      status: 'running',
+      estimatedCost: 0,
+    });
+    createdTaskIds.push(task._id);
+
+    const { session } = await createRoutingSession({
+      taskId: task._id,
+      nodeId: nodeDoc._id,
+      clientId: clientUser._id,
+    });
+    session.status = 'active';
+    await session.save();
+
+    // Device transitions Wi-Fi -> Cellular within Pakistan without enabling VPN
+    const netRes = await request(app)
+      .post('/api/nodes/network-state')
+      .set('Authorization', `Bearer ${nodeToken}`)
+      .send({ networkType: 'cellular', externalVpnActive: false, vpnRouted: false });
+    expect(netRes.status).toBe(200);
+    expect(netRes.body.networkRevision).toBe(baselineRevision);
+
+    const echo3 = await request(app)
+      .get('/api/nodes/egress-echo')
+      .set('Authorization', `Bearer ${nodeToken}`)
+      .set('CF-Connecting-IP', '111.119.187.1');
+    const ver3 = await request(app)
+      .post('/api/nodes/verify-egress')
+      .set('Authorization', `Bearer ${nodeToken}`)
+      .set('CF-Connecting-IP', '111.119.187.1')
+      .send({
+        networkType: 'cellular',
+        externalVpnActive: false,
+        vpnRouted: false,
+        egressChallengeToken: echo3.body.egressChallengeToken,
+      });
+    expect(ver3.status).toBe(200);
+    expect(ver3.body.countryCode).toBe('PK');
+    expect(ver3.body.networkRevision).toBe(baselineRevision);
+
+    const settled = await settleTaskResult(session._id.toString(), {
+      taskId: task._id.toString(),
+      routingSessionId: session._id.toString(),
+      targetRegion: 'Pakistan',
+      success: true,
+      statusCode: 200,
+      latencyMs: 95,
+      bandwidthUsedMB: 0.05,
+      resultData: { schemaVersion: 1 },
+    });
+    expect(settled.settled).toBe(true);
+  });
 });

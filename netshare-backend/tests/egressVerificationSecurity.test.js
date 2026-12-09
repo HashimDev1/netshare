@@ -107,6 +107,13 @@ describe('Egress Verification Security Audit Regression Suite', () => {
       socket: { remoteAddress: '10.0.0.5' },
     };
     expect(extractClientIp(proxied, true, ['10.0.0.5'])).toBe('141.1.1.1');
+
+    // Trusted proxy CIDR subnet (Render internal proxy hop 100.64.x.x / 10.x.x.x)
+    const cidrProxied = {
+      headers: { 'x-forwarded-for': '8.8.8.8, 111.119.187.1, 100.64.22.10' },
+      socket: { remoteAddress: '10.12.4.8' },
+    };
+    expect(extractClientIp(cidrProxied, true, ['10.0.0.0/8', '100.64.0.0/10'])).toBe('111.119.187.1');
   });
 
   it('never allows client-submitted fake IP, fake country, or egressVerified=true over ADB loopback', async () => {

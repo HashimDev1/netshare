@@ -395,6 +395,7 @@ class _AndroidRoutePeer {
       return;
     }
     taskInProgress = true;
+    EgressProbeService.beginTaskExecution();
     lifecycle.transition(SecureRouteState.executing);
 
     ExternalVpnPassthroughFetchVpn? externalVpnAdapter;
@@ -407,9 +408,18 @@ class _AndroidRoutePeer {
 
     bool hasEgressTransitionedMidTask() {
       final now = EgressProbeService.current;
-      if (now.networkRevision != startRevision) return true;
+      if (usingExternalVpnPassthrough) {
+        if (now.networkRevision != startRevision || !now.externalVpnActive) {
+          return true;
+        }
+      } else {
+        if (now.externalVpnActive) {
+          return true;
+        }
+      }
       if (startCountryCode.isNotEmpty &&
           startCountryCode != 'UNKNOWN' &&
+          now.countryCode != 'UNKNOWN' &&
           now.countryCode != startCountryCode) {
         return true;
       }
@@ -737,6 +747,7 @@ class _AndroidRoutePeer {
       } else {
         AndroidWebRtcService.vpnLease.release(sessionId, () async {});
       }
+      EgressProbeService.endTaskExecution();
       taskInProgress = false;
     }
   }

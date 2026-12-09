@@ -30,7 +30,19 @@ export const validateProductionSecurityConfig = (envVars = process.env) => {
   if (!envVars.JWT_SECRET || envVars.JWT_SECRET.length < 32 || KNOWN_INSECURE_JWT_SECRETS.has(envVars.JWT_SECRET)) {
     errors.push('FATAL: JWT_SECRET must be a strong unique secret of at least 32 characters in production');
   }
-  if (envVars.SMTP_ENABLED === 'true') {
+  const emailProviderRaw = String(envVars.EMAIL_PROVIDER || 'auto').trim().toLowerCase();
+  const hasHttpsEmailApi =
+    ['resend', 'brevo'].includes(emailProviderRaw) ||
+    Boolean(envVars.RESEND_API_KEY || envVars.BREVO_API_KEY || (emailProviderRaw !== 'smtp' && emailProviderRaw !== 'disabled' && envVars.EMAIL_API_KEY));
+  if (hasHttpsEmailApi) {
+    const apiKey = envVars.EMAIL_API_KEY || envVars.RESEND_API_KEY || envVars.BREVO_API_KEY;
+    if (!apiKey) {
+      errors.push('FATAL: Missing EMAIL_API_KEY / RESEND_API_KEY / BREVO_API_KEY for HTTPS email delivery');
+    }
+    if (!envVars.EMAIL_FROM && !envVars.SMTP_FROM) {
+      errors.push('FATAL: EMAIL_FROM or SMTP_FROM is required for HTTPS email delivery');
+    }
+  } else if (envVars.SMTP_ENABLED === 'true') {
     for (const key of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM']) {
       if (!envVars[key]) {
         errors.push(`FATAL: Missing required production SMTP environment variable: ${key}`);
@@ -43,8 +55,8 @@ export const validateProductionSecurityConfig = (envVars = process.env) => {
 const smtpEnabledInEnv = process.env.SMTP_ENABLED === 'true';
 
 /**
- * Normalize SMTP sender strings such as `"NetShare <mh7142809@gmail.com>"` or
- * plain `mh7142809@gmail.com` without double-wrapping display names.
+ * Normalize SMTP sender strings such as `"NetShare <sender@example.com>"` or
+ * plain `sender@example.com` without double-wrapping display names.
  */
 export const parseSmtpFrom = (rawFrom = 'noreply@netshare.io', rawFromName = 'NetShare') => {
   const cleanedFrom = String(rawFrom || 'noreply@netshare.io').trim().replace(/^["']|["']$/g, '');
@@ -562,7 +574,21 @@ const config = Object.freeze({
   allowLocalhostTesting: !isProduction && process.env.ALLOW_LOCALHOST_TESTING === 'true',
   allowLocalhostDeviceEligible: !isProduction && process.env.ALLOW_LOCALHOST_TESTING === 'true' && process.env.ALLOW_LOCALHOST_DEVICE_ELIGIBLE !== 'false',
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
-  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000').split(',').map(s => s.trim()).filter(Boolean),
+  corsOrigins: (() => {
+    const base = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    const feOrigin = (() => {
+      try {
+        return process.env.FRONTEND_URL ? new URL(process.env.FRONTEND_URL).origin : '';
+      } catch {
+        return '';
+      }
+    })();
+    if (feOrigin && !base.includes(feOrigin)) base.push(feOrigin);
+    return [...new Set(base)];
+  })(),
   smtp: (() => {
     const host = (process.env.SMTP_HOST || '').trim();
     const port = parseInt(process.env.SMTP_PORT || '587', 10) || 587;
@@ -595,6 +621,8 @@ const config = Object.freeze({
     };
   })(),
   redis: {
+    url: (process.env.REDIS_URL || '').trim() || undefined,
+    tls: process.env.REDIS_TLS === 'true' || String(process.env.REDIS_URL || '').trim().toLowerCase().startsWith('rediss://'),
     host: process.env.REDIS_HOST || '127.0.0.1',
     port: parseInt(process.env.REDIS_PORT || '6379', 10),
     password: process.env.REDIS_PASSWORD || undefined,

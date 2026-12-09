@@ -244,10 +244,10 @@ class DirectPassthroughFetchVpn implements PublicFetchVpn {
     _listener = () {
       if (_closed || _stateController.isClosed) return;
       final current = EgressProbeService.current;
-      final changed = current.networkRevision != expectedRevision ||
-          current.externalVpnActive ||
+      final changed = current.externalVpnActive ||
           (expectedCountryCode.isNotEmpty &&
               expectedCountryCode != 'UNKNOWN' &&
+              current.countryCode != 'UNKNOWN' &&
               current.countryCode != expectedCountryCode);
       if (changed) {
         _stateController.add(VpnState.disconnected);

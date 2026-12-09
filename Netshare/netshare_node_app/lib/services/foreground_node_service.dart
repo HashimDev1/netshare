@@ -256,33 +256,54 @@ class ForegroundNodeService {
     final networkType = net['networkType']?.toString() ?? 'unknown';
     final externalVpn = net['externalVpnActive'] == true;
     final vpnRouted = net['vpnRouted'] is bool ? net['vpnRouted'] == true : externalVpn;
+    final isConnected = net['isConnected'] != false;
+    final prev = EgressProbeService.current;
+    final vpnPostureChanged =
+        externalVpn != prev.externalVpnActive ||
+        vpnRouted != prev.vpnRouted ||
+        networkType == 'vpn';
+    final transportChanged =
+        networkType != 'unknown' &&
+        prev.networkType != 'unknown' &&
+        networkType != prev.networkType;
     _syncExecutionDecision(net);
     _addLog(
       'Network transition ($networkType, externalVPN=$externalVpn, mode=${executionDecisionNotifier.value?.wireName ?? 'unknown'}). Re-verifying exit region without touching external VPN...',
     );
-    EgressProbeService.markVerifying(
-      networkType: networkType,
-      externalVpnActive: externalVpn,
-      vpnRouted: vpnRouted,
-      reason: 'Re-verifying after network transition',
-    );
-    NodeSocketService.emitNetworkChanged(
-      networkType: networkType,
-      externalVpnActive: externalVpn,
-      vpnRouted: vpnRouted,
-    );
-    try {
-      await NodeService.reportNetworkState(
+
+    if (vpnPostureChanged || !isConnected) {
+      EgressProbeService.markVerifying(
         networkType: networkType,
         externalVpnActive: externalVpn,
         vpnRouted: vpnRouted,
-        invalidateCountry: true,
+        reason: 'Re-verifying after network transition',
       );
-    } catch (_) {}
+      NodeSocketService.emitNetworkChanged(
+        networkType: networkType,
+        externalVpnActive: externalVpn,
+        vpnRouted: vpnRouted,
+      );
+      try {
+        await NodeService.reportNetworkState(
+          networkType: networkType,
+          externalVpnActive: externalVpn,
+          vpnRouted: vpnRouted,
+          invalidateCountry: true,
+        );
+      } catch (_) {}
+    } else if (transportChanged && !EgressProbeService.hasActiveTask) {
+      // Switching directly between Wi-Fi and Cellular without toggling external VPN:
+      // refresh backend verification quietly without tearing down active tasks.
+      NodeSocketService.emitNetworkChanged(
+        networkType: networkType,
+        externalVpnActive: externalVpn,
+        vpnRouted: vpnRouted,
+      );
+    }
 
     if (epoch != _transitionEpoch || !_isRunning) return;
 
-    if (net['isConnected'] == true) {
+    if (isConnected) {
       if (!NodeSocketService.isConnected) {
         await NodeSocketService.reconnect();
       }
@@ -292,7 +313,7 @@ class ForegroundNodeService {
       if (epoch != _transitionEpoch || !_isRunning) return;
       _syncExecutionDecision(latestNet);
       await _verifyEgressAndSyncNotification(
-        reason: 'network_changed',
+        reason: vpnPostureChanged ? 'network_changed' : 'network_recheck',
         networkSnapshot: latestNet,
       );
       if (epoch == _transitionEpoch && _isRunning) {

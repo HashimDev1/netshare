@@ -1,0 +1,128 @@
+services:
+  - type: web
+    name: netshare-backend
+    runtime: node
+    rootDir: netshare-backend
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health/live
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: TRUST_PROXY
+        value: "true"
+      - key: TRUSTED_PROXY_IPS
+        value: "10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,127.0.0.1,::1"
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: EMAIL_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: REQUIRE_REDIS
+        value: "false"
+      - key: MULTI_WORKER_PRODUCTION
+        value: "false"
+      - key: ML_SERVICE_URL
+        sync: false
+      - key: ENABLE_ML_ALLOCATION
+        value: "false"
+      - key: SCREENSHOT_STORAGE_PROVIDER
+        value: gridfs
+      - key: INTELLIGENCE_STORAGE_PROVIDER
+        value: gridfs
+      - key: SAFEPAY_ENV
+        value: sandbox
+      - key: SAFEPAY_HOST
+        value: https://sandbox.api.getsafepay.com
+      - key: SAFEPAY_API_KEY
+        sync: false
+      - key: SAFEPAY_SECRET_KEY
+        sync: false
+      - key: SAFEPAY_WEBHOOK_SECRET
+        sync: false
+      - key: SAFEPAY_SUCCESS_URL
+        sync: false
+      - key: SAFEPAY_CANCEL_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: CLOUDFLARE_AI_ENABLED
+        value: "false"
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_AI_API_TOKEN
+        sync: false
+      - key: COHERE_ENABLED
+        value: "false"
+      - key: COHERE_API_KEY
+        sync: false
+      - key: AI_PROVIDER
+        value: auto
+      - key: AI_FREE_ONLY
+        value: "true"
+      - key: AI_MAX_CONCURRENT_REQUESTS
+        value: "2"
+      - key: AI_MAX_ACTIVE_REQUESTS_PER_CONVERSATION
+        value: "1"
+      - key: AI_MAX_FALLBACK_ATTEMPTS
+        value: "2"
+      - key: AI_REQUEST_TIMEOUT_MS
+        value: "60000"
+      - key: AI_DEFAULT_CONTEXT_TOKENS
+        value: "6000"
+      - key: AI_MAX_OUTPUT_TOKENS
+        value: "2048"
+      - key: AI_MAX_TOOL_STEPS
+        value: "5"
+      - key: AI_BACKGROUND_PROVIDER_TESTING
+        value: "false"
+      - key: OLLAMA_ENABLED
+        value: "false"
+      - key: PUBLIC_DATA_FETCH_ENABLED
+        value: "true"
+      - key: BROWSER_PAGE_INSPECT_ENABLED
+        value: "true"
+      - key: REGIONAL_UPTIME_MONITOR_ENABLED
+        value: "true"
+      - key: CONTENT_CHANGE_MONITOR_ENABLED
+        value: "true"
+      - key: ECOMMERCE_MONITOR_ENABLED
+        value: "true"
+      - key: SSL_CERTIFICATE_MONITOR_ENABLED
+        value: "true"
+      - key: NODE_REVENUE_SHARE_PERCENT
+        value: "70"
+      - key: PLATFORM_REVENUE_SHARE_PERCENT
+        value: "30"
+      - key: WEBRTC_STUN_URLS
+        value: stun:stun.l.google.com:19302
+      - key: WEBRTC_TURN_PROVIDER
+        sync: false
+      - key: CLOUDFLARE_TURN_TOKEN_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false
+
+  - type: web
+    name: netshare-ml-service
+    runtime: python
+    rootDir: ml-service
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"

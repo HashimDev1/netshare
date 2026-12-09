@@ -60,11 +60,14 @@ export default function CreateEcommerceMonitor() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const fieldErrors = useMemo(() => validateEcommerceInput(form), [form]);
   const availableCountries = getAvailableCountries(availability.regions);
   const hasAvailableCountry = availableCountries.length > 0;
   const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion);
   const effectivePerRun = activeRegion ? perRun : null;
+  const fieldErrors = useMemo(
+    () => validateEcommerceInput({ ...form, targetRegion: activeRegion }),
+    [form, activeRegion]
+  );
 
   useEffect(() => {
     let active = true;
@@ -232,7 +235,7 @@ export default function CreateEcommerceMonitor() {
 
               <label className="ec-field">
                 <span>Execution region</span>
-                <select value={activeRegion} onChange={change("targetRegion")} disabled={!hasAvailableCountry}>
+                <select value={activeRegion} onChange={change("targetRegion")} disabled={!hasAvailableCountry} aria-invalid={Boolean(fieldErrors.targetRegion)}>
                   {availability.regions?.length ? (
                     availability.regions.map((country) => {
                       const value = country.countryName || country.region;
@@ -248,6 +251,7 @@ export default function CreateEcommerceMonitor() {
                     </option>
                   )}
                 </select>
+                {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
               </label>
 
               <label className="ec-field">

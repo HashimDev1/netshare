@@ -114,6 +114,18 @@ class EgressProbeService {
     bool invalidateCountry,
   })? networkStateReporter;
 
+  static int _activeTaskCount = 0;
+
+  static void beginTaskExecution() {
+    _activeTaskCount += 1;
+  }
+
+  static void endTaskExecution() {
+    if (_activeTaskCount > 0) _activeTaskCount -= 1;
+  }
+
+  static bool get hasActiveTask => _activeTaskCount > 0;
+
   static EgressVerificationStatus get current => statusNotifier.value;
 
   static void startPeriodicVerification({
@@ -121,6 +133,7 @@ class EgressProbeService {
   }) {
     _periodicTimer?.cancel();
     _periodicTimer = Timer.periodic(interval, (_) {
+      if (hasActiveTask) return;
       unawaited(verifyNow(reason: 'periodic_recheck'));
     });
   }
@@ -172,8 +185,8 @@ class EgressProbeService {
     final client = http.Client();
     try {
       for (final endpoint in const [
-        'https://api64.ipify.org?format=json',
         'https://api.ipify.org?format=json',
+        'https://api64.ipify.org?format=json',
       ]) {
         try {
           final resp = await client.get(Uri.parse(endpoint)).timeout(timeout);

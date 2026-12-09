@@ -1110,6 +1110,13 @@ export const initSocketServer = async (httpServer) => {
           const networkType = typeof data?.networkType === 'string' ? data.networkType.slice(0, 32) : 'unknown';
           const externalVpnDetected = Boolean(data?.externalVpnActive);
           const vpnRouted = Boolean(data?.vpnRouted ?? externalVpnDetected);
+          const prevNode = await NodeDevice.findById(socket.node._id)
+            .select('externalVpnDetected vpnRouted networkRevision')
+            .lean();
+          const vpnStateChanged =
+            Boolean(prevNode?.externalVpnDetected) !== externalVpnDetected ||
+            Boolean(prevNode?.vpnRouted) !== vpnRouted ||
+            networkType === 'vpn';
           const updated = await NodeDevice.findByIdAndUpdate(
             socket.node._id,
             {
@@ -1133,12 +1140,15 @@ export const initSocketServer = async (httpServer) => {
                 splitTunnelDetected: false,
                 lastNetworkType: networkType,
                 lastSeenAt: new Date(),
+                ...(!vpnStateChanged && !prevNode?.networkRevision ? { networkRevision: 1 } : {}),
               },
-              $inc: { networkRevision: 1 },
+              ...(vpnStateChanged ? { $inc: { networkRevision: 1 } } : {}),
             },
             { new: true }
           );
-          await abortAndroidRoutesForNode(socket.node._id.toString(), 'network_changed_during_task').catch(() => {});
+          if (vpnStateChanged) {
+            await abortAndroidRoutesForNode(socket.node._id.toString(), 'network_changed_during_task').catch(() => {});
+          }
           if (updated) {
             updateConnectedNodeSnapshot(updated);
             broadcastNodeStatus(updated._id.toString(), {

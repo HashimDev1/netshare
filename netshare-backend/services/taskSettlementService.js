@@ -254,13 +254,16 @@ export const settleTaskResult = async (routingSessionId, payload) => {
       const node = await NodeDevice.findById(route.nodeId).session(transaction);
       if (!node) throw invalid('Node not found', 'NODE_NOT_FOUND');
 
-      // Guard against mid-task network/VPN transitions (Phase 8): never attribute
-      // a Pakistan or transitioned-network execution to an earlier requested region.
+      // Guard against mid-task region or incompatible VPN transitions while
+      // allowing same-country network re-probes or Wi-Fi/Cellular handoffs to succeed.
       const revisionAtDispatch = Number(route.networkRevisionAtDispatch || 0);
       const currentRevision = Number(node.networkRevision || 0);
-      if (revisionAtDispatch > 0 && currentRevision > revisionAtDispatch) {
-        throw invalid('Node network changed during task execution', 'REGION_CHANGED_DURING_TASK');
-      }
+      const expectedCountryCode = String(route.expectedCountryCode || 'UNKNOWN').toUpperCase();
+      const expectedExternalVpn = Boolean(route.expectedExternalVpn);
+      const currentExternalVpn = Boolean(node.externalVpnDetected);
+      const directOnlyRequired =
+        task.connectionRequirement === 'direct_only' || task.serviceType === BROWSER_PAGE_INSPECT;
+
       const devLocalhostFallback = isEligibleDevLocalhostNode(node)
         ? (node.deviceObservedCountryCode && node.deviceObservedCountryCode !== 'UNKNOWN' &&
           node.deviceObservedCountryName && node.deviceObservedCountryName !== 'Unknown'
@@ -277,17 +280,27 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         (!node.egressExpiresAt || new Date(node.egressExpiresAt).getTime() > Date.now())
       );
       const regionMatchesVerified = node.egressVerified === true &&
-        (!node.egressCountryCode || node.egressCountryCode === route.expectedCountryCode);
+        (!node.egressCountryCode || node.egressCountryCode === expectedCountryCode);
       const regionMatchesDevLocalhost = Boolean(
-        devLocalhostFallback && devLocalhostFallback.countryCode === route.expectedCountryCode
+        devLocalhostFallback && devLocalhostFallback.countryCode === expectedCountryCode
       );
+      if (directOnlyRequired && currentExternalVpn) {
+        throw invalid('Node network changed during task execution', 'REGION_CHANGED_DURING_TASK');
+      }
       if (
-        route.expectedCountryCode &&
-        route.expectedCountryCode !== 'UNKNOWN' &&
+        expectedCountryCode &&
+        expectedCountryCode !== 'UNKNOWN' &&
         !regionMatchesVerified &&
         !regionMatchesDevLocalhost
       ) {
         throw invalid('Node region changed or became unverified during task execution', 'REGION_CHANGED_DURING_TASK');
+      }
+      if (revisionAtDispatch > 0 && currentRevision > revisionAtDispatch) {
+        const vpnPostureChanged = currentExternalVpn !== expectedExternalVpn;
+        const verifiedSplitTunnel = Boolean(node.splitTunnelDetected);
+        if (vpnPostureChanged || verifiedSplitTunnel) {
+          throw invalid('Node network changed during task execution', 'REGION_CHANGED_DURING_TASK');
+        }
       }
 
       if (bandwidth + upload > Math.max(0, node.bandwidthLimitMB - node.usedBandwidthMB)) throw invalid('Bandwidth limit exceeded');

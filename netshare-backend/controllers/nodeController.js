@@ -1135,6 +1135,24 @@ export const verifyNodeEgress = async (req, res) => {
       ? new Date(now.getTime() + config.egressCountryMaxAgeMs)
       : null;
 
+    const prevRevision = Number(node.networkRevision || 0);
+    const prevEgressVerified = Boolean(node.egressVerified);
+    const prevCountryCode = String(node.egressCountryCode || 'UNKNOWN').toUpperCase();
+    const prevDeviceCountryCode = String(node.deviceObservedCountryCode || 'UNKNOWN').toUpperCase();
+    const prevExternalVpn = Boolean(node.externalVpnDetected);
+    const prevVpnRouted = Boolean(node.vpnRouted);
+    const nextCountryCode = countryResolved ? egress.countryCode : 'UNKNOWN';
+    const nextDeviceCountryCode = deviceObserved.maskedIp
+      ? String(deviceObserved.countryCode || 'UNKNOWN').toUpperCase()
+      : prevDeviceCountryCode;
+
+    const countryTransitioned = Boolean(
+      (prevEgressVerified && (!countryResolved || (prevCountryCode !== 'UNKNOWN' && nextCountryCode !== prevCountryCode))) ||
+      (prevCountryCode !== 'UNKNOWN' && nextCountryCode !== 'UNKNOWN' && prevCountryCode !== nextCountryCode) ||
+      (prevDeviceCountryCode !== 'UNKNOWN' && nextDeviceCountryCode !== 'UNKNOWN' && prevDeviceCountryCode !== nextDeviceCountryCode)
+    );
+    const vpnTransitioned = prevExternalVpn !== externalVpnDetected || prevVpnRouted !== vpnRouted;
+
     if (deviceObserved.maskedIp) {
       node.deviceObservedIp = deviceObserved.maskedIp;
       node.deviceObservedCountryCode = deviceObserved.countryCode;
@@ -1164,7 +1182,9 @@ export const verifyNodeEgress = async (req, res) => {
     node.verificationError = splitTunnelDetected
       ? 'Split-tunnel routing mismatch detected between VPN and task HTTP path'
       : (countryResolved ? '' : (egress.isPrivate ? 'Backend saw local/private peer' : 'GeoIP lookup did not resolve country'));
-    node.networkRevision = (node.networkRevision || 0) + 1;
+    node.networkRevision = prevRevision === 0
+      ? 1
+      : (countryTransitioned || vpnTransitioned ? prevRevision + 1 : prevRevision);
     node.lastNetworkType = networkType;
     node.lastSeenAt = now;
 
@@ -1281,6 +1301,10 @@ export const reportNetworkState = async (req, res) => {
     const externalVpnDetected = Boolean(req.body?.externalVpnActive);
     const vpnRouted = Boolean(req.body?.vpnRouted ?? externalVpnDetected);
     const now = new Date();
+    const vpnStateChanged =
+      Boolean(node.externalVpnDetected) !== externalVpnDetected ||
+      Boolean(node.vpnRouted) !== vpnRouted ||
+      networkType === 'vpn';
 
     node.lastNetworkType = networkType;
     node.externalVpnDetected = externalVpnDetected;
@@ -1289,10 +1313,14 @@ export const reportNetworkState = async (req, res) => {
     node.egressConnectionClass = 'unknown';
     node.verificationStatus = 'verifying';
     node.verificationError = '';
-    node.networkRevision = (node.networkRevision || 0) + 1;
+    if (vpnStateChanged) {
+      node.networkRevision = (node.networkRevision || 0) + 1;
+    } else if (!node.networkRevision) {
+      node.networkRevision = 1;
+    }
     node.lastSeenAt = now;
 
-    // Unconditionally clear previously verified egress state across any network/VPN transition
+    // Clear previously verified egress state across network/VPN transitions for fresh allocation
     node.egressVerified = false;
     node.taskEgressVerified = false;
     node.egressIp = '';
@@ -1310,7 +1338,9 @@ export const reportNetworkState = async (req, res) => {
     await node.save();
     updateConnectedNodeSnapshot(node);
 
-    await abortAndroidRoutesForNode(node._id.toString(), 'network_changed_during_task').catch(() => {});
+    if (vpnStateChanged) {
+      await abortAndroidRoutesForNode(node._id.toString(), 'network_changed_during_task').catch(() => {});
+    }
 
     broadcastNodeStatus(node._id.toString(), {
       status: node.status,

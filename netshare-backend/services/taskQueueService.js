@@ -2,9 +2,30 @@ import { Queue, Worker } from "bullmq";
 import IORedis from "ioredis";
 import EventEmitter from "events";
 
+const REDIS_URL = (process.env.REDIS_URL || "").trim();
+const REDIS_TLS = process.env.REDIS_TLS === "true" || REDIS_URL.toLowerCase().startsWith("rediss://");
 const REDIS_HOST = process.env.REDIS_HOST || "127.0.0.1";
 const REDIS_PORT = parseInt(process.env.REDIS_PORT || "6379", 10);
 const REDIS_PASSWORD = process.env.REDIS_PASSWORD || undefined;
+
+const buildRedisConnectionOptions = () => {
+  const baseOptions = {
+    maxRetriesPerRequest: null,
+    enableReadyCheck: true,
+    connectTimeout: REDIS_URL ? 5000 : 2500,
+    lazyConnect: true,
+    ...(REDIS_TLS ? { tls: { rejectUnauthorized: true } } : {}),
+  };
+  if (REDIS_URL) {
+    return { ...baseOptions, url: REDIS_URL };
+  }
+  return {
+    ...baseOptions,
+    host: REDIS_HOST,
+    port: REDIS_PORT,
+    password: REDIS_PASSWORD,
+  };
+};
 
 let redisConnection = null;
 let taskQueue = null;
@@ -112,19 +133,24 @@ export const initTaskQueue = async () => {
   }
   try {
     let everConnected = false;
-    const redisClient = new IORedis({
-      host: REDIS_HOST,
-      port: REDIS_PORT,
-      password: REDIS_PASSWORD,
-      maxRetriesPerRequest: null,
-      enableReadyCheck: true,
-      connectTimeout: 2500,
-      lazyConnect: true,
-      retryStrategy: (times) => {
-        if (!everConnected && times > 2) return null;
-        return Math.min(times * 1000, 5000);
-      },
-    });
+    const connOpts = buildRedisConnectionOptions();
+    const retryStrategy = (times) => {
+      if (!everConnected && times > 2) return null;
+      return Math.min(times * 1000, 5000);
+    };
+    const redisClient = connOpts.url
+      ? new IORedis(connOpts.url, {
+          maxRetriesPerRequest: connOpts.maxRetriesPerRequest,
+          enableReadyCheck: connOpts.enableReadyCheck,
+          connectTimeout: connOpts.connectTimeout,
+          lazyConnect: connOpts.lazyConnect,
+          ...(connOpts.tls ? { tls: connOpts.tls } : {}),
+          retryStrategy,
+        })
+      : new IORedis({
+          ...connOpts,
+          retryStrategy,
+        });
 
     redisClient.on("error", (err) => {
       lastQueueError = err?.message || "Redis connection error";
@@ -158,7 +184,10 @@ export const initTaskQueue = async () => {
       },
     });
 
-    console.log(`[TaskQueueService] Connected to Redis BullMQ at ${REDIS_HOST}:${REDIS_PORT}`);
+    const displayEndpoint = REDIS_URL
+      ? REDIS_URL.replace(/\/\/([^:@/]+:)?[^@/]+@/, "//***@")
+      : `${REDIS_HOST}:${REDIS_PORT}`;
+    console.log(`[TaskQueueService] Connected to Redis BullMQ at ${displayEndpoint}`);
     return { isRedis: true, queue: taskQueue };
   } catch (error) {
     isRedisAvailable = false;
@@ -327,11 +356,22 @@ export const getQueueDiagnostics = async ({ refreshPing = false } = {}) => {
     }
   }
 
+  let reportedHost = REDIS_HOST;
+  let reportedPort = REDIS_PORT;
+  if (REDIS_URL) {
+    try {
+      const parsed = new URL(REDIS_URL);
+      reportedHost = parsed.hostname || REDIS_HOST;
+      reportedPort = Number(parsed.port) || (REDIS_TLS ? 6380 : 6379);
+    } catch (_) {}
+  }
+
   return {
     connected: isRedisAvailable,
     provider: isRedisAvailable ? "redis-bullmq" : "in-memory-queue",
-    host: REDIS_HOST,
-    port: REDIS_PORT,
+    host: reportedHost,
+    port: reportedPort,
+    tls: REDIS_TLS,
     workerRunning: workerRunningState || (!isRedisAvailable && memoryQueue.handlers.length > 0),
     counts,
     memoryPolicy: evictPolicy,

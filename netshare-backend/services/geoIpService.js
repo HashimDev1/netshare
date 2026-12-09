@@ -355,11 +355,58 @@ const normalizeExtractedIp = (rawIp) => {
   return net.isIP(trimmed) ? trimmed : null;
 };
 
-const normalizeTrustedProxySet = (trustedProxyIps = []) => new Set(
-  (Array.isArray(trustedProxyIps) ? trustedProxyIps : [])
-    .map((ip) => normalizeExtractedIp(ip))
-    .filter(Boolean)
-);
+const normalizeTrustedProxyEntries = (trustedProxyIps = []) => {
+  const exactSet = new Set();
+  const blockList = new net.BlockList();
+  let cidrCount = 0;
+
+  for (const rawEntry of Array.isArray(trustedProxyIps) ? trustedProxyIps : []) {
+    const cleanEntry = String(rawEntry || '').trim().replace(/^::ffff:/i, '');
+    if (!cleanEntry) continue;
+
+    if (cleanEntry.includes('/')) {
+      const [networkRaw, prefixRaw] = cleanEntry.split('/');
+      const network = normalizeExtractedIp(networkRaw);
+      const prefix = Number.parseInt(prefixRaw, 10);
+      if (network && Number.isInteger(prefix)) {
+        const family = net.isIPv6(network) ? 'ipv6' : 'ipv4';
+        const maxPrefix = family === 'ipv6' ? 128 : 32;
+        if (prefix >= 0 && prefix <= maxPrefix) {
+          try {
+            blockList.addSubnet(network, prefix, family);
+            cidrCount += 1;
+          } catch (_) {
+            // Ignore malformed CIDR entries cleanly
+          }
+        }
+      }
+      continue;
+    }
+
+    const ip = normalizeExtractedIp(cleanEntry);
+    if (ip) exactSet.add(ip);
+  }
+
+  const isTrusted = (candidateIp) => {
+    const clean = normalizeExtractedIp(candidateIp);
+    if (!clean) return false;
+    if (exactSet.has(clean)) return true;
+    if (cidrCount > 0) {
+      const family = net.isIPv6(clean) ? 'ipv6' : 'ipv4';
+      try {
+        return blockList.check(clean, family);
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  return {
+    hasEntries: exactSet.size > 0 || cidrCount > 0,
+    isTrusted,
+  };
+};
 
 const extractFromForwardedHeader = (xForwardedFor, trustedProxyIps = []) => {
   if (typeof xForwardedFor !== 'string' || !xForwardedFor.trim()) return null;
@@ -368,11 +415,11 @@ const extractFromForwardedHeader = (xForwardedFor, trustedProxyIps = []) => {
     .map((part) => normalizeExtractedIp(part))
     .filter(Boolean);
   if (parts.length === 0) return null;
-  const trustedSet = normalizeTrustedProxySet(trustedProxyIps);
-  // Walk right-to-left skipping only configured trusted proxies to defeat
-  // leftmost client X-Forwarded-For spoofing.
+  const matcher = normalizeTrustedProxyEntries(trustedProxyIps);
+  // Walk right-to-left skipping only configured trusted proxies (exact IPs or CIDRs)
+  // to defeat leftmost client X-Forwarded-For spoofing.
   for (let i = parts.length - 1; i >= 0; i -= 1) {
-    if (!trustedSet.has(parts[i])) {
+    if (!matcher.isTrusted(parts[i])) {
       return parts[i];
     }
   }
@@ -386,11 +433,10 @@ const extractFromForwardedHeader = (xForwardedFor, trustedProxyIps = []) => {
  */
 export const extractClientIp = (reqOrSocket, isTrustedProxy = false, trustedProxyIps = []) => {
   if (!reqOrSocket) return null;
-  const trustedSet = normalizeTrustedProxySet(trustedProxyIps);
+  const matcher = normalizeTrustedProxyEntries(trustedProxyIps);
   const canHonorForwarded = (directIp) => {
-    if (!isTrustedProxy || trustedSet.size === 0) return false;
-    const normalizedDirect = normalizeExtractedIp(directIp);
-    return normalizedDirect ? trustedSet.has(normalizedDirect) : false;
+    if (!isTrustedProxy || !matcher.hasEntries) return false;
+    return matcher.isTrusted(directIp);
   };
 
   // 1. From Express Request — prefer raw socket remoteAddress over req.ip

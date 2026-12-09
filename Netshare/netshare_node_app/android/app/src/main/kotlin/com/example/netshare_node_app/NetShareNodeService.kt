@@ -223,11 +223,17 @@ class NetShareNodeService : Service() {
             val vpnRouted = !activeIsOwnTun && activeNetworkHasVpn
 
             val fpParts = ArrayList<String>()
-            if (activeNetwork != null) {
+            if (activeNetwork != null && !activeIsOwnTun) {
                 val activeLp = cm.getLinkProperties(activeNetwork)
-                val activeAddrs = activeLp?.linkAddresses?.mapNotNull { it.address?.hostAddress }?.sorted()?.joinToString(",") ?: ""
-                val activeDns = activeLp?.dnsServers?.mapNotNull { it.hostAddress }?.sorted()?.joinToString(",") ?: ""
-                fpParts.add("act=${activeNetwork}:${activeLinkIf ?: ""}:$activeAddrs:$activeDns")
+                val activeIpv4s = activeLp?.linkAddresses
+                    ?.mapNotNull { it.address }
+                    ?.filterIsInstance<java.net.Inet4Address>()
+                    ?.mapNotNull { it.hostAddress }
+                    ?.sorted()
+                    ?.joinToString(",") ?: ""
+                fpParts.add("act=${activeLinkIf ?: ""}:$activeIpv4s")
+            }
+            if (activeNetwork != null) {
                 if (activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true || activeNetworkHasVpn) {
                     isConnected = true
                 }
@@ -252,9 +258,13 @@ class NetShareNodeService : Service() {
                         if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                             isValidated = true
                         }
-                        val vpnAddrs = lp?.linkAddresses?.mapNotNull { it.address?.hostAddress }?.sorted()?.joinToString(",") ?: ""
-                        val vpnDns = lp?.dnsServers?.mapNotNull { it.hostAddress }?.sorted()?.joinToString(",") ?: ""
-                        fpParts.add("vpn=${network}:${linkIfName ?: ""}:$vpnAddrs:$vpnDns")
+                        val vpnAddrs = lp?.linkAddresses
+                            ?.mapNotNull { it.address }
+                            ?.filterIsInstance<java.net.Inet4Address>()
+                            ?.mapNotNull { it.hostAddress }
+                            ?.sorted()
+                            ?.joinToString(",") ?: ""
+                        fpParts.add("vpn=${linkIfName ?: ""}:$vpnAddrs")
                     }
                     continue
                 }

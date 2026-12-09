@@ -195,4 +195,59 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('External VPN compatible mode active'), findsOneWidget);
   });
+
+  test('DirectPassthroughFetchVpn tolerates same-country network re-probes without disconnecting', () async {
+    EgressProbeService.statusNotifier.value = const EgressVerificationStatus(
+      verified: true,
+      countryCode: 'PK',
+      countryName: 'Pakistan',
+      flag: '🇵🇰',
+      verificationStatus: 'verified',
+      egressConnectionClass: 'direct',
+      vpnRouted: false,
+      networkRevision: 10,
+      maskedIp: '111.119.***.***',
+      detectionMethod: 'backend_http_egress',
+      networkType: 'wifi',
+      externalVpnActive: false,
+    );
+
+    final direct = DirectPassthroughFetchVpn(
+      expectedRevision: 10,
+      expectedCountryCode: 'PK',
+    );
+    final events = <VpnState>[];
+    final sub = direct.states.listen(events.add);
+
+    // Switch transport wifi -> cellular inside PK (no VPN, same country)
+    EgressProbeService.statusNotifier.value = const EgressVerificationStatus(
+      verified: true,
+      countryCode: 'PK',
+      countryName: 'Pakistan',
+      flag: '🇵🇰',
+      verificationStatus: 'verified',
+      egressConnectionClass: 'direct',
+      vpnRouted: false,
+      networkRevision: 11,
+      maskedIp: '111.119.***.***',
+      detectionMethod: 'backend_http_egress',
+      networkType: 'cellular',
+      externalVpnActive: false,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(events, isEmpty);
+
+    // Turning on external VPN mid-task MUST disconnect immediately
+    EgressProbeService.markVerifying(
+      networkType: 'wifi',
+      externalVpnActive: true,
+      vpnRouted: true,
+      reason: 'VPN connected',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(events, contains(VpnState.disconnected));
+
+    await sub.cancel();
+    direct.dispose();
+  });
 }

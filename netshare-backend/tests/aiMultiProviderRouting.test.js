@@ -20,13 +20,13 @@ const MULTI_TEST_CONFIG = {
   maxRetries: 0,
   gemini: {
     enabled: true,
-    apiKey: 'AIzaTestGeminiSecret123456',
+    apiKey: 'test-gemini-placeholder-123456',
     primaryModel: 'gemini-3.5-flash-lite',
     fastModel: 'gemini-3.1-flash-lite',
   },
   groq: {
     enabled: true,
-    apiKey: 'gsk_TestGroqSecret1234567890',
+    apiKey: 'test-groq-placeholder-1234567890',
     baseUrl: 'https://api.groq.com/openai/v1',
     primaryModel: 'openai/gpt-oss-120b',
     fastModel: 'openai/gpt-oss-20b',
