@@ -22,10 +22,18 @@ const buildMetricsForItem = (item) => {
         },
         { label: "Status", value: d.status || item.health || "—" },
         {
-          label: "Policy / UDP",
-          value: d.configured
-            ? `${d.p2pPreferred === false ? "Relay only" : "P2P preferred"} · ${d.backendUdpTurnSupported ? "Backend UDP ready" : "Android TCP/TLS only"}`
-            : "STUN / Direct P2P",
+          label: "API Retrieval",
+          value: !d.configured
+            ? "Not configured"
+            : (d.apiRetrievalVerified
+              ? `Success (${d.retrievedRelayUrlsCount ?? 0} URLs · ${d.udpTurnUrls ?? 0} UDP / ${d.tcpTlsTurnUrls ?? 0} TCP+TLS)`
+              : (d.lastApiRetrievalError ? "Failed" : "Pending")),
+        },
+        {
+          label: "Relay Alloc / WebRTC",
+          value: !d.configured
+            ? "STUN / Direct P2P"
+            : `${d.relayAllocationVerified ? "Allocated" : "Unverified"} · ${d.relayConnectivityVerified ? "DataChannel OK" : "Not verified"}`,
         },
         {
           label: "Observed paths",

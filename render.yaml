@@ -111,6 +111,16 @@ services:
         value: stun:stun.l.google.com:19302
       - key: WEBRTC_TURN_PROVIDER
         sync: false
+      - key: WEBRTC_TURN_TTL_SECONDS
+        value: "3600"
+      - key: METERED_APP_NAME
+        sync: false
+      - key: METERED_TURN_API_KEY
+        sync: false
+      - key: METERED_TURN_SECRET_KEY
+        sync: false
+      - key: METERED_TURN_REGION
+        sync: false
       - key: CLOUDFLARE_TURN_TOKEN_ID
         sync: false
       - key: CLOUDFLARE_TURN_API_TOKEN

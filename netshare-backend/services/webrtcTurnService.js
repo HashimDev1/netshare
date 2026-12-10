@@ -6,6 +6,7 @@ import logger from '../lib/logger.js';
 export const TURN_STATUSES = {
   NOT_CONFIGURED: 'not_configured',
   CONFIGURED_UNVERIFIED: 'configured_unverified',
+  API_RETRIEVED: 'api_retrieved',
   AUTHENTICATION_FAILED: 'authentication_failed',
   RELAY_ALLOCATION_FAILED: 'relay_allocation_failed',
   RELAY_CANDIDATE_AVAILABLE: 'relay_candidate_available',
@@ -16,6 +17,14 @@ export const TURN_STATUSES = {
 const turnState = {
   latestStatus: null,
   latestVerification: null,
+  lastApiRetrievalAt: null,
+  lastApiRetrievalOk: null,
+  lastApiRetrievalError: null,
+  retrievedRelayUrlsCount: 0,
+  retrievedUdpUrlsCount: 0,
+  retrievedTcpTlsUrlsCount: 0,
+  retrievedStunUrlsCount: 0,
+  lastRelayAllocatedAt: null,
   lastRelayVerifiedAt: null,
   lastCredentialIssuedAt: null,
   credentialExpiresAt: null,
@@ -23,6 +32,45 @@ const turnState = {
   lastCandidatePair: null,
   cloudflareCache: null,
   meteredCache: null,
+};
+
+const hasRuntimeTurnEnvOverrides = () => Boolean(
+  String(process.env.WEBRTC_TURN_PROVIDER || '').trim() ||
+  String(process.env.METERED_APP_NAME || '').trim() ||
+  String(process.env.METERED_TURN_API_KEY || '').trim() ||
+  String(process.env.METERED_TURN_SECRET_KEY || '').trim() ||
+  String(process.env.CLOUDFLARE_TURN_TOKEN_ID || '').trim() ||
+  String(process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim() ||
+  String(process.env.WEBRTC_TURN_URL || '').trim()
+);
+
+const resolveEffectiveIceSnapshot = (envVars = null) => {
+  if (envVars) return buildIceConfig(envVars);
+  if (hasRuntimeTurnEnvOverrides()) {
+    try {
+      return buildIceConfig(process.env);
+    } catch (err) {
+      return {
+        iceServersW3C: config.webrtc.iceServers,
+        backendNativeIceServers: config.webrtc.backendNativeIceServers,
+        turnCapabilities: {
+          ...config.webrtc.turnCapabilities,
+          configured: false,
+          provider: String(process.env.WEBRTC_TURN_PROVIDER || 'none').trim().toLowerCase() || 'none',
+          configError: err.message,
+        },
+        turnProviderConfig: config.webrtc.turnProviderConfig,
+        turnConfig: config.webrtc.turnConfig,
+      };
+    }
+  }
+  return {
+    iceServersW3C: config.webrtc.iceServers,
+    backendNativeIceServers: config.webrtc.backendNativeIceServers,
+    turnCapabilities: config.webrtc.turnCapabilities,
+    turnProviderConfig: config.webrtc.turnProviderConfig,
+    turnConfig: config.webrtc.turnConfig,
+  };
 };
 
 const mapCandidateType = (rawType) => {
@@ -136,13 +184,7 @@ export const issueSessionIceServers = async ({
   envVars = null,
   fetchImpl = fetch,
 } = {}) => {
-  const ice = envVars ? buildIceConfig(envVars) : {
-    iceServersW3C: config.webrtc.iceServers,
-    backendNativeIceServers: config.webrtc.backendNativeIceServers,
-    turnCapabilities: config.webrtc.turnCapabilities,
-    turnProviderConfig: config.webrtc.turnProviderConfig,
-    turnConfig: config.webrtc.turnConfig,
-  };
+  const ice = resolveEffectiveIceSnapshot(envVars);
 
   const provider = ice.turnCapabilities?.provider || ice.turnProviderConfig?.provider || 'none';
   const stunUrls = ice.turnProviderConfig?.stunUrls || [];
@@ -150,7 +192,8 @@ export const issueSessionIceServers = async ({
   if (!ice.turnCapabilities?.configured || provider === 'none') {
     return {
       configured: false,
-      provider: 'none',
+      provider: provider || 'none',
+      configError: ice.turnCapabilities?.configError || null,
       status: TURN_STATUSES.NOT_CONFIGURED,
       iceServers: ice.iceServersW3C,
       backendNativeIceServers: ice.backendNativeIceServers,
@@ -193,11 +236,17 @@ export const issueSessionIceServers = async ({
     if (!envVars) {
       turnState.lastCredentialIssuedAt = new Date().toISOString();
       turnState.credentialExpiresAt = minted.expiresAt;
+      turnState.lastApiRetrievalAt = turnState.lastCredentialIssuedAt;
+      turnState.lastApiRetrievalOk = nativeInfo.relayUrlsCount > 0;
+      turnState.retrievedRelayUrlsCount = nativeInfo.relayUrlsCount;
+      turnState.retrievedUdpUrlsCount = nativeInfo.udpCount;
+      turnState.retrievedTcpTlsUrlsCount = nativeInfo.tcpTlsCount;
     }
 
     return {
       configured: true,
       provider: 'coturn',
+      apiRetrievalVerified: nativeInfo.relayUrlsCount > 0,
       status: TURN_STATUSES.CONFIGURED_UNVERIFIED,
       iceServers: w3c,
       backendNativeIceServers: nativeInfo.nativeList,
@@ -293,6 +342,11 @@ export const issueSessionIceServers = async ({
     if (!envVars) {
       turnState.lastCredentialIssuedAt = new Date(nowMs).toISOString();
       turnState.credentialExpiresAt = expiresAtIso;
+      turnState.lastApiRetrievalAt = turnState.lastCredentialIssuedAt;
+      turnState.lastApiRetrievalOk = nativeInfo.relayUrlsCount > 0;
+      turnState.retrievedRelayUrlsCount = nativeInfo.relayUrlsCount;
+      turnState.retrievedUdpUrlsCount = nativeInfo.udpCount;
+      turnState.retrievedTcpTlsUrlsCount = nativeInfo.tcpTlsCount;
       turnState.cloudflareCache = {
         iceServers: mergedW3C,
         backendNativeIceServers: nativeInfo.nativeList,
@@ -305,7 +359,8 @@ export const issueSessionIceServers = async ({
     return {
       configured: true,
       provider: 'cloudflare',
-      status: TURN_STATUSES.CONFIGURED_UNVERIFIED,
+      apiRetrievalVerified: nativeInfo.relayUrlsCount > 0,
+      status: TURN_STATUSES.API_RETRIEVED,
       iceServers: mergedW3C,
       backendNativeIceServers: nativeInfo.nativeList,
       iceTransportPolicy: relayOnly ? 'relay' : 'all',
@@ -348,15 +403,28 @@ export const issueSessionIceServers = async ({
         credentialMode: cached.credentialMode,
         isTemporaryCredential: Boolean(cached.isTemporaryCredential),
         p2pPreferred: !relayOnly,
-        status: turnState.latestStatus || TURN_STATUSES.CONFIGURED_UNVERIFIED,
+        apiRetrievalVerified: true,
+        status: turnState.latestStatus || TURN_STATUSES.API_RETRIEVED,
         iceServers: cached.iceServers,
         backendNativeIceServers: cached.backendNativeIceServers,
         iceTransportPolicy: relayOnly ? 'relay' : 'all',
         expiresAt: cached.isTemporaryCredential ? new Date(cached.expiresAtMs).toISOString() : null,
         transportsSupported: cached.transportsSupported,
         relayUrlsCount: cached.relayUrlsCount,
+        udpTurnUrls: cached.udpCount,
+        tcpTlsTurnUrls: cached.tcpTlsCount,
+        stunUrlsCount: cached.stunUrlsCount,
       };
     }
+
+    const recordMeteredFailure = (status, errMsg) => {
+      if (!envVars) {
+        turnState.latestStatus = status;
+        turnState.lastApiRetrievalAt = new Date().toISOString();
+        turnState.lastApiRetrievalOk = false;
+        turnState.lastApiRetrievalError = errMsg;
+      }
+    };
 
     const scrubSecret = (msg) => {
       let clean = String(msg || 'Metered TURN request failed');
@@ -382,21 +450,24 @@ export const issueSessionIceServers = async ({
           signal: AbortSignal.timeout(5000),
         });
       } catch (err) {
-        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
-        const error = new Error(`Metered TURN provider unreachable: ${scrubSecret(err.message)}`);
+        const msg = `Metered TURN provider unreachable: ${scrubSecret(err.message)}`;
+        recordMeteredFailure(TURN_STATUSES.PROVIDER_UNAVAILABLE, msg);
+        const error = new Error(msg);
         error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
         throw error;
       }
 
       if (mintRes.status === 401 || mintRes.status === 403) {
-        if (!envVars) turnState.latestStatus = TURN_STATUSES.AUTHENTICATION_FAILED;
-        const error = new Error(`Metered TURN authentication failed (HTTP ${mintRes.status})`);
+        const msg = `Metered TURN authentication failed (HTTP ${mintRes.status})`;
+        recordMeteredFailure(TURN_STATUSES.AUTHENTICATION_FAILED, msg);
+        const error = new Error(msg);
         error.turnStatus = TURN_STATUSES.AUTHENTICATION_FAILED;
         throw error;
       }
       if (!mintRes.ok) {
-        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
-        const error = new Error(`Metered TURN API error (HTTP ${mintRes.status})`);
+        const msg = `Metered TURN API error (HTTP ${mintRes.status})`;
+        recordMeteredFailure(TURN_STATUSES.PROVIDER_UNAVAILABLE, msg);
+        const error = new Error(msg);
         error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
         throw error;
       }
@@ -407,8 +478,9 @@ export const issueSessionIceServers = async ({
       const mintedApiKey = typeof mintBody?.apiKey === 'string' ? mintBody.apiKey.trim() : '';
 
       if (!mintedUser || !mintedPass) {
-        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
-        const error = new Error('Metered TURN returned incomplete temporary credentials');
+        const msg = 'Metered TURN returned incomplete temporary credentials';
+        recordMeteredFailure(TURN_STATUSES.PROVIDER_UNAVAILABLE, msg);
+        const error = new Error(msg);
         error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
         throw error;
       }
@@ -427,15 +499,20 @@ export const issueSessionIceServers = async ({
           `https://${appHost}/api/v1/turn/credentials?apiKey=${encodeURIComponent(mintedApiKey)}${regionQs}`,
           { signal: AbortSignal.timeout(5000) }
         ).catch((err) => {
-          const error = new Error(`Metered TURN relay lookup failed: ${scrubSecret(err.message)}`);
+          const msg = `Metered TURN relay lookup failed: ${scrubSecret(err.message)}`;
+          recordMeteredFailure(TURN_STATUSES.PROVIDER_UNAVAILABLE, msg);
+          const error = new Error(msg);
           error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
           throw error;
         });
         if (!listRes.ok) {
-          const error = new Error(`Metered TURN relay lookup failed (HTTP ${listRes.status})`);
-          error.turnStatus = listRes.status === 401 || listRes.status === 403
+          const msg = `Metered TURN relay lookup failed (HTTP ${listRes.status})`;
+          const failStatus = listRes.status === 401 || listRes.status === 403
             ? TURN_STATUSES.AUTHENTICATION_FAILED
             : TURN_STATUSES.PROVIDER_UNAVAILABLE;
+          recordMeteredFailure(failStatus, msg);
+          const error = new Error(msg);
+          error.turnStatus = failStatus;
           throw error;
         }
         const listBody = await listRes.json();
@@ -464,21 +541,24 @@ export const issueSessionIceServers = async ({
       try {
         response = await fetchImpl(credsEndpoint, { signal: AbortSignal.timeout(5000) });
       } catch (err) {
-        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
-        const error = new Error(`Metered TURN provider unreachable: ${scrubSecret(err.message)}`);
+        const msg = `Metered TURN provider unreachable: ${scrubSecret(err.message)}`;
+        recordMeteredFailure(TURN_STATUSES.PROVIDER_UNAVAILABLE, msg);
+        const error = new Error(msg);
         error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
         throw error;
       }
 
       if (response.status === 401 || response.status === 403) {
-        if (!envVars) turnState.latestStatus = TURN_STATUSES.AUTHENTICATION_FAILED;
-        const error = new Error(`Metered TURN authentication failed (HTTP ${response.status})`);
+        const msg = `Metered TURN authentication failed (HTTP ${response.status})`;
+        recordMeteredFailure(TURN_STATUSES.AUTHENTICATION_FAILED, msg);
+        const error = new Error(msg);
         error.turnStatus = TURN_STATUSES.AUTHENTICATION_FAILED;
         throw error;
       }
       if (!response.ok) {
-        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
-        const error = new Error(`Metered TURN API error (HTTP ${response.status})`);
+        const msg = `Metered TURN API error (HTTP ${response.status})`;
+        recordMeteredFailure(TURN_STATUSES.PROVIDER_UNAVAILABLE, msg);
+        const error = new Error(msg);
         error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
         throw error;
       }
@@ -490,8 +570,9 @@ export const issueSessionIceServers = async ({
     }
 
     if (!Array.isArray(rawServers) || rawServers.length === 0) {
-      if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
-      const error = new Error('Metered TURN returned empty iceServers');
+      const msg = 'Metered TURN returned empty iceServers';
+      recordMeteredFailure(TURN_STATUSES.PROVIDER_UNAVAILABLE, msg);
+      const error = new Error(msg);
       error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
       throw error;
     }
@@ -502,6 +583,7 @@ export const issueSessionIceServers = async ({
       ...rawServers,
     ];
     const nativeInfo = toNativeBackendServers(mergedW3C, stunUrls);
+    const stunUrlsCount = nativeInfo.nativeList.filter((item) => typeof item === 'string').length;
     const isTemporaryCredential = resolvedCredentialMode === 'ephemeral_secret_api';
     const expiresAtMs = nowMs + ttl * 1000;
     const expiresAtIso = isTemporaryCredential ? new Date(expiresAtMs).toISOString() : null;
@@ -509,6 +591,16 @@ export const issueSessionIceServers = async ({
     if (!envVars) {
       turnState.lastCredentialIssuedAt = new Date(nowMs).toISOString();
       turnState.credentialExpiresAt = expiresAtIso;
+      turnState.lastApiRetrievalAt = new Date(nowMs).toISOString();
+      turnState.lastApiRetrievalOk = nativeInfo.relayUrlsCount > 0;
+      turnState.lastApiRetrievalError = nativeInfo.relayUrlsCount > 0 ? null : 'No valid TURN relay URLs returned by Metered API';
+      turnState.retrievedRelayUrlsCount = nativeInfo.relayUrlsCount;
+      turnState.retrievedUdpUrlsCount = nativeInfo.udpCount;
+      turnState.retrievedTcpTlsUrlsCount = nativeInfo.tcpTlsCount;
+      turnState.retrievedStunUrlsCount = stunUrlsCount;
+      if (!turnState.latestStatus || [TURN_STATUSES.NOT_CONFIGURED, TURN_STATUSES.CONFIGURED_UNVERIFIED, TURN_STATUSES.AUTHENTICATION_FAILED, TURN_STATUSES.PROVIDER_UNAVAILABLE].includes(turnState.latestStatus)) {
+        turnState.latestStatus = TURN_STATUSES.API_RETRIEVED;
+      }
       turnState.meteredCache = {
         credentialMode: resolvedCredentialMode,
         isTemporaryCredential,
@@ -516,6 +608,9 @@ export const issueSessionIceServers = async ({
         backendNativeIceServers: nativeInfo.nativeList,
         transportsSupported: nativeInfo.transportsSupported,
         relayUrlsCount: nativeInfo.relayUrlsCount,
+        udpCount: nativeInfo.udpCount,
+        tcpTlsCount: nativeInfo.tcpTlsCount,
+        stunUrlsCount,
         expiresAtMs,
       };
     }
@@ -526,13 +621,17 @@ export const issueSessionIceServers = async ({
       credentialMode: resolvedCredentialMode,
       isTemporaryCredential,
       p2pPreferred: !relayOnly,
-      status: turnState.latestStatus || TURN_STATUSES.CONFIGURED_UNVERIFIED,
+      apiRetrievalVerified: nativeInfo.relayUrlsCount > 0,
+      status: (!envVars && turnState.latestStatus) || TURN_STATUSES.API_RETRIEVED,
       iceServers: mergedW3C,
       backendNativeIceServers: nativeInfo.nativeList,
       iceTransportPolicy: relayOnly ? 'relay' : 'all',
       expiresAt: expiresAtIso,
       transportsSupported: nativeInfo.transportsSupported,
       relayUrlsCount: nativeInfo.relayUrlsCount,
+      udpTurnUrls: nativeInfo.udpCount,
+      tcpTlsTurnUrls: nativeInfo.tcpTlsCount,
+      stunUrlsCount,
     };
   }
 
@@ -540,6 +639,11 @@ export const issueSessionIceServers = async ({
   const nativeInfo = toNativeBackendServers(ice.iceServersW3C, stunUrls);
   if (!envVars) {
     turnState.lastCredentialIssuedAt = new Date().toISOString();
+    turnState.lastApiRetrievalAt = turnState.lastCredentialIssuedAt;
+    turnState.lastApiRetrievalOk = nativeInfo.relayUrlsCount > 0;
+    turnState.retrievedRelayUrlsCount = nativeInfo.relayUrlsCount;
+    turnState.retrievedUdpUrlsCount = nativeInfo.udpCount;
+    turnState.retrievedTcpTlsUrlsCount = nativeInfo.tcpTlsCount;
   }
   return {
     configured: true,
@@ -547,6 +651,7 @@ export const issueSessionIceServers = async ({
     credentialMode: ice.turnCapabilities?.credentialMode || 'static_env',
     isTemporaryCredential: false,
     p2pPreferred: !relayOnly,
+    apiRetrievalVerified: nativeInfo.relayUrlsCount > 0,
     status: turnState.latestStatus || TURN_STATUSES.CONFIGURED_UNVERIFIED,
     iceServers: ice.iceServersW3C,
     backendNativeIceServers: ice.backendNativeIceServers,
@@ -561,6 +666,42 @@ export const issueSessionIceServers = async ({
  * Verifies real TURN relay candidate gathering + optional loopback WebRTC DataChannel
  * establishment (relay-only when requested) using node-datachannel.
  */
+export const probeTurnApiRetrieval = async ({ envVars = null, fetchImpl = fetch } = {}) => {
+  const ice = resolveEffectiveIceSnapshot(envVars);
+  if (!ice.turnCapabilities?.configured) {
+    return {
+      providerConfigured: false,
+      apiRetrievalVerified: false,
+      error: ice.turnCapabilities?.configError || null,
+    };
+  }
+  try {
+    const issued = await issueSessionIceServers({
+      sessionId: 'infra-api-probe',
+      relayOnly: false,
+      envVars,
+      fetchImpl,
+    });
+    return {
+      providerConfigured: Boolean(issued.configured),
+      apiRetrievalVerified: Boolean(issued.apiRetrievalVerified ?? issued.relayUrlsCount > 0),
+      relayUrlsCount: issued.relayUrlsCount || 0,
+      udpTurnUrls: issued.udpTurnUrls || 0,
+      tcpTlsTurnUrls: issued.tcpTlsTurnUrls || 0,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      providerConfigured: true,
+      apiRetrievalVerified: false,
+      relayUrlsCount: 0,
+      udpTurnUrls: 0,
+      tcpTlsTurnUrls: 0,
+      error: err.message,
+    };
+  }
+};
+
 export const verifyTurnConnectivity = async ({
   relayOnly = true,
   timeoutMs = 7000,
@@ -568,6 +709,8 @@ export const verifyTurnConnectivity = async ({
   fetchImpl = fetch,
 } = {}) => {
   const startedAt = new Date().toISOString();
+  const snapshot = resolveEffectiveIceSnapshot(envVars);
+  const configuredProvider = snapshot.turnCapabilities?.provider || 'unknown';
   let issued;
   try {
     issued = await issueSessionIceServers({
@@ -580,7 +723,11 @@ export const verifyTurnConnectivity = async ({
     const status = err.turnStatus || TURN_STATUSES.PROVIDER_UNAVAILABLE;
     const verification = {
       status,
-      provider: config.webrtc?.turnCapabilities?.provider || 'unknown',
+      provider: configuredProvider,
+      providerConfigured: Boolean(snapshot.turnCapabilities?.configured),
+      apiRetrievalVerified: false,
+      relayAllocationVerified: false,
+      relayConnectivityVerified: false,
       relayOnly,
       relayCandidateGathered: false,
       connectionEstablished: false,
@@ -600,14 +747,18 @@ export const verifyTurnConnectivity = async ({
   if (!issued.configured) {
     const verification = {
       status: TURN_STATUSES.NOT_CONFIGURED,
-      provider: 'none',
+      provider: issued.provider || configuredProvider || 'none',
+      providerConfigured: false,
+      apiRetrievalVerified: false,
+      relayAllocationVerified: false,
+      relayConnectivityVerified: false,
       relayOnly,
       relayCandidateGathered: false,
       connectionEstablished: false,
       dataChannelVerified: false,
       selectedConnectionType: null,
       candidateTypesObserved: [],
-      error: 'No TURN provider configured; direct/STUN peer connectivity remains available.',
+      error: issued.configError || 'No TURN provider configured; direct/STUN peer connectivity remains available.',
       checkedAt: startedAt,
     };
     if (!envVars) {
@@ -617,10 +768,16 @@ export const verifyTurnConnectivity = async ({
     return verification;
   }
 
+  const apiRetrievalVerified = Boolean(issued.apiRetrievalVerified ?? (issued.relayUrlsCount > 0));
+
   if (relayOnly && (!issued.backendNativeIceServers || !issued.backendNativeIceServers.some((s) => typeof s === 'object' && s.relayType === 'TurnUdp'))) {
     const verification = {
       status: TURN_STATUSES.RELAY_ALLOCATION_FAILED,
       provider: issued.provider,
+      providerConfigured: true,
+      apiRetrievalVerified,
+      relayAllocationVerified: false,
+      relayConnectivityVerified: false,
       relayOnly,
       relayCandidateGathered: false,
       connectionEstablished: false,
@@ -642,6 +799,8 @@ export const verifyTurnConnectivity = async ({
   const candidateTypes = new Set();
   const candidatesA = [];
   const candidatesB = [];
+  let remoteOfferAppliedOnB = false;
+  let remoteAnswerAppliedOnA = false;
 
   try {
     const outcome = await new Promise((resolve) => {
@@ -683,7 +842,7 @@ export const verifyTurnConnectivity = async ({
         if (typ) candidateTypes.add(typ);
         if (relayOnly && typ !== 'relay') return;
         candidatesA.push({ cand, mid });
-        if (pcB) {
+        if (pcB && remoteOfferAppliedOnB) {
           try { pcB.addRemoteCandidate(cand, mid); } catch {}
         }
       });
@@ -693,19 +852,31 @@ export const verifyTurnConnectivity = async ({
         if (typ) candidateTypes.add(typ);
         if (relayOnly && typ !== 'relay') return;
         candidatesB.push({ cand, mid });
-        if (pcA) {
+        if (pcA && remoteAnswerAppliedOnA) {
           try { pcA.addRemoteCandidate(cand, mid); } catch {}
         }
       });
 
       pcA.onLocalDescription((sdp, type) => {
         if (type === 'offer') {
-          try { pcB.setRemoteDescription(sdp, 'offer'); } catch {}
+          try {
+            pcB.setRemoteDescription(sdp, 'offer');
+            remoteOfferAppliedOnB = true;
+            for (const c of candidatesA) {
+              try { pcB.addRemoteCandidate(c.cand, c.mid); } catch {}
+            }
+          } catch {}
         }
       });
       pcB.onLocalDescription((sdp, type) => {
         if (type === 'answer') {
-          try { pcA.setRemoteDescription(sdp, 'answer'); } catch {}
+          try {
+            pcA.setRemoteDescription(sdp, 'answer');
+            remoteAnswerAppliedOnA = true;
+            for (const c of candidatesB) {
+              try { pcA.addRemoteCandidate(c.cand, c.mid); } catch {}
+            }
+          } catch {}
         }
       });
 
@@ -746,9 +917,14 @@ export const verifyTurnConnectivity = async ({
     });
 
     const relayGathered = candidateTypes.has('relay');
+    const relayConnectivityVerified = Boolean(outcome.connectionEstablished && outcome.dataChannelVerified);
     const verification = {
       status: outcome.status,
       provider: issued.provider,
+      providerConfigured: true,
+      apiRetrievalVerified,
+      relayAllocationVerified: relayGathered,
+      relayConnectivityVerified,
       relayOnly,
       relayCandidateGathered: relayGathered,
       connectionEstablished: Boolean(outcome.connectionEstablished),
@@ -762,6 +938,9 @@ export const verifyTurnConnectivity = async ({
     if (!envVars) {
       turnState.latestStatus = verification.status;
       turnState.latestVerification = verification;
+      if (relayGathered) {
+        turnState.lastRelayAllocatedAt = verification.checkedAt;
+      }
       if (verification.status === TURN_STATUSES.RELAY_VERIFIED) {
         turnState.lastRelayVerifiedAt = verification.checkedAt;
       }
@@ -769,11 +948,16 @@ export const verifyTurnConnectivity = async ({
     return verification;
   } catch (err) {
     logger.warn({ err: err.message }, 'TURN connectivity verification failed');
+    const relayGathered = candidateTypes.has('relay');
     const verification = {
       status: TURN_STATUSES.RELAY_ALLOCATION_FAILED,
       provider: issued.provider,
+      providerConfigured: true,
+      apiRetrievalVerified,
+      relayAllocationVerified: relayGathered,
+      relayConnectivityVerified: false,
       relayOnly,
-      relayCandidateGathered: candidateTypes.has('relay'),
+      relayCandidateGathered: relayGathered,
       connectionEstablished: false,
       dataChannelVerified: false,
       selectedConnectionType: null,
@@ -793,7 +977,8 @@ export const verifyTurnConnectivity = async ({
 };
 
 export const getTurnDiagnostics = () => {
-  const cap = config.webrtc?.turnCapabilities || {};
+  const snapshot = resolveEffectiveIceSnapshot(null);
+  const cap = snapshot.turnCapabilities || {};
   const configured = cap.configured === true;
   const provider = cap.provider || 'none';
   const credentialMode = cap.credentialMode || 'none';
@@ -802,21 +987,42 @@ export const getTurnDiagnostics = () => {
     status = turnState.latestStatus || TURN_STATUSES.CONFIGURED_UNVERIFIED;
   }
 
+  const effectiveUdpUrls = cap.udpTurnUrls || turnState.retrievedUdpUrlsCount || 0;
+  const effectiveTcpTlsUrls = cap.tcpTlsTurnUrls || turnState.retrievedTcpTlsUrlsCount || 0;
+  const effectiveRelayUrls = cap.totalTurnUrls || turnState.retrievedRelayUrlsCount || 0;
+  const apiRetrievalVerified = turnState.lastApiRetrievalOk === true;
+  const relayAllocationVerified = Boolean(
+    turnState.lastRelayAllocatedAt || turnState.latestVerification?.relayCandidateGathered
+  );
+  const relayConnectivityVerified = Boolean(
+    turnState.lastRelayVerifiedAt || turnState.latestVerification?.dataChannelVerified
+  );
+
   return {
     configured,
+    providerConfigured: configured,
     provider,
     credentialMode,
     isTemporaryCredential: Boolean(cap.isTemporaryCredential),
     p2pPreferred: cap.p2pPreferred !== false,
     iceTransportPolicyDefault: cap.iceTransportPolicyDefault || 'all',
     status,
+    apiRetrievalVerified,
+    relayAllocationVerified,
+    relayConnectivityVerified,
     transportsSupported: cap.transportsSupported || [],
-    udpTurnUrls: cap.udpTurnUrls || 0,
-    tcpTlsTurnUrls: cap.tcpTlsTurnUrls || 0,
-    backendUdpTurnSupported: Boolean(cap.backendUdpTurnSupported),
+    retrievedRelayUrlsCount: effectiveRelayUrls,
+    udpTurnUrls: effectiveUdpUrls,
+    tcpTlsTurnUrls: effectiveTcpTlsUrls,
+    stunUrlsCount: turnState.retrievedStunUrlsCount || snapshot.turnProviderConfig?.stunUrls?.length || 0,
+    backendUdpTurnSupported: effectiveRelayUrls > 0 ? effectiveUdpUrls > 0 : Boolean(cap.backendUdpTurnSupported),
+    configError: cap.configError || null,
+    lastApiRetrievalAt: turnState.lastApiRetrievalAt,
+    lastApiRetrievalError: turnState.lastApiRetrievalError,
     observedConnectionTypes: [...turnState.observedConnectionTypes],
     lastCandidatePair: turnState.lastCandidatePair,
     latestVerification: turnState.latestVerification,
+    lastRelayAllocatedAt: turnState.lastRelayAllocatedAt,
     lastRelayVerifiedAt: turnState.lastRelayVerifiedAt,
     lastCredentialIssuedAt: turnState.lastCredentialIssuedAt,
     credentialExpiresAt: turnState.credentialExpiresAt,
@@ -826,6 +1032,14 @@ export const getTurnDiagnostics = () => {
 export const resetTurnDiagnosticsForTest = () => {
   turnState.latestStatus = null;
   turnState.latestVerification = null;
+  turnState.lastApiRetrievalAt = null;
+  turnState.lastApiRetrievalOk = null;
+  turnState.lastApiRetrievalError = null;
+  turnState.retrievedRelayUrlsCount = 0;
+  turnState.retrievedUdpUrlsCount = 0;
+  turnState.retrievedTcpTlsUrlsCount = 0;
+  turnState.retrievedStunUrlsCount = 0;
+  turnState.lastRelayAllocatedAt = null;
   turnState.lastRelayVerifiedAt = null;
   turnState.lastCredentialIssuedAt = null;
   turnState.credentialExpiresAt = null;

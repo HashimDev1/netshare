@@ -1,5 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import express from 'express';
+import mongoose from 'mongoose';
+import request from 'supertest';
+import generateToken from '../utils/generateToken.js';
 import { buildIceConfig } from '../config/env.js';
+import User from '../models/User.js';
+import adminRoutes from '../routes/adminRoutes.js';
+import healthRoutes from '../routes/healthRoutes.js';
+import { errorHandler } from '../middleware/errorMiddleware.js';
 import {
   issueSessionIceServers,
   resetTurnDiagnosticsForTest,
@@ -9,8 +17,41 @@ import {
 import { createPeer, getPeerDiagnostics, closePeer } from '../services/webrtcPeerService.js';
 
 describe('Metered TURN Support, Direct P2P Preference & Credential Safety', () => {
+  const origFetch = globalThis.fetch;
+  let adminApp;
+  let adminUser;
+  let adminToken;
+
+  beforeAll(async () => {
+    if (mongoose.connection.readyState === 0) {
+      await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/netshare_audit_test_db');
+    }
+    await User.init();
+    adminUser = await User.create({
+      name: 'Metered Infra Admin',
+      email: `metered_admin_${Date.now()}@netshare.local`,
+      password: 'Password123!',
+      role: 'admin',
+      isVerified: true,
+    });
+    adminToken = generateToken(adminUser);
+    adminApp = express();
+    adminApp.use(express.json());
+    adminApp.use('/health', healthRoutes);
+    adminApp.use('/api/admin', adminRoutes);
+    adminApp.use(errorHandler);
+  });
+
   afterEach(() => {
+    vi.unstubAllEnvs();
+    globalThis.fetch = origFetch;
     resetTurnDiagnosticsForTest();
+  });
+
+  afterAll(async () => {
+    if (adminUser?._id) {
+      await User.deleteOne({ _id: adminUser._id }).catch(() => {});
+    }
   });
 
   it('supports static Metered free-plan URLs (UDP + TCP + TLS) while preserving STUN-first P2P preference', async () => {
@@ -228,4 +269,118 @@ describe('Metered TURN Support, Direct P2P Preference & Credential Safety', () =
     expect(caught).toBeInstanceOf(Error);
     expect(caught.message).not.toContain(secret);
   });
+
+  it('detects exact production Metered dynamic API config without static TURN vars, supports global.relay.metered.ca URLs, and distinguishes 4 verification stages', async () => {
+    const prodApiKey = 'priv_metered_prod_api_key_secret';
+    const meteredUsername = 'metered_prod_u1';
+    const meteredPassword = 'metered_prod_p1+=/';
+
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('WEBRTC_TURN_PROVIDER', 'metered');
+    vi.stubEnv('METERED_APP_NAME', 'netshare-production');
+    vi.stubEnv('METERED_TURN_API_KEY', prodApiKey);
+    vi.stubEnv('WEBRTC_TURN_TTL_SECONDS', '3600');
+    vi.stubEnv('WEBRTC_STUN_URLS', 'stun:stun.l.google.com:19302,stun:stun.relay.metered.ca:80');
+    // Explicitly verify empty static TURN vars do NOT reject dynamic Metered mode
+    vi.stubEnv('WEBRTC_TURN_URL', '');
+    vi.stubEnv('WEBRTC_TURN_USERNAME', '');
+    vi.stubEnv('WEBRTC_TURN_CREDENTIAL', '');
+
+    const ice = buildIceConfig(process.env);
+    expect(ice.turnCapabilities).toMatchObject({
+      configured: true,
+      provider: 'metered',
+      credentialMode: 'retrieved_api',
+      isTemporaryCredential: false,
+      p2pPreferred: true,
+      iceTransportPolicyDefault: 'all',
+    });
+
+    const meteredApiCalls = [];
+    globalThis.fetch = async (url) => {
+      meteredApiCalls.push(String(url));
+      return new Response(
+        JSON.stringify([
+          { urls: 'stun:stun.relay.metered.ca:80' },
+          { urls: 'turn:global.relay.metered.ca:80', username: meteredUsername, credential: meteredPassword },
+          { urls: 'turn:global.relay.metered.ca:80?transport=tcp', username: meteredUsername, credential: meteredPassword },
+          { urls: 'turn:global.relay.metered.ca:443', username: meteredUsername, credential: meteredPassword },
+          { urls: 'turns:global.relay.metered.ca:443?transport=tcp', username: meteredUsername, credential: meteredPassword },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    // Admin infrastructure GET probes Metered API retrieval and separates configured vs API retrieved vs relay allocated vs WebRTC verified
+    const infraRes = await request(adminApp)
+      .get('/api/admin/infrastructure')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(infraRes.status).toBe(200);
+    expect(meteredApiCalls[0]).toBe(
+      `https://netshare-production.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(prodApiKey)}`
+    );
+
+    const turnCard = infraRes.body.infrastructure.find((item) => item.id === 'webrtc_turn');
+    expect(turnCard).toMatchObject({
+      health: 'api_retrieved',
+      providerConfigured: true,
+      apiRetrievalVerified: true,
+      relayAllocationVerified: false,
+      relayConnectivityVerified: false,
+    });
+    expect(turnCard.statusLabel).toContain('API Ready (metered');
+    expect(turnCard.diagnostics).toMatchObject({
+      configured: true,
+      provider: 'metered',
+      credentialMode: 'retrieved_api',
+      retrievedRelayUrlsCount: 4,
+      udpTurnUrls: 2,
+      tcpTlsTurnUrls: 2,
+      backendUdpTurnSupported: true,
+      p2pPreferred: true,
+    });
+    expect(JSON.stringify(infraRes.body)).not.toContain(prodApiKey);
+    expect(JSON.stringify(infraRes.body)).not.toContain(meteredPassword);
+
+    // /health/ready reflects non-not_configured Metered TURN and turnStages cleanly without secrets
+    const readyRes = await request(adminApp).get('/health/ready');
+    expect(readyRes.body.integrations.turn).toBe('api_retrieved');
+    expect(readyRes.body.integrations.turnStages).toMatchObject({
+      provider: 'metered',
+      credentialMode: 'retrieved_api',
+      providerConfigured: true,
+      apiRetrievalVerified: true,
+      relayAllocationVerified: false,
+      relayConnectivityVerified: false,
+    });
+    expect(JSON.stringify(readyRes.body)).not.toContain(prodApiKey);
+
+    // Issue session ICE config for global.relay.metered.ca and confirm node-datachannel & Android formats
+    const issued = await issueSessionIceServers({
+      sessionId: 'sess-global-metered',
+      nodeId: 'node-pk-global',
+    });
+    expect(issued.iceTransportPolicy).toBe('all');
+    expect(issued.backendNativeIceServers.filter((x) => typeof x === 'object')).toEqual([
+      { hostname: 'global.relay.metered.ca', port: 80, username: meteredUsername, password: meteredPassword, relayType: 'TurnUdp' },
+      { hostname: 'global.relay.metered.ca', port: 443, username: meteredUsername, password: meteredPassword, relayType: 'TurnUdp' },
+    ]);
+    const peerId = `metered_global_peer_${Date.now()}`;
+    createPeer(peerId, {}, { backendNativeIceServers: issued.backendNativeIceServers });
+    expect(getPeerDiagnostics(peerId).state).toBe('created');
+    closePeer(peerId, 'test_done');
+
+    // Admin Test TURN endpoint supports Metered (never rejects as not_configured) and isolates API retrieval vs relay failure cleanly
+    const testTurnRes = await request(adminApp)
+      .post('/api/admin/infrastructure/test-turn')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ relayOnly: true });
+    expect(testTurnRes.status).toBe(200);
+    expect(testTurnRes.body.verification.status).not.toBe(TURN_STATUSES.NOT_CONFIGURED);
+    expect(testTurnRes.body.verification.provider).toBe('metered');
+    expect(testTurnRes.body.verification.providerConfigured).toBe(true);
+    expect(testTurnRes.body.verification.apiRetrievalVerified).toBe(true);
+    expect(JSON.stringify(testTurnRes.body)).not.toContain(prodApiKey);
+    expect(JSON.stringify(testTurnRes.body)).not.toContain(meteredPassword);
+  }, 15000);
 });

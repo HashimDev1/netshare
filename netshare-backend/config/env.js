@@ -241,22 +241,21 @@ export const buildIceConfig = (envVars = process.env) => {
   const backendNativeIceServers = [...stunUrls];
   const iceServersFlat = [...stunUrls];
 
+  const stripEnv = (val) => (typeof val === 'string' ? val.trim().replace(/^['"]|['"]$/g, '').trim() : '');
   const rawTurnUrl = typeof envVars.WEBRTC_TURN_URL === 'string' ? envVars.WEBRTC_TURN_URL : '';
   const rawTurnUsername = typeof envVars.WEBRTC_TURN_USERNAME === 'string' ? envVars.WEBRTC_TURN_USERNAME : '';
   const rawTurnCredential = typeof envVars.WEBRTC_TURN_CREDENTIAL === 'string' ? envVars.WEBRTC_TURN_CREDENTIAL : '';
   const rawTurnSecret = typeof envVars.WEBRTC_TURN_STATIC_AUTH_SECRET === 'string' ? envVars.WEBRTC_TURN_STATIC_AUTH_SECRET : '';
-  const cfTokenId = typeof envVars.CLOUDFLARE_TURN_TOKEN_ID === 'string' ? envVars.CLOUDFLARE_TURN_TOKEN_ID.trim() : '';
-  const cfApiToken = typeof envVars.CLOUDFLARE_TURN_API_TOKEN === 'string' ? envVars.CLOUDFLARE_TURN_API_TOKEN.trim() : '';
-  const rawMeteredApp = typeof envVars.METERED_APP_NAME === 'string' ? envVars.METERED_APP_NAME.trim() : '';
+  const cfTokenId = stripEnv(envVars.CLOUDFLARE_TURN_TOKEN_ID);
+  const cfApiToken = stripEnv(envVars.CLOUDFLARE_TURN_API_TOKEN);
+  const rawMeteredApp = stripEnv(envVars.METERED_APP_NAME).replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
   const meteredAppHost = rawMeteredApp
-    ? (rawMeteredApp.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').includes('.')
-      ? rawMeteredApp.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
-      : `${rawMeteredApp.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')}.metered.live`)
+    ? (rawMeteredApp.includes('.') ? rawMeteredApp : `${rawMeteredApp}.metered.live`)
     : '';
-  const meteredApiKey = typeof envVars.METERED_TURN_API_KEY === 'string' ? envVars.METERED_TURN_API_KEY.trim() : '';
-  const meteredSecretKey = typeof envVars.METERED_TURN_SECRET_KEY === 'string' ? envVars.METERED_TURN_SECRET_KEY.trim() : '';
-  const meteredRegion = typeof envVars.METERED_TURN_REGION === 'string' ? envVars.METERED_TURN_REGION.trim() : '';
-  const rawProvider = typeof envVars.WEBRTC_TURN_PROVIDER === 'string' ? envVars.WEBRTC_TURN_PROVIDER.trim().toLowerCase() : '';
+  const meteredApiKey = stripEnv(envVars.METERED_TURN_API_KEY);
+  const meteredSecretKey = stripEnv(envVars.METERED_TURN_SECRET_KEY);
+  const meteredRegion = stripEnv(envVars.METERED_TURN_REGION);
+  const rawProvider = stripEnv(envVars.WEBRTC_TURN_PROVIDER).toLowerCase();
   const turnTtlSeconds = boundedInt(envVars.WEBRTC_TURN_TTL_SECONDS, 3600, 60, 86400);
 
   let turnProvider = 'none';

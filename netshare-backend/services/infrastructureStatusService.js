@@ -1,5 +1,5 @@
 import config from '../config/env.js';
-import { getTurnDiagnostics, TURN_STATUSES } from './webrtcTurnService.js';
+import { getTurnDiagnostics, probeTurnApiRetrieval, TURN_STATUSES } from './webrtcTurnService.js';
 import { getQueueDiagnostics } from './taskQueueService.js';
 import { getMlDiagnostics, probeMlReadiness } from './taskAllocationService.js';
 import { getEmailDiagnostics } from './emailService.js';
@@ -10,8 +10,10 @@ import { safepayProvider } from './paymentProviders/safepayProvider.js';
  * without leaking secrets, credentials, or PII.
  */
 export const buildInfrastructureStatus = async ({ refresh = false, includeDetails = false } = {}) => {
-  const [turn, redis, mlProbe] = await Promise.all([
-    Promise.resolve(getTurnDiagnostics()),
+  const preTurn = getTurnDiagnostics();
+  const shouldProbeTurnApi = refresh && preTurn.configured && preTurn.credentialMode === 'retrieved_api' && !preTurn.apiRetrievalVerified;
+  const [, redis, mlProbe] = await Promise.all([
+    shouldProbeTurnApi ? probeTurnApiRetrieval().catch(() => null) : Promise.resolve(null),
     getQueueDiagnostics({ refreshPing: refresh }),
     config.enableMlAllocation || refresh
       ? probeMlReadiness(config.mlServiceUrl, 900)
@@ -19,6 +21,7 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
   ]);
 
   const mlDiag = getMlDiagnostics();
+  const turn = shouldProbeTurnApi ? getTurnDiagnostics() : preTurn;
   const smtp = getEmailDiagnostics();
   const safepay = safepayProvider.getConfigStatus();
 
@@ -43,12 +46,12 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
       turnHealth = 'healthy';
       turnUiStatus = 'available';
       turnLabel = `Relay Verified (${turn.provider})`;
-      turnDetail = `TURN relay allocation and DataChannel verified via ${turn.provider}${modeNote}; direct P2P remains preferred.`;
+      turnDetail = `TURN relay allocation and WebRTC DataChannel connectivity verified via ${turn.provider}${modeNote}; direct P2P remains preferred.`;
     } else if (turn.status === TURN_STATUSES.RELAY_CANDIDATE_AVAILABLE) {
       turnHealth = 'degraded';
       turnUiStatus = 'operational_limited';
-      turnLabel = `Candidate Available (${turn.provider})`;
-      turnDetail = `Relay candidates gathered from ${turn.provider}${modeNote}; end-to-end relay DataChannel not yet verified.${udpNote}`;
+      turnLabel = `Relay Allocated (${turn.provider})`;
+      turnDetail = `Relay candidates allocated from ${turn.provider}${modeNote}; end-to-end WebRTC DataChannel connectivity not yet verified.${udpNote}`;
     } else if (
       turn.status === TURN_STATUSES.AUTHENTICATION_FAILED ||
       turn.status === TURN_STATUSES.RELAY_ALLOCATION_FAILED ||
@@ -56,13 +59,22 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
     ) {
       turnHealth = 'unavailable';
       turnUiStatus = 'configuration_required';
-      turnLabel = `Verification Failed (${turn.provider})`;
-      turnDetail = turn.latestVerification?.error || 'Configured TURN relay failed connectivity verification.';
+      turnLabel = turn.apiRetrievalVerified
+        ? `Relay Allocation Failed (${turn.provider})`
+        : `Verification Failed (${turn.provider})`;
+      turnDetail = turn.apiRetrievalVerified
+        ? `Provider configured and ${turn.retrievedRelayUrlsCount || 0} relay URL(s) retrieved, but relay verification failed: ${turn.latestVerification?.error || 'no relay candidate gathered'}.`
+        : (turn.latestVerification?.error || turn.lastApiRetrievalError || 'Configured TURN relay failed connectivity verification.');
+    } else if (turn.status === TURN_STATUSES.API_RETRIEVED || turn.apiRetrievalVerified) {
+      turnHealth = 'api_retrieved';
+      turnUiStatus = 'operational_limited';
+      turnLabel = `API Ready (${turn.provider} · Relay Unverified)`;
+      turnDetail = `Provider ${turn.provider}${modeNote} configured and API retrieved ${turn.retrievedRelayUrlsCount || 0} relay URL(s) (${turn.udpTurnUrls || 0} UDP, ${turn.tcpTlsTurnUrls || 0} TCP/TLS); run Test TURN to verify relay allocation & WebRTC connectivity.${udpNote}`;
     } else {
       turnHealth = 'configured_unverified';
       turnUiStatus = 'operational_limited';
       turnLabel = `Configured (${turn.provider}, Unverified)`;
-      turnDetail = `TURN provider ${turn.provider}${modeNote} is configured with direct P2P preferred; run Test TURN to verify live relay allocation.${udpNote}`;
+      turnDetail = `TURN provider ${turn.provider}${modeNote} is configured with direct P2P preferred; run Test TURN to retrieve ICE servers and verify live relay allocation.${udpNote}`;
     }
   }
 
@@ -176,6 +188,10 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
       health: turnHealth,
       statusLabel: turnLabel,
       detail: turnDetail,
+      providerConfigured: Boolean(turn.providerConfigured ?? turn.configured),
+      apiRetrievalVerified: Boolean(turn.apiRetrievalVerified),
+      relayAllocationVerified: Boolean(turn.relayAllocationVerified),
+      relayConnectivityVerified: Boolean(turn.relayConnectivityVerified),
       ...(includeDetails ? { diagnostics: turn } : {}),
     },
     {
@@ -226,6 +242,14 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
     checkedAt: new Date().toISOString(),
     summary: {
       turn: turnHealth,
+      turnStages: {
+        provider: turn.provider,
+        credentialMode: turn.credentialMode,
+        providerConfigured: Boolean(turn.providerConfigured ?? turn.configured),
+        apiRetrievalVerified: Boolean(turn.apiRetrievalVerified),
+        relayAllocationVerified: Boolean(turn.relayAllocationVerified),
+        relayConnectivityVerified: Boolean(turn.relayConnectivityVerified),
+      },
       redis: redisHealth,
       ml: mlHealth,
       email: emailHealth,
