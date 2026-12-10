@@ -44,7 +44,9 @@ router.get('/ready', async (req, res) => {
 
   // Optional dependency status
   const optionalChecks = {
-    redis: getIsRedisAvailable() ? 'connected' : 'fallback_in_memory',
+    redis: infra.summary?.redisSingleInstance
+      ? 'single_instance_in_memory'
+      : (getIsRedisAvailable() ? 'connected' : 'fallback_in_memory'),
     mlService: config.enableMlAllocation
       ? (cbState.state === 'OPEN' ? 'circuit_open' : infra.summary.ml)
       : (config.enableMlShadowEvaluation ? 'shadow_mode' : 'disabled_analytical_default'),

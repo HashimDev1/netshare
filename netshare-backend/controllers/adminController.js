@@ -753,9 +753,10 @@ export const testAdminTurnRelay = async (req, res) => {
 
 export const testAdminRedisQueue = async (_req, res) => {
   try {
-    const redis = await getQueueDiagnostics({ refreshPing: true });
+    const redis = await getQueueDiagnostics({ refreshPing: true, force: true });
     const report = await buildInfrastructureStatus({ refresh: false, includeDetails: true });
-    return res.json({ verification: { ok: redis.connected, ...redis }, ...report });
+    const ok = Boolean(redis.connected || redis.singleInstanceMode);
+    return res.json({ verification: { ok, ...redis }, ...report });
   } catch (error) {
     return res.status(500).json({ message: 'Redis queue test failed', error: error.message });
   }

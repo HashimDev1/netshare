@@ -537,6 +537,72 @@ export const getSafepayConfig = (envVars = process.env) => {
 
 const _safepayConfig = getSafepayConfig();
 
+export const resolveRedisQueueConfig = (envVars = process.env) => {
+  const nodeEnv = String(envVars.NODE_ENV || 'development').trim().toLowerCase();
+  const isProdEnv = nodeEnv === 'production';
+  const isTestEnv = nodeEnv === 'test' || envVars.VITEST === 'true';
+  const url = String(envVars.REDIS_URL || '').trim() || undefined;
+  const tls = envVars.REDIS_TLS === 'true' || String(url || '').toLowerCase().startsWith('rediss://');
+  const host = String(envVars.REDIS_HOST || '127.0.0.1').trim();
+  const port = parseInt(envVars.REDIS_PORT || '6379', 10) || 6379;
+  const password = envVars.REDIS_PASSWORD || undefined;
+
+  const multiWorkerStrict = isProdEnv &&
+    (envVars.MULTI_WORKER_PRODUCTION === 'true' || envVars.REQUIRE_REDIS === 'true');
+  const explicitSingleInstance =
+    envVars.SINGLE_INSTANCE_MODE === 'true' ||
+    envVars.REDIS_ENABLED === 'false' ||
+    String(envVars.QUEUE_MODE || '').trim().toLowerCase() === 'in_memory';
+
+  let queueMode = String(envVars.QUEUE_MODE || 'auto').trim().toLowerCase();
+  if (!['auto', 'redis', 'in_memory'].includes(queueMode)) queueMode = 'auto';
+  if (explicitSingleInstance && !multiWorkerStrict) {
+    queueMode = 'in_memory';
+  }
+  const singleInstanceMode = queueMode === 'in_memory' && !multiWorkerStrict;
+
+  const looksUpstashOrHostedFree = Boolean(url && /upstash\.io/i.test(url));
+  const freeTierMode = envVars.REDIS_FREE_TIER_MODE === 'true'
+    ? true
+    : (envVars.REDIS_FREE_TIER_MODE === 'false'
+      ? false
+      : (!isTestEnv && (isProdEnv || looksUpstashOrHostedFree) && !multiWorkerStrict));
+
+  const onDemandWorker = envVars.TASK_WORKER_ON_DEMAND !== undefined
+    ? envVars.TASK_WORKER_ON_DEMAND === 'true'
+    : freeTierMode;
+
+  return {
+    url,
+    tls,
+    host,
+    port,
+    password,
+    queueMode,
+    requestedSingleInstance: explicitSingleInstance,
+    singleInstanceMode,
+    redisEnabled: !singleInstanceMode,
+    multiWorkerStrict,
+    freeTierMode,
+    onDemandWorker,
+    workerIdleTimeoutMs: boundedInt(envVars.TASK_WORKER_IDLE_TIMEOUT_MS, freeTierMode ? 30000 : 0, 200, 600000),
+    drainDelaySec: boundedInt(envVars.REDIS_WORKER_DRAIN_DELAY_SEC, freeTierMode ? 60 : 5, 1, 300),
+    stalledIntervalMs: boundedInt(envVars.REDIS_WORKER_STALLED_INTERVAL_MS, freeTierMode ? 300000 : 30000, 15000, 900000),
+    lockDurationMs: boundedInt(envVars.REDIS_WORKER_LOCK_DURATION_MS, 60000, 15000, 300000),
+    workerConcurrency: boundedInt(envVars.REDIS_WORKER_CONCURRENCY, freeTierMode ? 2 : 5, 1, 20),
+    diagnosticsCacheTtlMs: boundedInt(envVars.REDIS_DIAGNOSTICS_CACHE_TTL_MS, freeTierMode ? 60000 : 5000, 0, 300000),
+    maxJobAttempts: boundedInt(envVars.TASK_QUEUE_MAX_ATTEMPTS, freeTierMode ? 2 : 3, 1, 5),
+    backoffDelayMs: boundedInt(envVars.TASK_QUEUE_BACKOFF_DELAY_MS, freeTierMode ? 15000 : 2000, 500, 300000),
+    recoveryIntervalMs: boundedInt(envVars.TASK_RECOVERY_INTERVAL_MS, freeTierMode ? 60000 : 15000, 5000, 600000),
+    enqueueCooldownMs: boundedInt(envVars.TASK_ENQUEUE_COOLDOWN_MS, freeTierMode ? 60000 : 5000, 250, 600000),
+    maxRecoveryAttempts: boundedInt(envVars.TASK_MAX_RECOVERY_ATTEMPTS, 3, 1, 10),
+    maxPendingAgeMs: boundedInt(envVars.TASK_MAX_PENDING_AGE_MS, 600000, 10000, 3600000),
+    reconnectCircuitCooldownMs: boundedInt(envVars.REDIS_RECONNECT_COOLDOWN_MS, 300000, 10000, 1800000),
+  };
+};
+
+const _redisConfig = resolveRedisQueueConfig();
+
 const config = Object.freeze({
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction,
@@ -710,13 +776,9 @@ const config = Object.freeze({
       formattedFrom: parsedFrom.formattedFrom,
     };
   })(),
-  redis: {
-    url: (process.env.REDIS_URL || '').trim() || undefined,
-    tls: process.env.REDIS_TLS === 'true' || String(process.env.REDIS_URL || '').trim().toLowerCase().startsWith('rediss://'),
-    host: process.env.REDIS_HOST || '127.0.0.1',
-    port: parseInt(process.env.REDIS_PORT || '6379', 10),
-    password: process.env.REDIS_PASSWORD || undefined,
-  },
+  redis: Object.freeze({
+    ..._redisConfig,
+  }),
   mlServiceUrl: process.env.ML_SERVICE_URL || 'http://127.0.0.1:5001',
   mlTimeoutMs: Math.min(5000, Math.max(100, parseInt(process.env.ML_TIMEOUT_MS || '1500', 10) || 1500)),
   enableMlAllocation: process.env.ENABLE_ML_ALLOCATION === 'true',

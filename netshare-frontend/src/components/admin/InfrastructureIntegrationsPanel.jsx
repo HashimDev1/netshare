@@ -45,8 +45,18 @@ const buildMetricsForItem = (item) => {
       ];
     case "task_queue":
       return [
-        { label: "Provider", value: d.provider || (d.connected ? "redis-bullmq" : "in-memory-queue") },
-        { label: "Worker", value: d.workerRunning ? "Running" : "Stopped" },
+        {
+          label: "Provider",
+          value: d.singleInstanceMode
+            ? "in-memory (single-instance)"
+            : (d.connected && d.freeTierMode ? "redis-bullmq (free-tier)" : (d.provider || (d.connected ? "redis-bullmq" : "in-memory-queue"))),
+        },
+        {
+          label: "Worker",
+          value: d.workerRunning
+            ? "Running"
+            : (d.workerStandby ? "Standby (On-Demand)" : "Stopped"),
+        },
         {
           label: "Jobs (P / A / F)",
           value: `${d.counts?.pending ?? 0} / ${d.counts?.active ?? 0} / ${d.counts?.failed ?? 0}`,

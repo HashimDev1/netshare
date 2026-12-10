@@ -1,55 +1,137 @@
-import { Queue, Worker } from "bullmq";
+import { Queue } from "bullmq";
 import IORedis from "ioredis";
 import EventEmitter from "events";
+import { resolveRedisQueueConfig } from "../config/env.js";
 
-const REDIS_URL = (process.env.REDIS_URL || "").trim();
-const REDIS_TLS = process.env.REDIS_TLS === "true" || REDIS_URL.toLowerCase().startsWith("rediss://");
-const REDIS_HOST = process.env.REDIS_HOST || "127.0.0.1";
-const REDIS_PORT = parseInt(process.env.REDIS_PORT || "6379", 10);
-const REDIS_PASSWORD = process.env.REDIS_PASSWORD || undefined;
+const MAX_RECENT_ENQUEUE_CACHE = 5000;
+const QUOTA_ERROR_REGEX = /max daily request limit|max requests? limit|NOPERM|max number of clients|READONLY/i;
 
-const buildRedisConnectionOptions = () => {
+export const getRedisRuntimeSettings = (envVars = process.env) => resolveRedisQueueConfig(envVars);
+
+const buildRedisConnectionOptions = (settings) => {
   const baseOptions = {
     maxRetriesPerRequest: null,
     enableReadyCheck: true,
-    connectTimeout: REDIS_URL ? 5000 : 2500,
+    connectTimeout: settings.url ? 5000 : 2500,
     lazyConnect: true,
-    ...(REDIS_TLS ? { tls: { rejectUnauthorized: true } } : {}),
+    ...(settings.tls ? { tls: { rejectUnauthorized: true } } : {}),
   };
-  if (REDIS_URL) {
-    return { ...baseOptions, url: REDIS_URL };
+  if (settings.url) {
+    return { ...baseOptions, url: settings.url };
   }
   return {
     ...baseOptions,
-    host: REDIS_HOST,
-    port: REDIS_PORT,
-    password: REDIS_PASSWORD,
+    host: settings.host,
+    port: settings.port,
+    password: settings.password,
   };
 };
 
 let redisConnection = null;
+let connectedEndpointSignature = null;
 let taskQueue = null;
 let isRedisAvailable = false;
 let lastHealthyCheckAt = null;
+let lastHealthyCheckMs = 0;
 let lastQueueError = null;
 let workerRunningState = false;
+let workerStandbyState = false;
+let cachedMemoryPolicy;
+let cachedCounts = null;
+let cachedCountsAt = 0;
+let reconnectCircuitUntil = 0;
+let quotaExhaustedDetected = false;
+const onEnqueueHooks = new Set();
+const recentEnqueueMap = new Map();
 
 const isMultiWorkerStrictMode = () =>
   process.env.NODE_ENV === "production" &&
   (process.env.MULTI_WORKER_PRODUCTION === "true" || process.env.REQUIRE_REDIS === "true");
 
-// Resilient in-memory fallback queue when Redis is offline in single-instance scenarios
+const getEndpointSignature = (settings) =>
+  settings.url ? `url:${settings.url}` : `tcp:${settings.host}:${settings.port}:${settings.tls}`;
+
+const pruneRecentEnqueueCache = (now = Date.now()) => {
+  if (recentEnqueueMap.size === 0) return;
+  for (const [k, v] of recentEnqueueMap.entries()) {
+    if (now >= v.expiresAt) {
+      recentEnqueueMap.delete(k);
+    }
+  }
+  while (recentEnqueueMap.size > MAX_RECENT_ENQUEUE_CACHE) {
+    const oldestKey = recentEnqueueMap.keys().next().value;
+    if (oldestKey === undefined) break;
+    recentEnqueueMap.delete(oldestKey);
+  }
+};
+
+export const invalidateDiagnosticsCache = () => {
+  cachedCounts = null;
+  cachedCountsAt = 0;
+};
+
+export const markTaskSettledInQueue = (taskId) => {
+  const id = String(taskId || "");
+  if (id) {
+    recentEnqueueMap.delete(id);
+  }
+  invalidateDiagnosticsCache();
+};
+
+export const registerOnEnqueueHook = (hookFn) => {
+  if (typeof hookFn === "function") {
+    onEnqueueHooks.add(hookFn);
+    return () => onEnqueueHooks.delete(hookFn);
+  }
+  return () => {};
+};
+
+const notifyEnqueueHooks = () => {
+  for (const fn of onEnqueueHooks) {
+    try {
+      const res = fn();
+      if (res && typeof res.catch === "function") {
+        res.catch(() => {});
+      }
+    } catch (_) {}
+  }
+};
+
+const safeCloseConnection = async (client, queue) => {
+  try {
+    if (queue) await queue.close();
+  } catch (_) {}
+  try {
+    if (client) {
+      await Promise.race([
+        client.quit(),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ]);
+      if (client.status && client.status !== "end") {
+        client.disconnect(false);
+      }
+    }
+  } catch (_) {
+    try {
+      client?.disconnect(false);
+    } catch (_) {}
+  }
+};
+
+// Resilient in-memory fallback / single-instance queue when Redis is intentionally disabled or offline
 class InMemoryQueue extends EventEmitter {
   constructor(name) {
     super();
     this.name = name;
     this.jobs = [];
+    this.delayedTimers = new Map();
     this.isProcessing = false;
     this.handlers = [];
   }
 
   async add(jobName, data, options = {}) {
-    const existing = this.jobs.find(job => String(job.data.taskId) === String(data.taskId));
+    const taskIdKey = String(data.taskId);
+    const existing = this.jobs.find((job) => String(job.data.taskId) === taskIdKey);
     if (existing) return existing;
     const job = {
       id: `mem_job_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
@@ -68,23 +150,40 @@ class InMemoryQueue extends EventEmitter {
   }
 
   async removeByTaskId(taskId) {
+    const key = String(taskId);
+    const timer = this.delayedTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      this.delayedTimers.delete(key);
+    }
     const before = this.jobs.length;
-    this.jobs = this.jobs.filter((job) => String(job.data?.taskId) !== String(taskId));
-    return this.jobs.length < before;
+    this.jobs = this.jobs.filter((job) => String(job.data?.taskId) !== key);
+    return this.jobs.length < before || Boolean(timer);
+  }
+
+  clearAll() {
+    for (const timer of this.delayedTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.delayedTimers.clear();
+    this.jobs = [];
+    this.isProcessing = false;
   }
 
   getCounts() {
     return {
       pending: this.jobs.length,
       active: this.isProcessing ? 1 : 0,
-      delayed: 0,
+      delayed: this.delayedTimers.size,
       failed: 0,
       completed: 0,
     };
   }
 
   registerHandler(handler) {
-    this.handlers.push(handler);
+    if (!this.handlers.includes(handler)) {
+      this.handlers.push(handler);
+    }
     setImmediate(() => this.processNext());
   }
 
@@ -120,23 +219,75 @@ class InMemoryQueue extends EventEmitter {
 const memoryQueue = new InMemoryQueue("task-queue");
 
 /**
- * Initializes Redis connection and BullMQ queue
+ * Initializes Redis connection and BullMQ queue, or explicitly runs single-instance in-memory mode.
  */
-export const initTaskQueue = async () => {
+export const initTaskQueue = async (options = {}) => {
+  const settings = getRedisRuntimeSettings(process.env);
   const isTestRuntime =
     (process.env.NODE_ENV === "test" || process.env.VITEST === "true") &&
     process.env.ALLOW_REDIS_IN_TESTS !== "true";
-  if (isTestRuntime) {
+
+  if (settings.requestedSingleInstance && isMultiWorkerStrictMode()) {
+    const strictError = new Error(
+      "Redis is required in multi-worker production mode. SINGLE_INSTANCE_MODE / QUEUE_MODE=in_memory cannot be used."
+    );
+    strictError.code = "REDIS_REQUIRED_IN_MULTI_WORKER_MODE";
+    throw strictError;
+  }
+
+  if (isTestRuntime || settings.singleInstanceMode) {
+    if (redisConnection || taskQueue) {
+      await safeCloseConnection(redisConnection, taskQueue);
+      redisConnection = null;
+      taskQueue = null;
+      connectedEndpointSignature = null;
+    }
     isRedisAvailable = false;
     lastQueueError = null;
-    return { isRedis: false, queue: memoryQueue };
+    invalidateDiagnosticsCache();
+    if (settings.singleInstanceMode) {
+      console.log("[TaskQueueService] Running in explicit single-instance in-memory mode (Redis disabled).");
+    }
+    return {
+      isRedis: false,
+      singleInstanceMode: settings.singleInstanceMode,
+      queue: memoryQueue,
+    };
   }
+
+  const endpointSig = getEndpointSignature(settings);
+  if (
+    !options.force &&
+    redisConnection &&
+    isRedisAvailable &&
+    taskQueue &&
+    connectedEndpointSignature === endpointSig
+  ) {
+    return { isRedis: true, singleInstanceMode: false, queue: taskQueue };
+  }
+
+  if (!options.force && reconnectCircuitUntil > Date.now()) {
+    isRedisAvailable = false;
+    return { isRedis: false, singleInstanceMode: false, queue: memoryQueue };
+  }
+
+  if (redisConnection || taskQueue) {
+    await safeCloseConnection(redisConnection, taskQueue);
+    redisConnection = null;
+    taskQueue = null;
+    connectedEndpointSignature = null;
+  }
+
   try {
     let everConnected = false;
-    const connOpts = buildRedisConnectionOptions();
+    const connOpts = buildRedisConnectionOptions(settings);
     const retryStrategy = (times) => {
       if (!everConnected && times > 2) return null;
-      return Math.min(times * 1000, 5000);
+      if (quotaExhaustedDetected || times > 4) {
+        reconnectCircuitUntil = Date.now() + settings.reconnectCircuitCooldownMs;
+        return null;
+      }
+      return Math.min(2000 * Math.pow(2, times - 1), 60000);
     };
     const redisClient = connOpts.url
       ? new IORedis(connOpts.url, {
@@ -153,45 +304,66 @@ export const initTaskQueue = async () => {
         });
 
     redisClient.on("error", (err) => {
-      lastQueueError = err?.message || "Redis connection error";
+      const msg = err?.message || "Redis connection error";
+      lastQueueError = msg;
+      if (QUOTA_ERROR_REGEX.test(msg)) {
+        quotaExhaustedDetected = true;
+        isRedisAvailable = false;
+        reconnectCircuitUntil = Date.now() + settings.reconnectCircuitCooldownMs;
+      }
     });
 
     await redisClient.connect();
     everConnected = true;
+    quotaExhaustedDetected = false;
+    reconnectCircuitUntil = 0;
     redisConnection = redisClient;
+    connectedEndpointSignature = endpointSig;
     isRedisAvailable = true;
     lastQueueError = null;
-    lastHealthyCheckAt = new Date().toISOString();
-    redisClient.on('close', () => {
+    cachedMemoryPolicy = undefined;
+    lastHealthyCheckMs = Date.now();
+    lastHealthyCheckAt = new Date(lastHealthyCheckMs).toISOString();
+    invalidateDiagnosticsCache();
+
+    redisClient.on("close", () => {
       isRedisAvailable = false;
     });
-    redisClient.on('ready', () => {
+    redisClient.on("ready", () => {
       isRedisAvailable = true;
       lastQueueError = null;
-      lastHealthyCheckAt = new Date().toISOString();
+      quotaExhaustedDetected = false;
+      reconnectCircuitUntil = 0;
+      lastHealthyCheckMs = Date.now();
+      lastHealthyCheckAt = new Date(lastHealthyCheckMs).toISOString();
     });
 
     taskQueue = new Queue("task-queue", {
       connection: redisConnection,
       defaultJobOptions: {
-        attempts: 3,
+        attempts: settings.maxJobAttempts,
         backoff: {
           type: "exponential",
-          delay: 2000,
+          delay: settings.backoffDelayMs,
         },
-        removeOnComplete: 100,
-        removeOnFail: 500,
+        removeOnComplete: { count: 25, age: 3600 },
+        removeOnFail: { count: 50, age: 86400 },
       },
     });
 
-    const displayEndpoint = REDIS_URL
-      ? REDIS_URL.replace(/\/\/([^:@/]+:)?[^@/]+@/, "//***@")
-      : `${REDIS_HOST}:${REDIS_PORT}`;
-    console.log(`[TaskQueueService] Connected to Redis BullMQ at ${displayEndpoint}`);
-    return { isRedis: true, queue: taskQueue };
+    const displayEndpoint = settings.url
+      ? settings.url.replace(/\/\/([^:@/]+:)?[^@/]+@/, "//***@")
+      : `${settings.host}:${settings.port}`;
+    const modeTag = settings.freeTierMode ? " (free-tier optimized)" : "";
+    console.log(`[TaskQueueService] Connected to Redis BullMQ at ${displayEndpoint}${modeTag}`);
+    return { isRedis: true, singleInstanceMode: false, queue: taskQueue };
   } catch (error) {
     isRedisAvailable = false;
     lastQueueError = error?.message || "Redis unavailable";
+    if (QUOTA_ERROR_REGEX.test(lastQueueError)) {
+      quotaExhaustedDetected = true;
+      reconnectCircuitUntil = Date.now() + settings.reconnectCircuitCooldownMs;
+    }
     if (isMultiWorkerStrictMode()) {
       const strictError = new Error(
         `Redis is required in multi-worker production mode (${lastQueueError}). Silent in-memory fallback is disabled.`
@@ -199,92 +371,174 @@ export const initTaskQueue = async () => {
       strictError.code = "REDIS_REQUIRED_IN_MULTI_WORKER_MODE";
       throw strictError;
     }
-    console.log("[TaskQueueService] Redis not detected on localhost; active in Resilient In-Memory Task Queue mode.");
-    return { isRedis: false, queue: memoryQueue };
+    console.log("[TaskQueueService] Redis unavailable; active in Resilient In-Memory Task Queue mode.");
+    return { isRedis: false, singleInstanceMode: false, queue: memoryQueue };
   }
 };
 
 /**
- * Enqueue a task for dynamic allocation and real-time execution
+ * Enqueue a task for dynamic allocation and real-time execution.
+ * Uses bounded cooldown deduplication and BullMQ atomic jobId deduplication
+ * to eliminate unnecessary getJob/getState/remove loops against hosted Redis.
  */
 export const enqueueTask = async (taskData, options = {}) => {
+  const settings = getRedisRuntimeSettings(process.env);
+  const taskId = taskData._id || taskData.taskId;
+  const id = String(taskId || "");
+  if (!id) {
+    throw new Error("enqueueTask requires taskData._id or taskData.taskId");
+  }
+
+  if (taskData.status && !["pending", "queued", "assigned"].includes(taskData.status)) {
+    return {
+      queueType: isRedisAvailable && !settings.singleInstanceMode ? "redis-bullmq" : "in-memory-queue",
+      jobId: id,
+      skippedStatus: taskData.status,
+      deduplicated: true,
+    };
+  }
+
+  const now = Date.now();
+  const bypassCooldown = Boolean(options.force || options.ignoreCooldown);
+  const existingCooldown = recentEnqueueMap.get(id);
+  const willUseRedis = !settings.singleInstanceMode && isRedisAvailable && Boolean(taskQueue);
+
+  if (!bypassCooldown && existingCooldown && now < existingCooldown.expiresAt) {
+    return {
+      queueType: willUseRedis ? "redis-bullmq" : "in-memory-queue",
+      jobId: id,
+      deduplicated: true,
+      skippedCooldown: true,
+    };
+  }
+
   const payload = {
-    taskId: taskData._id || taskData.taskId,
+    taskId,
     targetUrl: taskData.targetUrl,
     serviceType: taskData.serviceType,
     targetRegion: taskData.targetRegion,
     executionLimit: taskData.executionLimit,
     estimatedCost: taskData.estimatedCost,
     clientId: taskData.clientId,
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(now).toISOString(),
   };
   const delayMs = Number(options?.delayMs) > 0 ? Math.min(86400000, Math.round(Number(options.delayMs))) : 0;
-  const attempts = Number.isInteger(options?.attempts) ? Math.max(1, Math.min(5, options.attempts)) : 3;
+  const attempts = Number.isInteger(options?.attempts)
+    ? Math.max(1, Math.min(5, options.attempts))
+    : settings.maxJobAttempts;
+  const backoffDelayMs = Number.isInteger(options?.backoffDelayMs)
+    ? Math.max(500, Math.min(300000, options.backoffDelayMs))
+    : settings.backoffDelayMs;
   const priority = Number.isInteger(options?.priority) ? Math.max(1, Math.min(100, options.priority)) : undefined;
 
-  if (isRedisAvailable && taskQueue) {
+  const cooldownDuration = Number.isInteger(options?.cooldownMs)
+    ? Math.max(250, options.cooldownMs)
+    : settings.enqueueCooldownMs;
+  pruneRecentEnqueueCache(now);
+
+  if (willUseRedis) {
     try {
-    const queued = (async () => {
-    const existing = await taskQueue.getJob(String(payload.taskId));
-    if (existing) {
-      const state = await existing.getState();
-      if (['waiting', 'active', 'delayed'].includes(state)) {
-        return { queueType: "redis-bullmq", jobId: existing.id, deduplicated: true };
+      const queued = (async () => {
+        // Check existing job state ONLY when recovering stale/failed jobs or forced re-enqueue
+        // so normal submissions execute a single atomic BullMQ addJob call.
+        if (options.fromRecovery || options.force) {
+          const existing = await taskQueue.getJob(id);
+          if (existing) {
+            const state = await existing.getState();
+            if (["waiting", "active", "delayed"].includes(state)) {
+              return { queueType: "redis-bullmq", jobId: existing.id, deduplicated: true };
+            }
+            if (["failed", "completed"].includes(state)) {
+              await existing.remove();
+            }
+          }
+        }
+        const job = await taskQueue.add("execute-testing-task", payload, {
+          jobId: id,
+          attempts,
+          backoff: { type: "exponential", delay: backoffDelayMs },
+          ...(priority !== undefined ? { priority } : {}),
+          ...(delayMs > 0 ? { delay: delayMs } : {}),
+        });
+        return { queueType: "redis-bullmq", jobId: job.id };
+      })();
+
+      let timer;
+      let result;
+      try {
+        result = await Promise.race([
+          queued,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Redis queue timeout")), 2500);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
       }
-      if (['failed', 'completed'].includes(state)) {
-        await existing.remove();
-      }
-    }
-    const job = await taskQueue.add("execute-testing-task", payload, {
-      jobId: String(payload.taskId),
-      attempts,
-      backoff: { type: "exponential", delay: 3000 },
-      ...(priority !== undefined ? { priority } : {}),
-      ...(delayMs > 0 ? { delay: delayMs } : {}),
-    });
-    return { queueType: "redis-bullmq", jobId: job.id };
-    })();
-    let timer;
-    try { return await Promise.race([queued, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('Redis queue timeout')), 2000);
-    })]); } finally { clearTimeout(timer); }
+
+      recentEnqueueMap.set(id, {
+        enqueuedAt: now,
+        expiresAt: now + cooldownDuration + delayMs,
+      });
+      invalidateDiagnosticsCache();
+      notifyEnqueueHooks();
+      return result;
     } catch (err) {
       lastQueueError = err?.message || "Redis enqueue failure";
       isRedisAvailable = false;
+      if (QUOTA_ERROR_REGEX.test(lastQueueError)) {
+        quotaExhaustedDetected = true;
+        reconnectCircuitUntil = Date.now() + settings.reconnectCircuitCooldownMs;
+      }
       if (isMultiWorkerStrictMode()) {
         throw err;
       }
     }
   }
+
   if (isMultiWorkerStrictMode()) {
     const strictError = new Error("Redis task queue unavailable; unsafe multi-worker in-memory fallback rejected");
     strictError.code = "REDIS_REQUIRED_IN_MULTI_WORKER_MODE";
     throw strictError;
   }
-  {
-    const runAdd = () => memoryQueue.add("execute-testing-task", payload, {
+
+  const runAdd = () =>
+    memoryQueue.add("execute-testing-task", payload, {
       attempts,
       ...(priority !== undefined ? { priority } : {}),
     });
-    if (delayMs > 0 && !(process.env.NODE_ENV === 'test' || process.env.VITEST === 'true')) {
-      setTimeout(() => { runAdd().catch(() => {}); }, delayMs).unref?.();
-      return { queueType: "in-memory-queue", jobId: `delayed_${String(payload.taskId)}` };
-    }
-    const job = await runAdd();
-    return { queueType: "in-memory-queue", jobId: job.id };
+
+  recentEnqueueMap.set(id, {
+    enqueuedAt: now,
+    expiresAt: now + cooldownDuration + delayMs,
+  });
+  invalidateDiagnosticsCache();
+
+  if (delayMs > 0 && !(process.env.NODE_ENV === "test" || process.env.VITEST === "true")) {
+    const timer = setTimeout(() => {
+      memoryQueue.delayedTimers.delete(id);
+      runAdd().catch(() => {});
+    }, delayMs);
+    timer.unref?.();
+    memoryQueue.delayedTimers.set(id, timer);
+    return { queueType: "in-memory-queue", jobId: `delayed_${id}` };
   }
+
+  const job = await runAdd();
+  return { queueType: "in-memory-queue", jobId: job.id };
 };
 
 export const cancelQueuedTask = async (taskId) => {
   const id = String(taskId || "");
   if (!id) return { removed: false };
+  recentEnqueueMap.delete(id);
   let removedFromRedis = false;
   if (isRedisAvailable && taskQueue) {
     try {
       const existing = await taskQueue.getJob(id);
       if (existing) {
         const state = await existing.getState();
-        if (['waiting', 'delayed', 'paused'].includes(state)) {
+        if (["waiting", "delayed", "paused", "failed"].includes(state)) {
           await existing.remove();
           removedFromRedis = true;
         }
@@ -292,16 +546,29 @@ export const cancelQueuedTask = async (taskId) => {
     } catch (_) {}
   }
   const removedFromMem = await memoryQueue.removeByTaskId(id);
+  invalidateDiagnosticsCache();
   return { removed: removedFromRedis || removedFromMem, removedFromRedis, removedFromMem };
 };
 
-export const setTaskWorkerStatus = (running) => {
+export const setTaskWorkerStatus = (running, { standby } = {}) => {
   workerRunningState = Boolean(running);
+  if (standby !== undefined) {
+    workerStandbyState = Boolean(standby);
+  } else if (running) {
+    workerStandbyState = false;
+  }
 };
 
-export const pingQueueRedis = async () => {
+export const pingQueueRedis = async ({ force = false } = {}) => {
+  const settings = getRedisRuntimeSettings(process.env);
+  if (settings.singleInstanceMode) {
+    return { ok: false, singleInstanceMode: true, latencyMs: null, error: null };
+  }
   if (!redisConnection) {
     return { ok: false, latencyMs: null, error: lastQueueError || "Redis connection not initialized" };
+  }
+  if (!force && isRedisAvailable && lastHealthyCheckMs > 0 && (Date.now() - lastHealthyCheckMs) < settings.diagnosticsCacheTtlMs) {
+    return { ok: true, latencyMs: 0, cached: true, error: null };
   }
   const t0 = Date.now();
   try {
@@ -313,72 +580,146 @@ export const pingQueueRedis = async () => {
     if (pong === "PONG") {
       isRedisAvailable = true;
       lastQueueError = null;
-      lastHealthyCheckAt = new Date().toISOString();
+      lastHealthyCheckMs = Date.now();
+      lastHealthyCheckAt = new Date(lastHealthyCheckMs).toISOString();
       return { ok: true, latencyMs, error: null };
     }
     return { ok: false, latencyMs, error: `Unexpected PING response: ${pong}` };
   } catch (err) {
     isRedisAvailable = false;
     lastQueueError = err?.message || "Redis PING failed";
+    if (QUOTA_ERROR_REGEX.test(lastQueueError)) {
+      quotaExhaustedDetected = true;
+      reconnectCircuitUntil = Date.now() + settings.reconnectCircuitCooldownMs;
+    }
     return { ok: false, latencyMs: Date.now() - t0, error: lastQueueError };
   }
 };
 
-export const getQueueDiagnostics = async ({ refreshPing = false } = {}) => {
-  if (refreshPing) {
+export const getQueueDiagnostics = async ({ refreshPing = false, force = false } = {}) => {
+  const settings = getRedisRuntimeSettings(process.env);
+
+  let reportedHost = settings.host;
+  let reportedPort = settings.port;
+  if (settings.url) {
+    try {
+      const parsed = new URL(settings.url);
+      reportedHost = parsed.hostname || settings.host;
+      reportedPort = Number(parsed.port) || (settings.tls ? 6380 : 6379);
+    } catch (_) {}
+  }
+
+  if (settings.singleInstanceMode) {
+    return {
+      connected: false,
+      singleInstanceMode: true,
+      intentionallyDisabled: true,
+      freeTierMode: settings.freeTierMode,
+      onDemandWorker: false,
+      mode: "single_instance_in_memory",
+      provider: "in-memory-queue",
+      host: null,
+      port: null,
+      tls: false,
+      workerRunning: memoryQueue.handlers.length > 0,
+      workerStandby: false,
+      counts: memoryQueue.getCounts(),
+      memoryPolicy: null,
+      lastHealthyCheckAt: null,
+      error: null,
+      multiWorkerStrict: false,
+    };
+  }
+
+  const now = Date.now();
+  if (force || (refreshPing && (!isRedisAvailable || (now - lastHealthyCheckMs) >= settings.diagnosticsCacheTtlMs))) {
     if (!redisConnection) {
-      await initTaskQueue();
+      await initTaskQueue({ force });
     } else {
-      await pingQueueRedis();
+      await pingQueueRedis({ force });
     }
   }
 
   let counts = memoryQueue.getCounts();
-  let evictPolicy = null;
-  if (isRedisAvailable && taskQueue) {
-    try {
-      const raw = await taskQueue.getJobCounts("waiting", "active", "delayed", "failed", "completed");
-      counts = {
-        pending: raw.waiting ?? 0,
-        active: raw.active ?? 0,
-        delayed: raw.delayed ?? 0,
-        failed: raw.failed ?? 0,
-        completed: raw.completed ?? 0,
-      };
-      if (typeof redisConnection?.config === "function") {
-        const cfg = await redisConnection.config("GET", "maxmemory-policy").catch(() => null);
-        if (Array.isArray(cfg) && cfg.length >= 2) {
-          evictPolicy = cfg[1];
-        }
-      }
-    } catch (err) {
-      lastQueueError = err?.message || "Failed reading queue counts";
-    }
-  }
+  let evictPolicy = cachedMemoryPolicy ?? null;
+  let countsFromCache = false;
 
-  let reportedHost = REDIS_HOST;
-  let reportedPort = REDIS_PORT;
-  if (REDIS_URL) {
-    try {
-      const parsed = new URL(REDIS_URL);
-      reportedHost = parsed.hostname || REDIS_HOST;
-      reportedPort = Number(parsed.port) || (REDIS_TLS ? 6380 : 6379);
-    } catch (_) {}
+  if (isRedisAvailable && taskQueue) {
+    const cacheFresh = !force && cachedCounts && (Date.now() - cachedCountsAt) < settings.diagnosticsCacheTtlMs;
+    if (cacheFresh) {
+      counts = cachedCounts;
+      countsFromCache = true;
+    } else {
+      try {
+        const raw = await taskQueue.getJobCounts("waiting", "active", "delayed", "failed", "completed");
+        counts = {
+          pending: raw.waiting ?? 0,
+          active: raw.active ?? 0,
+          delayed: raw.delayed ?? 0,
+          failed: raw.failed ?? 0,
+          completed: raw.completed ?? 0,
+        };
+        cachedCounts = counts;
+        cachedCountsAt = Date.now();
+
+        // Only inspect CONFIG GET maxmemory-policy on explicit live verification when not previously resolved
+        if (force && cachedMemoryPolicy === undefined && typeof redisConnection?.config === "function") {
+          const cfg = await redisConnection.config("GET", "maxmemory-policy").catch(() => null);
+          cachedMemoryPolicy = Array.isArray(cfg) && cfg.length >= 2 ? cfg[1] : "managed_or_restricted";
+          evictPolicy = cachedMemoryPolicy;
+        }
+      } catch (err) {
+        lastQueueError = err?.message || "Failed reading queue counts";
+      }
+    }
   }
 
   return {
     connected: isRedisAvailable,
+    singleInstanceMode: false,
+    intentionallyDisabled: false,
+    freeTierMode: settings.freeTierMode,
+    onDemandWorker: settings.onDemandWorker,
+    mode: isRedisAvailable
+      ? (settings.freeTierMode ? "redis_free_tier" : "redis_standard")
+      : "fallback_in_memory",
     provider: isRedisAvailable ? "redis-bullmq" : "in-memory-queue",
     host: reportedHost,
     port: reportedPort,
-    tls: REDIS_TLS,
+    tls: settings.tls,
     workerRunning: workerRunningState || (!isRedisAvailable && memoryQueue.handlers.length > 0),
+    workerStandby: isRedisAvailable ? (!workerRunningState && workerStandbyState) : false,
     counts,
+    cached: countsFromCache,
     memoryPolicy: evictPolicy,
     lastHealthyCheckAt,
     error: isRedisAvailable ? null : lastQueueError,
     multiWorkerStrict: isMultiWorkerStrictMode(),
   };
+};
+
+export const shutdownTaskQueue = async () => {
+  await safeCloseConnection(redisConnection, taskQueue);
+  redisConnection = null;
+  taskQueue = null;
+  connectedEndpointSignature = null;
+  isRedisAvailable = false;
+  workerRunningState = false;
+  workerStandbyState = false;
+  invalidateDiagnosticsCache();
+};
+
+export const resetTaskQueueStateForTesting = async () => {
+  await shutdownTaskQueue();
+  memoryQueue.clearAll();
+  recentEnqueueMap.clear();
+  onEnqueueHooks.clear();
+  lastHealthyCheckAt = null;
+  lastHealthyCheckMs = 0;
+  lastQueueError = null;
+  cachedMemoryPolicy = undefined;
+  reconnectCircuitUntil = 0;
+  quotaExhaustedDetected = false;
 };
 
 export const getQueue = () => (isRedisAvailable && taskQueue ? taskQueue : memoryQueue);
@@ -397,4 +738,9 @@ export default {
   getRedisConnection,
   getIsRedisAvailable,
   getMemoryQueue,
+  shutdownTaskQueue,
+  getRedisRuntimeSettings,
+  registerOnEnqueueHook,
+  invalidateDiagnosticsCache,
+  markTaskSettledInQueue,
 };

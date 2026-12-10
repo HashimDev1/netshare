@@ -565,7 +565,12 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
       const route = routingSessionId ? await RoutingSession.findById(routingSessionId).session(transaction) : null;
       // Terminal states are immutable; late failure/duplicate events do not
       // release another task's capacity or overwrite a successful settlement.
-      if (!task || !['assigned', 'running'].includes(task.status)) return;
+      const allowPendingTimeout =
+        task?.status === 'pending' &&
+        reason === 'pending_allocation_timeout' &&
+        !route &&
+        !task.assignedNodeId;
+      if (!task || (!['assigned', 'running'].includes(task.status) && !allowPendingTimeout)) return;
       if (route && (String(route.taskId) !== String(task._id) ||
         String(route.nodeId) !== String(task.assignedNodeId))) return;
       task.status = 'failed';
@@ -614,7 +619,9 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
         route.stateHistory.push({ from: previous, to: 'failed', reason, timestamp: new Date() });
         await route.save({ session: transaction });
       }
-      const node = await NodeDevice.findById(task.assignedNodeId).session(transaction);
+      const node = task.assignedNodeId
+        ? await NodeDevice.findById(task.assignedNodeId).session(transaction)
+        : null;
       if (node) {
         node.currentActiveTasks = Math.max(0, node.currentActiveTasks - 1);
         if (['active', 'busy'].includes(node.status)) node.status =

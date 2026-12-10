@@ -79,12 +79,29 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
   }
 
   // 2. Redis Task Queue state
-  const redisHealth = redis.connected ? 'healthy' : (redis.multiWorkerStrict ? 'unavailable' : 'degraded');
-  const redisUiStatus = redis.connected ? 'available' : 'operational_limited';
-  const redisLabel = redis.connected ? 'Connected (Redis BullMQ)' : 'Degraded (In-Memory Queue)';
-  const redisDetail = redis.connected
-    ? `Redis BullMQ active at ${redis.host}:${redis.port} (worker: ${redis.workerRunning ? 'running' : 'stopped'}, pending: ${redis.counts.pending}, active: ${redis.counts.active}, failed: ${redis.counts.failed}).`
-    : `Redis unreachable (${redis.error || 'offline'}); resilient single-node in-memory queue active.`;
+  let redisHealth = 'degraded';
+  let redisUiStatus = 'operational_limited';
+  let redisLabel = 'Degraded (In-Memory Queue)';
+  let redisDetail = `Redis unreachable (${redis.error || 'offline'}); resilient single-node in-memory queue active.`;
+
+  if (redis.singleInstanceMode) {
+    redisHealth = 'healthy';
+    redisUiStatus = 'available';
+    redisLabel = 'Single-Instance Mode (In-Memory)';
+    redisDetail = `Intentional single-instance mode active with durable MongoDB recovery and zero Redis commands (pending: ${redis.counts.pending}, active: ${redis.counts.active}).`;
+  } else if (redis.connected) {
+    redisHealth = 'healthy';
+    redisUiStatus = 'available';
+    redisLabel = redis.freeTierMode ? 'Connected (Redis BullMQ · Free-Tier)' : 'Connected (Redis BullMQ)';
+    const workerDesc = redis.workerRunning
+      ? 'running'
+      : (redis.workerStandby ? 'standby (on-demand)' : 'stopped');
+    redisDetail = `Redis BullMQ active at ${redis.host}:${redis.port} (worker: ${workerDesc}, pending: ${redis.counts.pending}, active: ${redis.counts.active}, delayed: ${redis.counts.delayed ?? 0}, failed: ${redis.counts.failed}).`;
+  } else if (redis.multiWorkerStrict) {
+    redisHealth = 'unavailable';
+    redisUiStatus = 'configuration_required';
+    redisLabel = 'Unavailable (Multi-Worker Strict)';
+  }
 
   // 3. ML Node Ranking state
   const mlLiveActive = config.enableMlAllocation && mlProbe.ready && mlDiag.breaker.state !== 'OPEN';
@@ -251,6 +268,8 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
         relayConnectivityVerified: Boolean(turn.relayConnectivityVerified),
       },
       redis: redisHealth,
+      redisMode: redis.mode,
+      redisSingleInstance: Boolean(redis.singleInstanceMode),
       ml: mlHealth,
       email: emailHealth,
       smtp: emailHealth,

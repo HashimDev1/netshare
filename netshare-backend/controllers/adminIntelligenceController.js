@@ -13,39 +13,28 @@ import config from '../config/env.js';
 import { checkAiProviderConnection, getAiProviderHealth } from '../services/aiProviderService.js';
 import { getToolCatalog } from '../services/intelligenceToolRegistry.js';
 import { getStorageCapabilityStatus } from '../services/storageAdapterService.js';
-import { getIsRedisAvailable, getQueue, getMemoryQueue } from '../services/taskQueueService.js';
+import { getQueueDiagnostics } from '../services/taskQueueService.js';
 import { dispatchPendingIntelligenceTasks } from '../services/intelligenceCollectionService.js';
 import { cancelAgentRun } from '../services/intelligenceAgentService.js';
 import { emitUserEvent } from '../services/notificationService.js';
 
 const readQueueStatus = async () => {
-  const isRedis = getIsRedisAvailable();
-  if (!isRedis) {
-    const mq = getMemoryQueue();
-    return {
-      mode: 'in-memory',
-      isRedisAvailable: false,
-      waiting: Array.isArray(mq?.jobs) ? mq.jobs.length : 0,
-      active: mq?.isProcessing ? 1 : 0,
-      delayed: 0,
-      failed: 0,
-    };
-  }
   try {
-    const q = getQueue();
-    const counts = typeof q?.getJobCounts === 'function'
-      ? await q.getJobCounts('waiting', 'active', 'delayed', 'failed')
-      : {};
+    const diag = await getQueueDiagnostics({ refreshPing: false });
     return {
-      mode: 'redis-bullmq',
-      isRedisAvailable: true,
-      waiting: counts.waiting ?? counts.wait ?? 0,
-      active: counts.active ?? 0,
-      delayed: counts.delayed ?? 0,
-      failed: counts.failed ?? 0,
+      mode: diag.singleInstanceMode ? 'single-instance-in-memory' : (diag.connected ? 'redis-bullmq' : 'in-memory'),
+      isRedisAvailable: Boolean(diag.connected),
+      singleInstanceMode: Boolean(diag.singleInstanceMode),
+      freeTierMode: Boolean(diag.freeTierMode),
+      workerRunning: Boolean(diag.workerRunning),
+      workerStandby: Boolean(diag.workerStandby),
+      waiting: diag.counts?.pending ?? 0,
+      active: diag.counts?.active ?? 0,
+      delayed: diag.counts?.delayed ?? 0,
+      failed: diag.counts?.failed ?? 0,
     };
   } catch {
-    return { mode: 'redis-bullmq', isRedisAvailable: true, waiting: 0, active: 0, delayed: 0, failed: 0 };
+    return { mode: 'in-memory', isRedisAvailable: false, waiting: 0, active: 0, delayed: 0, failed: 0 };
   }
 };
 

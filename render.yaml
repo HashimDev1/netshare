@@ -33,6 +33,36 @@ services:
         value: "false"
       - key: MULTI_WORKER_PRODUCTION
         value: "false"
+      - key: QUEUE_MODE
+        value: auto
+      - key: SINGLE_INSTANCE_MODE
+        value: "false"
+      - key: REDIS_FREE_TIER_MODE
+        value: "true"
+      - key: TASK_WORKER_ON_DEMAND
+        value: "true"
+      - key: TASK_WORKER_IDLE_TIMEOUT_MS
+        value: "30000"
+      - key: REDIS_WORKER_DRAIN_DELAY_SEC
+        value: "60"
+      - key: REDIS_WORKER_STALLED_INTERVAL_MS
+        value: "300000"
+      - key: REDIS_WORKER_CONCURRENCY
+        value: "2"
+      - key: REDIS_DIAGNOSTICS_CACHE_TTL_MS
+        value: "60000"
+      - key: TASK_QUEUE_MAX_ATTEMPTS
+        value: "2"
+      - key: TASK_QUEUE_BACKOFF_DELAY_MS
+        value: "15000"
+      - key: TASK_RECOVERY_INTERVAL_MS
+        value: "60000"
+      - key: TASK_ENQUEUE_COOLDOWN_MS
+        value: "60000"
+      - key: TASK_MAX_RECOVERY_ATTEMPTS
+        value: "3"
+      - key: TASK_MAX_PENDING_AGE_MS
+        value: "600000"
       - key: ML_SERVICE_URL
         sync: false
       - key: ENABLE_ML_ALLOCATION

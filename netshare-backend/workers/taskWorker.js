@@ -14,8 +14,13 @@ import {
   getRedisConnection,
   getIsRedisAvailable,
   getMemoryQueue,
+  getQueue,
+  getQueueDiagnostics,
+  getRedisRuntimeSettings,
   enqueueTask,
   setTaskWorkerStatus,
+  registerOnEnqueueHook,
+  invalidateDiagnosticsCache,
 } from "../services/taskQueueService.js";
 import { isNodeConnected } from "../services/socketService.js";
 import { HEALTH_CONFIG } from "../lib/nodeHealth.js";
@@ -28,6 +33,12 @@ import { markSslCertificateRunStarted } from '../services/sslCertificateMonitorS
 import { notifyAndPush, emitUserEvent } from '../services/notificationService.js';
 
 let bullWorker = null;
+let workerStartPromise = null;
+let workerClosePromise = null;
+let idleShutdownTimer = null;
+let delayedWakeupTimer = null;
+let unregisterEnqueueHook = null;
+let activeJobsCount = 0;
 
 /**
  * Core Task Allocation & Dispatch Handler
@@ -171,7 +182,7 @@ export const processTaskJob = async (job) => {
 
         await abortAndroidSecureRouting(dispatchResult.routingSessionId, 'datachannel_open_timeout');
 
-        await enqueueTask(released);
+        await enqueueTask(released, { force: true });
       }
     } catch (err) {
       console.error("[TaskWorker] Timeout recovery check error:", err.message);
@@ -189,61 +200,212 @@ export const processTaskJob = async (job) => {
   };
 };
 
-/**
- * Initializes and starts the background task worker
- */
-export const startTaskWorker = () => {
+const clearWorkerTimers = () => {
+  if (idleShutdownTimer) {
+    clearTimeout(idleShutdownTimer);
+    idleShutdownTimer = null;
+  }
+  if (delayedWakeupTimer) {
+    clearTimeout(delayedWakeupTimer);
+    delayedWakeupTimer = null;
+  }
+};
+
+const closeWorkerQuietly = async (standby = true) => {
+  if (workerClosePromise) return workerClosePromise;
+  workerClosePromise = (async () => {
+    clearWorkerTimers();
+    if (bullWorker) {
+      const closing = bullWorker;
+      bullWorker = null;
+      try {
+        await closing.close();
+      } catch (err) {
+        console.warn("[TaskWorker] Worker close warning:", err?.message || err);
+      }
+    }
+    setTaskWorkerStatus(false, { standby });
+  })().finally(() => {
+    workerClosePromise = null;
+  });
+  return workerClosePromise;
+};
+
+const scheduleIdleWorkerShutdown = () => {
+  const settings = getRedisRuntimeSettings(process.env);
+  if (!settings.onDemandWorker || !bullWorker || settings.workerIdleTimeoutMs <= 0) {
+    return;
+  }
+  if (idleShutdownTimer) clearTimeout(idleShutdownTimer);
+  idleShutdownTimer = setTimeout(async () => {
+    idleShutdownTimer = null;
+    if (!bullWorker || activeJobsCount > 0) {
+      if (bullWorker && activeJobsCount > 0) scheduleIdleWorkerShutdown();
+      return;
+    }
+    try {
+      const q = getQueue();
+      if (!q || typeof q.getJobCounts !== "function") {
+        await closeWorkerQuietly(true);
+        return;
+      }
+      const counts = await q.getJobCounts("waiting", "active", "delayed");
+      const waiting = counts?.waiting ?? 0;
+      const active = counts?.active ?? 0;
+      const delayed = counts?.delayed ?? 0;
+      if (waiting > 0 || active > 0) {
+        scheduleIdleWorkerShutdown();
+        return;
+      }
+      if (delayed > 0 && typeof q.getDelayed === "function") {
+        const delayedJobs = await q.getDelayed(0, 0).catch(() => []);
+        const nextJob = Array.isArray(delayedJobs) ? delayedJobs[0] : null;
+        const wakeAtMs = nextJob
+          ? (Number(nextJob.timestamp || Date.now()) + Number(nextJob.delay || settings.backoffDelayMs))
+          : (Date.now() + settings.backoffDelayMs);
+        const wakeInMs = Math.min(Math.max(500, wakeAtMs - Date.now()), 300000);
+        await closeWorkerQuietly(true);
+        delayedWakeupTimer = setTimeout(() => {
+          delayedWakeupTimer = null;
+          void ensureTaskWorkerRunning();
+        }, wakeInMs);
+        delayedWakeupTimer.unref?.();
+        console.log(`[TaskWorker] BullMQ worker entered standby with delayed wakeup in ${Math.round(wakeInMs / 1000)}s.`);
+        return;
+      }
+      await closeWorkerQuietly(true);
+      console.log("[TaskWorker] BullMQ worker entered idle standby (0 idle Redis commands).");
+    } catch (err) {
+      console.warn("[TaskWorker] Idle shutdown check failed:", err?.message || err);
+    }
+  }, settings.workerIdleTimeoutMs);
+  idleShutdownTimer.unref?.();
+};
+
+export const ensureTaskWorkerRunning = async () => {
+  const settings = getRedisRuntimeSettings(process.env);
   const isRedis = getIsRedisAvailable();
   const redisConnection = getRedisConnection();
-  // Available for bounded fallback if Redis drops after startup.
-  const memoryQueue = getMemoryQueue();
-  if (!memoryQueue.handlers.includes(processTaskJob)) memoryQueue.registerHandler(processTaskJob);
 
-  if (isRedis && redisConnection) {
+  if (settings.singleInstanceMode || !isRedis || !redisConnection) {
+    return { started: false, mode: "in-memory" };
+  }
+  if (workerClosePromise) {
+    await workerClosePromise;
+  }
+  if (bullWorker) {
+    scheduleIdleWorkerShutdown();
+    return { started: true, alreadyRunning: true };
+  }
+  if (workerStartPromise) {
+    return workerStartPromise;
+  }
+
+  workerStartPromise = (async () => {
     try {
-      bullWorker = new Worker(
+      clearWorkerTimers();
+      const worker = new Worker(
         "task-queue",
         async (job) => {
-          return await processTaskJob(job);
+          activeJobsCount++;
+          try {
+            return await processTaskJob(job);
+          } finally {
+            activeJobsCount = Math.max(0, activeJobsCount - 1);
+          }
         },
         {
           connection: redisConnection,
-          concurrency: 5,
+          concurrency: settings.workerConcurrency,
+          drainDelay: settings.drainDelaySec,
+          stalledInterval: settings.stalledIntervalMs,
+          lockDuration: settings.lockDurationMs,
         }
       );
 
-      bullWorker.on("completed", (job) => {
+      worker.on("completed", (job) => {
         console.log(`[TaskWorker] BullMQ Job ${job.id} completed successfully.`);
+        invalidateDiagnosticsCache();
+        scheduleIdleWorkerShutdown();
       });
 
-      bullWorker.on("failed", (job, err) => {
+      worker.on("failed", (job, err) => {
         console.error(`[TaskWorker] BullMQ Job ${job?.id} failed:`, err.message);
+        invalidateDiagnosticsCache();
+        scheduleIdleWorkerShutdown();
       });
 
-      setTaskWorkerStatus(true);
-      console.log("[TaskWorker] BullMQ worker initialized and listening on Redis queue.");
+      bullWorker = worker;
+      setTaskWorkerStatus(true, { standby: false });
+      scheduleIdleWorkerShutdown();
+      console.log(
+        `[TaskWorker] BullMQ worker active (concurrency=${settings.workerConcurrency}, drainDelay=${settings.drainDelaySec}s, stalledInterval=${Math.round(settings.stalledIntervalMs / 1000)}s, onDemand=${settings.onDemandWorker}).`
+      );
+      return { started: true, alreadyRunning: false };
     } catch (error) {
       console.error("[TaskWorker] Failed to start BullMQ worker, attaching to in-memory queue:", error.message);
-      setTaskWorkerStatus(false);
-      // Handler already registered on the fallback queue.
+      setTaskWorkerStatus(false, { standby: false });
+      return { started: false, error: error.message };
     }
+  })().finally(() => {
+    workerStartPromise = null;
+  });
+
+  return workerStartPromise;
+};
+
+/**
+ * Initializes and starts the background task worker (or arms on-demand standby in free-tier mode)
+ */
+export const startTaskWorker = () => {
+  const settings = getRedisRuntimeSettings(process.env);
+  const isRedis = getIsRedisAvailable();
+  const redisConnection = getRedisConnection();
+  // Always keep in-memory handler attached for single-instance / Redis fallback operation.
+  const memoryQueue = getMemoryQueue();
+  if (!memoryQueue.handlers.includes(processTaskJob)) memoryQueue.registerHandler(processTaskJob);
+
+  if (!unregisterEnqueueHook) {
+    unregisterEnqueueHook = registerOnEnqueueHook(() => ensureTaskWorkerRunning());
+  }
+
+  if (isRedis && redisConnection && !settings.singleInstanceMode) {
+    if (!settings.onDemandWorker) {
+      void ensureTaskWorkerRunning();
+      return;
+    }
+
+    setTaskWorkerStatus(false, { standby: true });
+    console.log("[TaskWorker] BullMQ worker armed in on-demand standby (wakes automatically on enqueue).");
+    // Probe once asynchronously in case persisted Redis jobs exist from before restart.
+    void getQueueDiagnostics({ refreshPing: false })
+      .then((diag) => {
+        const pendingWork = (diag?.counts?.pending || 0) + (diag?.counts?.active || 0) + (diag?.counts?.delayed || 0);
+        if (pendingWork > 0) {
+          void ensureTaskWorkerRunning();
+        }
+      })
+      .catch(() => {});
   } else {
-    setTaskWorkerStatus(true);
+    setTaskWorkerStatus(true, { standby: false });
     console.log("[TaskWorker] Attaching worker to Resilient In-Memory Task Queue.");
-    // Handler already registered on the fallback queue.
   }
 };
 
 export const stopTaskWorker = async () => {
-  setTaskWorkerStatus(false);
-  if (bullWorker) {
-    await bullWorker.close();
-    bullWorker = null;
+  if (unregisterEnqueueHook) {
+    unregisterEnqueueHook();
+    unregisterEnqueueHook = null;
   }
+  if (workerStartPromise) {
+    await workerStartPromise.catch(() => null);
+  }
+  await closeWorkerQuietly(false);
 };
 
 export default {
   startTaskWorker,
   stopTaskWorker,
+  ensureTaskWorkerRunning,
   processTaskJob,
 };
