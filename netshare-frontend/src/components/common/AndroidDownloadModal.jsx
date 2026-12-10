@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Download, Smartphone, ShieldCheck, X, CheckCircle2, AlertCircle } from "lucide-react";
+import { Download, Smartphone, ShieldCheck, X } from "lucide-react";
 import { ANDROID_DISTRIBUTION } from "../../constants/androidDistribution";
 import "./AndroidDownloadModal.css";
 
@@ -22,7 +22,6 @@ export default function AndroidDownloadModal({ open, onClose }) {
     supportedAndroid,
     sha256,
     downloadUrl,
-    isAvailable,
     installSteps,
   } = ANDROID_DISTRIBUTION;
 
@@ -90,41 +89,20 @@ export default function AndroidDownloadModal({ open, onClose }) {
           </ol>
         </div>
 
-        {!isAvailable && (
-          <div className="ns-apk-pending-notice" role="status">
-            <AlertCircle size={15} />
-            <span>
-              Public GitHub Release download is pending final security verification. Set <code>VITE_ANDROID_APK_URL</code> to the published <code>netshare-android</code> GitHub Release asset URL to activate direct downloads.
-            </span>
-          </div>
-        )}
-
         <div className="ns-apk-actions">
           <button type="button" className="ns-apk-btn-secondary" onClick={onClose}>
             Close
           </button>
-          {isAvailable ? (
-            <a
-              href={downloadUrl}
-              className="ns-apk-btn-primary"
-              target="_blank"
-              rel="noopener noreferrer"
-              download={fileName}
-            >
-              <Download size={15} />
-              <span>Download {fileName}</span>
-            </a>
-          ) : (
-            <button
-              type="button"
-              className="ns-apk-btn-primary disabled"
-              disabled
-              title="Download will be enabled once the public GitHub Release asset is published"
-            >
-              <CheckCircle2 size={15} />
-              <span>Release Pending Publication</span>
-            </button>
-          )}
+          <a
+            href={downloadUrl}
+            className="ns-apk-btn-primary"
+            target="_blank"
+            rel="noopener noreferrer"
+            download={fileName}
+          >
+            <Download size={15} />
+            <span>Download {fileName}</span>
+          </a>
         </div>
       </div>
     </div>

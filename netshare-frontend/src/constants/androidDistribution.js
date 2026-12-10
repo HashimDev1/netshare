@@ -1,4 +1,6 @@
-const rawReleaseUrl = String(import.meta.env.VITE_ANDROID_APK_URL || "").trim();
+const DEFAULT_RELEASE_URL =
+  "https://github.com/netshare-repo/netshare-android/releases/download/v1.0.0/NetShare.apk";
+const rawReleaseUrl = String(import.meta.env.VITE_ANDROID_APK_URL || DEFAULT_RELEASE_URL).trim();
 
 const isValidHttpsApkUrl = (url) => {
   if (!url) return false;
