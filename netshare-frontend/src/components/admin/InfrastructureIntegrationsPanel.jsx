@@ -14,8 +14,19 @@ const buildMetricsForItem = (item) => {
   switch (item.id) {
     case "webrtc_turn":
       return [
-        { label: "Provider", value: d.provider || "none" },
+        {
+          label: "Provider",
+          value: d.credentialMode && d.credentialMode !== "none"
+            ? `${d.provider || "none"} (${d.credentialMode === "retrieved_api" ? "existing credential API" : (d.isTemporaryCredential ? `${d.credentialMode} · temporary` : d.credentialMode)})`
+            : (d.provider || "none"),
+        },
         { label: "Status", value: d.status || item.health || "—" },
+        {
+          label: "Policy / UDP",
+          value: d.configured
+            ? `${d.p2pPreferred === false ? "Relay only" : "P2P preferred"} · ${d.backendUdpTurnSupported ? "Backend UDP ready" : "Android TCP/TLS only"}`
+            : "STUN / Direct P2P",
+        },
         {
           label: "Observed paths",
           value: Array.isArray(d.observedConnectionTypes) && d.observedConnectionTypes.length > 0

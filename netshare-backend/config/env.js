@@ -247,6 +247,15 @@ export const buildIceConfig = (envVars = process.env) => {
   const rawTurnSecret = typeof envVars.WEBRTC_TURN_STATIC_AUTH_SECRET === 'string' ? envVars.WEBRTC_TURN_STATIC_AUTH_SECRET : '';
   const cfTokenId = typeof envVars.CLOUDFLARE_TURN_TOKEN_ID === 'string' ? envVars.CLOUDFLARE_TURN_TOKEN_ID.trim() : '';
   const cfApiToken = typeof envVars.CLOUDFLARE_TURN_API_TOKEN === 'string' ? envVars.CLOUDFLARE_TURN_API_TOKEN.trim() : '';
+  const rawMeteredApp = typeof envVars.METERED_APP_NAME === 'string' ? envVars.METERED_APP_NAME.trim() : '';
+  const meteredAppHost = rawMeteredApp
+    ? (rawMeteredApp.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').includes('.')
+      ? rawMeteredApp.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+      : `${rawMeteredApp.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')}.metered.live`)
+    : '';
+  const meteredApiKey = typeof envVars.METERED_TURN_API_KEY === 'string' ? envVars.METERED_TURN_API_KEY.trim() : '';
+  const meteredSecretKey = typeof envVars.METERED_TURN_SECRET_KEY === 'string' ? envVars.METERED_TURN_SECRET_KEY.trim() : '';
+  const meteredRegion = typeof envVars.METERED_TURN_REGION === 'string' ? envVars.METERED_TURN_REGION.trim() : '';
   const rawProvider = typeof envVars.WEBRTC_TURN_PROVIDER === 'string' ? envVars.WEBRTC_TURN_PROVIDER.trim().toLowerCase() : '';
   const turnTtlSeconds = boundedInt(envVars.WEBRTC_TURN_TTL_SECONDS, 3600, 60, 86400);
 
@@ -255,6 +264,8 @@ export const buildIceConfig = (envVars = process.env) => {
     turnProvider = rawProvider;
   } else if (cfTokenId && cfApiToken) {
     turnProvider = 'cloudflare';
+  } else if (meteredAppHost && (meteredApiKey || meteredSecretKey)) {
+    turnProvider = 'metered';
   } else if (rawTurnSecret.trim() && rawTurnUrl.trim()) {
     turnProvider = 'coturn';
   } else if (rawTurnUrl.trim() || rawTurnUsername.trim() || rawTurnCredential.trim()) {
@@ -262,10 +273,15 @@ export const buildIceConfig = (envVars = process.env) => {
   }
 
   const hasAnyStaticTurnInput = Boolean(rawTurnUrl.trim() || rawTurnUsername.trim() || rawTurnCredential.trim());
+  const hasMeteredApiInput = Boolean(meteredAppHost || meteredApiKey || meteredSecretKey);
   let turnConfig = null;
   let turnCapabilities = {
     configured: false,
     provider: turnProvider,
+    credentialMode: 'none',
+    isTemporaryCredential: false,
+    p2pPreferred: true,
+    iceTransportPolicyDefault: 'all',
     ttlSeconds: turnTtlSeconds,
     totalTurnUrls: 0,
     udpTurnUrls: 0,
@@ -282,6 +298,10 @@ export const buildIceConfig = (envVars = process.env) => {
     turnCapabilities = {
       configured: true,
       provider: 'cloudflare',
+      credentialMode: 'ephemeral_api',
+      isTemporaryCredential: true,
+      p2pPreferred: true,
+      iceTransportPolicyDefault: 'all',
       ttlSeconds: turnTtlSeconds,
       totalTurnUrls: 0,
       udpTurnUrls: 0,
@@ -290,6 +310,57 @@ export const buildIceConfig = (envVars = process.env) => {
       backendTcpTlsSupported: false,
       transportsSupported: ['udp', 'tcp', 'tls'],
     };
+  } else if (turnProvider === 'metered' && hasMeteredApiInput && (!hasAnyStaticTurnInput || meteredApiKey || meteredSecretKey)) {
+    if (!meteredAppHost || (!meteredApiKey && !meteredSecretKey)) {
+      throw new Error(
+        'Incomplete Metered TURN API configuration: METERED_APP_NAME and either METERED_TURN_API_KEY or METERED_TURN_SECRET_KEY are required.'
+      );
+    }
+    if (
+      CONTROL_CHAR_PATTERN.test(meteredAppHost) ||
+      WHITESPACE_PATTERN.test(meteredAppHost) ||
+      !/^[a-z0-9.-]+$/i.test(meteredAppHost) ||
+      CONTROL_CHAR_PATTERN.test(meteredApiKey) ||
+      CONTROL_CHAR_PATTERN.test(meteredSecretKey) ||
+      CONTROL_CHAR_PATTERN.test(meteredRegion)
+    ) {
+      throw new Error('Invalid Metered TURN configuration: malformed app name or control characters.');
+    }
+
+    const parsedTurnEntries = rawTurnUrl.trim()
+      ? rawTurnUrl.split(',').map((s) => s.trim()).filter(Boolean).map(parseTurnUri)
+      : [];
+    const w3cTurnUrls = parsedTurnEntries.map((entry) => entry.uri);
+    const udpEntries = parsedTurnEntries.filter((entry) => entry.backendUdpSupported);
+    const tcpTlsEntries = parsedTurnEntries.filter((entry) => !entry.backendUdpSupported);
+    const credentialMode = meteredSecretKey ? 'ephemeral_secret_api' : 'retrieved_api';
+
+    turnCapabilities = {
+      configured: true,
+      provider: 'metered',
+      credentialMode,
+      isTemporaryCredential: Boolean(meteredSecretKey),
+      p2pPreferred: true,
+      iceTransportPolicyDefault: 'all',
+      ttlSeconds: turnTtlSeconds,
+      totalTurnUrls: parsedTurnEntries.length,
+      udpTurnUrls: udpEntries.length,
+      tcpTlsTurnUrls: tcpTlsEntries.length,
+      backendUdpTurnSupported: parsedTurnEntries.length > 0 ? udpEntries.length > 0 : true,
+      backendTcpTlsSupported: false,
+      transportsSupported: parsedTurnEntries.length > 0
+        ? [...new Set(parsedTurnEntries.map((e) => (e.scheme === 'turns' ? 'tls' : e.transport)))]
+        : ['udp', 'tcp', 'tls'],
+    };
+
+    if (w3cTurnUrls.length > 0) {
+      turnConfig = {
+        url: w3cTurnUrls.length === 1 ? w3cTurnUrls[0] : w3cTurnUrls,
+        urls: w3cTurnUrls,
+        provider: 'metered',
+        ttlSeconds: turnTtlSeconds,
+      };
+    }
   } else if (turnProvider === 'coturn' && rawTurnSecret.trim()) {
     if (!rawTurnUrl.trim()) {
       throw new Error('Incomplete Coturn configuration: WEBRTC_TURN_URL is required with WEBRTC_TURN_STATIC_AUTH_SECRET.');
@@ -301,6 +372,10 @@ export const buildIceConfig = (envVars = process.env) => {
     turnCapabilities = {
       configured: true,
       provider: 'coturn',
+      credentialMode: 'ephemeral_hmac',
+      isTemporaryCredential: true,
+      p2pPreferred: true,
+      iceTransportPolicyDefault: 'all',
       ttlSeconds: turnTtlSeconds,
       totalTurnUrls: parsedTurnEntries.length,
       udpTurnUrls: udpEntries.length,
@@ -359,9 +434,14 @@ export const buildIceConfig = (envVars = process.env) => {
     }
     iceServersFlat.push(...w3cTurnUrls);
 
+    const resolvedStaticProvider = turnProvider === 'metered' ? 'metered' : 'static';
     turnCapabilities = {
       configured: true,
-      provider: 'static',
+      provider: resolvedStaticProvider,
+      credentialMode: 'static_env',
+      isTemporaryCredential: false,
+      p2pPreferred: true,
+      iceTransportPolicyDefault: 'all',
       ttlSeconds: turnTtlSeconds,
       totalTurnUrls: parsedTurnEntries.length,
       udpTurnUrls: udpEntries.length,
@@ -383,8 +463,12 @@ export const buildIceConfig = (envVars = process.env) => {
       urls: w3cTurnUrls,
       username: turnUsername,
       credential: turnCredential,
-      provider: 'static',
+      provider: resolvedStaticProvider,
     };
+  } else if (turnProvider === 'metered') {
+    throw new Error(
+      'Incomplete Metered TURN configuration: provide METERED_APP_NAME with METERED_TURN_API_KEY/METERED_TURN_SECRET_KEY, or WEBRTC_TURN_URL, WEBRTC_TURN_USERNAME, and WEBRTC_TURN_CREDENTIAL.'
+    );
   } else if (envIsProduction && envVars === process.env) {
     console.warn('[Config] WARNING: TURN server not configured. ICE may fail behind symmetric NAT.');
   }
@@ -396,11 +480,16 @@ export const buildIceConfig = (envVars = process.env) => {
     turnConfig,
     turnCapabilities,
     turnProviderConfig: {
-      provider: turnProvider,
+      provider: turnCapabilities.provider || turnProvider,
+      credentialMode: turnCapabilities.credentialMode || 'none',
       ttlSeconds: turnTtlSeconds,
       staticAuthSecret: rawTurnSecret.trim(),
       cloudflareTokenId: cfTokenId,
       cloudflareApiToken: cfApiToken,
+      meteredAppHost,
+      meteredApiKey,
+      meteredSecretKey,
+      meteredRegion,
       stunUrls,
     },
   };

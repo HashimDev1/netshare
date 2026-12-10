@@ -22,6 +22,7 @@ const turnState = {
   observedConnectionTypes: new Set(),
   lastCandidatePair: null,
   cloudflareCache: null,
+  meteredCache: null,
 };
 
 const mapCandidateType = (rawType) => {
@@ -314,14 +315,238 @@ export const issueSessionIceServers = async ({
     };
   }
 
-  // Static configured TURN
+  if (provider === 'metered' && (ice.turnProviderConfig?.meteredApiKey || ice.turnProviderConfig?.meteredSecretKey)) {
+    const appHost = ice.turnProviderConfig.meteredAppHost;
+    const apiKey = ice.turnProviderConfig.meteredApiKey;
+    const secretKey = ice.turnProviderConfig.meteredSecretKey;
+    const region = ice.turnProviderConfig.meteredRegion;
+    const ttl = ice.turnProviderConfig?.ttlSeconds || 3600;
+    const credentialMode = secretKey ? 'ephemeral_secret_api' : 'retrieved_api';
+
+    if (!appHost || (!apiKey && !secretKey)) {
+      return {
+        configured: false,
+        provider: 'metered',
+        credentialMode: 'none',
+        isTemporaryCredential: false,
+        p2pPreferred: true,
+        status: TURN_STATUSES.NOT_CONFIGURED,
+        iceServers: ice.iceServersW3C,
+        backendNativeIceServers: ice.backendNativeIceServers,
+        iceTransportPolicy: 'all',
+        expiresAt: null,
+        transportsSupported: [],
+      };
+    }
+
+    const nowMs = Date.now();
+    if (!envVars && turnState.meteredCache && turnState.meteredCache.expiresAtMs - 60_000 > nowMs) {
+      const cached = turnState.meteredCache;
+      return {
+        configured: true,
+        provider: 'metered',
+        credentialMode: cached.credentialMode,
+        isTemporaryCredential: Boolean(cached.isTemporaryCredential),
+        p2pPreferred: !relayOnly,
+        status: turnState.latestStatus || TURN_STATUSES.CONFIGURED_UNVERIFIED,
+        iceServers: cached.iceServers,
+        backendNativeIceServers: cached.backendNativeIceServers,
+        iceTransportPolicy: relayOnly ? 'relay' : 'all',
+        expiresAt: cached.isTemporaryCredential ? new Date(cached.expiresAtMs).toISOString() : null,
+        transportsSupported: cached.transportsSupported,
+        relayUrlsCount: cached.relayUrlsCount,
+      };
+    }
+
+    const scrubSecret = (msg) => {
+      let clean = String(msg || 'Metered TURN request failed');
+      if (apiKey) clean = clean.split(apiKey).join('[redacted]');
+      if (secretKey) clean = clean.split(secretKey).join('[redacted]');
+      return clean;
+    };
+
+    let rawServers = [];
+    let resolvedCredentialMode = credentialMode;
+
+    if (secretKey) {
+      const safeLabel = String(sessionId || nodeId || `ns_${crypto.randomUUID().slice(0, 8)}`)
+        .replace(/[^a-zA-Z0-9_.-]/g, '')
+        .slice(0, 48) || 'netshare-session';
+      const mintEndpoint = `https://${appHost}/api/v1/turn/credential?secretKey=${encodeURIComponent(secretKey)}`;
+      let mintRes;
+      try {
+        mintRes = await fetchImpl(mintEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expiryInSeconds: ttl, label: safeLabel }),
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch (err) {
+        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        const error = new Error(`Metered TURN provider unreachable: ${scrubSecret(err.message)}`);
+        error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        throw error;
+      }
+
+      if (mintRes.status === 401 || mintRes.status === 403) {
+        if (!envVars) turnState.latestStatus = TURN_STATUSES.AUTHENTICATION_FAILED;
+        const error = new Error(`Metered TURN authentication failed (HTTP ${mintRes.status})`);
+        error.turnStatus = TURN_STATUSES.AUTHENTICATION_FAILED;
+        throw error;
+      }
+      if (!mintRes.ok) {
+        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        const error = new Error(`Metered TURN API error (HTTP ${mintRes.status})`);
+        error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        throw error;
+      }
+
+      const mintBody = await mintRes.json();
+      const mintedUser = typeof mintBody?.username === 'string' ? mintBody.username.trim() : '';
+      const mintedPass = typeof mintBody?.password === 'string' ? mintBody.password.trim() : '';
+      const mintedApiKey = typeof mintBody?.apiKey === 'string' ? mintBody.apiKey.trim() : '';
+
+      if (!mintedUser || !mintedPass) {
+        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        const error = new Error('Metered TURN returned incomplete temporary credentials');
+        error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        throw error;
+      }
+
+      if (ice.turnConfig?.urls?.length) {
+        rawServers = [
+          {
+            urls: ice.turnConfig.urls.length === 1 ? ice.turnConfig.urls[0] : ice.turnConfig.urls,
+            username: mintedUser,
+            credential: mintedPass,
+          },
+        ];
+      } else if (mintedApiKey) {
+        const regionQs = region ? `&region=${encodeURIComponent(region)}` : '';
+        const listRes = await fetchImpl(
+          `https://${appHost}/api/v1/turn/credentials?apiKey=${encodeURIComponent(mintedApiKey)}${regionQs}`,
+          { signal: AbortSignal.timeout(5000) }
+        ).catch((err) => {
+          const error = new Error(`Metered TURN relay lookup failed: ${scrubSecret(err.message)}`);
+          error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+          throw error;
+        });
+        if (!listRes.ok) {
+          const error = new Error(`Metered TURN relay lookup failed (HTTP ${listRes.status})`);
+          error.turnStatus = listRes.status === 401 || listRes.status === 403
+            ? TURN_STATUSES.AUTHENTICATION_FAILED
+            : TURN_STATUSES.PROVIDER_UNAVAILABLE;
+          throw error;
+        }
+        const listBody = await listRes.json();
+        rawServers = Array.isArray(listBody)
+          ? listBody
+          : (Array.isArray(listBody?.iceServers) ? listBody.iceServers : []);
+      } else {
+        rawServers = [
+          {
+            urls: [
+              'turn:standard.relay.metered.ca:80',
+              'turn:standard.relay.metered.ca:80?transport=tcp',
+              'turn:standard.relay.metered.ca:443',
+              'turns:standard.relay.metered.ca:443?transport=tcp',
+            ],
+            username: mintedUser,
+            credential: mintedPass,
+          },
+        ];
+      }
+      resolvedCredentialMode = 'ephemeral_secret_api';
+    } else {
+      const regionQs = region ? `&region=${encodeURIComponent(region)}` : '';
+      const credsEndpoint = `https://${appHost}/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}${regionQs}`;
+      let response;
+      try {
+        response = await fetchImpl(credsEndpoint, { signal: AbortSignal.timeout(5000) });
+      } catch (err) {
+        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        const error = new Error(`Metered TURN provider unreachable: ${scrubSecret(err.message)}`);
+        error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        throw error;
+      }
+
+      if (response.status === 401 || response.status === 403) {
+        if (!envVars) turnState.latestStatus = TURN_STATUSES.AUTHENTICATION_FAILED;
+        const error = new Error(`Metered TURN authentication failed (HTTP ${response.status})`);
+        error.turnStatus = TURN_STATUSES.AUTHENTICATION_FAILED;
+        throw error;
+      }
+      if (!response.ok) {
+        if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        const error = new Error(`Metered TURN API error (HTTP ${response.status})`);
+        error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+        throw error;
+      }
+
+      const body = await response.json();
+      rawServers = Array.isArray(body) ? body : (Array.isArray(body?.iceServers) ? body.iceServers : []);
+      // GET /api/v1/turn/credentials retrieves an existing credential's ICE servers (not temporary credential generation).
+      resolvedCredentialMode = 'retrieved_api';
+    }
+
+    if (!Array.isArray(rawServers) || rawServers.length === 0) {
+      if (!envVars) turnState.latestStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+      const error = new Error('Metered TURN returned empty iceServers');
+      error.turnStatus = TURN_STATUSES.PROVIDER_UNAVAILABLE;
+      throw error;
+    }
+
+    // Put STUN entries first so WebRTC prefers direct P2P (host / srflx) and minimizes TURN relay traffic.
+    const mergedW3C = [
+      ...(stunUrls.length ? [{ urls: stunUrls }] : []),
+      ...rawServers,
+    ];
+    const nativeInfo = toNativeBackendServers(mergedW3C, stunUrls);
+    const isTemporaryCredential = resolvedCredentialMode === 'ephemeral_secret_api';
+    const expiresAtMs = nowMs + ttl * 1000;
+    const expiresAtIso = isTemporaryCredential ? new Date(expiresAtMs).toISOString() : null;
+
+    if (!envVars) {
+      turnState.lastCredentialIssuedAt = new Date(nowMs).toISOString();
+      turnState.credentialExpiresAt = expiresAtIso;
+      turnState.meteredCache = {
+        credentialMode: resolvedCredentialMode,
+        isTemporaryCredential,
+        iceServers: mergedW3C,
+        backendNativeIceServers: nativeInfo.nativeList,
+        transportsSupported: nativeInfo.transportsSupported,
+        relayUrlsCount: nativeInfo.relayUrlsCount,
+        expiresAtMs,
+      };
+    }
+
+    return {
+      configured: true,
+      provider: 'metered',
+      credentialMode: resolvedCredentialMode,
+      isTemporaryCredential,
+      p2pPreferred: !relayOnly,
+      status: turnState.latestStatus || TURN_STATUSES.CONFIGURED_UNVERIFIED,
+      iceServers: mergedW3C,
+      backendNativeIceServers: nativeInfo.nativeList,
+      iceTransportPolicy: relayOnly ? 'relay' : 'all',
+      expiresAt: expiresAtIso,
+      transportsSupported: nativeInfo.transportsSupported,
+      relayUrlsCount: nativeInfo.relayUrlsCount,
+    };
+  }
+
+  // Static configured TURN (supports WEBRTC_TURN_PROVIDER=metered or static)
   const nativeInfo = toNativeBackendServers(ice.iceServersW3C, stunUrls);
   if (!envVars) {
     turnState.lastCredentialIssuedAt = new Date().toISOString();
   }
   return {
     configured: true,
-    provider: 'static',
+    provider,
+    credentialMode: ice.turnCapabilities?.credentialMode || 'static_env',
+    isTemporaryCredential: false,
+    p2pPreferred: !relayOnly,
     status: turnState.latestStatus || TURN_STATUSES.CONFIGURED_UNVERIFIED,
     iceServers: ice.iceServersW3C,
     backendNativeIceServers: ice.backendNativeIceServers,
@@ -571,6 +796,7 @@ export const getTurnDiagnostics = () => {
   const cap = config.webrtc?.turnCapabilities || {};
   const configured = cap.configured === true;
   const provider = cap.provider || 'none';
+  const credentialMode = cap.credentialMode || 'none';
   let status = TURN_STATUSES.NOT_CONFIGURED;
   if (configured) {
     status = turnState.latestStatus || TURN_STATUSES.CONFIGURED_UNVERIFIED;
@@ -579,6 +805,10 @@ export const getTurnDiagnostics = () => {
   return {
     configured,
     provider,
+    credentialMode,
+    isTemporaryCredential: Boolean(cap.isTemporaryCredential),
+    p2pPreferred: cap.p2pPreferred !== false,
+    iceTransportPolicyDefault: cap.iceTransportPolicyDefault || 'all',
     status,
     transportsSupported: cap.transportsSupported || [],
     udpTurnUrls: cap.udpTurnUrls || 0,
@@ -602,4 +832,5 @@ export const resetTurnDiagnosticsForTest = () => {
   turnState.observedConnectionTypes.clear();
   turnState.lastCandidatePair = null;
   turnState.cloudflareCache = null;
+  turnState.meteredCache = null;
 };

@@ -29,16 +29,26 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
   let turnDetail = 'External TURN relay not configured; direct/STUN peer connectivity remains active.';
 
   if (turn.configured) {
+    const modeDesc = turn.credentialMode === 'retrieved_api'
+      ? 'retrieved existing credential via API'
+      : (turn.credentialMode === 'ephemeral_secret_api'
+        ? 'generated temporary credential'
+        : (turn.credentialMode && turn.credentialMode !== 'none' ? turn.credentialMode : ''));
+    const modeNote = modeDesc ? ` · ${modeDesc}` : '';
+    const udpNote = turn.backendUdpTurnSupported === false
+      ? ' Backend UDP TURN URL missing (only TCP/TLS URLs supplied for Android).'
+      : '';
+
     if (turn.status === TURN_STATUSES.RELAY_VERIFIED) {
       turnHealth = 'healthy';
       turnUiStatus = 'available';
       turnLabel = `Relay Verified (${turn.provider})`;
-      turnDetail = `TURN relay allocation and DataChannel verified via ${turn.provider}.`;
+      turnDetail = `TURN relay allocation and DataChannel verified via ${turn.provider}${modeNote}; direct P2P remains preferred.`;
     } else if (turn.status === TURN_STATUSES.RELAY_CANDIDATE_AVAILABLE) {
       turnHealth = 'degraded';
       turnUiStatus = 'operational_limited';
       turnLabel = `Candidate Available (${turn.provider})`;
-      turnDetail = `Relay candidates gathered from ${turn.provider}; end-to-end relay DataChannel not yet verified.`;
+      turnDetail = `Relay candidates gathered from ${turn.provider}${modeNote}; end-to-end relay DataChannel not yet verified.${udpNote}`;
     } else if (
       turn.status === TURN_STATUSES.AUTHENTICATION_FAILED ||
       turn.status === TURN_STATUSES.RELAY_ALLOCATION_FAILED ||
@@ -52,7 +62,7 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
       turnHealth = 'configured_unverified';
       turnUiStatus = 'operational_limited';
       turnLabel = `Configured (${turn.provider}, Unverified)`;
-      turnDetail = `TURN provider ${turn.provider} is configured; run Test TURN to verify live relay allocation.`;
+      turnDetail = `TURN provider ${turn.provider}${modeNote} is configured with direct P2P preferred; run Test TURN to verify live relay allocation.${udpNote}`;
     }
   }
 
