@@ -49,6 +49,7 @@ router.get('/ready', async (req, res) => {
       ? (cbState.state === 'OPEN' ? 'circuit_open' : infra.summary.ml)
       : (config.enableMlShadowEvaluation ? 'shadow_mode' : 'disabled_analytical_default'),
     turn: infra.summary.turn,
+    email: infra.summary.email,
     smtp: infra.summary.smtp,
   };
 

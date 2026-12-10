@@ -95,42 +95,66 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
     }
   }
 
-  // 4. SMTP Email state
-  let smtpHealth = 'disabled';
-  let smtpUiStatus = 'operational_limited';
-  let smtpLabel = 'Disabled';
-  let smtpDetail = 'SMTP email delivery is disabled (SMTP_ENABLED=false).';
+  // 4. Transactional Email Delivery state (HTTPS API: Brevo/Resend OR SMTP)
+  let emailHealth = 'disabled';
+  let emailUiStatus = 'operational_limited';
+  let emailLabel = 'Disabled';
+  let emailDetail = 'No transactional email provider (Brevo, Resend, or SMTP) is enabled and configured.';
+  const isHttpsApi = smtp.transportType === 'https_api';
+  const isBrevo = smtp.provider === 'brevo';
+  const isResend = smtp.provider === 'resend';
   const isGmail = smtp.provider === 'gmail';
+  const httpsDisplayName = isBrevo ? 'Brevo HTTPS API' : (isResend ? 'Resend HTTPS API' : 'HTTPS Email API');
 
   if (smtp.enabled && !smtp.configured) {
-    smtpHealth = 'not_configured';
-    smtpUiStatus = 'configuration_required';
-    smtpLabel = 'Configuration Required';
-    smtpDetail = 'SMTP_ENABLED is true but host, sender, or authentication credentials are incomplete.';
+    emailHealth = 'not_configured';
+    emailUiStatus = 'configuration_required';
+    emailLabel = isHttpsApi ? `${httpsDisplayName} Incomplete` : 'Configuration Required';
+    emailDetail = isHttpsApi
+      ? `${httpsDisplayName} is selected, but EMAIL_API_KEY or EMAIL_FROM is missing or invalid.`
+      : 'SMTP_ENABLED is true but host, sender, or authentication credentials are incomplete.';
   } else if (smtp.configured) {
     if (smtp.lastVerificationOk === false) {
-      smtpHealth = 'unavailable';
-      smtpUiStatus = 'configuration_required';
-      smtpLabel = smtp.developmentCapture
-        ? 'Dev Capture Offline (Mailpit)'
-        : (isGmail ? 'Gmail SMTP Verification Failed' : 'SMTP Verification Failed');
-      smtpDetail = smtp.lastVerificationError || 'SMTP transport verification failed.';
+      emailHealth = 'unavailable';
+      emailUiStatus = 'configuration_required';
+      emailLabel = isHttpsApi
+        ? `${httpsDisplayName} Verification Failed`
+        : (smtp.developmentCapture
+          ? 'Dev Capture Offline (Mailpit)'
+          : (isGmail ? 'Gmail SMTP Verification Failed' : 'SMTP Verification Failed'));
+      emailDetail = smtp.lastVerificationError || `${isHttpsApi ? httpsDisplayName : 'SMTP'} transport verification failed.`;
+    } else if (isHttpsApi) {
+      const deliverySuffix = smtp.providerAccepted
+        ? `provider submissions accepted (accepted: ${smtp.acceptedCount}, failed: ${smtp.failedCount}; inbox delivery depends on downstream mail routing)`
+        : (smtp.providerVerified
+          ? 'provider API key verified; no email submissions accepted in this process yet'
+          : 'provider configured; run Send Test Email to verify API key and provider acceptance');
+      if (smtp.providerVerified || smtp.providerAccepted) {
+        emailHealth = 'healthy';
+        emailUiStatus = 'available';
+        emailLabel = smtp.providerAccepted ? `${httpsDisplayName} (Accepted)` : `${httpsDisplayName} (Verified)`;
+      } else {
+        emailHealth = 'configured_unverified';
+        emailUiStatus = 'available';
+        emailLabel = `${httpsDisplayName} Configured (Unverified)`;
+      }
+      emailDetail = `${httpsDisplayName} ready via ${smtp.host}:${smtp.port} as ${smtp.from || 'configured sender'}; ${deliverySuffix}.`;
     } else if (smtp.lastVerificationOk === true || smtp.acceptedCount > 0) {
-      smtpHealth = 'healthy';
-      smtpUiStatus = 'available';
-      smtpLabel = smtp.developmentCapture
+      emailHealth = 'healthy';
+      emailUiStatus = 'available';
+      emailLabel = smtp.developmentCapture
         ? 'Development Capture (Mailpit)'
         : (isGmail ? 'Gmail SMTP (STARTTLS)' : 'Authenticated SMTP');
-      smtpDetail = smtp.developmentCapture
+      emailDetail = smtp.developmentCapture
         ? `Mailpit SMTP capture verified at ${smtp.host}:${smtp.port} (accepted: ${smtp.acceptedCount}, failed: ${smtp.failedCount}).`
         : `${isGmail ? 'Gmail STARTTLS' : 'Authenticated TLS'} SMTP ready via ${smtp.host}:${smtp.port} as ${smtp.from} (accepted: ${smtp.acceptedCount}, failed: ${smtp.failedCount}).`;
     } else {
-      smtpHealth = 'configured_unverified';
-      smtpUiStatus = 'operational_limited';
-      smtpLabel = smtp.developmentCapture
+      emailHealth = 'configured_unverified';
+      emailUiStatus = 'operational_limited';
+      emailLabel = smtp.developmentCapture
         ? 'Dev Capture Configured (Unverified)'
         : (isGmail ? 'Gmail SMTP Configured (Unverified)' : 'SMTP Configured (Unverified)');
-      smtpDetail = `Configured for ${smtp.developmentCapture ? 'local Mailpit capture' : (isGmail ? `Gmail STARTTLS (${smtp.from})` : 'external SMTP')} at ${smtp.host}:${smtp.port}; click Send Test Email to verify.`;
+      emailDetail = `Configured for ${smtp.developmentCapture ? 'local Mailpit capture' : (isGmail ? `Gmail STARTTLS (${smtp.from})` : 'external SMTP')} at ${smtp.host}:${smtp.port}; click Send Test Email to verify.`;
     }
   }
 
@@ -164,11 +188,14 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
     },
     {
       id: 'email_smtp',
-      name: 'Email Delivery (SMTP)',
-      status: smtpUiStatus,
-      health: smtpHealth,
-      statusLabel: smtpLabel,
-      detail: smtpDetail,
+      name: isHttpsApi ? `Email Delivery (${httpsDisplayName})` : 'Email Delivery (SMTP)',
+      status: emailUiStatus,
+      health: emailHealth,
+      statusLabel: emailLabel,
+      detail: emailDetail,
+      configurationState: smtp.configurationState,
+      providerAvailability: smtp.available ? 'available' : (smtp.enabled ? 'unavailable' : 'disabled'),
+      providerAccepted: Boolean(smtp.providerAccepted),
       ...(includeDetails ? { diagnostics: smtp } : {}),
     },
     {
@@ -191,7 +218,19 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
       turn: turnHealth,
       redis: redisHealth,
       ml: mlHealth,
-      smtp: smtpHealth,
+      email: emailHealth,
+      smtp: emailHealth,
+      emailStatus: {
+        provider: smtp.provider,
+        transportType: smtp.transportType,
+        configured: Boolean(smtp.configured),
+        available: Boolean(smtp.available),
+        providerVerified: Boolean(smtp.providerVerified),
+        providerAccepted: Boolean(smtp.providerAccepted),
+        inboxDeliveryConfirmed: false,
+        configurationState: smtp.configurationState,
+        availabilityState: smtp.availabilityState,
+      },
       payments: safepay.configured ? 'healthy' : 'not_configured',
     },
     infrastructure,

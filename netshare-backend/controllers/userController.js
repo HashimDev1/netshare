@@ -6,7 +6,11 @@ import { validateProof } from '../services/paymentService.js';
 import { changeAccountRole } from '../services/accountControlService.js';
 import { normalizePhone } from '../services/identityService.js';
 import { isStrongPassword, isValidEmail, isValidPhone } from "../utils/validation.js";
-import { sendOtpEmail, sendSecurityNotificationEmail } from "../services/emailService.js";
+import {
+  getEmailDeliveryAvailability,
+  sendOtpEmail,
+  sendSecurityNotificationEmail,
+} from "../services/emailService.js";
 import { recordFailedOtpAttempt, resetOtpAttempts } from "../middleware/otpProtection.js";
 import logger from "../lib/logger.js";
 
@@ -99,7 +103,7 @@ export const changePassword = async (req, res) => {
         message: 'Your NetShare account password was updated from Account Settings. All active sessions have been signed out for your protection.',
         eventType: 'password_changed',
       });
-      securityNoticeSent = Boolean(notice?.acceptedBySmtp);
+      securityNoticeSent = Boolean(notice?.acceptedByEmailProvider ?? notice?.acceptedBySmtp);
     } catch (emailErr) {
       logger.warn({ err: emailErr.message, userId: req.user._id }, 'Failed to send password change confirmation email');
     }
@@ -148,6 +152,14 @@ export const requestEmailChange = async (req, res) => {
     const account = await User.findById(req.user._id).select('password email pendingEmailOtpHash pendingEmailOtpExpires pendingEmail');
     if (!account?.password || !(await bcrypt.compare(password, account.password))) {
       return res.status(401).json({ message: 'Incorrect current password' });
+    }
+
+    const emailAvailability = getEmailDeliveryAvailability();
+    if (process.env.NODE_ENV === 'production' && !emailAvailability.available) {
+      return res.status(503).json({
+        code: emailAvailability.reasonCode || 'EMAIL_DELIVERY_UNAVAILABLE',
+        message: emailAvailability.reason || 'Email verification is unavailable in production because no email provider is configured.',
+      });
     }
 
     const conflict = await User.exists({ email: newEmail, _id: { $ne: req.user._id } });

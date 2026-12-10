@@ -6,7 +6,7 @@ import MarketplaceOrder from '../models/MarketplaceOrder.js';
 import NodeDevice from '../models/NodeDevice.js';
 import User from '../models/User.js';
 import { getIO } from './socketService.js';
-import { getEffectiveSmtpSettings, sendNotificationEmail } from './emailService.js';
+import { getEmailDeliveryAvailability, sendNotificationEmail } from './emailService.js';
 
 const EMAIL_ELIGIBLE_TYPES = new Set([
   'withdrawal',
@@ -40,8 +40,8 @@ const shouldSendNotificationEmail = (doc) => {
 export const dispatchNotificationEmailOnce = async (doc) => {
   try {
     if (!doc?._id || !shouldSendNotificationEmail(doc)) return null;
-    const smtp = getEffectiveSmtpSettings();
-    if (!smtp.configured) return null;
+    const emailAvailability = getEmailDeliveryAvailability();
+    if (!emailAvailability.available) return null;
 
     const claimed = await Notification.findOneAndUpdate(
       { _id: doc._id, emailStatus: null },
@@ -63,14 +63,15 @@ export const dispatchNotificationEmailOnce = async (doc) => {
     }
 
     const result = await sendNotificationEmail(user.email, claimed);
+    const accepted = Boolean(result?.acceptedByEmailProvider ?? result?.acceptedBySmtp);
     await Notification.updateOne(
       { _id: doc._id },
       {
         $set: {
-          emailStatus: result.acceptedBySmtp ? 'accepted' : 'failed',
+          emailStatus: accepted ? 'accepted' : 'failed',
           emailMessageId: result.messageId || null,
           emailSentAt: new Date(),
-          emailError: result.acceptedBySmtp ? null : 'Recipient rejected by SMTP',
+          emailError: accepted ? null : 'Recipient rejected by email provider',
         },
       }
     );

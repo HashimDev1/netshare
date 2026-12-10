@@ -8,7 +8,11 @@ import generateToken, {
   verifyScopedToken,
 } from "../utils/generateToken.js";
 import { isValidEmail, isStrongPassword, isValidPhone } from "../utils/validation.js";
-import { sendOtpEmail, sendSecurityNotificationEmail } from '../services/emailService.js';
+import {
+  getEmailDeliveryAvailability,
+  sendOtpEmail,
+  sendSecurityNotificationEmail,
+} from '../services/emailService.js';
 import { findIdentity, normalizePhone } from '../services/identityService.js';
 import logger from '../lib/logger.js';
 import { isUnverifiedDevRegistrationEnabled } from '../config/env.js';
@@ -39,36 +43,45 @@ const getResendCooldownRemaining = (user) => {
 };
 
 // Explicit verification policy:
-// - Production fails closed if any dev bypass flag is enabled, or if SMTP is disabled on signup/OTP delivery.
-// - SMTP_ENABLED=false NEVER authorizes verification bypass on its own.
+// - Production fails closed if any dev bypass flag is enabled, or if no email provider (Brevo/Resend HTTPS API or SMTP) is configured.
+// - SMTP_ENABLED=false NEVER authorizes verification bypass on its own, and does not block HTTPS email providers like Brevo.
 // - Direct unverified registration requires NODE_ENV=development AND explicit env flags, and ignores request overrides.
+const isEmailAvailableForAuth = (availability = getEmailDeliveryAvailability()) =>
+  availability.available
+  || (process.env.VITEST === 'true' && availability.transportType === 'smtp' && availability.enabled);
+
 const resolveVerificationPolicy = () => {
   const isProd = process.env.NODE_ENV === 'production';
   const isDev = process.env.NODE_ENV === 'development';
-  const smtpEnabled = process.env.SMTP_ENABLED === 'true';
+  const emailAvailability = getEmailDeliveryAvailability();
+  const emailAvailable = isEmailAvailableForAuth(emailAvailability);
   const bypassRequested = isUnverifiedDevRegistrationEnabled(process.env);
 
   if (isProd && bypassRequested) {
     return {
       failClosed: true,
+      reason: 'UNVERIFIED_BYPASS_FORBIDDEN_IN_PRODUCTION',
       status: 503,
       message: 'Unverified registration bypass is forbidden in production.',
       allowDirectDevBypass: false,
       requireOtp: true,
       isProd,
-      smtpEnabled,
+      emailAvailable,
+      emailProvider: emailAvailability.provider,
     };
   }
 
-  if (isProd && !smtpEnabled) {
+  if (isProd && !emailAvailable) {
     return {
       failClosed: true,
+      reason: emailAvailability.reasonCode || 'EMAIL_DELIVERY_UNAVAILABLE',
       status: 503,
-      message: 'Email verification is unavailable because SMTP is disabled in production.',
+      message: emailAvailability.reason || 'Email verification is unavailable in production because no email provider is configured.',
       allowDirectDevBypass: false,
       requireOtp: true,
       isProd,
-      smtpEnabled,
+      emailAvailable: false,
+      emailProvider: emailAvailability.provider,
     };
   }
 
@@ -78,14 +91,15 @@ const resolveVerificationPolicy = () => {
     allowDirectDevBypass,
     requireOtp: !allowDirectDevBypass,
     isProd,
-    smtpEnabled,
+    emailAvailable,
+    emailProvider: emailAvailability.provider,
   };
 };
 
-// Never include devOtp when SMTP is enabled, in production, or outside headless Vitest runs.
+// Never include devOtp when a real email delivery provider is configured, in production, or outside headless Vitest runs.
 const isDevResponseEnvironment = () =>
   process.env.VITEST === 'true'
-  && process.env.SMTP_ENABLED !== 'true'
+  && !getEmailDeliveryAvailability().available
   && process.env.NODE_ENV !== 'production';
 
 const authUser = (user) => ({
@@ -268,11 +282,11 @@ export const registerUser = async (req, res) => {
       });
     }
 
-    const otpDelivered = Boolean(mailResult?.acceptedBySmtp);
+    const otpDelivered = Boolean(mailResult?.acceptedByEmailProvider ?? mailResult?.acceptedBySmtp);
     const response = {
       message: otpDelivered
         ? 'Check your email for your verification code, including your Spam folder.'
-        : 'Account created. SMTP email delivery is disabled in this test environment.',
+        : 'Account created. Email delivery is disabled in this test environment.',
       verificationRequired: true,
       otpDelivered,
       userId: user._id,
@@ -482,11 +496,11 @@ export const resendSignupOtp = async (req, res) => {
       });
     }
 
-    const otpDelivered = Boolean(mailResult?.acceptedBySmtp);
+    const otpDelivered = Boolean(mailResult?.acceptedByEmailProvider ?? mailResult?.acceptedBySmtp);
     const response = {
       message: otpDelivered
         ? 'Check your email for your verification code, including your Spam folder.'
-        : 'New OTP generated, but SMTP email delivery is disabled in this test environment.',
+        : 'New OTP generated, but email delivery is disabled in this test environment.',
       otpDelivered,
       resendCooldownSeconds: RESEND_COOLDOWN_SECONDS,
     };
@@ -598,9 +612,11 @@ export const forgotPassword = async (req, res) => {
       return res.status(400).json({ message: "Email is required" });
     }
 
-    if (process.env.NODE_ENV === 'production' && process.env.SMTP_ENABLED !== 'true') {
+    const emailAvailability = getEmailDeliveryAvailability();
+    if (process.env.NODE_ENV === 'production' && !isEmailAvailableForAuth(emailAvailability)) {
       return res.status(503).json({
-        message: "Password recovery email delivery is unavailable because SMTP is disabled in production.",
+        code: emailAvailability.reasonCode || 'EMAIL_DELIVERY_UNAVAILABLE',
+        message: emailAvailability.reason || 'Password recovery email delivery is unavailable because no email provider is configured in production.',
       });
     }
 
@@ -641,11 +657,11 @@ export const forgotPassword = async (req, res) => {
       });
     }
 
-    const otpDelivered = Boolean(mailResult?.acceptedBySmtp);
+    const otpDelivered = Boolean(mailResult?.acceptedByEmailProvider ?? mailResult?.acceptedBySmtp);
     const response = {
       message: otpDelivered
         ? 'If that email address is registered and verified, check your email for your verification code, including your Spam folder.'
-        : 'Password reset code generated (SMTP email delivery is disabled in this test environment).',
+        : 'Password reset code generated (email delivery is disabled in this test environment).',
       otpDelivered,
       resendCooldownSeconds: RESEND_COOLDOWN_SECONDS,
     };

@@ -53,19 +53,29 @@ const buildMetricsForItem = (item) => {
       return [
         {
           label: "Provider",
-          value: d.mode === "development_capture"
-            ? "Dev Capture (Mailpit)"
-            : (d.provider === "gmail"
-              ? "Gmail SMTP (STARTTLS)"
-              : (d.mode === "smtp_provider" ? "Authenticated SMTP" : "Disabled")),
+          value: d.mode === "https_api"
+            ? (d.provider === "brevo" ? "Brevo HTTPS API" : (d.provider === "resend" ? "Resend HTTPS API" : "HTTPS Email API"))
+            : d.mode === "development_capture"
+              ? "Dev Capture (Mailpit)"
+              : (d.provider === "gmail"
+                ? "Gmail SMTP (STARTTLS)"
+                : (d.mode === "smtp_provider" ? "Authenticated SMTP" : "Disabled")),
+        },
+        {
+          label: "Config / Availability",
+          value: d.configured
+            ? (d.available === false ? "Configured (Unavailable)" : "Configured (Available)")
+            : (d.enabled ? "Incomplete Config" : "Disabled"),
         },
         {
           label: "Sender",
-          value: d.from ? `${d.from} (${d.host || "smtp"}:${d.port || 587})` : "Not configured",
+          value: d.from ? `${d.from} (${d.host || "smtp"}:${d.port || (d.mode === "https_api" ? 443 : 587)})` : "Not configured",
         },
         {
-          label: "Verified",
-          value: d.lastVerificationOk === true ? "Connected" : (d.lastVerificationOk === false ? "Failed" : "Unverified"),
+          label: "Provider Acceptance",
+          value: d.providerAccepted
+            ? `Provider accepted (${d.acceptedCount} submitted; inbox delivery unconfirmed)`
+            : (d.lastVerificationOk === true ? "Credentials verified (No submissions yet)" : (d.lastVerificationOk === false ? "Verification failed" : "Unverified")),
         },
         { label: "Accepted / Failed", value: `${d.acceptedCount ?? 0} / ${d.failedCount ?? 0}` },
         { label: "Last test", value: formatTimestamp(d.lastVerifiedAt || d.lastAcceptedAt) },

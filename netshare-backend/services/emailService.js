@@ -191,12 +191,18 @@ const renderNetShareEmail = ({
   };
 };
 
+const isPlaceholderSetting = (value) => {
+  const clean = String(value ?? '').trim();
+  return !clean || /^(__REQUIRED_|__OPTIONAL_)/i.test(clean);
+};
+
 export const getEffectiveEmailSettings = () => {
   const requestedProvider = String(process.env.EMAIL_PROVIDER || 'auto').trim().toLowerCase();
   const resendKey = String(process.env.RESEND_API_KEY || '').trim();
   const brevoKey = String(process.env.BREVO_API_KEY || '').trim();
   const genericApiKey = String(process.env.EMAIL_API_KEY || '').trim();
 
+  const explicitHttpsFromRaw = String(process.env.EMAIL_FROM ?? process.env.SMTP_FROM ?? '').trim();
   const rawFromBase = String(
     process.env.EMAIL_FROM ?? process.env.SMTP_FROM ?? process.env.SMTP_USER ?? config.smtp?.formattedFrom ?? 'noreply@netshare.io'
   ).trim();
@@ -224,20 +230,25 @@ export const getEffectiveEmailSettings = () => {
 
   const httpsCfg = resolveHttpsProvider();
   if (httpsCfg) {
-    const configured = Boolean(httpsCfg.apiKey && parsedApiFrom.fromEmail);
+    const validApiKey = !isPlaceholderSetting(httpsCfg.apiKey);
+    const validFrom =
+      Boolean(explicitHttpsFromRaw) &&
+      !isPlaceholderSetting(explicitHttpsFromRaw) &&
+      parsedApiFrom.fromEmail.includes('@');
+    const configured = Boolean(validApiKey && validFrom);
     return {
       enabled: true,
       configured,
       transportType: 'https_api',
       mode: configured ? 'https_api' : 'disabled',
       provider: httpsCfg.provider,
-      apiKey: httpsCfg.apiKey,
+      apiKey: validApiKey ? httpsCfg.apiKey : '',
       host: httpsCfg.provider === 'brevo' ? 'api.brevo.com' : 'api.resend.com',
       port: 443,
       user: '',
       pass: '',
       from: parsedApiFrom.formattedFrom,
-      fromEmail: parsedApiFrom.fromEmail,
+      fromEmail: validFrom ? parsedApiFrom.fromEmail : '',
       fromName: parsedApiFrom.fromName,
       secure: true,
       requireTls: true,
@@ -298,6 +309,77 @@ export const getEffectiveEmailSettings = () => {
 };
 
 export const getEffectiveSmtpSettings = getEffectiveEmailSettings;
+
+/**
+ * Centralized provider-aware email availability check across Brevo/Resend HTTPS APIs and SMTP.
+ */
+export const getEmailDeliveryAvailability = () => {
+  const effective = getEffectiveEmailSettings();
+  if (effective.transportType === 'https_api') {
+    const label = effective.provider === 'brevo' ? 'Brevo' : 'Resend';
+    if (!effective.configured) {
+      return {
+        available: false,
+        configured: false,
+        enabled: true,
+        transportType: 'https_api',
+        provider: effective.provider,
+        mode: effective.mode,
+        reasonCode: 'HTTPS_EMAIL_NOT_CONFIGURED',
+        reason: `${label} HTTPS email delivery is selected, but EMAIL_API_KEY or EMAIL_FROM is missing or invalid.`,
+      };
+    }
+    return {
+      available: true,
+      configured: true,
+      enabled: true,
+      transportType: 'https_api',
+      provider: effective.provider,
+      mode: effective.mode,
+      reasonCode: null,
+      reason: null,
+    };
+  }
+
+  if (effective.enabled && effective.configured) {
+    return {
+      available: true,
+      configured: true,
+      enabled: true,
+      transportType: 'smtp',
+      provider: effective.provider,
+      mode: effective.mode,
+      reasonCode: null,
+      reason: null,
+    };
+  }
+
+  if (effective.enabled && !effective.configured) {
+    return {
+      available: false,
+      configured: false,
+      enabled: true,
+      transportType: 'smtp',
+      provider: effective.provider,
+      mode: effective.mode,
+      reasonCode: 'SMTP_NOT_CONFIGURED',
+      reason: 'SMTP email delivery is enabled, but SMTP host, sender, or credentials are incomplete.',
+    };
+  }
+
+  return {
+    available: false,
+    configured: false,
+    enabled: false,
+    transportType: 'smtp',
+    provider: 'disabled',
+    mode: 'disabled',
+    reasonCode: 'EMAIL_DELIVERY_DISABLED',
+    reason: 'Email delivery is unavailable because no email provider (Brevo, Resend, or SMTP) is enabled and configured.',
+  };
+};
+
+export const isEmailDeliveryAvailable = () => getEmailDeliveryAvailability().available;
 
 /**
  * Initialize or reuse nodemailer transporter without ever bypassing TLS certificate validation.
@@ -363,9 +445,17 @@ const sendViaHttpsApi = async (settings, { to, subject, html, text }) => {
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw Object.assign(new Error(body?.message || `Brevo API error (${response.status})`), {
+      if (response.status === 401 || response.status === 403) {
+        emailDiagnostics.lastVerifiedAt = new Date().toISOString();
+        emailDiagnostics.lastVerificationOk = false;
+        emailDiagnostics.lastVerificationError = `Brevo API authentication rejected (${response.status}).`;
+      }
+      const rawMsg = typeof body?.message === 'string' && !body.message.includes(settings.apiKey)
+        ? body.message
+        : `Brevo API error (${response.status})`;
+      throw Object.assign(new Error(rawMsg), {
         code: 'HTTPS_EMAIL_FAILED',
-        status: response.status >= 500 ? 502 : 400,
+        status: response.status >= 500 ? 502 : (response.status === 401 || response.status === 403 ? 503 : 400),
       });
     }
     return { messageId: body?.messageId || null };
@@ -388,9 +478,17 @@ const sendViaHttpsApi = async (settings, { to, subject, html, text }) => {
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw Object.assign(new Error(body?.message || `Resend API error (${response.status})`), {
+    if (response.status === 401 || response.status === 403) {
+      emailDiagnostics.lastVerifiedAt = new Date().toISOString();
+      emailDiagnostics.lastVerificationOk = false;
+      emailDiagnostics.lastVerificationError = `Resend API authentication rejected (${response.status}).`;
+    }
+    const rawMsg = typeof body?.message === 'string' && !body.message.includes(settings.apiKey)
+      ? body.message
+      : `Resend API error (${response.status})`;
+    throw Object.assign(new Error(rawMsg), {
       code: 'HTTPS_EMAIL_FAILED',
-      status: response.status >= 500 ? 502 : 400,
+      status: response.status >= 500 ? 502 : (response.status === 401 || response.status === 403 ? 503 : 400),
     });
   }
   return { messageId: body?.id || null };
@@ -400,27 +498,123 @@ export const verifySmtpConnection = async () => {
   const email = getEffectiveEmailSettings();
   const checkedAt = new Date().toISOString();
   if (email.transportType === 'https_api') {
+    if (!email.configured) {
+      const label = email.provider === 'brevo' ? 'Brevo' : 'Resend';
+      emailDiagnostics.lastVerifiedAt = checkedAt;
+      emailDiagnostics.lastVerificationOk = false;
+      emailDiagnostics.lastVerificationError = `${label} HTTPS API key or verified sender address (EMAIL_FROM) is missing or invalid.`;
+      return {
+        ok: false,
+        configured: false,
+        available: false,
+        providerAccepted: emailDiagnostics.acceptedCount > 0,
+        mode: email.mode,
+        transportType: 'https_api',
+        provider: email.provider,
+        host: email.host,
+        port: 443,
+        checkedAt,
+        error: emailDiagnostics.lastVerificationError,
+      };
+    }
+
+    if (email.provider === 'brevo') {
+      try {
+        const res = await fetch('https://api.brevo.com/v3/account', {
+          method: 'GET',
+          headers: { 'api-key': email.apiKey },
+          signal: AbortSignal.timeout(8000),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = res.status === 401 || res.status === 403
+            ? `Brevo API key unauthorized (${res.status}).`
+            : (body?.message && !String(body.message).includes(email.apiKey)
+              ? body.message
+              : `Brevo API verification failed (${res.status}).`);
+          emailDiagnostics.lastVerifiedAt = checkedAt;
+          emailDiagnostics.lastVerificationOk = false;
+          emailDiagnostics.lastVerificationError = msg;
+          return {
+            ok: false,
+            configured: true,
+            available: false,
+            providerAccepted: emailDiagnostics.acceptedCount > 0,
+            mode: email.mode,
+            transportType: 'https_api',
+            provider: 'brevo',
+            host: email.host,
+            port: 443,
+            checkedAt,
+            error: msg,
+          };
+        }
+        emailDiagnostics.lastVerifiedAt = checkedAt;
+        emailDiagnostics.lastVerificationOk = true;
+        emailDiagnostics.lastVerificationError = null;
+        return {
+          ok: true,
+          configured: true,
+          available: true,
+          providerAccepted: emailDiagnostics.acceptedCount > 0,
+          mode: email.mode,
+          transportType: 'https_api',
+          provider: 'brevo',
+          host: email.host,
+          port: 443,
+          checkedAt,
+        };
+      } catch (err) {
+        const msg = `Brevo API connectivity check failed: ${err.message}`;
+        emailDiagnostics.lastVerifiedAt = checkedAt;
+        emailDiagnostics.lastVerificationOk = false;
+        emailDiagnostics.lastVerificationError = msg;
+        return {
+          ok: false,
+          configured: true,
+          available: false,
+          providerAccepted: emailDiagnostics.acceptedCount > 0,
+          mode: email.mode,
+          transportType: 'https_api',
+          provider: 'brevo',
+          host: email.host,
+          port: 443,
+          checkedAt,
+          error: msg,
+        };
+      }
+    }
+
     emailDiagnostics.lastVerifiedAt = checkedAt;
-    emailDiagnostics.lastVerificationOk = email.configured;
-    emailDiagnostics.lastVerificationError = email.configured ? null : 'HTTPS email API key or sender address missing.';
+    emailDiagnostics.lastVerificationOk = true;
+    emailDiagnostics.lastVerificationError = null;
     return {
-      ok: email.configured,
+      ok: true,
+      configured: true,
+      available: true,
+      providerAccepted: emailDiagnostics.acceptedCount > 0,
       mode: email.mode,
+      transportType: 'https_api',
       provider: email.provider,
       host: email.host,
       port: 443,
       checkedAt,
-      ...(email.configured ? {} : { error: emailDiagnostics.lastVerificationError }),
     };
   }
   const { transport, smtp } = getTransporter();
   if (!smtp.configured || transport.isFallback) {
     emailDiagnostics.lastVerifiedAt = checkedAt;
     emailDiagnostics.lastVerificationOk = false;
-    emailDiagnostics.lastVerificationError = 'SMTP is disabled or missing host/credentials.';
+    emailDiagnostics.lastVerificationError = smtp.enabled
+      ? 'SMTP is enabled but host, sender, or credentials are incomplete.'
+      : 'SMTP email delivery is disabled.';
     return {
       ok: false,
+      configured: smtp.configured,
+      available: false,
+      providerAccepted: emailDiagnostics.acceptedCount > 0,
       mode: smtp.mode,
+      transportType: 'smtp',
       provider: smtp.provider,
       checkedAt,
       error: emailDiagnostics.lastVerificationError,
@@ -434,7 +628,11 @@ export const verifySmtpConnection = async () => {
     emailDiagnostics.lastVerificationError = null;
     return {
       ok: true,
+      configured: true,
+      available: true,
+      providerAccepted: emailDiagnostics.acceptedCount > 0,
       mode: smtp.mode,
+      transportType: 'smtp',
       provider: smtp.provider,
       host: smtp.host,
       port: smtp.port,
@@ -446,7 +644,11 @@ export const verifySmtpConnection = async () => {
     emailDiagnostics.lastVerificationError = err.message;
     return {
       ok: false,
+      configured: smtp.configured,
+      available: false,
+      providerAccepted: emailDiagnostics.acceptedCount > 0,
       mode: smtp.mode,
+      transportType: 'smtp',
       provider: smtp.provider,
       host: smtp.host,
       port: smtp.port,
@@ -455,6 +657,8 @@ export const verifySmtpConnection = async () => {
     };
   }
 };
+
+export const verifyEmailConnection = verifySmtpConnection;
 
 export const sendEmailMessage = async ({
   to,
@@ -525,7 +729,14 @@ export const sendEmailMessage = async ({
       throw Object.assign(new Error(reason), { code: 'SMTP_NOT_CONFIGURED', status: 503 });
     }
     const res = await transport.sendMail({ from: smtp.from, to, subject, html, text });
-    return { ...res, acceptedBySmtp: false, disabledFallback: true, mode: smtp.mode, provider: smtp.provider };
+    return {
+      ...res,
+      acceptedBySmtp: false,
+      acceptedByEmailProvider: false,
+      disabledFallback: true,
+      mode: smtp.mode,
+      provider: smtp.provider,
+    };
   }
 
   try {
@@ -566,6 +777,7 @@ export const sendEmailMessage = async ({
     return {
       ...result,
       acceptedBySmtp: true,
+      acceptedByEmailProvider: true,
       mode: smtp.mode,
       provider: smtp.provider,
     };
@@ -646,10 +858,10 @@ export const sendOtpEmail = async (to, otp, purpose = 'signup', options = {}) =>
     strictDelivery: Boolean(options.strictDelivery),
   });
 
-  if (result.acceptedBySmtp) {
-    logger.info({ to: maskRecipient(to), purpose, mode: result.mode, provider: result.provider, messageId: result.messageId }, 'OTP email accepted by SMTP');
+  if (result.acceptedByEmailProvider || result.acceptedBySmtp) {
+    logger.info({ to: maskRecipient(to), purpose, mode: result.mode, provider: result.provider, messageId: result.messageId }, 'OTP email accepted by provider');
   } else {
-    logger.warn({ to: maskRecipient(to), purpose, mode: result.mode }, 'OTP email skipped because SMTP is disabled');
+    logger.warn({ to: maskRecipient(to), purpose, mode: result.mode }, 'OTP email skipped because email delivery is disabled');
   }
   return result;
 };
@@ -998,18 +1210,48 @@ export const sendAdminTestEmail = async (to) => {
   return result;
 };
 
+export const resetEmailDiagnosticsForTests = () => {
+  emailDiagnostics.acceptedCount = 0;
+  emailDiagnostics.failedCount = 0;
+  emailDiagnostics.lastVerifiedAt = null;
+  emailDiagnostics.lastVerificationOk = null;
+  emailDiagnostics.lastVerificationError = null;
+  emailDiagnostics.lastAcceptedAt = null;
+  emailDiagnostics.lastError = null;
+  emailDiagnostics.recentDeliveries = [];
+};
+
 export const getEmailDiagnostics = () => {
-  const smtp = getEffectiveSmtpSettings();
+  const email = getEffectiveEmailSettings();
+  const availability = getEmailDeliveryAvailability();
+  const providerAvailable = Boolean(availability.available && emailDiagnostics.lastVerificationOk !== false);
+  const providerAccepted = emailDiagnostics.acceptedCount > 0;
+  const configurationState = !email.enabled
+    ? 'disabled'
+    : (email.configured ? 'configured' : 'incomplete');
+  const availabilityState = !email.enabled
+    ? 'disabled'
+    : (!email.configured || emailDiagnostics.lastVerificationOk === false
+      ? 'unavailable'
+      : (emailDiagnostics.lastVerificationOk === true || providerAccepted ? 'available' : 'configured_unverified'));
+
   return {
-    enabled: smtp.enabled,
-    configured: smtp.configured,
-    mode: smtp.mode,
-    provider: smtp.provider,
-    developmentCapture: smtp.developmentCapture,
-    requireTls: smtp.requireTls,
-    host: smtp.host || null,
-    port: smtp.configured ? smtp.port : null,
-    from: smtp.fromEmail,
+    enabled: email.enabled,
+    configured: email.configured,
+    available: providerAvailable,
+    providerVerified: emailDiagnostics.lastVerificationOk === true,
+    providerAccepted,
+    inboxDeliveryConfirmed: false,
+    configurationState,
+    availabilityState,
+    transportType: email.transportType,
+    mode: email.mode,
+    provider: email.provider,
+    developmentCapture: email.developmentCapture,
+    requireTls: email.requireTls,
+    host: email.host || null,
+    port: email.configured ? email.port : null,
+    from: email.fromEmail,
     acceptedCount: emailDiagnostics.acceptedCount,
     failedCount: emailDiagnostics.failedCount,
     lastVerifiedAt: emailDiagnostics.lastVerifiedAt,
@@ -1022,7 +1264,10 @@ export const getEmailDiagnostics = () => {
 };
 
 export default {
+  getEffectiveEmailSettings,
   getEffectiveSmtpSettings,
+  getEmailDeliveryAvailability,
+  isEmailDeliveryAvailable,
   getEmailDiagnostics,
   sendAdminTestEmail,
   sendEmailMessage,
@@ -1034,4 +1279,5 @@ export default {
   sendOtpEmail,
   sendSecurityNotificationEmail,
   verifySmtpConnection,
+  verifyEmailConnection,
 };

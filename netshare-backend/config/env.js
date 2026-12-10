@@ -34,12 +34,14 @@ export const validateProductionSecurityConfig = (envVars = process.env) => {
   const hasHttpsEmailApi =
     ['resend', 'brevo'].includes(emailProviderRaw) ||
     Boolean(envVars.RESEND_API_KEY || envVars.BREVO_API_KEY || (emailProviderRaw !== 'smtp' && emailProviderRaw !== 'disabled' && envVars.EMAIL_API_KEY));
+  const isUnfilledPlaceholder = (val) => /^(__REQUIRED_|__OPTIONAL_)/i.test(String(val || '').trim());
   if (hasHttpsEmailApi) {
-    const apiKey = envVars.EMAIL_API_KEY || envVars.RESEND_API_KEY || envVars.BREVO_API_KEY;
-    if (!apiKey) {
+    const apiKey = String(envVars.EMAIL_API_KEY || envVars.RESEND_API_KEY || envVars.BREVO_API_KEY || '').trim();
+    const sender = String(envVars.EMAIL_FROM || envVars.SMTP_FROM || '').trim();
+    if (!apiKey || isUnfilledPlaceholder(apiKey)) {
       errors.push('FATAL: Missing EMAIL_API_KEY / RESEND_API_KEY / BREVO_API_KEY for HTTPS email delivery');
     }
-    if (!envVars.EMAIL_FROM && !envVars.SMTP_FROM) {
+    if (!sender || isUnfilledPlaceholder(sender) || !sender.includes('@')) {
       errors.push('FATAL: EMAIL_FROM or SMTP_FROM is required for HTTPS email delivery');
     }
   } else if (envVars.SMTP_ENABLED === 'true') {

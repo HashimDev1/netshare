@@ -787,14 +787,17 @@ export const testAdminSmtpEmail = async (req, res) => {
         dispatchError = err.message;
       }
     }
-    const ok = Boolean(verifyRes.ok && dispatchRes?.acceptedBySmtp);
+    const ok = Boolean(verifyRes.ok && (dispatchRes?.acceptedByEmailProvider ?? dispatchRes?.acceptedBySmtp));
     const report = await buildInfrastructureStatus({ refresh: false, includeDetails: true });
+    const acceptedByProvider = Boolean(dispatchRes?.acceptedByEmailProvider ?? dispatchRes?.acceptedBySmtp);
     const payload = {
       verification: {
         ok,
         verify: verifyRes,
         messageId: dispatchRes?.messageId || null,
-        acceptedBySmtp: Boolean(dispatchRes?.acceptedBySmtp),
+        acceptedBySmtp: acceptedByProvider,
+        acceptedByEmailProvider: acceptedByProvider,
+        transportType: verifyRes.transportType || null,
         mode: verifyRes.mode,
         provider: verifyRes.provider || null,
         error: dispatchError || verifyRes.error || null,
@@ -803,12 +806,12 @@ export const testAdminSmtpEmail = async (req, res) => {
     };
     if (!ok) {
       return res.status(503).json({
-        message: dispatchError || verifyRes.error || 'SMTP verification failed',
+        message: dispatchError || verifyRes.error || 'Email delivery verification failed',
         ...payload,
       });
     }
     return res.json(payload);
   } catch (error) {
-    return res.status(500).json({ message: 'SMTP test failed', error: error.message });
+    return res.status(500).json({ message: 'Email delivery test failed', error: error.message });
   }
 };
