@@ -76,6 +76,14 @@ ml-service/.pytest_cache/
 # Local developer binaries & runtime pids (Memurai, Mailpit)
 local-tools/
 
+# Android signing & release artifacts
+*.jks
+*.keystore
+*.p12
+key.properties
+*.apk
+*.aab
+
 # Browser debug temp profiles
 .chrome_temp_*/
 

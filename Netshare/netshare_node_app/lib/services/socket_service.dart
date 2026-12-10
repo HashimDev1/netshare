@@ -20,6 +20,7 @@ class NodeSocketService {
   static bool _connectInFlight = false;
   static Function(String message)? onLog;
   static Function(bool isOnline)? onStatusChange;
+  static Function(String message, bool authFailure)? onConnectionError;
   static VoidCallback? onEgressReverifyRequested;
 
   static bool get isConnected => _isConnected;
@@ -164,11 +165,11 @@ class NodeSocketService {
             text.contains('401') ||
             text.toLowerCase().contains('auth') ||
             text.toLowerCase().contains('token');
-        onLog?.call(
-          authFailure
-              ? 'Socket.IO authentication failed. Sign in again.'
-              : 'Socket.IO connection error: $text',
-        );
+        final msg = authFailure
+            ? 'Socket.IO authentication failed. Sign in again.'
+            : 'Socket.IO connection error: $text';
+        onLog?.call(msg);
+        onConnectionError?.call(msg, authFailure);
       });
 
       socket.onReconnectAttempt((attempt) {

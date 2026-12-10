@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Sun, Eye, EyeOff, ArrowUpRight, Check } from "lucide-react";
+import { Sun, Eye, EyeOff, ArrowUpRight, Check, Download } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import { useAuth } from "../../context/authState";
 import { getAuthorizedHomeRoute, savePendingVerification } from "../../context/authSessionHelpers";
+import AndroidDownloadModal from "../../components/common/AndroidDownloadModal";
 import "./Register.css";
 
 function Register() {
@@ -14,6 +15,7 @@ function Register() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [androidModalOpen, setAndroidModalOpen] = useState(false);
 
   const [form, setForm] = useState({
     name: "",
@@ -356,6 +358,26 @@ function Register() {
                       Log in &raquo;
                     </Link>
                   </p>
+                  <p className="ps-link-line" style={{ marginTop: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => setAndroidModalOpen(true)}
+                      className="ps-link-action"
+                      style={{
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        font: "inherit",
+                      }}
+                    >
+                      <Download size={13} />
+                      <span>Download NetShare Android App (Node APK)</span>
+                    </button>
+                  </p>
                 </div>
               </form>
             </div>
@@ -374,6 +396,10 @@ function Register() {
           </nav>
         </div>
       </footer>
+      <AndroidDownloadModal
+        open={androidModalOpen}
+        onClose={() => setAndroidModalOpen(false)}
+      />
     </div>
   );
 }

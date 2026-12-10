@@ -11,6 +11,35 @@ import 'socket_service.dart';
 import 'node_service.dart';
 import 'vpn_service.dart';
 
+enum NodeConnectionPhase {
+  disconnected,
+  connecting,
+  connected,
+  reconnecting,
+  disconnecting,
+  error,
+}
+
+@immutable
+class NodeConnectionState {
+  final NodeConnectionPhase phase;
+  final String? errorMessage;
+  final bool participationConfirmed;
+  final bool socketConfirmed;
+
+  const NodeConnectionState({
+    required this.phase,
+    this.errorMessage,
+    this.participationConfirmed = false,
+    this.socketConfirmed = false,
+  });
+
+  bool get isConnected =>
+      phase == NodeConnectionPhase.connected &&
+      participationConfirmed &&
+      socketConfirmed;
+}
+
 class ForegroundNodeService {
   static const MethodChannel _backgroundChannel = MethodChannel(
     'io.netshare.node/background_control',
@@ -24,6 +53,8 @@ class ForegroundNodeService {
   static const String _prefDesiredRunning = 'netshare_node_desired_running';
 
   static bool _isRunning = false;
+  static bool _participationConfirmed = false;
+  static bool _isDisconnecting = false;
   static bool _bridgeInitialized = false;
   static StreamSubscription<dynamic>? _nativeEventSub;
   static int _transitionEpoch = 0;
@@ -37,11 +68,40 @@ class ForegroundNodeService {
   static final ValueNotifier<bool> isOnlineNotifier = ValueNotifier<bool>(
     false,
   );
+  static final ValueNotifier<NodeConnectionState> connectionStateNotifier =
+      ValueNotifier<NodeConnectionState>(
+    const NodeConnectionState(phase: NodeConnectionPhase.disconnected),
+  );
   static final List<String> executionLogs = [];
   static final ValueNotifier<List<String>> logsNotifier =
       ValueNotifier<List<String>>([]);
 
   static bool get isRunning => _isRunning;
+  static NodeConnectionState get connectionState => connectionStateNotifier.value;
+
+  static void _publishConnectionState(
+    NodeConnectionPhase phase, {
+    String? errorMessage,
+  }) {
+    connectionStateNotifier.value = NodeConnectionState(
+      phase: phase,
+      errorMessage: errorMessage,
+      participationConfirmed: _participationConfirmed,
+      socketConfirmed: isOnlineNotifier.value,
+    );
+  }
+
+  @visibleForTesting
+  static void setConnectionStateForTesting(NodeConnectionState state) {
+    _participationConfirmed = state.participationConfirmed;
+    _isRunning = state.phase == NodeConnectionPhase.connected ||
+        state.phase == NodeConnectionPhase.connecting ||
+        state.phase == NodeConnectionPhase.reconnecting;
+    _isDisconnecting = state.phase == NodeConnectionPhase.disconnecting;
+    isRunningNotifier.value = _isRunning;
+    isOnlineNotifier.value = state.socketConfirmed;
+    connectionStateNotifier.value = state;
+  }
 
   /// Initializes listeners to the Android persistent foreground service and
   /// checks whether the OS already kept the native service running across
@@ -111,10 +171,18 @@ class ForegroundNodeService {
 
       if (nativeRunning && desired && hasSession) {
         _isRunning = true;
+        _participationConfirmed = true;
         isRunningNotifier.value = true;
         _attachSocketCallbacks();
-        if (!NodeSocketService.isConnected) {
-          await NodeSocketService.connect(serverUrl: BackendConfig.socketOrigin);
+        if (NodeSocketService.isConnected) {
+          isOnlineNotifier.value = true;
+          _publishConnectionState(NodeConnectionPhase.connected);
+        } else {
+          _publishConnectionState(NodeConnectionPhase.reconnecting);
+          final connected = await NodeSocketService.connect(serverUrl: BackendConfig.socketOrigin);
+          if (_isRunning && !connected) {
+            _publishConnectionState(NodeConnectionPhase.reconnecting);
+          }
         }
         EgressProbeService.startPeriodicVerification();
         unawaited(_verifyEgressAndSyncNotification(reason: 'engine_reattach'));
@@ -182,8 +250,11 @@ class ForegroundNodeService {
   }) async {
     final wasRunning = _isRunning;
     _isRunning = false;
+    _participationConfirmed = false;
+    _isDisconnecting = false;
     isRunningNotifier.value = false;
     isOnlineNotifier.value = false;
+    _publishConnectionState(NodeConnectionPhase.disconnected);
     if (!wasRunning) return;
 
     _addLog('Foreground node service stopped ($reason). Cleaning up session...');
@@ -200,11 +271,36 @@ class ForegroundNodeService {
     NodeSocketService.onLog = (log) {
       _addLog(log);
     };
+    NodeSocketService.onConnectionError = (message, authFailure) {
+      if (!_isRunning || _isDisconnecting) return;
+      if (authFailure) {
+        _participationConfirmed = false;
+        isOnlineNotifier.value = false;
+        _publishConnectionState(
+          NodeConnectionPhase.error,
+          errorMessage: message,
+        );
+        unawaited(stop(keepErrorState: true));
+      } else if (_participationConfirmed) {
+        _publishConnectionState(NodeConnectionPhase.reconnecting);
+      }
+    };
     NodeSocketService.onStatusChange = (isOnline) {
       isOnlineNotifier.value = isOnline;
       _addLog(
         isOnline ? "Node Agent Status: ONLINE" : "Node Agent Status: OFFLINE",
       );
+      if (!_isDisconnecting && _isRunning) {
+        if (isOnline && _participationConfirmed) {
+          _publishConnectionState(NodeConnectionPhase.connected);
+        } else if (!isOnline) {
+          _publishConnectionState(
+            _participationConfirmed
+                ? NodeConnectionPhase.reconnecting
+                : NodeConnectionPhase.connecting,
+          );
+        }
+      }
       if (isOnline && _isRunning && !EgressProbeService.current.verified) {
         unawaited(_verifyEgressAndSyncNotification(reason: 'socket_reconnected'));
       }
@@ -349,10 +445,16 @@ class ForegroundNodeService {
   static Future<void> start({String? customServerUrl, String? apiKey}) async {
     if (_isRunning) return;
 
+    _isDisconnecting = false;
+    _participationConfirmed = false;
+    _publishConnectionState(NodeConnectionPhase.connecting);
+
     final hasVerifiedSession = await AuthService.hasValidVerifiedSession();
     if (!hasVerifiedSession) {
+      const msg = 'Verify your email and sign in before starting node participation.';
       _addLog('Participation blocked: verified authentication session required.');
-      throw StateError('Verify your email and sign in before starting node participation.');
+      _publishConnectionState(NodeConnectionPhase.error, errorMessage: msg);
+      throw StateError(msg);
     }
 
     await initBridge();
@@ -382,10 +484,17 @@ class ForegroundNodeService {
 
     try {
       await NodeService.startParticipation();
+      _participationConfirmed = true;
       _addLog("Participation session marked active in Control Plane.");
     } catch (e) {
       _isRunning = false;
+      _participationConfirmed = false;
       isRunningNotifier.value = false;
+      isOnlineNotifier.value = false;
+      _publishConnectionState(
+        NodeConnectionPhase.error,
+        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+      );
       _addLog('Participation start refused: $e');
       rethrow;
     }
@@ -402,7 +511,9 @@ class ForegroundNodeService {
     } on StateError catch (e) {
       _addLog('WebRTC ICE configuration error: ${e.message}');
       _isRunning = false;
+      _participationConfirmed = false;
       isRunningNotifier.value = false;
+      _publishConnectionState(NodeConnectionPhase.error, errorMessage: e.message);
       rethrow;
     }
 
@@ -417,12 +528,14 @@ class ForegroundNodeService {
     } on PlatformException catch (e) {
       await _persistDesiredRunning(false);
       _isRunning = false;
+      _participationConfirmed = false;
       isRunningNotifier.value = false;
       try {
         await NodeService.stopParticipation();
       } catch (_) {}
       final message = e.message ?? 'Unable to start Android foreground service';
       _addLog('Foreground service failed to start: $message');
+      _publishConnectionState(NodeConnectionPhase.error, errorMessage: message);
       throw StateError(message);
     }
 
@@ -433,10 +546,16 @@ class ForegroundNodeService {
       serverUrl: serverUrl,
       apiKey: apiKey,
     );
-    if (!connected) {
-      _addLog(
-        'Node participation is active, but signaling is offline. Auto-reconnect remains active.',
-      );
+    if (_isRunning && !_isDisconnecting) {
+      if (connected && NodeSocketService.isConnected) {
+        isOnlineNotifier.value = true;
+        _publishConnectionState(NodeConnectionPhase.connected);
+      } else {
+        _publishConnectionState(NodeConnectionPhase.reconnecting);
+        _addLog(
+          'Node participation is active, but signaling is offline. Auto-reconnect remains active.',
+        );
+      }
     }
 
     EgressProbeService.startPeriodicVerification();
@@ -450,8 +569,11 @@ class ForegroundNodeService {
       return false;
     }
     if (!_isRunning) return true;
+    _publishConnectionState(NodeConnectionPhase.reconnecting);
     final ok = await NodeSocketService.reconnect();
-    if (ok) {
+    if (ok && NodeSocketService.isConnected && _participationConfirmed) {
+      isOnlineNotifier.value = true;
+      _publishConnectionState(NodeConnectionPhase.connected);
       unawaited(_verifyEgressAndSyncNotification(reason: 'manual_retry'));
     }
     return ok;
@@ -461,6 +583,7 @@ class ForegroundNodeService {
     await initBridge();
     final health = await BackendConnectivityService.instance.check();
     if (_isRunning && health.isConnected && !NodeSocketService.isConnected) {
+      _publishConnectionState(NodeConnectionPhase.reconnecting);
       await NodeSocketService.reconnect();
     }
     if (_isRunning) {
@@ -469,15 +592,24 @@ class ForegroundNodeService {
   }
 
   /// Stops the persistent native foreground node service and disconnects cleanly
-  static Future<void> stop() async {
+  static Future<void> stop({bool keepErrorState = false}) async {
     if (!_isRunning) {
       await _persistDesiredRunning(false);
       try {
         await _backgroundChannel.invokeMethod('stopForegroundAgent');
       } catch (_) {}
+      if (!keepErrorState) {
+        _participationConfirmed = false;
+        isOnlineNotifier.value = false;
+        _publishConnectionState(NodeConnectionPhase.disconnected);
+      }
       return;
     }
 
+    _isDisconnecting = true;
+    if (!keepErrorState) {
+      _publishConnectionState(NodeConnectionPhase.disconnecting);
+    }
     _addLog("Stopping NetShare Node Agent...");
     EgressProbeService.stopPeriodicVerification();
     EgressProbeService.markUnverified(reason: 'Participation stopped');
@@ -496,8 +628,13 @@ class ForegroundNodeService {
     }
 
     _isRunning = false;
+    _participationConfirmed = false;
+    _isDisconnecting = false;
     isRunningNotifier.value = false;
     isOnlineNotifier.value = false;
+    if (!keepErrorState) {
+      _publishConnectionState(NodeConnectionPhase.disconnected);
+    }
     _addLog("Node Agent is now offline.");
   }
 

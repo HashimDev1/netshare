@@ -78,9 +78,9 @@ void main() {
 
         await tester.pumpAndSettle();
 
-        expect(find.text('Not participating'), findsOneWidget);
-        expect(find.text('Start Participation'), findsOneWidget);
-        expect(find.text('Participating'), findsNothing);
+        expect(find.text('Disconnected'), findsOneWidget);
+        expect(find.text('Tap to Connect'), findsOneWidget);
+        expect(find.text('Participation Active'), findsNothing);
         expect(find.text('Region: Waiting for verification'), findsOneWidget);
       },
     );

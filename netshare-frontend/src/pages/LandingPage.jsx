@@ -6,11 +6,13 @@ import {
   Copy,
   ChevronDown,
   ArrowRight,
+  Download,
   Menu,
   X,
   Play,
   RotateCcw,
 } from "lucide-react";
+import AndroidDownloadModal from "../components/common/AndroidDownloadModal";
 import "./LandingPage.css";
 
 const marqueeItems = [
@@ -31,6 +33,7 @@ export default function LandingPage() {
   // Navigation states
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeDropdown, setActiveDropdown] = useState(null);
+  const [androidModalOpen, setAndroidModalOpen] = useState(false);
 
   // Interactive Code & Demo states
   const [activeTab, setActiveTab] = useState("submit");
@@ -504,6 +507,14 @@ Content-Type: application/json
               >
                 <span>Become a Node</span>
                 <ArrowRight size={14} className="nh-btn-arrow" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setAndroidModalOpen(true)}
+                className="nh-btn-pill-dark"
+              >
+                <Download size={14} />
+                <span>Download Android App</span>
               </button>
             </div>
 
@@ -1311,6 +1322,11 @@ Content-Type: application/json
           </div>
         </div>
       </footer>
+
+      <AndroidDownloadModal
+        open={androidModalOpen}
+        onClose={() => setAndroidModalOpen(false)}
+      />
     </div>
   );
 }

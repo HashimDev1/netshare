@@ -27,6 +27,7 @@ import 'package:netshare_node_app/screens/transaction_history_screen.dart';
 import 'package:netshare_node_app/screens/wallet_screen.dart';
 import 'package:netshare_node_app/screens/withdrawals_screen.dart';
 import 'package:netshare_node_app/services/api_service.dart';
+import 'package:netshare_node_app/services/foreground_node_service.dart';
 import 'package:netshare_node_app/services/vpn_service.dart';
 import 'package:netshare_node_app/services/wallet_cache_service.dart';
 
@@ -106,11 +107,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('NetShare'), findsOneWidget);
-      expect(find.text('Not participating'), findsOneWidget);
-      expect(find.text('Start Participation'), findsOneWidget);
+      expect(find.text('Disconnected'), findsOneWidget);
+      expect(find.text('Tap to Connect'), findsOneWidget);
       expect(find.text('120 cr'), findsOneWidget);
       expect(find.text('5'), findsOneWidget);
-      expect(find.text('418 MB'), findsOneWidget);
       expect(find.text('Region: Pakistan · Verified'), findsOneWidget);
 
       // Zero raw localhost/ADB details on Home UI.
@@ -135,6 +135,94 @@ void main() {
       await tester.tap(find.text('Profile'));
       await tester.pumpAndSettle();
       expect(find.text('Personal information'), findsOneWidget);
+    });
+
+    testWidgets('renders all real ForegroundNodeService connection states accurately', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: NodeDashboardScreen(
+            nodeLoader: () async => {
+              'node': {
+                '_id': 'node-1',
+                'deviceName': 'Pixel 7 Node',
+                'deviceId': 'pixel-7',
+                'region': 'Pakistan',
+                'countryName': 'Pakistan',
+                'egressVerified': true,
+                'status': 'standby',
+                'bandwidthLimitMB': 2000,
+                'usedBandwidthMB': 418,
+                'speedCapMbps': 25,
+                'maxConcurrentTasks': 2,
+                'currentActiveTasks': 0,
+              },
+            },
+            dashboardLoader: () async => {'creditsEarned': 120, 'bandwidthUsed': 418},
+            evidenceLoader: () async => {'completedTasks': 5, 'results': [], 'sessions': []},
+            walletLoader: () async => {
+              'wallet': {'_id': 'w1', 'userId': 'u1', 'balance': 120, 'earnedCredits': 120, 'spentCredits': 0},
+            },
+            taskLoader: () async => {'assignedTask': null},
+            profileLoader: () async => {'user': {'_id': 'u1', 'name': 'Hashim', 'role': 'node_participant'}},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      ForegroundNodeService.setConnectionStateForTesting(
+        const NodeConnectionState(phase: NodeConnectionPhase.connecting),
+      );
+      await tester.pump();
+      expect(find.text('Connecting'), findsOneWidget);
+      expect(find.text('Establishing connection'), findsOneWidget);
+
+      ForegroundNodeService.setConnectionStateForTesting(
+        const NodeConnectionState(
+          phase: NodeConnectionPhase.connected,
+          participationConfirmed: true,
+          socketConfirmed: true,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Connected'), findsOneWidget);
+      expect(find.text('Participation Active'), findsOneWidget);
+
+      ForegroundNodeService.setConnectionStateForTesting(
+        const NodeConnectionState(
+          phase: NodeConnectionPhase.reconnecting,
+          participationConfirmed: true,
+          socketConfirmed: false,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Reconnecting'), findsOneWidget);
+      expect(find.text('Restoring connection'), findsOneWidget);
+
+      ForegroundNodeService.setConnectionStateForTesting(
+        const NodeConnectionState(phase: NodeConnectionPhase.disconnecting),
+      );
+      await tester.pump();
+      expect(find.text('Disconnecting'), findsOneWidget);
+      expect(find.text('Stopping participation'), findsOneWidget);
+
+      ForegroundNodeService.setConnectionStateForTesting(
+        const NodeConnectionState(
+          phase: NodeConnectionPhase.error,
+          errorMessage: 'Control plane unavailable',
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Error'), findsOneWidget);
+      expect(find.text('Control plane unavailable'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+
+      ForegroundNodeService.setConnectionStateForTesting(
+        const NodeConnectionState(phase: NodeConnectionPhase.disconnected),
+      );
+      await tester.pump();
+      expect(find.text('Disconnected'), findsOneWidget);
+      expect(find.text('Tap to Connect'), findsOneWidget);
     });
 
     testWidgets('shows Registration required only when backend reports 404', (tester) async {
@@ -184,9 +272,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Backend unavailable'), findsOneWidget);
+      expect(find.text('Error'), findsOneWidget);
+      expect(find.text('Unable to reach NetShare. Check your connection and retry.'), findsOneWidget);
       expect(find.text('Retry Connection'), findsOneWidget);
-      expect(find.text('—'), findsNWidgets(4));
+      expect(find.text('—'), findsNWidgets(3));
       expect(find.text('Region: Unavailable'), findsOneWidget);
       expect(find.text('Register Node Device'), findsNothing);
     });

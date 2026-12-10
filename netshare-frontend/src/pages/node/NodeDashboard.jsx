@@ -7,8 +7,10 @@ import {
   Copy,
   Check,
   RefreshCw,
+  Download,
 } from "lucide-react";
 import NodeLayout from "../../layouts/NodeLayout";
+import AndroidDownloadModal from "../../components/common/AndroidDownloadModal";
 import StatsCard from "../../components/common/StatsCard";
 import StatusBadge from "../../components/common/StatusBadge";
 import LoadingSpinner from "../../components/common/LoadingSpinner";
@@ -32,6 +34,7 @@ function NodeDashboard() {
   const [actionLoading, setActionLoading] = useState(false);
   const [error, setError] = useState("");
   const [needsRegistration, setNeedsRegistration] = useState(false);
+  const [androidModalOpen, setAndroidModalOpen] = useState(false);
 
   // API Key state
   const [apiKey, setApiKey] = useState("");
@@ -275,7 +278,25 @@ function NodeDashboard() {
               {actionLoading ? "Registering Device..." : "Register Device & Continue"}
             </button>
           </form>
+
+          <div style={{ marginTop: "1.25rem", paddingTop: "1rem", borderTop: "1px solid rgba(255,255,255,0.08)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "0.86rem", color: "#a1a1aa" }}>
+              Participating from an Android phone? Install the mobile node app instead.
+            </span>
+            <button
+              type="button"
+              onClick={() => setAndroidModalOpen(true)}
+              className="settings-link-btn"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", background: "transparent" }}
+            >
+              <Download size={14} /> Download Android App
+            </button>
+          </div>
         </div>
+        <AndroidDownloadModal
+          open={androidModalOpen}
+          onClose={() => setAndroidModalOpen(false)}
+        />
       </NodeLayout>
     );
   }
@@ -360,6 +381,14 @@ function NodeDashboard() {
             <Link to="/node/participation" className="settings-link-btn">
               Configure Limits
             </Link>
+            <button
+              type="button"
+              onClick={() => setAndroidModalOpen(true)}
+              className="settings-link-btn"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", background: "transparent" }}
+            >
+              <Download size={14} /> Download Android App
+            </button>
           </div>
         </div>
 
@@ -550,6 +579,10 @@ function NodeDashboard() {
           </div>
         </div>
       </div>
+      <AndroidDownloadModal
+        open={androidModalOpen}
+        onClose={() => setAndroidModalOpen(false)}
+      />
     </NodeLayout>
   );
 }

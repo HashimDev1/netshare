@@ -536,8 +536,9 @@
 /* CTA Buttons directly underneath */
 .nh-hero-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   margin-bottom: 40px;
 }
 

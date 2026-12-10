@@ -91,7 +91,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('NetShare'), findsOneWidget);
-      expect(find.text('Start Participation'), findsOneWidget);
+      expect(find.text('Tap to Connect'), findsOneWidget);
     });
 
     testWidgets('Responsive render Activity screen at ${width.toInt()}dp', (tester) async {

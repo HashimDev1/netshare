@@ -19,6 +19,7 @@ import '../services/node_service.dart';
 import '../services/user_service.dart';
 import '../services/vpn_service.dart';
 import '../services/wallet_service.dart';
+import '../widgets/brand_logo.dart';
 import '../widgets/custom_button.dart';
 import '../widgets/netshare_ui.dart';
 import '../widgets/node_bottom_nav.dart';
@@ -64,7 +65,7 @@ class NodeDashboardScreen extends StatefulWidget {
 }
 
 class _NodeDashboardScreenState extends State<NodeDashboardScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   static const String _disclosurePrefKey = 'netshare_vpn_disclosure_accepted';
 
   int _currentTab = 0;
@@ -77,24 +78,39 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
 
   bool _isLoading = true;
   bool _isActionBusy = false;
+  bool _isStopping = false;
   bool _deviceUnregistered = false;
   bool _authRequired = false;
   bool _loadFailed = false;
   String? _statusMessage;
+  String? _actionErrorMessage;
 
   BatteryOptimizationStatus? _batteryStatus;
   bool _isRunning = false;
   bool _isOnline = false;
+  NodeConnectionState _serviceConnectionState =
+      ForegroundNodeService.connectionState;
   Timer? _telemetryTimer;
+  late final AnimationController _pulseController;
+
+  bool get _isWidgetTest =>
+      WidgetsBinding.instance.runtimeType.toString().contains('Test');
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    );
     _isRunning = ForegroundNodeService.isRunningNotifier.value;
     _isOnline = ForegroundNodeService.isOnlineNotifier.value;
+    _serviceConnectionState = ForegroundNodeService.connectionStateNotifier.value;
     ForegroundNodeService.isRunningNotifier.addListener(_onServiceStateChanged);
     ForegroundNodeService.isOnlineNotifier.addListener(_onServiceStateChanged);
+    ForegroundNodeService.connectionStateNotifier.addListener(_onServiceStateChanged);
+    _syncPulseAnimation();
     if (!_usesInjectedTestLoaders) {
       EgressProbeService.statusNotifier.addListener(_onLiveEgressChanged);
     }
@@ -121,9 +137,27 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
     WidgetsBinding.instance.removeObserver(this);
     ForegroundNodeService.isRunningNotifier.removeListener(_onServiceStateChanged);
     ForegroundNodeService.isOnlineNotifier.removeListener(_onServiceStateChanged);
+    ForegroundNodeService.connectionStateNotifier.removeListener(_onServiceStateChanged);
     EgressProbeService.statusNotifier.removeListener(_onLiveEgressChanged);
+    _pulseController.dispose();
     _telemetryTimer?.cancel();
     super.dispose();
+  }
+
+  void _syncPulseAnimation() {
+    if (_isWidgetTest) return;
+    final phase = _effectiveConnectionPhase();
+    final shouldPulse = phase == NodeConnectionPhase.connected ||
+        phase == NodeConnectionPhase.connecting ||
+        phase == NodeConnectionPhase.reconnecting;
+    if (shouldPulse) {
+      if (!_pulseController.isAnimating) {
+        _pulseController.repeat(reverse: true);
+      }
+    } else if (_pulseController.isAnimating) {
+      _pulseController.stop();
+      _pulseController.value = 0;
+    }
   }
 
   @override
@@ -141,7 +175,9 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
     setState(() {
       _isRunning = ForegroundNodeService.isRunningNotifier.value;
       _isOnline = ForegroundNodeService.isOnlineNotifier.value;
+      _serviceConnectionState = ForegroundNodeService.connectionStateNotifier.value;
     });
+    _syncPulseAnimation();
   }
 
   void _onLiveEgressChanged() {
@@ -316,18 +352,28 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
     if (_isActionBusy) return;
 
     if (_isRunning) {
-      setState(() => _isActionBusy = true);
+      setState(() {
+        _isActionBusy = true;
+        _isStopping = true;
+        _actionErrorMessage = null;
+      });
+      _syncPulseAnimation();
       try {
         await ForegroundNodeService.stop();
         await loadDashboard(silent: true);
       } catch (e) {
+        final msg = userFriendlyError(e, fallback: 'Unable to stop participation cleanly.');
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(userFriendlyError(e))),
-          );
+          setState(() => _actionErrorMessage = msg);
         }
       } finally {
-        if (mounted) setState(() => _isActionBusy = false);
+        if (mounted) {
+          setState(() {
+            _isActionBusy = false;
+            _isStopping = false;
+          });
+          _syncPulseAnimation();
+        }
       }
       return;
     }
@@ -337,21 +383,49 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
     final disclosureOk = await _ensureDisclosureAccepted();
     if (!disclosureOk || !mounted) return;
 
-    setState(() => _isActionBusy = true);
+    setState(() {
+      _isActionBusy = true;
+      _isStopping = false;
+      _actionErrorMessage = null;
+    });
+    _syncPulseAnimation();
     try {
       await ForegroundNodeService.start(
         customServerUrl: BackendConfig.socketOrigin,
       );
       await loadDashboard(silent: true);
     } catch (e) {
+      final msg = userFriendlyError(e, fallback: 'Unable to start participation.');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(userFriendlyError(e, fallback: 'Unable to start participation.'))),
-        );
+        setState(() => _actionErrorMessage = msg);
       }
     } finally {
-      if (mounted) setState(() => _isActionBusy = false);
+      if (mounted) {
+        setState(() => _isActionBusy = false);
+        _syncPulseAnimation();
+      }
     }
+  }
+
+  NodeConnectionPhase _effectiveConnectionPhase() {
+    if (_serviceConnectionState.phase == NodeConnectionPhase.disconnecting || _isStopping) {
+      return NodeConnectionPhase.disconnecting;
+    }
+    if (_serviceConnectionState.phase == NodeConnectionPhase.connecting ||
+        (_isActionBusy && !_isRunning)) {
+      return NodeConnectionPhase.connecting;
+    }
+    if (_authRequired || _loadFailed || _actionErrorMessage != null ||
+        _serviceConnectionState.phase == NodeConnectionPhase.error) {
+      return NodeConnectionPhase.error;
+    }
+    if (_isRunning && (_isOnline || _serviceConnectionState.isConnected)) {
+      return NodeConnectionPhase.connected;
+    }
+    if (_isRunning || _serviceConnectionState.phase == NodeConnectionPhase.reconnecting) {
+      return NodeConnectionPhase.reconnecting;
+    }
+    return NodeConnectionPhase.disconnected;
   }
 
   Future<void> _handleSignOut() async {
@@ -462,14 +536,10 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
           children: [
             _buildHomeHeader(p),
-            const SizedBox(height: 18),
-            _buildHeroCard(p),
-            const SizedBox(height: 14),
-            _buildPrimaryAction(p),
-            const SizedBox(height: 18),
-            _buildTelemetryGrid(p),
-            const SizedBox(height: 14),
-            _buildRegionStatusLine(p),
+            const SizedBox(height: 28),
+            _buildPowerControlHero(p),
+            const SizedBox(height: 28),
+            _buildParticipationStatusCard(p),
             if (_shouldShowBatteryBanner()) ...[
               const SizedBox(height: 12),
               _buildBatteryNotice(p),
@@ -489,15 +559,7 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(
-          'NetShare',
-          style: TextStyle(
-            color: p.textPrimary,
-            fontSize: 24,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.4,
-          ),
-        ),
+        const BrandLogo(size: 26),
         Row(
           children: [
             if (!_usesInjectedTestLoaders) const NotificationButton(),
@@ -533,98 +595,252 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
     );
   }
 
-  Widget _buildHeroCard(NetSharePalette p) {
+  void _handlePowerButtonTap() {
+    if (_isActionBusy) return;
+    if (_authRequired) {
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const LoginScreen()),
+        (_) => false,
+      );
+      return;
+    }
+    if (_deviceUnregistered || _node == null) {
+      if (_loadFailed) {
+        loadDashboard();
+      } else {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const NodeRegistrationScreen()),
+        ).then((_) => loadDashboard());
+      }
+      return;
+    }
+    if (_actionErrorMessage != null && !_isRunning) {
+      setState(() => _actionErrorMessage = null);
+    }
+    _startStopNode();
+  }
+
+  Widget _buildPowerControlHero(NetSharePalette p) {
+    final phase = _effectiveConnectionPhase();
     final String statusTitle;
     final String statusSubtitle;
     final Color ringColor;
+    final Color iconColor;
+    final Color coreFill;
+    bool interactive = !_isActionBusy;
 
     if (_isLoading && _node == null && !_loadFailed && !_deviceUnregistered && !_authRequired) {
-      statusTitle = 'Connecting...';
-      statusSubtitle = 'Checking node status and connection';
-      ringColor = p.amber;
+      statusTitle = 'Connecting';
+      statusSubtitle = 'Establishing connection';
+      ringColor = p.cyan.withValues(alpha: 0.7);
+      iconColor = p.cyan;
+      coreFill = p.surface;
+      interactive = false;
     } else if (_authRequired) {
-      statusTitle = 'Authentication required';
-      statusSubtitle = _statusMessage ?? 'Sign in again to continue sharing';
+      statusTitle = 'Error';
+      statusSubtitle = _statusMessage ?? 'Authentication required. Sign in again.';
       ringColor = p.rose;
+      iconColor = p.rose;
+      coreFill = p.surface;
     } else if (_loadFailed) {
       final isOffline =
           BackendConnectivityService.instance.status.value.state ==
               BackendConnectionState.unreachable;
-      statusTitle = isOffline ? 'Offline' : 'Backend unavailable';
-      statusSubtitle = _statusMessage ?? 'Unable to reach NetShare. Check connection and retry.';
+      statusTitle = 'Error';
+      statusSubtitle = _statusMessage ??
+          (isOffline
+              ? 'Network unreachable. Check your connection and retry.'
+              : 'Unable to reach NetShare backend. Retry connection.');
       ringColor = p.rose;
+      iconColor = p.rose;
+      coreFill = p.surface;
     } else if (_deviceUnregistered || _node == null) {
       statusTitle = 'Registration required';
       statusSubtitle = 'Register this device to start sharing';
       ringColor = p.amber;
-    } else if (_isRunning && _isOnline) {
-      statusTitle = 'Participating';
-      statusSubtitle = 'Sharing bandwidth securely';
-      ringColor = p.emerald;
-    } else if (_isRunning) {
-      statusTitle = 'Reconnecting...';
-      statusSubtitle = 'Restoring session with NetShare network';
-      ringColor = p.amber;
+      iconColor = p.amber;
+      coreFill = p.surface;
     } else {
-      statusTitle = 'Not participating';
-      statusSubtitle = 'Start sharing to join the network';
-      ringColor = p.cyan;
+      switch (phase) {
+        case NodeConnectionPhase.connected:
+          statusTitle = 'Connected';
+          statusSubtitle = 'Participation Active';
+          ringColor = p.cyan;
+          iconColor = p.cyan;
+          coreFill = p.cyan.withValues(alpha: 0.10);
+          break;
+        case NodeConnectionPhase.connecting:
+          statusTitle = 'Connecting';
+          statusSubtitle = 'Establishing connection';
+          ringColor = p.cyan.withValues(alpha: 0.85);
+          iconColor = p.cyan;
+          coreFill = p.surfaceElevated;
+          interactive = false;
+          break;
+        case NodeConnectionPhase.reconnecting:
+          statusTitle = 'Reconnecting';
+          statusSubtitle = 'Restoring connection';
+          ringColor = p.amber;
+          iconColor = p.amber;
+          coreFill = p.surfaceElevated;
+          break;
+        case NodeConnectionPhase.disconnecting:
+          statusTitle = 'Disconnecting';
+          statusSubtitle = 'Stopping participation';
+          ringColor = p.textSecondary;
+          iconColor = p.textSecondary;
+          coreFill = p.surfaceElevated;
+          interactive = false;
+          break;
+        case NodeConnectionPhase.error:
+          statusTitle = 'Error';
+          statusSubtitle = _actionErrorMessage ??
+              _serviceConnectionState.errorMessage ??
+              'Unable to establish participation connection.';
+          ringColor = p.rose;
+          iconColor = p.rose;
+          coreFill = p.surface;
+          break;
+        case NodeConnectionPhase.disconnected:
+          statusTitle = 'Disconnected';
+          statusSubtitle = 'Tap to Connect';
+          ringColor = p.cyan.withValues(alpha: 0.55);
+          iconColor = p.cyan;
+          coreFill = p.surface;
+          break;
+      }
     }
 
-    return NetShareSurfaceBox(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-      radius: 14,
+    final isConnected = phase == NodeConnectionPhase.connected && _hasVerifiedMetrics;
+    final isTransitioning = phase == NodeConnectionPhase.connecting ||
+        phase == NodeConnectionPhase.reconnecting ||
+        phase == NodeConnectionPhase.disconnecting ||
+        (_isLoading && _node == null && !_loadFailed && !_deviceUnregistered && !_authRequired);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            'Network participation',
-            style: TextStyle(
-              color: p.textMuted,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w500,
-            ),
+          AnimatedBuilder(
+            animation: _pulseController,
+            builder: (context, child) {
+              final pulse = _pulseController.value;
+              final outerGlowOpacity = isConnected ? (0.20 + (0.14 * pulse)) : 0.0;
+              final haloAlpha = isConnected
+                  ? (0.28 + (0.18 * pulse))
+                  : (isTransitioning ? (0.18 + (0.16 * pulse)) : 0.0);
+
+              return Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: ringColor.withValues(alpha: haloAlpha),
+                    width: 1.5,
+                  ),
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    onTap: interactive ? _handlePowerButtonTap : null,
+                    customBorder: const CircleBorder(),
+                    splashColor: p.cyan.withValues(alpha: 0.18),
+                    highlightColor: p.cyan.withValues(alpha: 0.08),
+                    child: Semantics(
+                      button: true,
+                      enabled: interactive,
+                      label: '$statusTitle. $statusSubtitle',
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 260),
+                        width: 148,
+                        height: 148,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: coreFill,
+                          border: Border.all(
+                            color: ringColor,
+                            width: isConnected ? 3.0 : 2.2,
+                          ),
+                          boxShadow: isConnected
+                              ? [
+                                  BoxShadow(
+                                    color: p.cyan.withValues(alpha: outerGlowOpacity),
+                                    blurRadius: 30,
+                                    spreadRadius: 2,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            if (isTransitioning)
+                              SizedBox(
+                                width: 132,
+                                height: 132,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  value: _isWidgetTest ? 0.65 : null,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                    ringColor.withValues(alpha: 0.55),
+                                  ),
+                                ),
+                              ),
+                            Icon(
+                              Icons.power_settings_new_rounded,
+                              color: iconColor,
+                              size: 56,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
-          const SizedBox(height: 16),
-          Container(
-            width: 68,
-            height: 68,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(color: ringColor, width: 2.5),
-            ),
-            child: Icon(
-              Icons.power_settings_new_rounded,
-              color: ringColor,
-              size: 32,
-            ),
-          ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 18),
           Text(
             statusTitle,
             textAlign: TextAlign.center,
             style: TextStyle(
               color: p.textPrimary,
-              fontSize: 20,
+              fontSize: 22,
               fontWeight: FontWeight.w700,
-              letterSpacing: -0.2,
+              letterSpacing: -0.3,
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            statusSubtitle,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: p.textMuted,
-              fontSize: 12.5,
-              height: 1.35,
+          const SizedBox(height: 5),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              statusSubtitle,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: statusTitle == 'Error' ? p.rose : p.textSecondary,
+                fontSize: 13.5,
+                height: 1.35,
+              ),
             ),
           ),
+          if (_authRequired || _loadFailed || _deviceUnregistered || _node == null || phase == NodeConnectionPhase.error) ...[
+            const SizedBox(height: 16),
+            SizedBox(
+              width: 210,
+              child: _buildRecoveryActionButton(p),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildPrimaryAction(NetSharePalette p) {
+  Widget _buildRecoveryActionButton(NetSharePalette p) {
     if (_authRequired) {
       return CustomButton(
         text: 'Sign In',
@@ -638,7 +854,7 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
       );
     }
 
-    if (_loadFailed && _node == null) {
+    if (_loadFailed) {
       return CustomButton(
         text: 'Retry Connection',
         outlined: true,
@@ -664,72 +880,102 @@ class _NodeDashboardScreenState extends State<NodeDashboardScreen>
     }
 
     return CustomButton(
-      text: _isRunning ? 'Stop Participation' : 'Start Participation',
-      backgroundColor: _isRunning ? p.rose : p.buttonPrimaryBg,
-      textColor: _isRunning ? Colors.white : p.buttonPrimaryFg,
+      text: 'Retry',
+      outlined: true,
       isLoading: _isActionBusy,
-      onPressed: _startStopNode,
+      onPressed: () {
+        setState(() => _actionErrorMessage = null);
+        _startStopNode();
+      },
     );
   }
 
-  Widget _buildTelemetryGrid(NetSharePalette p) {
+  Widget _buildParticipationStatusCard(NetSharePalette p) {
     final verified = _hasVerifiedMetrics;
-
     final todayCredits = !verified
         ? '—'
         : _dashboardSummary != null
             ? '${formatCredits(_dashboardSummary!['creditsEarned'] as num?)} cr'
             : '${formatCredits(_wallet?.earnedCredits)} cr';
-
     final completedTasks = !verified
         ? '—'
         : _evidenceSummary != null
             ? '${_evidenceSummary!['completedTasks'] ?? 0}'
             : '${_node!.currentActiveTasks}';
-
-    final dataUsed = !verified
-        ? '—'
-        : '${_dashboardSummary?['bandwidthUsed'] ?? _node!.usedBandwidthMB} MB';
-
     final connectionTime = _formatConnectionTime();
 
+    return NetShareSurfaceBox(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      radius: 14,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildRegionStatusLine(p),
+          const SizedBox(height: 12),
+          Divider(height: 1, thickness: 1, color: p.borderSubtle),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _buildCompactCardStat(
+                  p,
+                  label: "Today's earnings",
+                  value: todayCredits,
+                  valueColor: verified ? p.emerald : p.textPrimary,
+                ),
+              ),
+              Expanded(
+                child: _buildCompactCardStat(
+                  p,
+                  label: 'Tasks completed',
+                  value: completedTasks,
+                  valueColor: p.textPrimary,
+                ),
+              ),
+              Expanded(
+                child: _buildCompactCardStat(
+                  p,
+                  label: 'Session',
+                  value: connectionTime,
+                  valueColor: p.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompactCardStat(
+    NetSharePalette p, {
+    required String label,
+    required String value,
+    required Color valueColor,
+  }) {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: NetShareCompactMetricTile(
-                label: "Today's earnings",
-                value: todayCredits,
-                valueColor: verified ? p.emerald : p.textPrimary,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: NetShareCompactMetricTile(
-                label: 'Tasks completed',
-                value: completedTasks,
-              ),
-            ),
-          ],
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: p.textMuted,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w500,
+          ),
         ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: NetShareCompactMetricTile(
-                label: 'Data contributed',
-                value: dataUsed,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: NetShareCompactMetricTile(
-                label: 'Connection time',
-                value: connectionTime,
-              ),
-            ),
-          ],
+        const SizedBox(height: 3),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: valueColor,
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+          ),
         ),
       ],
     );
