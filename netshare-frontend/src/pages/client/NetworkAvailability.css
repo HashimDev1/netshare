@@ -306,4 +306,19 @@
   .ns-avail-section {
     padding: 16px;
   }
+
+  .ns-region-expand-btn {
+    min-height: 44px;
+    padding: 4px 8px;
+  }
+
+  .ns-service-table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ns-service-table {
+    min-width: 440px;
+  }
 }

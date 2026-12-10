@@ -1,4 +1,4 @@
-.operations-page { width: 100%; max-width: none; color: #dfe3e6; }
+.operations-page { width: 100%; min-width: 0; max-width: none; color: #dfe3e6; }
 .operations-page > h2 { margin: 0 0 6px; color: #f2f4f5; font-size: 22px; font-weight: 720; letter-spacing: -.35px; }
 .operations-page > p { color: #919aa2; font-size: 13px; line-height: 1.55; }
 .operations-page nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0; padding: 5px; width: fit-content; background: #0c0e10; border: 1px solid #24272b; border-radius: 11px; }
@@ -17,3 +17,9 @@
 .operations-page button:disabled { opacity: .45; cursor: default; }
 .operations-page pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #9ca5ad; background: #08090b; border: 1px solid #24282b; border-radius: 9px; padding: 12px; font-size: 11px; }
 .operations-page [role=alert] { color: #ef8b8b; background: rgba(130,34,38,.16); border: 1px solid rgba(239,90,96,.24); border-radius: 10px; padding: 11px 13px; }
+@media (max-width: 650px) {
+  .operations-page nav { width: 100%; box-sizing: border-box; }
+  .operations-page nav button { flex: 1 1 auto; min-height: 44px; }
+  .operations-page textarea { min-width: 0; width: 100%; box-sizing: border-box; }
+  .operations-page input, .operations-page select, .operations-page button { min-height: 44px; }
+}

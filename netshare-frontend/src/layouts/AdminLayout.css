@@ -38,7 +38,7 @@
 .admin-brand-link { display: flex; align-items: center; gap: 8px; text-decoration: none; }
 .admin-brand-name { color: #ffffff; font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
 .admin-brand-badge { font-size: 10px; font-weight: 750; letter-spacing: .05em; padding: 2px 6px; border-radius: 4px; background: rgba(6,182,212,.12); color: #06b6d4; border: 1px solid rgba(6,182,212,.25); }
-.admin-mobile-close-btn { display: none; background: transparent; border: none; color: var(--admin-muted); cursor: pointer; padding: 6px; border-radius: 8px; }
+.admin-mobile-close-btn { display: none; flex-shrink: 0; width: 44px; height: 44px; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; background: transparent; border: none; color: var(--admin-muted); cursor: pointer; padding: 6px; border-radius: 8px; }
 .admin-mobile-close-btn:hover { color: #ffffff; background: rgba(255,255,255,.06); }
 .admin-nav { display: flex; flex: 1; min-height: 0; overflow-y: auto; flex-direction: column; gap: 4px; scrollbar-width: thin; scrollbar-color: #292b2d transparent; }
 .admin-nav-section-label { padding: 14px 10px 6px; color: #777d84; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
@@ -51,12 +51,13 @@
 .admin-logout-btn:hover { background: rgba(105,34,38,.25); border-color: rgba(239,90,96,.4); }
 .admin-main { flex: 0 0 calc(100% - 260px); width: calc(100% - 260px); max-width: calc(100% - 260px); min-width: 0; margin-left: 260px; background: var(--admin-bg); }
 .admin-topbar { height: 72px; min-height: 72px; box-sizing: border-box; position: sticky; top: 0; z-index: 50; background: rgba(5,5,5,.94); border-bottom: 1px solid rgba(255,255,255,.08); padding: 0 32px; display: flex; align-items: center; justify-content: space-between; gap: 16px; backdrop-filter: blur(16px); }
-.admin-topbar-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
-.admin-hamburger-btn { display: none; background: #111319; border: 1px solid var(--admin-border); color: var(--admin-muted); border-radius: 10px; padding: 7px; cursor: pointer; align-items: center; justify-content: center; }
+.admin-topbar-left { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+.admin-topbar-left > div { min-width: 0; flex: 1 1 auto; overflow: hidden; }
+.admin-hamburger-btn { display: none; flex: 0 0 auto; width: 44px; height: 44px; min-width: 44px; min-height: 44px; background: #111319; border: 1px solid var(--admin-border); color: var(--admin-muted); border-radius: 10px; padding: 7px; cursor: pointer; align-items: center; justify-content: center; }
 .admin-hamburger-btn:hover { color: #ffffff; border-color: rgba(255,255,255,.2); }
-.admin-topbar h2 { margin: 0; font-size: 18px; font-weight: 700; color: var(--admin-text); letter-spacing: -.02em; line-height: 1.25; }
-.admin-topbar p { margin: 2px 0 0; color: var(--admin-muted); font-size: 12px; }
-.admin-topbar-right { display: flex; align-items: center; gap: 10px; }
+.admin-topbar h2 { margin: 0; font-size: 18px; font-weight: 700; color: var(--admin-text); letter-spacing: -.02em; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.admin-topbar p { margin: 2px 0 0; color: var(--admin-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.admin-topbar-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .admin-layout .admin-bell { width: 42px; height: 42px; border-radius: 12px; border: 1px solid var(--admin-border); background: #101214; color: var(--admin-muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .admin-layout .admin-bell:hover { background: #171a1d; color: var(--admin-accent); }
 .admin-user-pill { display: flex; align-items: center; gap: 10px; background: #101214; border: 1px solid #292d31; padding: 5px 12px 5px 6px; border-radius: 999px; text-decoration: none; transition: border-color .18s ease, background .18s ease; }
@@ -84,10 +85,15 @@
   .admin-main { width: 100%; max-width: 100%; margin-left: 0; }
   .admin-content { padding: 22px 20px 34px; }
 }
+@media (max-width: 768px) {
+  .admin-nav a, .admin-logout-btn { min-height: 44px; }
+  .admin-layout .admin-bell, .admin-user-pill { min-height: 44px; }
+}
 @media (max-width: 620px) {
-  .admin-topbar { padding: 0 14px; }
+  .admin-topbar { padding: 0 12px; gap: 10px; }
+  .admin-topbar h2 { font-size: 15.5px; }
   .admin-topbar p { display: none; }
   .admin-user-pill h5, .admin-user-pill span { display: none; }
-  .admin-user-pill { padding: 4px; }
-  .admin-content { padding: 18px 14px 28px; }
+  .admin-user-pill { padding: 4px 6px; min-width: 44px; justify-content: center; }
+  .admin-content { padding: 16px 12px 26px; }
 }

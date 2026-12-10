@@ -262,4 +262,23 @@
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 560px) {
+  .uptime-modal-box {
+    padding: 20px 16px;
+    max-height: 90dvh;
+    overflow-y: auto;
+  }
+
+  .uptime-modal-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .uptime-modal-actions > * {
+    width: 100%;
+    justify-content: center;
+  }
 }

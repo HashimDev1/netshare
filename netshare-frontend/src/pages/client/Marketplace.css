@@ -37,7 +37,7 @@
 
 .ps-market-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 22px;
 }
 
@@ -214,5 +214,24 @@
 @media (max-width: 768px) {
   .ps-market-grid {
     grid-template-columns: 1fr;
+  }
+
+  .ps-qty-stepper button {
+    width: 42px;
+    height: 44px;
+  }
+}
+
+@media (max-width: 560px) {
+  .ps-market-search {
+    min-width: 0;
+    width: 100%;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+
+  .ps-market-cat-select {
+    width: 100%;
+    min-width: 0;
   }
 }

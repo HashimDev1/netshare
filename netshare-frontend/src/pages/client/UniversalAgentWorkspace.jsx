@@ -252,7 +252,9 @@ export default function UniversalAgentWorkspace() {
   const [attachedResult, setAttachedResult] = useState(null);
   const [pendingApprovals, setPendingApprovals] = useState([]);
 
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth > 900
+  );
   const [optionsMenuOpen, setOptionsMenuOpen] = useState(false);
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -534,9 +536,16 @@ export default function UniversalAgentWorkspace() {
     threadEndRef.current.scrollIntoView({ behavior: "auto" });
   }, [sessionDetail?.messages?.length, streamingText, asking]);
 
+  const closeSidebarOnMobile = useCallback(() => {
+    if (typeof window !== "undefined" && window.innerWidth <= 900) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
   const handleSelectSession = async (sid) => {
     setVisibleMessagesCap(DEFAULT_VISIBLE_MESSAGES);
     setActiveSessionId(sid);
+    closeSidebarOnMobile();
     navigate(`/client/agent/${sid}`);
     await loadSessionDetail(sid);
   };
@@ -544,6 +553,7 @@ export default function UniversalAgentWorkspace() {
   const handleNewChat = async () => {
     setError("");
     setNotice("");
+    closeSidebarOnMobile();
     try {
       const res = await createUniversalAgentSession({
         title: "New Chat",
@@ -847,6 +857,13 @@ export default function UniversalAgentWorkspace() {
       pageSubtitle=""
     >
       <div className={`ns-universal-shell ${sidebarOpen ? "" : "sidebar-collapsed"}`}>
+        {sidebarOpen && (
+          <div
+            className="ns-universal-backdrop"
+            onClick={() => setSidebarOpen(false)}
+            aria-hidden="true"
+          />
+        )}
         {/* Single Collapsible Conversation Sidebar */}
         <aside className={`ns-universal-sidebar ${sidebarOpen ? "" : "collapsed"}`} aria-label="Conversation history">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

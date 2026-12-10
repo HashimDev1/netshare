@@ -366,3 +366,23 @@
     gap: 16px;
   }
 }
+
+@media (max-width: 640px) {
+  .session-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .task-parameters-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .session-hero-header {
+    padding: 20px 16px;
+  }
+
+  .execute-task-btn {
+    width: 100%;
+    justify-content: center;
+    min-height: 44px;
+  }
+}

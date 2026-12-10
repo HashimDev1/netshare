@@ -206,3 +206,14 @@
   background: rgba(244, 63, 94, 0.08);
   color: #f69aa9;
 }
+
+@media (max-width: 600px) {
+  .infra-card {
+    padding: 14px;
+  }
+
+  .infra-action-btn {
+    min-height: 44px;
+    padding: 0 16px;
+  }
+}

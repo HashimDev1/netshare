@@ -259,8 +259,13 @@
 }
 
 @media (max-width: 768px) {
+  .ps-topup-modal-backdrop {
+    padding: 12px;
+  }
+
   .ps-wallet-add-funds-button {
     width: 100%;
+    min-height: 44px;
   }
 
   .ps-wallet-balance-card .ps-wallet-add-funds-button {
@@ -268,7 +273,13 @@
   }
 
   .ps-topup-modal {
-    padding: 24px 20px;
+    padding: 20px 16px;
+    max-height: calc(100dvh - 24px);
+  }
+
+  .ps-topup-modal-close {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .ps-topup-form {

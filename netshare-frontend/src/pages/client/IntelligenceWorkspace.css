@@ -466,6 +466,8 @@
   font-size: 0.94rem;
   line-height: 1.62;
   color: #e2e8f0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .ns-ai-md-h {
@@ -2091,32 +2093,105 @@
   color: #ffffff;
 }
 
+.ns-universal-backdrop {
+  display: none;
+}
+
 @media (max-width: 900px) {
-  .ns-universal-shell {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
+  .ns-universal-shell,
+  .ns-universal-shell.sidebar-collapsed {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     height: 100%;
   }
 
-  .ns-universal-shell.sidebar-collapsed {
-    grid-template-rows: minmax(0, 1fr);
+  .ns-universal-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.72);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    z-index: 94;
   }
 
   .ns-universal-sidebar {
-    border-right: none;
-    border-bottom: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08));
-    max-height: 210px;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(300px, 84vw);
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    z-index: 95;
+    border-right: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08));
+    border-bottom: none;
+    box-shadow: 12px 0 40px rgba(0, 0, 0, 0.72);
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   }
 
-  .ns-universal-topbar,
-  .ns-universal-thread,
+  .ns-universal-topbar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .ns-universal-import-strip {
+    padding: 8px 12px;
+  }
+
+  .ns-universal-thread {
+    padding: 14px 12px 12px;
+  }
+
   .ns-llm-composer-area {
-    padding-left: 14px;
-    padding-right: 14px;
+    padding: 8px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .ns-llm-composer-input {
+    font-size: 16px;
+  }
+
+  .ns-llm-icon-btn,
+  .ns-llm-send-circle {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .ns-llm-model-select {
+    height: 44px;
+    min-height: 44px;
+    max-width: 148px;
+  }
+
+  .ns-universal-new-btn {
+    min-height: 44px;
+  }
+
+  .ns-universal-thread-item {
+    min-height: 44px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  .ns-universal-thread-actions button {
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  .ns-llm-welcome {
+    padding: 12px 4px;
   }
 
   .ns-llm-starters-grid {
     grid-template-columns: 1fr;
+  }
+
+  .ns-agent-options-menu {
+    right: 0;
+    max-width: calc(100vw - 24px);
   }
 }
 
@@ -2135,6 +2210,8 @@
 .ns-import-modal {
   width: 100%;
   max-width: 560px;
+  max-height: 90dvh;
+  overflow-y: auto;
   background: var(--ps-card-bg-elevated, #0d0d0d);
   border: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.14));
   border-radius: var(--ps-card-radius, 15px);

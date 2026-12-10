@@ -439,3 +439,43 @@
     gap: 20px;
   }
 }
+
+@media (max-width: 640px) {
+  .node-metrics-grid,
+  .form-row {
+    grid-template-columns: 1fr;
+  }
+
+  .node-onboarding-card {
+    margin: 16px auto;
+    padding: 20px 16px;
+  }
+
+  .node-hero-banner {
+    padding: 20px 16px;
+  }
+
+  .hero-banner-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .hero-banner-actions > * {
+    flex: 1 1 100%;
+    justify-content: center;
+    min-height: 44px;
+  }
+
+  .node-layout .node-card {
+    padding: 18px 14px;
+  }
+
+  .quick-start-btn,
+  .register-node-submit,
+  .participation-btn {
+    width: 100%;
+    justify-content: center;
+    min-height: 44px;
+  }
+}

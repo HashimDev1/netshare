@@ -7,12 +7,14 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 12px;
 }
 
 .ns-apk-modal {
   width: 100%;
   max-width: 520px;
+  max-height: 90dvh;
+  overflow-y: auto;
   background: var(--ps-card-bg, #0a0a0b);
   border: 1px solid var(--ps-card-border, rgba(255, 255, 255, 0.1));
   border-radius: 14px;
@@ -223,5 +225,18 @@
 @media (max-width: 480px) {
   .ns-apk-meta-grid {
     grid-template-columns: 1fr;
+  }
+
+  .ns-apk-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .ns-apk-btn-secondary,
+  .ns-apk-btn-primary {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+    box-sizing: border-box;
   }
 }

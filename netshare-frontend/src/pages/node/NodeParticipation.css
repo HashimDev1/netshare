@@ -306,3 +306,17 @@
     grid-column: span 1;
   }
 }
+
+@media (max-width: 600px) {
+  .participation-control-card,
+  .participation-settings-card,
+  .safety-notice-box {
+    padding: 18px 16px;
+  }
+
+  .save-settings-btn {
+    width: 100%;
+    justify-content: center;
+    min-height: 44px;
+  }
+}

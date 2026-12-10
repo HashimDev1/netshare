@@ -41,4 +41,10 @@
 .amo-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .amo-actions .reject { color: #ee8888; }
 .amo-actions .cancel { color: #a7adb3; }
-@media (max-width: 700px) { .mu-header, .amo-header { align-items: flex-start; flex-direction: column; } .mu-filters > select, .amo-filters > select { flex: 1; } }
+@media (max-width: 700px) {
+  .mu-header, .amo-header { align-items: flex-start; flex-direction: column; }
+  .mu-header button, .amo-header button { min-height: 44px; width: 100%; justify-content: center; }
+  .mu-search-form, .amo-search-form { min-width: 0; width: 100%; flex: 1 1 100%; }
+  .mu-filters > select, .amo-filters > select { flex: 1 1 140px; min-height: 44px; }
+  .mu-table td button, .mu-action-btn, .amo-actions button { min-height: 40px; padding: 8px 11px; }
+}

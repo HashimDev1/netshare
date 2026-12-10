@@ -147,6 +147,37 @@ video {
 }
 
 /* Very small phones */
+@media (max-width: 768px) {
+  .table-responsive,
+  .ps-table-wrapper,
+  .ev-table-scroll,
+  .ec-table-wrap,
+  .admin-data-table-wrap,
+  .mu-table-wrap,
+  .amo-table-wrap,
+  .ns-service-table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ps-btn-dark,
+  .ps-btn-white,
+  .ps-btn-danger,
+  .ps-btn-accent,
+  .ps-input,
+  .ps-select,
+  .ps-filter-pill-btn,
+  .ps-pagination-btn {
+    min-height: 44px;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]),
+  select {
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 380px) {
   .table-responsive table {
     min-width: 640px;

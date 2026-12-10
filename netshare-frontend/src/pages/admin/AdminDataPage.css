@@ -25,4 +25,8 @@
 .admin-data-error { margin-bottom: 12px; padding: 11px 13px; color: #ef8d8d; background: rgba(130,34,38,.15); border: 1px solid rgba(239,90,96,.24); border-radius: 9px; }
 .is-spinning { animation: admin-spin .9s linear infinite; }
 @keyframes admin-spin { to { transform: rotate(360deg); } }
-@media (max-width: 650px) { .admin-data-heading { align-items: flex-start; flex-direction: column; } .admin-data-toolbar { align-items: flex-end; } }
+@media (max-width: 650px) {
+  .admin-data-heading { align-items: flex-start; flex-direction: column; }
+  .admin-data-toolbar { flex-direction: column; align-items: stretch; }
+  .admin-data-refresh { min-height: 44px; }
+}

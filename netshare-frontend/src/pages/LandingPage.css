@@ -311,6 +311,8 @@
   font-weight: 600;
   font-size: 0.88rem;
   padding: 8px 18px;
+  min-height: 44px;
+  box-sizing: border-box;
   border-radius: 100px;
   border: 1px solid #FFFFFF;
   cursor: pointer;
@@ -335,6 +337,8 @@
   font-weight: 500;
   font-size: 0.88rem;
   padding: 8px 18px;
+  min-height: 44px;
+  box-sizing: border-box;
   border-radius: 100px;
   border: 1px solid var(--nh-border);
   cursor: pointer;
@@ -363,18 +367,22 @@
 
 .nh-mobile-toggle {
   display: none;
+  min-width: 44px;
+  min-height: 44px;
   background: none;
   border: none;
   color: var(--nh-text-primary);
   cursor: pointer;
-  padding: 6px;
+  padding: 8px;
+  align-items: center;
+  justify-content: center;
 }
 
 /* Mobile Drawer */
 .nh-mobile-drawer {
   background: #050505;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  padding: 20px 32px 28px;
+  padding: 20px 20px 28px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -384,7 +392,7 @@
 .nh-mobile-links {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
 }
 
 .nh-mobile-links a {
@@ -392,6 +400,9 @@
   text-decoration: none;
   font-size: 1rem;
   font-weight: 500;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
   padding: 6px 0;
   transition: color 0.18s ease;
 }
@@ -812,11 +823,11 @@
 
 @media (max-width: 600px) {
   .nh-hero-section {
-    padding: 60px 0 70px;
+    padding: 48px 0 60px;
   }
 
   .nh-hero-headline {
-    font-size: clamp(3.15rem, 10vw, 4.7rem);
+    font-size: clamp(2.45rem, 11vw, 4.2rem);
   }
 
   .nh-hero-content,
@@ -2114,7 +2125,7 @@
   }
 
   .nh-mobile-toggle {
-    display: block;
+    display: inline-flex;
   }
 
   .nh-network-bento {
@@ -2157,7 +2168,7 @@
   }
 
   .nh-mobile-toggle {
-    display: block;
+    display: inline-flex;
   }
 
   .nh-pathways-grid {

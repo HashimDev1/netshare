@@ -420,7 +420,7 @@
 
 .ps-auth-page .ps-password-toggle{
   position: absolute;
-  right: 8px;
+  right: 2px;
   top: 50%;
   transform: translateY(-50%);
   background: transparent;
@@ -430,8 +430,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 40px;
+  height: 40px;
+  min-width: 44px;
+  min-height: 44px;
   border-radius: 6px;
   transition: color 0.15s ease;
   z-index: 2;
@@ -841,11 +843,21 @@
 @media (max-width: 600px) {
   .ps-auth-page .ps-header-inner,
   .ps-auth-page .ps-footer-inner{
-    padding: 16px 20px;
+    padding: 14px 16px;
+  }
+
+  .ps-auth-page .ps-nav-link{
+    min-height: 44px;
   }
 
   .ps-auth-page .ps-main-container{
-    padding: 32px 20px;
+    padding: 26px 16px;
+  }
+
+  .ps-auth-page .ps-register-form .ps-form-group input,
+  .ps-auth-page .ps-register-form .ps-form-group select,
+  .ps-auth-page .ps-register-card .ps-submit-btn{
+    min-height: 44px;
   }
 
   .ps-auth-page .ps-hero-headline{

@@ -94,6 +94,13 @@
 
 .client-mobile-close-btn {
   display: none;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
   background: transparent;
   border: none;
   color: var(--ps-text-secondary);
@@ -347,10 +354,16 @@
   align-items: center;
   gap: 16px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .client-hamburger-btn {
   display: none;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   background: #111319;
   border: 1px solid var(--ps-border-subtle);
   color: var(--ps-text-secondary);
@@ -825,13 +838,29 @@
   }
 
   .client-header-title {
-    font-size: 17px;
+    font-size: 16px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .client-nav-item,
+  .client-sidebar-logout-btn,
+  .client-topbar-back-link,
+  .client-profile-trigger,
+  .client-icon-btn {
+    min-height: 44px;
+  }
+
+  .client-sidebar {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 }
 
 @media (max-width: 480px) {
   .client-topbar-right {
     gap: 6px;
+    flex-shrink: 0;
   }
 
   .client-profile-trigger {
@@ -847,6 +876,7 @@
   }
 
   .client-topbar-container {
-    padding: 0 14px;
+    padding: 0 12px;
+    gap: 10px;
   }
 }

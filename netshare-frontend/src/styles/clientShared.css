@@ -911,6 +911,37 @@
   }
 }
 
+@media (max-width: 768px) {
+  .ps-card,
+  .ps-page-header-box,
+  .ps-table-panel-card {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .ps-btn-dark,
+  .ps-btn-white,
+  .ps-btn-danger,
+  .ps-btn-accent,
+  .ps-btn-icon,
+  .ps-input,
+  .ps-select,
+  .ps-filter-pill-btn,
+  .ps-pagination-btn {
+    min-height: 44px;
+  }
+
+  .ps-btn-icon {
+    min-width: 44px;
+  }
+
+  .ps-modal {
+    width: min(100%, calc(100vw - 24px));
+    max-height: 90dvh;
+    overflow-y: auto;
+  }
+}
+
 @media (max-width: 560px) {
   .ps-compact-select {
     width: 100%;

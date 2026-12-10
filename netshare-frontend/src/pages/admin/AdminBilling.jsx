@@ -520,7 +520,7 @@ export default function AdminBilling() {
                 <h5 style={{ margin: "0 0 6px", fontSize: 12.5 }}>Credit Packages (Credits / Promo Bonus / Label)</h5>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 8 }}>
                   {(topUpSettings.creditPackages || []).map((pkg, idx) => (
-                    <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+                    <div key={idx} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(95px, 1fr))", gap: 6 }}>
                       <input
                         className="ps-input"
                         type="number"
