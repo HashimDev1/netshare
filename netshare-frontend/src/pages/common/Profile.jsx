@@ -3,13 +3,19 @@ import {
   User,
   Lock,
   Shield,
+  Mail,
   Upload,
   X,
   Eye,
   EyeOff,
   AlertTriangle,
 } from "lucide-react";
-import { getProfile, updateProfile, changePassword } from "../../api/userApi";
+import {
+  getProfile,
+  updateProfile,
+  changePassword,
+  updateNotificationPreferences,
+} from "../../api/userApi";
 import { useAuth } from "../../context/authState";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
@@ -19,8 +25,64 @@ import "./Profile.css";
 
 const TABS = [
   { id: "profile", label: "Profile", Icon: User },
+  { id: "notifications", label: "Email Notifications", Icon: Mail },
   { id: "security", label: "Security", Icon: Lock },
   { id: "role", label: "Account Role", Icon: Shield },
+];
+
+const DEFAULT_NOTIFICATION_PREFS = {
+  emailAlerts: true,
+  taskCompletionEmails: false,
+  taskFailureEmails: false,
+  researchProjectEmails: true,
+  priceAlertEmails: true,
+  uptimeAlertEmails: true,
+  contentChangeEmails: true,
+  sslAlertEmails: true,
+  monitoringSummaryEmails: false,
+};
+
+const OPTIONAL_EMAIL_ITEMS = [
+  {
+    key: "taskCompletionEmails",
+    title: "Task completion emails",
+    description: "Receive an email whenever an individual task finishes. In-app notifications remain active either way.",
+  },
+  {
+    key: "taskFailureEmails",
+    title: "Task failure emails",
+    description: "Receive an email when a single submitted task fails or times out. Failed refunds still appear in-app.",
+  },
+  {
+    key: "researchProjectEmails",
+    title: "Research project completions & exports",
+    description: "Email updates when multi-page research projects finish collecting and synthesizing findings.",
+  },
+  {
+    key: "priceAlertEmails",
+    title: "E-commerce price & stock alerts",
+    description: "Email alerts for tracked price drops, target thresholds, and restock/out-of-stock events.",
+  },
+  {
+    key: "uptimeAlertEmails",
+    title: "Website outage & uptime alerts",
+    description: "Email alerts when monitored endpoints experience regional downtime or recovery.",
+  },
+  {
+    key: "contentChangeEmails",
+    title: "Content change alerts",
+    description: "Email alerts when tracked public webpage sections, policies, or announcements change.",
+  },
+  {
+    key: "sslAlertEmails",
+    title: "SSL certificate expiration & trust alerts",
+    description: "Email warnings when monitored domains approach expiration or fail trust validation.",
+  },
+  {
+    key: "monitoringSummaryEmails",
+    title: "Periodic monitoring summaries",
+    description: "Optional monitoring summary digests rather than per-check notifications.",
+  },
 ];
 
 const ROLE_OPTIONS = [
@@ -114,6 +176,11 @@ function Profile() {
   const [roleLoading, setRoleLoading] = useState(false);
   const [roleError, setRoleError] = useState("");
 
+  const [notificationPrefs, setNotificationPrefs] = useState(DEFAULT_NOTIFICATION_PREFS);
+  const [notifSaving, setNotifSaving] = useState(false);
+  const [notifMessage, setNotifMessage] = useState("");
+  const [notifError, setNotifError] = useState("");
+
   useEffect(() => {
     let mounted = true;
     async function loadProfile() {
@@ -135,6 +202,12 @@ function Profile() {
               ? res.user.isVerified
               : null,
         });
+        if (res.user.notificationPreferences) {
+          setNotificationPrefs({
+            ...DEFAULT_NOTIFICATION_PREFS,
+            ...res.user.notificationPreferences,
+          });
+        }
       } catch (err) {
         console.error(err);
         if (mounted) {
@@ -236,6 +309,27 @@ function Profile() {
       setError(err.response?.data?.message || "Failed to update profile");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveNotificationPrefs = async (e) => {
+    e.preventDefault();
+    setNotifSaving(true);
+    setNotifError("");
+    setNotifMessage("");
+    try {
+      const res = await updateNotificationPreferences(notificationPrefs);
+      if (res?.notificationPreferences) {
+        setNotificationPrefs({
+          ...DEFAULT_NOTIFICATION_PREFS,
+          ...res.notificationPreferences,
+        });
+      }
+      setNotifMessage(res?.message || "Email notification preferences updated.");
+    } catch (err) {
+      setNotifError(err.response?.data?.message || "Failed to save email notification preferences");
+    } finally {
+      setNotifSaving(false);
     }
   };
 
@@ -727,6 +821,106 @@ function Profile() {
                     className="ps-btn-white"
                   >
                     {passLoading ? "Updating..." : "Change Password"}
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {activeTab === "notifications" && (
+            <section
+              id="ps-settings-panel-notifications"
+              role="tabpanel"
+              aria-labelledby="ps-settings-tab-notifications"
+              className="ps-card ps-settings-panel"
+            >
+              <div className="ps-settings-panel-header">
+                <div className="ps-settings-panel-title-group">
+                  <h2 className="ps-settings-panel-title">Email Notifications</h2>
+                  <p className="ps-settings-panel-desc">
+                    Control which optional event emails NetShare sends. Routine individual task events stay in your in-app notifications unless enabled below.
+                  </p>
+                </div>
+                <span className={`ps-badge ${notificationPrefs.emailAlerts ? "completed" : ""}`}>
+                  {notificationPrefs.emailAlerts ? "Optional Emails Active" : "Optional Emails Paused"}
+                </span>
+              </div>
+
+              {notifError && (
+                <div className="ps-alert error" role="alert">
+                  {notifError}
+                </div>
+              )}
+              {notifMessage && (
+                <div className="ps-alert success" role="status">
+                  {notifMessage}
+                </div>
+              )}
+
+              <div className="ps-settings-role-notice" role="note">
+                <Shield size={16} aria-hidden="true" />
+                <span>
+                  Mandatory transactional emails (registration OTP, password recovery, email verification, security alerts, wallet top-ups, marketplace orders, and withdrawals) are always enabled to protect your account and financial records.
+                </span>
+              </div>
+
+              <form onSubmit={handleSaveNotificationPrefs} className="ps-settings-form">
+                <label className="ps-settings-notif-row ps-settings-notif-master">
+                  <div className="ps-settings-notif-copy">
+                    <span className="ps-settings-notif-title">Enable optional alert emails</span>
+                    <span className="ps-settings-notif-desc">
+                      Master switch for task, research, and monitoring emails below. Disabling this keeps notifications in-app only.
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    className="ps-settings-notif-checkbox"
+                    checked={Boolean(notificationPrefs.emailAlerts)}
+                    onChange={(e) =>
+                      setNotificationPrefs((prev) => ({
+                        ...prev,
+                        emailAlerts: e.target.checked,
+                      }))
+                    }
+                  />
+                </label>
+
+                <div className="ps-settings-notif-list">
+                  {OPTIONAL_EMAIL_ITEMS.map((item) => {
+                    const disabled = !notificationPrefs.emailAlerts;
+                    return (
+                      <label
+                        key={item.key}
+                        className={`ps-settings-notif-row ${disabled ? "disabled" : ""}`}
+                      >
+                        <div className="ps-settings-notif-copy">
+                          <span className="ps-settings-notif-title">{item.title}</span>
+                          <span className="ps-settings-notif-desc">{item.description}</span>
+                        </div>
+                        <input
+                          type="checkbox"
+                          className="ps-settings-notif-checkbox"
+                          disabled={disabled}
+                          checked={Boolean(notificationPrefs[item.key])}
+                          onChange={(e) =>
+                            setNotificationPrefs((prev) => ({
+                              ...prev,
+                              [item.key]: e.target.checked,
+                            }))
+                          }
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div className="ps-settings-actions">
+                  <button
+                    type="submit"
+                    disabled={notifSaving || profileLoading}
+                    className="ps-btn-white"
+                  >
+                    {notifSaving ? "Saving Preferences..." : "Save Email Preferences"}
                   </button>
                 </div>
               </form>

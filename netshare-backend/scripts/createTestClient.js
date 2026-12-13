@@ -6,6 +6,14 @@ dotenv.config();
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/netshare_db';
 
+if (
+  process.env.NODE_ENV === 'production'
+  || (MONGO_URI.includes('mongodb+srv://') && process.env.ALLOW_ATLAS_TEST_SEED !== 'true')
+) {
+  console.error('Refusing to seed test client in production or remote Atlas database.');
+  process.exit(1);
+}
+
 const main = async () => {
   const email = 'client@netshare.io';
   const password = 'Password123!';

@@ -351,6 +351,7 @@ export const confirmPaidTopUpTransaction = async (
       link: `/client/wallet`,
       relatedType: "topup",
       relatedId: settled._id,
+      skipEmail: true,
       eventKey: `topup:${settled._id}:completed`,
     }).catch(() => {});
 

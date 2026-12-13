@@ -7,17 +7,26 @@ import { useAuth } from "../../context/authState";
 import "./NotificationBell.css";
 
 const notificationHref = (item, role) => {
-  if (item?.link) return item.link;
   const id = item?.relatedId ? String(item.relatedId) : "";
   const isAdmin = role === "admin";
   const isNodeOnly = role === "node_participant";
+  if (item?.link && (!isNodeOnly || item.link.startsWith("/node") || item.link === "/disputes")) {
+    return item.link;
+  }
   switch (item?.relatedType) {
     case "task":
       return isAdmin ? "/admin/tasks" : isNodeOnly ? "/node/participation" : (id ? `/client/tasks/${id}` : "/client/tasks");
     case "topup":
     case "withdrawal":
     case "wallet":
+    case "node_earnings":
       return isAdmin ? "/admin/payments" : isNodeOnly ? "/node/wallet" : "/client/wallet";
+    case "node_warning":
+    case "node":
+      return isAdmin ? "/admin/nodes" : "/node/dashboard";
+    case "admin_alert":
+    case "alert":
+      return "/admin/dashboard";
     case "uptime_monitor":
       return isAdmin ? "/admin/monitors" : (id ? `/client/uptime-monitors/${id}` : "/client/uptime-monitors");
     case "content_monitor":

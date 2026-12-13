@@ -108,11 +108,21 @@ export const claimTaskOnNode = async (taskId, nodeId, region, options = {}) => {
   try {
     claimed = await runTransaction(async session => {
       const task = await TestingTask.findOneAndUpdate(
-        { _id: taskId, status: 'pending', assignedNodeId: null },
+        {
+          _id: taskId,
+          status: 'pending',
+          assignedNodeId: null,
+          $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+        },
         { $set: { status: 'assigned', assignedNodeId: nodeId } },
         { new: true, session }
       );
       if (!task) return null;
+
+      const clientExists = await User.exists({ _id: task.clientId, status: { $ne: 'blocked' } }).session(session);
+      if (!clientExists) {
+        throw Object.assign(new Error('Task owner unavailable'), { code: 'OWNER_UNAVAILABLE' });
+      }
 
       const node = await NodeDevice.findOneAndUpdate(
         {

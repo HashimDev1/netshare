@@ -51,11 +51,13 @@ export const changeOrderStatus = async (id, adminId, status, note = '') => {
   await order.save({ session });
   await AdminLog.create([{ adminId, action: 'UPDATE_MARKETPLACE_ORDER', targetType: 'system', targetId: order._id,
     details: `Order ${status}; ${order.fulfilmentNote}` }], { session });
-  await statusNotification('order', order, session);
+  const usesDedicatedCancellationEmail = ['cancelled', 'rejected'].includes(order.status);
+  await statusNotification('order', order, session, { skipEmail: usesDedicatedCancellationEmail });
   return order;
   });
-  await dispatchNotificationByEventKey(order.userId, `order:${order._id}:${order.status}`);
-  if (['cancelled', 'rejected'].includes(order.status)) {
+  if (!['cancelled', 'rejected'].includes(order.status)) {
+    await dispatchNotificationByEventKey(order.userId, `order:${order._id}:${order.status}`);
+  } else {
     const owner = await User.findById(order.userId).select('email').lean().catch(() => null);
     if (owner?.email) {
       await sendMarketplaceOrderEmail(owner.email, {

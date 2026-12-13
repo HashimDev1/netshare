@@ -16,6 +16,7 @@ import {
 import { findIdentity, normalizePhone } from '../services/identityService.js';
 import logger from '../lib/logger.js';
 import { isUnverifiedDevRegistrationEnabled } from '../config/env.js';
+import { resolveNotificationPreferences } from '../utils/publicUser.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { recordFailedOtpAttempt, resetOtpAttempts } from '../middleware/otpProtection.js';
 import { recordFailedLoginAttempt, clearFailedLoginAttempts } from '../middleware/securityMiddleware.js';
@@ -109,6 +110,7 @@ const authUser = (user) => ({
   phone: user.phone,
   role: user.role,
   isVerified: Boolean(user.isVerified),
+  notificationPreferences: resolveNotificationPreferences(user.notificationPreferences),
 });
 
 // Idempotent direct-signup activation: provisions wallet only when explicit dev test bypass is active.

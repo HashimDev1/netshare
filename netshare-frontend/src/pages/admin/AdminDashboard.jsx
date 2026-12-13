@@ -79,7 +79,11 @@ function AdminDashboard() {
 
       setNodesList(nodes);
 
-      const activeNodes = nodes.filter((node) => node.status === "active").length;
+      const activeNodes = nodes.filter((node) => {
+        if (!["active", "busy"].includes(node.status)) return false;
+        if (!node.lastSeenAt) return true;
+        return Date.now() - new Date(node.lastSeenAt).getTime() <= 120000;
+      }).length;
 
       const activeTasks = tasks.filter(
         (task) => task.status === "assigned" || task.status === "running"

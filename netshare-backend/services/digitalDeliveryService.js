@@ -412,7 +412,7 @@ export const applyOrderDeliveryOutcome = (order, deliverySummary, { creditsMode 
 
 export const notifyAdminsPendingFulfillment = async (order, shortageProducts = []) => {
   if (!order || !Array.isArray(shortageProducts) || shortageProducts.length === 0) return;
-  const admins = await User.find({ role: "admin", isActive: { $ne: false } })
+  const admins = await User.find({ role: "admin", status: { $ne: "blocked" } })
     .select("_id")
     .limit(10)
     .lean()
@@ -882,6 +882,7 @@ export const adminDeliverOrderItems = async ({
     type: "order_status",
     relatedType: "order",
     relatedId: updatedOrder._id,
+    skipEmail: true,
     title:
       updatedOrder.deliveryStatus === "delivered"
         ? "Digital Order Ready & Fulfilled"
@@ -972,6 +973,7 @@ export const retryOrderFulfillment = async (orderId, actorId, { isAdmin = true }
       type: "order_status",
       relatedType: "order",
       relatedId: updatedOrder._id,
+      skipEmail: true,
       title:
         updatedOrder.deliveryStatus === "delivered"
           ? "Digital Order Ready & Fulfilled"

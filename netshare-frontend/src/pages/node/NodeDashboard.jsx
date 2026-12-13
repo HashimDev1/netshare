@@ -345,7 +345,13 @@ function NodeDashboard() {
                     ? "Verifying region..."
                     : "Region Unverified"}
               </span>
-              <span className="live-heartbeat-badge">10s Heartbeat Active</span>
+              <span className={`live-heartbeat-badge ${isActive && isSocketConnected ? "live" : ""}`}>
+                {isActive && isSocketConnected
+                  ? "10s Heartbeat Live"
+                  : isActive
+                    ? "Heartbeat Connecting..."
+                    : "Heartbeat Paused"}
+              </span>
             </div>
             <h2>
               Node is {isActive ? "Active & Sharing" : "Idle & Inactive"}

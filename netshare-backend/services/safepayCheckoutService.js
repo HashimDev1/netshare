@@ -812,13 +812,13 @@ export const confirmPaidOrderTransaction = async (orderId, verificationSource = 
       }
     }
 
-    await statusNotification("order", order, session);
+    await statusNotification("order", order, session, { skipEmail: true });
     confirmedOrder = order;
   });
 
   // Enqueue any activated testing tasks AFTER transaction commit
   for (const taskId of createdTaskIdsToEnqueue) {
-    await enqueueTask(taskId).catch(() => {});
+    await enqueueTask({ _id: taskId }).catch(() => {});
   }
 
   if (confirmedOrder) {
@@ -854,6 +854,7 @@ export const confirmPaidOrderTransaction = async (orderId, verificationSource = 
         link: `/client/orders/${confirmedOrder._id}`,
         relatedType: "order",
         relatedId: confirmedOrder._id,
+        skipEmail: true,
         eventKey: newlyDelivered
           ? `order:delivered:${confirmedOrder._id}:${confirmedOrder.deliveredItems.length}`
           : `order:paid:${confirmedOrder._id}`,

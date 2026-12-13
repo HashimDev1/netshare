@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import User from '../models/User.js';
-import { publicUser } from '../utils/publicUser.js';
+import { NOTIFICATION_PREF_KEYS, publicUser, resolveNotificationPreferences } from '../utils/publicUser.js';
 import { validateProof } from '../services/paymentService.js';
 import { changeAccountRole } from '../services/accountControlService.js';
 import { normalizePhone } from '../services/identityService.js';
@@ -22,7 +22,7 @@ export const getProfile = async (req, res) => {
 
 export const updateProfile = async (req, res) => {
   try {
-    const { name, phone, profileImage, photo } = req.body;
+    const { name, phone, profileImage, photo, notificationPreferences } = req.body;
 
     if (name !== undefined) {
       if (typeof name !== 'string' || !name.trim() || name.length > 120) {
@@ -50,6 +50,23 @@ export const updateProfile = async (req, res) => {
       if (!['image/png', 'image/jpeg'].includes(photo?.mimeType)) return res.status(400).json({ message: 'Photo must be PNG or JPEG' });
       const validated = validateProof(photo.mimeType, photo.base64);
       req.user.profileImage = `data:${photo.mimeType};base64,${validated.toString('base64')}`;
+    }
+
+    if (notificationPreferences !== undefined) {
+      if (!notificationPreferences || typeof notificationPreferences !== 'object' || Array.isArray(notificationPreferences)) {
+        return res.status(400).json({ message: 'notificationPreferences must be an object' });
+      }
+      const current = resolveNotificationPreferences(req.user.notificationPreferences);
+      const next = { ...current };
+      for (const key of NOTIFICATION_PREF_KEYS) {
+        if (notificationPreferences[key] !== undefined) {
+          if (typeof notificationPreferences[key] !== 'boolean') {
+            return res.status(400).json({ message: `${key} must be a boolean` });
+          }
+          next[key] = notificationPreferences[key];
+        }
+      }
+      req.user.notificationPreferences = next;
     }
 
     const updatedUser = await req.user.save();
@@ -254,5 +271,56 @@ export const verifyEmailChange = async (req, res) => {
     if (error.code === 11000) return res.status(409).json({ message: 'New email is already in use' });
     logger.error({ err: error.message, userId: req.user?._id }, 'Email change verification failed');
     return res.status(500).json({ message: 'Failed to verify new email' });
+  }
+};
+
+export const getNotificationPreferences = async (req, res) => {
+  return res.json({
+    notificationPreferences: resolveNotificationPreferences(req.user?.notificationPreferences),
+    mandatoryTransactionalEmails: [
+      'registration_verification_otp',
+      'password_recovery',
+      'email_address_verification',
+      'security_notifications',
+      'payment_confirmations',
+      'marketplace_orders',
+      'withdrawal_confirmations',
+    ],
+  });
+};
+
+export const updateNotificationPreferences = async (req, res) => {
+  try {
+    const input = req.body?.notificationPreferences && typeof req.body.notificationPreferences === 'object'
+      ? req.body.notificationPreferences
+      : req.body;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return res.status(400).json({ message: 'Notification preferences payload must be an object' });
+    }
+    const current = resolveNotificationPreferences(req.user?.notificationPreferences);
+    const next = { ...current };
+    let changed = false;
+    for (const key of NOTIFICATION_PREF_KEYS) {
+      if (input[key] !== undefined) {
+        if (typeof input[key] !== 'boolean') {
+          return res.status(400).json({ message: `${key} must be a boolean` });
+        }
+        next[key] = input[key];
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return res.status(400).json({ message: 'Provide at least one supported notification preference boolean' });
+    }
+    req.user.notificationPreferences = next;
+    const saved = await req.user.save();
+    return res.json({
+      message: 'Email notification preferences updated.',
+      notificationPreferences: resolveNotificationPreferences(saved.notificationPreferences),
+      user: publicUser(saved),
+    });
+  } catch (error) {
+    logger.error({ err: error.message, userId: req.user?._id }, 'Failed to update notification preferences');
+    return res.status(500).json({ message: 'Failed to update notification preferences' });
   }
 };

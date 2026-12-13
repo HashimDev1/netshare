@@ -137,12 +137,14 @@ function ClientDashboard() {
     socket.on("wallet:updated", refresh);
     socket.on("monitor:updated", refresh);
     socket.on("notification:new", refresh);
+    socket.on("order:updated", refresh);
     socket.on("marketplace:order", refresh);
     return () => {
       socket.off("task:status", refresh);
       socket.off("wallet:updated", refresh);
       socket.off("monitor:updated", refresh);
       socket.off("notification:new", refresh);
+      socket.off("order:updated", refresh);
       socket.off("marketplace:order", refresh);
     };
   }, [socket, fetchDashboardData]);

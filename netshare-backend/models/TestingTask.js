@@ -145,6 +145,18 @@ const testingTaskSchema = new mongoose.Schema(
       default: null,
     },
 
+    expiresAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+
+    taskSource: {
+      type: String,
+      enum: ["manual", "scheduler", "intelligence", "marketplace", "seed", "test"],
+      default: undefined,
+    },
+
     assignedNodeId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "NodeDevice",

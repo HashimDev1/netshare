@@ -342,6 +342,7 @@ export const createMarketplaceOrder = async (req, res) => {
         : "Marketplace Order Confirmed",
       relatedType: "order",
       relatedId: order._id,
+      skipEmail: true,
       message: `Order ${order.orderNumber} (${order.productName}) was paid with ${order.creditsSpent} credits.`,
       link: `/client/orders/${order._id}`,
     }).catch(() => {});
@@ -639,6 +640,7 @@ export const checkoutCartWithCredits = async (req, res) => {
         : "Marketplace Order Confirmed",
       relatedType: "order",
       relatedId: order._id,
+      skipEmail: true,
       message: `Order ${order.orderNumber} (${order.productName}) was paid with ${order.creditsSpent} credits.`,
       link: `/client/orders/${order._id}`,
     }).catch(() => {});

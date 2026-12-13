@@ -18,13 +18,13 @@ export const recordAlert = async (alert) => {
   }
   if (alert.relatedDeviceId && alert.relatedUserId) {
     await notifyOnce({ userId: alert.relatedUserId, eventKey: `warning:${result._id}`,
-      type: 'node_warning', message: alert.description, relatedType: 'node', relatedId: alert.relatedDeviceId,
-      createdAt: new Date(), updatedAt: new Date() });
+      type: 'node_warning', message: alert.description, relatedType: 'node_warning', relatedId: alert.relatedDeviceId,
+      link: '/node', createdAt: new Date(), updatedAt: new Date() });
   }
   for await (const admin of User.find({ role: 'admin', status: { $ne: 'blocked' } }).select('_id').lean().cursor()) {
     await notifyOnce({ userId: admin._id, eventKey: `alert:${result._id}`, type: 'admin_alert',
-      message: `${alert.severity}: ${alert.description}`, relatedType: 'alert', relatedId: result._id,
-      createdAt: new Date(), updatedAt: new Date() });
+      message: `${alert.severity}: ${alert.description}`, relatedType: 'admin_alert', relatedId: result._id,
+      link: '/admin', createdAt: new Date(), updatedAt: new Date() });
   }
   return result;
 };

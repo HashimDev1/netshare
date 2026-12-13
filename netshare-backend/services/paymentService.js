@@ -177,6 +177,7 @@ export const createTopUp = async (userId, input, { enforceConfiguredBank = false
         link: "/client/wallet",
         relatedType: "topup",
         relatedId: request._id,
+        skipEmail: true,
         eventKey: `topup:${request._id}:submitted`,
       }).catch(() => {});
       void dispatchTopUpEmailOnce(request, "manual_submitted");
@@ -324,7 +325,7 @@ export const reviewTopUp = async (id, adminId, decision, noteInput) => {
     await reqDoc.save({ session });
     await audit(session, adminId, `TOPUP_${decision.toUpperCase()}`, reqDoc._id,
       `Top-up ${reqDoc._id} ${decision}; ${note}`);
-    await statusNotification('topup', reqDoc, session);
+    await statusNotification('topup', reqDoc, session, { skipEmail: true });
     return reqDoc;
   });
 
@@ -338,15 +339,17 @@ export const reviewTopUp = async (id, adminId, decision, noteInput) => {
       link: '/client/wallet',
       relatedType: 'topup',
       relatedId: request._id,
+      skipEmail: true,
       eventKey: `topup:${request._id}:info:${Date.now()}`,
     }).catch(() => {});
     void dispatchTopUpEmailOnce(request, 'manual_info_requested', request.requestedInfoNote);
   } else {
-    void dispatchNotificationByEventKey(request.userId, `topup:${request._id}:${request.status}`);
     if (decision === 'approved') {
       void dispatchTopUpEmailOnce(request, 'manual_approved', request.adminNote);
     } else if (decision === 'rejected') {
       void dispatchTopUpEmailOnce(request, 'manual_rejected', request.adminNote);
+    } else {
+      void dispatchNotificationByEventKey(request.userId, `topup:${request._id}:${request.status}`);
     }
     emitUserEvent(request.userId, 'notification:new', {
       type: 'topup_status',

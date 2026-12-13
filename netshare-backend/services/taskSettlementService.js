@@ -782,6 +782,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           maxConcurrentTasks: node.maxConcurrentTasks || 1,
         },
         isMonitor: Boolean(task.regionalUptimeRunId || task.contentChangeRunId || task.ecommerceObservationId || task.sslCertificateRunId),
+        isIntelligence: Boolean(task.intelligenceProjectId),
         regionalUptimeRun: regionalUptimeRun ? {
           _id: String(regionalUptimeRun._id),
           monitorId: String(regionalUptimeRun.monitorId),
@@ -853,6 +854,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
 
   if (outcome.clientId && outcome.taskId) {
     const postHooks = [];
+    const isBatchChildTask = Boolean(outcome.isMonitor || outcome.isIntelligence);
     const statusKey = outcome.settled ? 'completed' : 'failed';
     const refundNote = !outcome.settled && !outcome.isMonitor && outcome.estimatedCost > 0
       ? ` Refunded ${outcome.estimatedCost} credits.`
@@ -864,6 +866,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
       title: outcome.settled ? 'Task Completed' : 'Task Failed',
       relatedType: 'task',
       relatedId: outcome.taskId,
+      skipEmail: isBatchChildTask,
       message: `Task ${outcome.taskId} ${statusKey}.${refundNote}`,
     }));
     if (!outcome.settled && !outcome.isMonitor && outcome.estimatedCost > 0) {
@@ -874,11 +877,23 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         title: 'Task Credits Refunded',
         relatedType: 'wallet',
         relatedId: outcome.taskId,
+        skipEmail: true,
         message: `Refunded ${outcome.estimatedCost} credits for failed task ${outcome.taskId}.`,
       }));
       emitUserEvent(outcome.clientId, 'wallet:updated', { reason: 'task_refund' });
     }
     if (outcome.settled && outcome.nodeUserId && outcome.nodeRewardCredits > 0) {
+      postHooks.push(notifyAndPush({
+        userId: outcome.nodeUserId,
+        eventKey: `node:earnings:${outcome.taskId}`,
+        type: 'node_earnings',
+        title: 'Node Reward Earned',
+        relatedType: 'node_earnings',
+        relatedId: outcome.taskId,
+        link: '/node/wallet',
+        skipEmail: true,
+        message: `Earned ${outcome.nodeRewardCredits} credits for completing ${outcome.taskServiceType || 'task'} execution.`,
+      }));
       emitUserEvent(outcome.nodeUserId, 'wallet:updated', {
         reason: 'task_reward',
         taskId: outcome.taskId,

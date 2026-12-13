@@ -571,7 +571,8 @@ const normalizeRouteCloseReason = (reason) => {
  * @param {string} reason
  * @param {string} [detail]
  */
-export const handleTaskFailure = async (routingSessionId, taskId, reason, detail = '') => {
+export const handleTaskFailure = async (routingSessionId, taskId, reason, detail = '', options = {}) => {
+  const suppressNotifications = Boolean(options?.suppressNotifications);
   let taskWasFailed = false;
   let failedTaskMeta = null;
   let failedNodeMeta = null;
@@ -606,16 +607,16 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
       task.resultSummary = { message: `Task failed: ${reason}. ${detail}` };
       await task.save({ session: transaction });
       if (task.regionalUptimeRunId) {
-        await failRegionalUptimeRun({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
+        await failRegionalUptimeRun({ task, reason: `${reason}. ${detail}`.trim(), session: transaction, emitNotifications: !suppressNotifications });
       }
       if (task.ecommerceObservationId) {
-        await failEcommerceObservation({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
+        await failEcommerceObservation({ task, reason: `${reason}. ${detail}`.trim(), session: transaction, emitNotifications: !suppressNotifications });
       }
       if (task.contentChangeRunId) {
-        await failContentChangeRun({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
+        await failContentChangeRun({ task, reason: `${reason}. ${detail}`.trim(), session: transaction, emitNotifications: !suppressNotifications });
       }
       if (task.sslCertificateRunId) {
-        await failSslCertificateRun({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
+        await failSslCertificateRun({ task, reason: `${reason}. ${detail}`.trim(), session: transaction, emitNotifications: !suppressNotifications });
       }
       if (task.intelligenceProjectId) {
         await failIntelligenceTaskTransaction({ task, reason: `${reason}. ${detail}`.trim(), session: transaction });
@@ -661,52 +662,61 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
         const refundNote = !failedTaskMeta.isMonitor && failedTaskMeta.estimatedCost > 0
           ? ` Refunded ${failedTaskMeta.estimatedCost} credits.`
           : '';
-        notifyAndPush({
-          userId: failedTaskMeta.clientId,
-          eventKey: `task:${failedTaskMeta.taskId}:failed`,
-          type: 'task_status',
-          title: 'Task Failed',
-          relatedType: 'task',
-          relatedId: failedTaskMeta.taskId,
-          message: `Task failed (${reason}).${refundNote}`,
-        }).catch(() => { });
-        if (!failedTaskMeta.isMonitor && failedTaskMeta.estimatedCost > 0) {
+        if (!suppressNotifications) {
+          const isBatchChildTask = Boolean(failedTaskMeta.isMonitor || failedTaskMeta.intelligenceProjectId);
           notifyAndPush({
             userId: failedTaskMeta.clientId,
-            eventKey: `wallet:refund:${failedTaskMeta.taskId}`,
-            type: 'wallet_refund',
-            title: 'Task Credits Refunded',
-            relatedType: 'wallet',
+            eventKey: `task:${failedTaskMeta.taskId}:failed`,
+            type: 'task_status',
+            title: 'Task Failed',
+            relatedType: 'task',
             relatedId: failedTaskMeta.taskId,
-            message: `Refunded ${failedTaskMeta.estimatedCost} credits for failed task ${failedTaskMeta.taskId}.`,
+            skipEmail: isBatchChildTask,
+            message: `Task failed (${reason}).${refundNote}`,
           }).catch(() => { });
-          emitUserEvent(failedTaskMeta.clientId, 'wallet:updated', { reason: 'task_refund' });
+          if (!failedTaskMeta.isMonitor && failedTaskMeta.estimatedCost > 0) {
+            notifyAndPush({
+              userId: failedTaskMeta.clientId,
+              eventKey: `wallet:refund:${failedTaskMeta.taskId}`,
+              type: 'wallet_refund',
+              title: 'Task Credits Refunded',
+              relatedType: 'wallet',
+              relatedId: failedTaskMeta.taskId,
+              skipEmail: true,
+              message: `Refunded ${failedTaskMeta.estimatedCost} credits for failed task ${failedTaskMeta.taskId}.`,
+            }).catch(() => { });
+            emitUserEvent(failedTaskMeta.clientId, 'wallet:updated', { reason: 'task_refund' });
+          }
         }
         emitUserEvent(failedTaskMeta.clientId, 'task:status', { taskId: failedTaskMeta.taskId, status: 'failed' });
         if (failedNodeMeta) {
           emitNodeAvailabilityUpdate(failedNodeMeta);
         }
         if (failedTaskMeta.regionalUptimeMonitorId) {
-          notifyAndPush({
-            userId: failedTaskMeta.clientId,
-            eventKey: `uptime_monitor:${failedTaskMeta.regionalUptimeMonitorId}:outage:${failedTaskMeta.taskId}`,
-            type: 'monitor_outage',
-            title: 'Uptime Check Failed',
-            relatedType: 'uptime_monitor',
-            relatedId: failedTaskMeta.regionalUptimeMonitorId,
-            message: `Regional uptime probe failed (${reason}).`,
-          }).catch(() => { });
+          if (!suppressNotifications) {
+            notifyAndPush({
+              userId: failedTaskMeta.clientId,
+              eventKey: `uptime_monitor:${failedTaskMeta.regionalUptimeMonitorId}:outage:${failedTaskMeta.taskId}`,
+              type: 'monitor_outage',
+              title: 'Uptime Check Failed',
+              relatedType: 'uptime_monitor',
+              relatedId: failedTaskMeta.regionalUptimeMonitorId,
+              message: `Regional uptime probe failed (${reason}).`,
+            }).catch(() => { });
+          }
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'uptime', monitorId: failedTaskMeta.regionalUptimeMonitorId });
         } else if (failedTaskMeta.contentChangeMonitorId) {
-          notifyAndPush({
-            userId: failedTaskMeta.clientId,
-            eventKey: `content_monitor:${failedTaskMeta.contentChangeMonitorId}:error:${failedTaskMeta.taskId}`,
-            type: 'monitor_error',
-            title: 'Content Change Check Failed',
-            relatedType: 'content_monitor',
-            relatedId: failedTaskMeta.contentChangeMonitorId,
-            message: `Scheduled content change check failed (${reason}).`,
-          }).catch(() => { });
+          if (!suppressNotifications) {
+            notifyAndPush({
+              userId: failedTaskMeta.clientId,
+              eventKey: `content_monitor:${failedTaskMeta.contentChangeMonitorId}:error:${failedTaskMeta.taskId}`,
+              type: 'monitor_error',
+              title: 'Content Change Check Failed',
+              relatedType: 'content_monitor',
+              relatedId: failedTaskMeta.contentChangeMonitorId,
+              message: `Scheduled content change check failed (${reason}).`,
+            }).catch(() => { });
+          }
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'content_change', monitorId: failedTaskMeta.contentChangeMonitorId });
         } else if (failedTaskMeta.ecommerceMonitorId) {
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'ecommerce', monitorId: failedTaskMeta.ecommerceMonitorId });

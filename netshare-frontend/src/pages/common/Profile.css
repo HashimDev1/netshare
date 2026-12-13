@@ -568,6 +568,70 @@
 }
 
 /* ---------------------------------------------------------------------
+   Email Notification Preferences
+   --------------------------------------------------------------------- */
+
+.ps-settings-notif-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ps-settings-notif-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--ps-surface-card, rgba(255, 255, 255, 0.02));
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ps-settings-notif-row:hover:not(.disabled) {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: var(--ps-surface-card-hover, rgba(255, 255, 255, 0.04));
+}
+
+.ps-settings-notif-row.ps-settings-notif-master {
+  border-color: rgba(6, 182, 212, 0.35);
+}
+
+.ps-settings-notif-row.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ps-settings-notif-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ps-settings-notif-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ps-text-primary, #f8fafc);
+}
+
+.ps-settings-notif-desc {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ps-text-secondary, #92979d);
+}
+
+.ps-settings-notif-checkbox {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--ps-accent-teal, #06b6d4);
+  cursor: inherit;
+}
+
+/* ---------------------------------------------------------------------
    Responsive Breakpoints (1920 -> 390px)
    --------------------------------------------------------------------- */
 

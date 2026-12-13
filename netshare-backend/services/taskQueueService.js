@@ -125,12 +125,16 @@ class InMemoryQueue extends EventEmitter {
     this.name = name;
     this.jobs = [];
     this.delayedTimers = new Map();
+    this.activeTaskIds = new Set();
     this.isProcessing = false;
     this.handlers = [];
   }
 
   async add(jobName, data, options = {}) {
     const taskIdKey = String(data.taskId);
+    if (this.activeTaskIds.has(taskIdKey) || this.delayedTimers.has(taskIdKey)) {
+      return { id: `mem_active_${taskIdKey}`, name: jobName, data, opts: options, deduplicated: true };
+    }
     const existing = this.jobs.find((job) => String(job.data.taskId) === taskIdKey);
     if (existing) return existing;
     const job = {
@@ -142,6 +146,7 @@ class InMemoryQueue extends EventEmitter {
       timestamp: Date.now(),
       attemptsMade: 0,
       maxAttempts: options.attempts || 3,
+      backoffDelayMs: Number(options?.backoff?.delay || options?.backoffDelayMs || 1500),
     };
     this.jobs.push(job);
     this.jobs.sort((a, b) => a.priority - b.priority || a.timestamp - b.timestamp);
@@ -166,6 +171,7 @@ class InMemoryQueue extends EventEmitter {
       clearTimeout(timer);
     }
     this.delayedTimers.clear();
+    this.activeTaskIds.clear();
     this.jobs = [];
     this.isProcessing = false;
   }
@@ -194,6 +200,8 @@ class InMemoryQueue extends EventEmitter {
 
     this.isProcessing = true;
     const job = this.jobs.shift();
+    const taskIdKey = String(job.data?.taskId || '');
+    if (taskIdKey) this.activeTaskIds.add(taskIdKey);
 
     try {
       for (const handler of this.handlers) {
@@ -203,11 +211,21 @@ class InMemoryQueue extends EventEmitter {
       console.error(`[InMemoryQueue] Error processing job ${job.id}:`, err.message);
       job.attemptsMade++;
       if (job.attemptsMade < job.maxAttempts) {
-        console.log(`[InMemoryQueue] Retrying job ${job.id} (attempt ${job.attemptsMade + 1}/${job.maxAttempts})`);
-        this.jobs.push(job);
-        this.jobs.sort((a, b) => a.priority - b.priority || a.timestamp - b.timestamp);
+        const retryWaitMs = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'
+          ? 25
+          : Math.min(Math.max(1000, Number(job.backoffDelayMs || 2000)), 15000);
+        console.log(`[InMemoryQueue] Retrying job ${job.id} in ${retryWaitMs}ms (attempt ${job.attemptsMade + 1}/${job.maxAttempts})`);
+        const timer = setTimeout(() => {
+          this.delayedTimers.delete(taskIdKey);
+          this.jobs.push(job);
+          this.jobs.sort((a, b) => a.priority - b.priority || a.timestamp - b.timestamp);
+          this.processNext();
+        }, retryWaitMs);
+        timer.unref?.();
+        if (taskIdKey) this.delayedTimers.set(taskIdKey, timer);
       }
     } finally {
+      if (taskIdKey) this.activeTaskIds.delete(taskIdKey);
       this.isProcessing = false;
       if (this.jobs.length > 0) {
         setImmediate(() => this.processNext());
@@ -394,6 +412,14 @@ export const enqueueTask = async (taskData, options = {}) => {
       queueType: isRedisAvailable && !settings.singleInstanceMode ? "redis-bullmq" : "in-memory-queue",
       jobId: id,
       skippedStatus: taskData.status,
+      deduplicated: true,
+    };
+  }
+  if (taskData.expiresAt && +new Date(taskData.expiresAt) <= Date.now()) {
+    return {
+      queueType: isRedisAvailable && !settings.singleInstanceMode ? "redis-bullmq" : "in-memory-queue",
+      jobId: id,
+      skippedExpired: true,
       deduplicated: true,
     };
   }

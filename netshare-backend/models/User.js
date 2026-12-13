@@ -21,6 +21,14 @@ const userSchema = new mongoose.Schema(
     verificationMethod: { type: String, enum: ['email', 'sms'], default: 'email' },
     notificationPreferences: {
       emailAlerts: { type: Boolean, default: true },
+      taskCompletionEmails: { type: Boolean, default: false },
+      taskFailureEmails: { type: Boolean, default: false },
+      researchProjectEmails: { type: Boolean, default: true },
+      priceAlertEmails: { type: Boolean, default: true },
+      uptimeAlertEmails: { type: Boolean, default: true },
+      contentChangeEmails: { type: Boolean, default: true },
+      sslAlertEmails: { type: Boolean, default: true },
+      monitoringSummaryEmails: { type: Boolean, default: false },
     },
 
     password: {

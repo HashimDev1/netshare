@@ -26,6 +26,7 @@ import EcommerceObservation from '../models/EcommerceObservation.js';
 import SslCertificateMonitor from '../models/SslCertificateMonitor.js';
 import SslCertificateRun from '../models/SslCertificateRun.js';
 import ResearchProject from '../models/ResearchProject.js';
+import CollectedDocument from '../models/CollectedDocument.js';
 import MarketplaceOrder from '../models/MarketplaceOrder.js';
 import {
   cancelRegionalUptimeMonitor,
@@ -56,10 +57,13 @@ import { sendAdminTestEmail, sendSecurityNotificationEmail, verifySmtpConnection
 
 export const getAdminDashboard = async (req, res) => {
   try {
+    const sampledAt = new Date();
+    const freshnessCutoff = new Date(sampledAt.getTime() - 120_000);
     const totalUsers = await User.countDocuments();
     const totalNodes = await NodeDevice.countDocuments();
     const activeNodes = await NodeDevice.countDocuments({
       status: { $in: ["active", "busy"] },
+      lastSeenAt: { $gte: freshnessCutoff },
     });
 
     const totalTasks = await TestingTask.countDocuments();
@@ -74,19 +78,31 @@ export const getAdminDashboard = async (req, res) => {
 
     const [
       uptimeActive,
+      uptimeTotal,
       contentActive,
+      contentTotal,
       ecomActive,
+      ecomTotal,
       sslActive,
+      sslTotal,
       intelligenceTotal,
+      collectedDocuments,
+      totalOrders,
       paidOrdersCount,
       recentUsers,
       recentTasks,
     ] = await Promise.all([
       RegionalUptimeMonitor.countDocuments({ status: 'active' }),
+      RegionalUptimeMonitor.countDocuments({ status: { $ne: 'cancelled' } }),
       ContentChangeMonitor.countDocuments({ status: 'active' }),
+      ContentChangeMonitor.countDocuments({ status: { $ne: 'cancelled' } }),
       EcommerceMonitor.countDocuments({ status: 'active' }),
+      EcommerceMonitor.countDocuments({ status: { $ne: 'cancelled' } }),
       SslCertificateMonitor.countDocuments({ status: 'active' }),
+      SslCertificateMonitor.countDocuments({ status: { $ne: 'cancelled' } }),
       ResearchProject.countDocuments({ deletedAt: null }),
+      CollectedDocument.countDocuments(),
+      MarketplaceOrder.countDocuments(),
       MarketplaceOrder.countDocuments({ paymentStatus: 'paid' }),
       User.find().select('name email role status createdAt').sort({ createdAt: -1 }).limit(8).lean(),
       TestingTask.find().select('targetUrl serviceType targetRegion status estimatedCost createdAt').populate('clientId', 'name email').sort({ createdAt: -1 }).limit(10).lean(),
@@ -105,17 +121,21 @@ export const getAdminDashboard = async (req, res) => {
     const [usage] = await BandwidthUsage.aggregate([{ $group: { _id: null,
       totalMB: { $sum: '$totalBandwidthMB' }, uploadMB: { $sum: '$uploadBandwidthMB' },
       downloadMB: { $sum: '$downloadBandwidthMB' } } }]);
-    const sampledAt = new Date();
     const [network] = await NodeDevice.aggregate([
       { $match: { status: { $in: ['active', 'busy'] }, lastSeenAt: { $gte: new Date(sampledAt - 60000) } } },
       { $group: { _id: null, freshNodes: { $sum: 1 }, latencyMs: { $avg: '$latencyMs' },
-        reliabilityPercent: { $avg: '$reliabilityScore' }, activeAssignments: { $sum: '$currentActiveTasks' },
+        activeAssignments: { $sum: '$currentActiveTasks' },
         capacity: { $sum: '$maxConcurrentTasks' } } },
     ]);
+    const settledPlusFailed = completedTasks + failedTasks;
+    const observedReliabilityPercent = settledPlusFailed > 0
+      ? Number(((completedTasks / settledPlusFailed) * 100).toFixed(1))
+      : null;
+    const totalMonitors = uptimeTotal + contentTotal + ecomTotal + sslTotal;
     return res.json({
       bandwidth: usage || { totalMB: 0, uploadMB: 0, downloadMB: 0 },
       network: { sampledAt, freshnessSeconds: 60, freshNodes: 0, latencyMs: null,
-        reliabilityPercent: null, activeAssignments: 0, capacity: 0, ...network },
+        activeAssignments: 0, capacity: 0, ...network, reliabilityPercent: observedReliabilityPercent },
       totalUsers,
       totalNodes,
       activeNodes,
@@ -125,9 +145,16 @@ export const getAdminDashboard = async (req, res) => {
       failedTasks,
       totalTransactions,
       totalCreditsIssued,
-      monitorsSummary: { uptimeActive, contentActive, ecomActive, sslActive, totalActive: uptimeActive + contentActive + ecomActive + sslActive },
-      intelligenceSummary: { totalProjects: intelligenceTotal },
-      marketplaceSummary: { paidOrdersCount },
+      monitorsSummary: {
+        uptimeActive,
+        contentActive,
+        ecomActive,
+        sslActive,
+        totalActive: uptimeActive + contentActive + ecomActive + sslActive,
+        totalMonitors,
+      },
+      intelligenceSummary: { totalProjects: intelligenceTotal, collectedDocuments },
+      marketplaceSummary: { totalOrders, paidOrdersCount },
       recentUsers: recentUsers.map(u => ({ ...publicUser(u), createdAt: u.createdAt })),
       recentTasks,
     });

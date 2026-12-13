@@ -5,7 +5,7 @@ import TestingTask from '../models/TestingTask.js';
 import config from '../config/env.js';
 import logger from '../lib/logger.js';
 import { enqueueTask } from './taskQueueService.js';
-import { isEcommerceMonitorExecutable, scheduleNextEcommerceObservation } from './ecommerceMonitorService.js';
+import { isEcommerceMonitorExecutable, recoverStaleEcommerceObservations, scheduleNextEcommerceObservation } from './ecommerceMonitorService.js';
 
 const BATCH_SIZE = 25;
 const RECONCILE_LIMIT = 100;
@@ -18,6 +18,12 @@ export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
   let scheduled = 0;
   let enqueued = 0;
   let rateLimited = 0;
+  let recovered = 0;
+  try {
+    recovered = await recoverStaleEcommerceObservations(now, 10);
+  } catch (error) {
+    logger.warn({ err: error }, 'Stale e-commerce observation recovery check failed');
+  }
   const enqueuedTaskIds = new Set();
   const due = await EcommerceMonitor.find({
     status: 'active',
@@ -68,7 +74,7 @@ export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
     try { await enqueueTask(task); enqueued += 1; }
     catch (error) { logger.warn({ err: error, taskId: String(task._id) }, 'Queued e-commerce observation remains pending'); }
   }
-  return { scheduled, enqueued, ...(rateLimited > 0 ? { rateLimited } : {}) };
+  return { scheduled, enqueued, recovered, ...(rateLimited > 0 ? { rateLimited } : {}) };
 };
 
 export const startEcommerceMonitorScheduler = () => {

@@ -7,11 +7,26 @@ import NodeDevice from '../models/NodeDevice.js';
 import User from '../models/User.js';
 import { getIO } from './socketService.js';
 import { getEmailDeliveryAvailability, sendNotificationEmail } from './emailService.js';
+import { DEFAULT_NOTIFICATION_PREFERENCES, resolveNotificationPreferences } from '../utils/publicUser.js';
+
+export { DEFAULT_NOTIFICATION_PREFERENCES, resolveNotificationPreferences };
+
+const OPTIONAL_EMAIL_MAX_AGE_MS = 15 * 60 * 1000;
+const RECONCILE_FINANCIAL_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+
+const CRITICAL_TRANSACTIONAL_TYPES = new Set([
+  'withdrawal',
+  'topup',
+  'order',
+  'security',
+]);
 
 const EMAIL_ELIGIBLE_TYPES = new Set([
   'withdrawal',
   'topup',
   'order',
+  'security',
+  'task',
   'uptime_monitor',
   'regional_uptime_monitor',
   'content_monitor',
@@ -20,19 +35,57 @@ const EMAIL_ELIGIBLE_TYPES = new Set([
   'ssl_monitor',
   'intelligence',
   'intelligence_project',
+  'monitoring_summary',
   'admin_alert',
   'node_warning',
   'dispute',
-  'security',
 ]);
 
+const isTaskCompletionNotification = (doc) =>
+  doc?.relatedType === 'task' && (
+    String(doc.eventKey || '').endsWith(':completed') ||
+    String(doc.eventKey || '').endsWith(':settled')
+  );
+
+const isTaskFailureNotification = (doc) =>
+  doc?.relatedType === 'task' && String(doc.eventKey || '').endsWith(':failed');
+
 const shouldSendNotificationEmail = (doc) => {
-  if (!doc) return false;
-  if (EMAIL_ELIGIBLE_TYPES.has(doc.relatedType)) return true;
-  if (doc.relatedType === 'task' && [':completed', ':failed'].some((suffix) => String(doc.eventKey || '').endsWith(suffix))) {
-    return true;
+  if (!doc || doc.emailStatus === 'skipped') return false;
+  if (doc.relatedType === 'task') {
+    return isTaskCompletionNotification(doc) || isTaskFailureNotification(doc);
   }
-  return false;
+  return EMAIL_ELIGIBLE_TYPES.has(doc.relatedType);
+};
+
+const isOptionalEmailEnabledForUser = (doc, rawPrefs) => {
+  const prefs = resolveNotificationPreferences(rawPrefs);
+  if (!prefs.emailAlerts) return false;
+
+  if (doc.relatedType === 'task') {
+    if (isTaskCompletionNotification(doc)) return prefs.taskCompletionEmails;
+    if (isTaskFailureNotification(doc)) return prefs.taskFailureEmails;
+    return false;
+  }
+  if (doc.relatedType === 'intelligence' || doc.relatedType === 'intelligence_project') {
+    return prefs.researchProjectEmails;
+  }
+  if (doc.relatedType === 'ecommerce_monitor') {
+    return prefs.priceAlertEmails;
+  }
+  if (doc.relatedType === 'uptime_monitor' || doc.relatedType === 'regional_uptime_monitor') {
+    return prefs.uptimeAlertEmails;
+  }
+  if (doc.relatedType === 'content_monitor' || doc.relatedType === 'content_change_monitor') {
+    return prefs.contentChangeEmails;
+  }
+  if (doc.relatedType === 'ssl_monitor') {
+    return prefs.sslAlertEmails;
+  }
+  if (doc.relatedType === 'monitoring_summary') {
+    return prefs.monitoringSummaryEmails;
+  }
+  return true;
 };
 
 /**
@@ -52,14 +105,20 @@ export const dispatchNotificationEmailOnce = async (doc) => {
     );
     if (!claimed) return null;
 
+    const isCriticalFinancialOrSecurity = CRITICAL_TRANSACTIONAL_TYPES.has(claimed.relatedType);
+    const createdAtMs = claimed.createdAt ? new Date(claimed.createdAt).getTime() : Date.now();
+    if (!isCriticalFinancialOrSecurity && Number.isFinite(createdAtMs) && (Date.now() - createdAtMs) > OPTIONAL_EMAIL_MAX_AGE_MS) {
+      await Notification.updateOne({ _id: doc._id }, { $set: { emailStatus: 'skipped' } });
+      return null;
+    }
+
     const user = await User.findById(doc.userId).select('email status notificationPreferences').lean();
     if (!user?.email || user.status === 'blocked') {
       await Notification.updateOne({ _id: doc._id }, { $set: { emailStatus: 'skipped' } });
       return null;
     }
 
-    const isCriticalFinancialOrSecurity = ['withdrawal', 'topup', 'order', 'security'].includes(doc.relatedType);
-    if (!isCriticalFinancialOrSecurity && user.notificationPreferences?.emailAlerts === false) {
+    if (!isCriticalFinancialOrSecurity && !isOptionalEmailEnabledForUser(claimed, user.notificationPreferences)) {
       await Notification.updateOne({ _id: doc._id }, { $set: { emailStatus: 'skipped' } });
       return null;
     }
@@ -116,9 +175,13 @@ export const buildNotificationLink = (relatedType, relatedId) => {
     case 'intelligence':
       return '/client/agent';
     case 'admin_alert':
+    case 'alert':
       return '/admin';
     case 'node_warning':
+    case 'node':
       return '/node';
+    case 'node_earnings':
+      return '/node/wallet';
     default:
       return '/client/notifications';
   }
@@ -130,7 +193,6 @@ export const emitUserEvent = (userId, eventName, payload = {}) => {
     if (!io || !userId) return false;
     const uid = String(userId);
     io.to(`user_${uid}`).emit(eventName, payload);
-    io.to(`client_${uid}`).emit(eventName, payload);
     return true;
   } catch {
     return false;
@@ -232,7 +294,7 @@ const humanTitle = (relatedType, status) => {
   return `${label} ${status}`;
 };
 
-export const statusNotification = (relatedType, record, session = null) => notifyOnce({
+export const statusNotification = (relatedType, record, session = null, options = {}) => notifyOnce({
   userId: record.userId || record.clientId,
   eventKey: `${relatedType}:${record._id}:${record.status}`,
   type: `${relatedType}_status`,
@@ -241,33 +303,43 @@ export const statusNotification = (relatedType, record, session = null) => notif
   relatedId: record._id,
   link: buildNotificationLink(relatedType, record._id),
   message: `${relatedType === 'topup' ? 'Top-up' : relatedType} ${record._id}: ${record.status}.`,
+  skipEmail: Boolean(options?.skipEmail),
   createdAt: new Date(),
   updatedAt: new Date(),
 }, session);
 
-// Durable-source reconciliation retries missed delivery after crashes and preserves read state.
-// Cursor traversal bounds memory; no date cutoff silently discards older pending delivery.
+// Bounded crash-recovery reconciliation: only recent records within lookback windows are scanned
+// so restarts or node reconnections never flood historical notifications or re-send backlog emails.
+// Node participants receive strictly node-scoped earnings/account notifications, never client task links.
 export const reconcileNotifications = async () => {
-  for (const [type, model, statuses] of [
-    ['task', TestingTask, ['completed', 'settled', 'failed']],
-    ['topup', TopUpRequest, ['approved', 'rejected']],
-    ['withdrawal', WithdrawalRequest, ['pending', 'approved', 'rejected', 'processed']],
-    ['order', MarketplaceOrder, ['pending', 'fulfilled', 'cancelled', 'rejected']],
+  const nowMs = Date.now();
+  const recentTaskCutoff = new Date(nowMs - OPTIONAL_EMAIL_MAX_AGE_MS);
+  const recentFinancialCutoff = new Date(nowMs - RECONCILE_FINANCIAL_LOOKBACK_MS);
+
+  for (const [type, model, query, skipEmail] of [
+    [
+      'task',
+      TestingTask,
+      {
+        status: { $in: ['completed', 'settled', 'failed'] },
+        updatedAt: { $gte: recentTaskCutoff },
+        regionalUptimeRunId: null,
+        contentChangeRunId: null,
+        ecommerceObservationId: null,
+        sslCertificateRunId: null,
+        intelligenceProjectId: null,
+      },
+      true,
+    ],
+    ['topup', TopUpRequest, { status: { $in: ['approved', 'rejected'] }, updatedAt: { $gte: recentFinancialCutoff } }, false],
+    ['withdrawal', WithdrawalRequest, { status: { $in: ['pending', 'approved', 'rejected', 'processed'] }, updatedAt: { $gte: recentFinancialCutoff } }, false],
+    ['order', MarketplaceOrder, { status: { $in: ['pending', 'fulfilled', 'cancelled', 'rejected'] }, updatedAt: { $gte: recentFinancialCutoff } }, false],
   ]) {
-    for await (const record of model.find({ status: { $in: statuses } }).lean().cursor()) {
+    for await (const record of model.find(query).lean().cursor()) {
       if (type === 'task' && record.status === 'settled') record.status = 'completed';
-      const note = await statusNotification(type, record);
-      if (note && note.emailStatus == null) {
+      const note = await statusNotification(type, record, null, { skipEmail });
+      if (note && !skipEmail && note.emailStatus == null) {
         await dispatchNotificationEmailOnce(note);
-      }
-      if (type === 'task' && record.assignedNodeId) {
-        const node = await NodeDevice.findById(record.assignedNodeId).select('userId').lean();
-        if (node && String(node.userId) !== String(record.clientId)) {
-          const nodeNote = await statusNotification(type, { ...record, userId: node.userId });
-          if (nodeNote && nodeNote.emailStatus == null) {
-            await dispatchNotificationEmailOnce(nodeNote);
-          }
-        }
       }
     }
   }

@@ -3,6 +3,7 @@ import config from "../config/env.js";
 import TestingTask from "../models/TestingTask.js";
 import TaskSession from "../models/TaskSession.js";
 import NodeDevice from "../models/NodeDevice.js";
+import User from "../models/User.js";
 import generateSessionToken from "../utils/generateSessionToken.js";
 import { rankEligibleNodes } from "../services/taskAllocationService.js";
 import { getIO } from "../services/socketService.js";
@@ -18,6 +19,7 @@ import {
   getQueueDiagnostics,
   getRedisRuntimeSettings,
   enqueueTask,
+  markTaskSettledInQueue,
   setTaskWorkerStatus,
   registerOnEnqueueHook,
   invalidateDiagnosticsCache,
@@ -58,6 +60,42 @@ export const processTaskJob = async (job) => {
   if (task.status !== "pending") {
     console.log(`[TaskWorker] Task ${taskId} is already in state '${task.status}'.`);
     return { success: true, status: task.status };
+  }
+
+  const nowMs = Date.now();
+  const settings = getRedisRuntimeSettings(process.env);
+  const createdMs = task.createdAt ? +new Date(task.createdAt) : nowMs;
+  const isExpired =
+    (task.expiresAt && +new Date(task.expiresAt) <= nowMs) ||
+    (!task.intelligenceProjectId && (nowMs - createdMs) >= settings.maxPendingAgeMs);
+
+  const clientOwner = await User.findById(task.clientId).select("status").lean();
+  if (!clientOwner || clientOwner.status === "blocked") {
+    await TestingTask.updateOne(
+      { _id: task._id, status: "pending", assignedNodeId: null },
+      { $set: { status: "failed", resultSummary: { message: "Task cancelled: owner account unavailable" } } }
+    ).catch(() => {});
+    markTaskSettledInQueue(task._id);
+    return { success: false, status: "failed", reason: "owner_unavailable" };
+  }
+
+  if (isExpired) {
+    try {
+      await handleTaskFailure(
+        null,
+        task._id,
+        "pending_allocation_timeout",
+        "Task expired before node allocation",
+        { suppressNotifications: (nowMs - createdMs) > 3600_000 }
+      );
+    } catch {
+      await TestingTask.updateOne(
+        { _id: task._id, status: "pending", assignedNodeId: null },
+        { $set: { status: "failed", resultSummary: { message: "Task expired before node allocation" } } }
+      ).catch(() => {});
+    }
+    markTaskSettledInQueue(task._id);
+    return { success: false, status: "failed", reason: "expired" };
   }
 
   // ML and JS fallback only return nodes that passed the same eligibility gate.

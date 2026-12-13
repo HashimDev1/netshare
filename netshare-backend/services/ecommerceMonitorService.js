@@ -1394,6 +1394,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   await maybeFinishMonitor(monitor, session);
 
   if (emitNotifications) {
+    const emailOptOut = monitor?.alertPreferences?.emailEnabled === false ? { skipEmail: true } : {};
     if (triggeredAlerts.includes('price_drop')) {
       const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
       const oldPriceStr = `${monitor.currency} ${minorUnitsToDecimal(previousPriceMinorUnits, monitor.currencyFractionDigits)}`;
@@ -1404,6 +1405,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
         title: 'Price Drop Detected',
         relatedType: 'ecommerce_monitor',
         relatedId: monitor._id,
+        ...emailOptOut,
         message: `${monitor.extractedTitle || monitor.productName} dropped from ${oldPriceStr} to ${newPriceStr}.`,
       }, session).catch(() => {});
     }
@@ -1417,6 +1419,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
         title: 'Target Price Threshold Reached',
         relatedType: 'ecommerce_monitor',
         relatedId: monitor._id,
+        ...emailOptOut,
         message: `${monitor.extractedTitle || monitor.productName} hit ${newPriceStr} (target ${targetStr}).`,
       }, session).catch(() => {});
     }
@@ -1430,6 +1433,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
         title: 'Price Increase Detected',
         relatedType: 'ecommerce_monitor',
         relatedId: monitor._id,
+        ...emailOptOut,
         message: `${monitor.extractedTitle || monitor.productName} increased from ${oldPriceStr} to ${newPriceStr}.`,
       }, session).catch(() => {});
     }
@@ -1441,6 +1445,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
         title: parsed.stockAvailable ? 'Product Back In Stock' : 'Product Out Of Stock',
         relatedType: 'ecommerce_monitor',
         relatedId: monitor._id,
+        ...emailOptOut,
         message: `${monitor.extractedTitle || monitor.productName} is now ${parsed.stockAvailable ? 'in stock' : 'out of stock'}.`,
       }, session).catch(() => {});
     }
@@ -1459,6 +1464,7 @@ export const failEcommerceObservation = async ({ task, reason, session, emitNoti
   if (!monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < observation.costCredits) return false;
   await setFailedObservation({ observation, monitor, reason, failureCategory: 'network_error', session });
   if (emitNotifications) {
+    const emailPrefDisabled = monitor?.alertPreferences?.emailEnabled === false;
     await notifyOnce({
       userId: monitor.clientId,
       eventKey: `ecommerce_monitor:${monitor._id}:failed:${observation._id}`,
@@ -1467,9 +1473,41 @@ export const failEcommerceObservation = async ({ task, reason, session, emitNoti
       relatedType: 'ecommerce_monitor',
       relatedId: monitor._id,
       message: `${monitor.productName}: ${safeError(reason)}`,
+      ...(emailPrefDisabled ? { skipEmail: true } : {}),
     }, session).catch(() => { });
   }
   return true;
+};
+
+/**
+ * Safely fails orphaned queued/running e-commerce observations stalled past staleMinutes
+ * so inFlightRuns and reserved inFlightCredits release cleanly after backend restarts.
+ */
+export const recoverStaleEcommerceObservations = async (now = new Date(), staleMinutes = 10) => {
+  const cutoff = new Date(new Date(now).getTime() - Math.max(2, staleMinutes) * 60_000);
+  const staleObs = await EcommerceObservation.find({
+    status: { $in: ['queued', 'running'] },
+    scheduledAt: { $lte: cutoff },
+  }).sort({ scheduledAt: 1 }).limit(50);
+  let recovered = 0;
+  for (const obs of staleObs) {
+    try {
+      const task = await TestingTask.findById(obs.taskId);
+      if (!task || ['settled', 'completed'].includes(task.status)) continue;
+      const reason = 'Scheduled observation timed out or stalled during node allocation / backend restart recovery';
+      await runTransaction(async (session) => {
+        const done = await failEcommerceObservation({ task, reason, session, emitNotifications: false });
+        if (done && ['pending', 'assigned', 'running'].includes(task.status)) {
+          task.status = 'failed';
+          await task.save({ session });
+        }
+      });
+      recovered += 1;
+    } catch {
+      // Ignore concurrent resolution race
+    }
+  }
+  return recovered;
 };
 
 export const pauseEcommerceMonitor = async ({ monitorId, clientId, adminOverride = false, now = new Date() }) => {

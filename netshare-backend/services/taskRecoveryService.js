@@ -1,5 +1,6 @@
 import TestingTask from '../models/TestingTask.js';
 import RoutingSession from '../models/RoutingSession.js';
+import User from '../models/User.js';
 import { handleTaskFailure } from './secureTaskRoutingService.js';
 import {
   enqueueTask,
@@ -67,22 +68,38 @@ export const recoverPersistedTasks = async (now = new Date()) => {
 
   let queued = 0;
   let skippedCooldown = 0;
-  for await (const task of TestingTask.find({ status: 'pending', assignedNodeId: null, intelligenceProjectId: null }).cursor()) {
+  for await (const task of TestingTask.find({ status: 'pending', assignedNodeId: null }).cursor()) {
     const id = String(task._id);
     const createdMs = task.createdAt ? +new Date(task.createdAt) : nowMs;
     const prev = pendingRecoveryState.get(id);
 
-    const exceededMaxAge = (nowMs - createdMs) >= settings.maxPendingAgeMs;
+    const effectiveMaxAgeMs = task.intelligenceProjectId
+      ? Math.max(settings.maxPendingAgeMs, 60 * 60 * 1000)
+      : settings.maxPendingAgeMs;
+    const exceededExplicitExpiry = Boolean(task.expiresAt && +new Date(task.expiresAt) <= nowMs);
+    const exceededMaxAge = exceededExplicitExpiry || (nowMs - createdMs) >= effectiveMaxAgeMs;
     const exceededMaxAttempts = prev && prev.attempts >= settings.maxRecoveryAttempts;
 
-    if (exceededMaxAge || exceededMaxAttempts) {
+    const ownerUser = await User.findById(task.clientId).select('status').lean();
+    const ownerMissingOrBlocked = !ownerUser || ownerUser.status === 'blocked';
+
+    if (ownerMissingOrBlocked || exceededMaxAge || exceededMaxAttempts) {
+      const isHistoricalBacklog = (nowMs - createdMs) > 60 * 60 * 1000;
+      const reasonCode = ownerMissingOrBlocked ? 'owner_unavailable' : 'pending_allocation_timeout';
+      const detailText = ownerMissingOrBlocked
+        ? 'Task owner account no longer exists or is blocked'
+        : 'No eligible active node became available before allocation deadline';
       try {
-        await handleTaskFailure(
-          null,
-          task._id,
-          'pending_allocation_timeout',
-          'No eligible active node became available before allocation deadline'
-        );
+        if (ownerMissingOrBlocked) {
+          await TestingTask.updateOne(
+            { _id: task._id, status: 'pending' },
+            { $set: { status: 'failed', resultSummary: { message: `Task failed: ${reasonCode}. ${detailText}` } } }
+          );
+        } else {
+          await handleTaskFailure(null, task._id, 'pending_allocation_timeout', detailText, {
+            suppressNotifications: isHistoricalBacklog,
+          });
+        }
       } catch (err) {
         logger.warn({ err: err?.message, taskId: id }, 'handleTaskFailure failed during pending task expiration; marking orphaned task failed');
         if (/Wallet not found|User not found/i.test(String(err?.message || ''))) {
@@ -97,6 +114,11 @@ export const recoverPersistedTasks = async (now = new Date()) => {
       pendingRecoveryState.delete(id);
       markTaskSettledInQueue(task._id);
       failed++;
+      continue;
+    }
+
+    // Intelligence collection tasks are dispatched with slot caps by intelligenceScheduler
+    if (task.intelligenceProjectId) {
       continue;
     }
 

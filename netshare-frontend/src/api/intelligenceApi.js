@@ -158,7 +158,7 @@ export const getIntelligenceAlerts = async (params = {}) =>
   (await axiosInstance.get("/intelligence/alerts", { params })).data;
 
 export const markClientNotificationRead = async (id) =>
-  (await axiosInstance.patch(`/notifications/${encodeURIComponent(id)}/read`)).data;
+  (await axiosInstance.put(`/notifications/${encodeURIComponent(id)}/read`)).data;
 
 export const updateProjectSchedule = async (id, payload) =>
   (await axiosInstance.patch(`/intelligence/projects/${encodeURIComponent(id)}/schedule`, payload)).data;
