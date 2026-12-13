@@ -62,7 +62,7 @@ const contentChangeRunSchema = new mongoose.Schema({
   errorReason:  { type: String, maxlength: 1000, default: null },
   nodeRegion:   { type: String, maxlength: 80, default: null },
   observedExitCountryCode: { type: String, maxlength: 16, default: 'UNKNOWN' },
-  observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'], default: 'unknown' },
+  observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'cloud', 'external_probe', 'external_lighthouse', 'unknown'], default: 'unknown' },
   observedExternalVpn: { type: Boolean, default: false },
 }, { timestamps: true });
 

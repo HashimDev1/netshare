@@ -73,85 +73,183 @@ class TaskExecutorService {
       final result = <String, dynamic>{
         'httpReachable': true,
         'httpSuccess': statusCode >= 200 && statusCode < 400,
+        'totalResponseBytes': bodyBytes.length,
+        'htmlTruncated': bodyBytes.length > 262144,
       };
       final contentType = (headers['content-type'] ?? '').toLowerCase();
-      final isHtml = contentType.contains('text/html') || contentType.contains('application/xhtml+xml');
+      final isHtml =
+          contentType.contains('text/html') ||
+          contentType.contains('application/xhtml+xml');
+
+      String? readHtmlAttr(String tag, String attrName) {
+        final match = RegExp(
+          '(?:^|[\\s<])$attrName\\s*=\\s*(?:"([^"]*)"|\x27([^\x27]*)\x27|([^\\s"\x27=<>`]+))',
+          caseSensitive: false,
+        ).firstMatch(tag);
+        if (match == null) return null;
+        return (match.group(1) ?? match.group(2) ?? match.group(3))?.trim();
+      }
 
       if (isHtml && bodyBytes.isNotEmpty) {
         final sample = utf8.decode(
           bodyBytes.take(262144).toList(),
           allowMalformed: true,
         );
-        result['hasHtmlLang'] = RegExp(
-          r'<html\b[^>]*\blang\s*=\s*["\x27][^"\x27]+',
+        result['htmlSample'] = sample;
+
+        final htmlTagMatch = RegExp(
+          r'<html\b[^>]*>',
           caseSensitive: false,
-        ).hasMatch(sample);
-        result['hasDocumentTitle'] = RegExp(
-          r'<title\b[^>]*>[^<\s][^<]*</title>',
+        ).firstMatch(sample);
+        final langVal = htmlTagMatch != null
+            ? readHtmlAttr(htmlTagMatch.group(0) ?? '', 'lang')
+            : null;
+        result['hasHtmlLang'] = langVal != null && langVal.isNotEmpty;
+        if (langVal != null && langVal.isNotEmpty) {
+          result['htmlLangValue'] = langVal.length > 64
+              ? langVal.substring(0, 64)
+              : langVal;
+        }
+
+        final titleMatch = RegExp(
+          r'<title\b[^>]*>([\s\S]*?)</title>',
           caseSensitive: false,
-        ).hasMatch(sample);
+        ).firstMatch(sample);
+        final titleText = (titleMatch?.group(1) ?? '')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        result['hasDocumentTitle'] = titleText.isNotEmpty;
+        if (titleText.isNotEmpty) {
+          result['documentTitleText'] = titleText.length > 240
+              ? titleText.substring(0, 240)
+              : titleText;
+        }
+
         result['hasMainLandmark'] = RegExp(
-          r'<main\b|\brole\s*=\s*["\x27]main["\x27]',
+          r'<main\b|\brole\s*=\s*(?:"main"|\x27main\x27|main(?:\s|>|/))',
           caseSensitive: false,
         ).hasMatch(sample);
-        result['hasViewportMeta'] = RegExp(
-          r'<meta\b[^>]*\bname\s*=\s*["\x27]viewport["\x27]',
+
+        final metaTags = RegExp(
+          r'<meta\b[^>]*>',
           caseSensitive: false,
-        ).hasMatch(sample);
-        if (RegExp(
+        ).allMatches(sample);
+        String? viewportContent;
+        var hasViewport = false;
+        for (final metaMatch in metaTags) {
+          final tag = metaMatch.group(0) ?? '';
+          final nameVal = (readHtmlAttr(tag, 'name') ?? '').toLowerCase();
+          if (nameVal == 'viewport') {
+            hasViewport = true;
+            viewportContent = readHtmlAttr(tag, 'content');
+            break;
+          }
+        }
+        result['hasViewportMeta'] = hasViewport;
+        if (viewportContent != null && viewportContent.isNotEmpty) {
+          result['viewportContent'] = viewportContent.length > 240
+              ? viewportContent.substring(0, 240)
+              : viewportContent;
+        }
+
+        final h1Matches = RegExp(
           r'<h1\b[^>]*>[\s\S]*?</h1>',
           caseSensitive: false,
-        ).hasMatch(sample)) {
-          result['hasH1Heading'] = true;
-        }
-        final imgTags = RegExp(r'<img\b[^>]*>', caseSensitive: false).allMatches(sample).toList();
-        result['imageCount'] = imgTags.length;
-        result['imagesMissingAlt'] = imgTags
-            .where((m) => !RegExp(r'\balt\s*=', caseSensitive: false).hasMatch(m.group(0) ?? ''))
-            .length;
-        final emptyAltCount = imgTags
-            .where((m) => RegExp(r'\balt\s*=\s*(?:""|\x27\x27)(?:\s|>|/)', caseSensitive: false).hasMatch(m.group(0) ?? ''))
-            .length;
-        if (emptyAltCount > 0) result['imagesEmptyAltCount'] = emptyAltCount;
+        ).allMatches(sample).toList();
+        result['h1Count'] = h1Matches.length;
+        result['hasH1Heading'] = h1Matches.isNotEmpty;
 
-        final navCount = RegExp(r'<nav\b|\brole\s*=\s*["\x27]navigation["\x27]', caseSensitive: false).allMatches(sample).length;
-        final headerCount = RegExp(r'<header\b|\brole\s*=\s*["\x27]banner["\x27]', caseSensitive: false).allMatches(sample).length;
-        final footerCount = RegExp(r'<footer\b|\brole\s*=\s*["\x27]contentinfo["\x27]', caseSensitive: false).allMatches(sample).length;
+        final imgTags = RegExp(
+          r'<img\b[^>]*>',
+          caseSensitive: false,
+        ).allMatches(sample).toList();
+        result['imageCount'] = imgTags.length;
+        var missingAlt = 0;
+        var emptyAlt = 0;
+        for (final img in imgTags) {
+          final tag = img.group(0) ?? '';
+          final altVal = readHtmlAttr(tag, 'alt');
+          if (altVal == null &&
+              !RegExp(r'\balt\s*=', caseSensitive: false).hasMatch(tag)) {
+            missingAlt += 1;
+          } else if (altVal != null && altVal.isEmpty) {
+            emptyAlt += 1;
+          }
+        }
+        result['imagesMissingAlt'] = missingAlt;
+        if (emptyAlt > 0) result['imagesEmptyAltCount'] = emptyAlt;
+
+        final navCount = RegExp(
+          r'<nav\b|\brole\s*=\s*(?:"navigation"|\x27navigation\x27|navigation(?:\s|>|/))',
+          caseSensitive: false,
+        ).allMatches(sample).length;
+        final headerCount = RegExp(
+          r'<header\b|\brole\s*=\s*(?:"banner"|\x27banner\x27|banner(?:\s|>|/))',
+          caseSensitive: false,
+        ).allMatches(sample).length;
+        final footerCount = RegExp(
+          r'<footer\b|\brole\s*=\s*(?:"contentinfo"|\x27contentinfo\x27|contentinfo(?:\s|>|/))',
+          caseSensitive: false,
+        ).allMatches(sample).length;
         if (navCount > 0) result['navCount'] = navCount;
         if (headerCount > 0) result['headerCount'] = headerCount;
         if (footerCount > 0) result['footerCount'] = footerCount;
 
         final hasSkipLink = RegExp(
-          r'<a\b[^>]*href\s*=\s*["\x27]#[^"\x27]+["\x27][^>]*>[^<]*(?:skip|main|content)',
+          r'<a\b[^>]*href\s*=\s*(?:"#|\x27#|#)[^\s"\x27>]+["\x27]?[^>]*>[\s\S]*?(?:skip|main|content)',
           caseSensitive: false,
         ).hasMatch(sample);
         if (hasSkipLink) result['hasSkipLink'] = true;
 
-        final labelForIds = RegExp(
-          r'<label\b[^>]*\bfor\s*=\s*["\x27]([^"\x27]+)["\x27]',
+        final labelForIds = RegExp(r'<label\b[^>]*>', caseSensitive: false)
+            .allMatches(sample)
+            .map((m) => readHtmlAttr(m.group(0) ?? '', 'for') ?? '')
+            .where((s) => s.isNotEmpty)
+            .toSet();
+        final controlTags = RegExp(
+          r'<(?:input|select|textarea)\b[^>]*>',
           caseSensitive: false,
-        ).allMatches(sample).map((m) => m.group(1) ?? '').where((s) => s.isNotEmpty).toSet();
-        final controlTags = RegExp(r'<(?:input|select|textarea)\b[^>]*>', caseSensitive: false).allMatches(sample);
+        ).allMatches(sample);
         var unlabeledCount = 0;
         for (final match in controlTags) {
           final tag = match.group(0) ?? '';
-          if (RegExp(r'\btype\s*=\s*["\x27]?(?:hidden|submit|button|reset|image)["\x27\s/>]', caseSensitive: false).hasMatch(tag)) {
+          final typeVal = (readHtmlAttr(tag, 'type') ?? '').toLowerCase();
+          if (const {'hidden', 'submit', 'button', 'reset', 'image'}
+              .contains(typeVal)) {
             continue;
           }
-          final hasAria = RegExp(r'\b(?:aria-label|aria-labelledby|title)\s*=\s*["\x27][^"\x27]+', caseSensitive: false).hasMatch(tag);
-          final idMatch = RegExp(r'\bid\s*=\s*["\x27]([^"\x27]+)["\x27]', caseSensitive: false).firstMatch(tag);
-          final hasMatchingLabel = idMatch != null && labelForIds.contains(idMatch.group(1));
+          final ariaLabel = readHtmlAttr(tag, 'aria-label') ?? '';
+          final ariaLabelledBy = readHtmlAttr(tag, 'aria-labelledby') ?? '';
+          final titleAttr = readHtmlAttr(tag, 'title') ?? '';
+          final idVal = readHtmlAttr(tag, 'id') ?? '';
+          final hasMatchingLabel =
+              idVal.isNotEmpty && labelForIds.contains(idVal);
+          final hasAria = ariaLabel.isNotEmpty ||
+              ariaLabelledBy.isNotEmpty ||
+              titleAttr.isNotEmpty;
           if (!hasAria && !hasMatchingLabel) {
             unlabeledCount += 1;
           }
         }
-        if (unlabeledCount > 0) result['unlabeledFormFields'] = unlabeledCount;
+        result['unlabeledFormFields'] = unlabeledCount;
 
         final positiveTabIndexCount = RegExp(
           r'\btabindex\s*=\s*["\x27]?([1-9]\d*)',
           caseSensitive: false,
         ).allMatches(sample).length;
-        if (positiveTabIndexCount > 0) result['positiveTabIndexCount'] = positiveTabIndexCount;
+        if (positiveTabIndexCount > 0) {
+          result['positiveTabIndexCount'] = positiveTabIndexCount;
+        }
+
+        final idCounts = <String, int>{};
+        for (final idTag in RegExp(r'\bid\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27|([^\s"\x27=<>`]+))', caseSensitive: false).allMatches(sample)) {
+          final idVal = (idTag.group(1) ?? idTag.group(2) ?? idTag.group(3) ?? '').trim();
+          if (idVal.isNotEmpty) {
+            idCounts[idVal] = (idCounts[idVal] ?? 0) + 1;
+          }
+        }
+        final duplicateIdCount = idCounts.values.where((c) => c > 1).length;
+        result['duplicateIdCount'] = duplicateIdCount;
       }
 
       return result;

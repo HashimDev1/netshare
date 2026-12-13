@@ -41,6 +41,10 @@ const testingTaskSchema = new mongoose.Schema(
         "BROWSER_PAGE_INSPECT",
         "SSL_CERTIFICATE_CHECK",
         "INTELLIGENCE_DOCUMENT_FETCH",
+        "ECOMMERCE_MONITOR",
+        "REGIONAL_UPTIME_MONITOR",
+        "CONTENT_CHANGE_MONITOR",
+        "SSL_CERTIFICATE_MONITOR",
       ],
       required: true,
     },
@@ -68,6 +72,7 @@ const testingTaskSchema = new mongoose.Schema(
       pageLoadTimeoutMs: { type: Number, default: 15000 },
       maxTextBytes: { type: Number, default: 32768 },
       captureScreenshot: { type: Boolean, default: true },
+      runAccessibilityAudit: { type: Boolean, default: false },
     },
 
     // Internal recurring uptime probe linkage. These tasks use the existing
@@ -139,6 +144,61 @@ const testingTaskSchema = new mongoose.Schema(
       index: true,
     },
 
+    allocationStrategy: {
+      type: String,
+      enum: ["single_node", "multi_node_verification", "distributed_workload", "hybrid", null],
+      default: "single_node",
+    },
+
+    excludeNodeIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: "NodeDevice" }],
+      default: [],
+    },
+
+    preferredNetworkTypes: {
+      type: [String],
+      default: [],
+    },
+
+    requireDistinctNetworks: {
+      type: Boolean,
+      default: false,
+    },
+
+    workloadIndex: {
+      type: Number,
+      default: null,
+    },
+
+    workloadTotal: {
+      type: Number,
+      default: null,
+    },
+
+    executionSource: {
+      type: String,
+      enum: ["node", "cloud", "external", "hybrid"],
+      default: "node",
+      index: true,
+    },
+
+    requestedExecutionMode: {
+      type: String,
+      enum: ["auto", "node", "cloud", "external", "hybrid"],
+      default: "node",
+    },
+
+    externalProvider: {
+      type: String,
+      enum: ["globalping", "pagespeed", "ripe_atlas", null],
+      default: null,
+    },
+
+    hybridPlan: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
     settlementStatus: {
       type: String,
       enum: ["pending", "settled", "partial", "refunded", null],
@@ -162,6 +222,19 @@ const testingTaskSchema = new mongoose.Schema(
       ref: "NodeDevice",
       default: null,
       index: true,
+    },
+
+    recoveryAttempts: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    maxRecoveryAttempts: {
+      type: Number,
+      default: 2,
+      min: 0,
+      max: 10,
     },
 
     status: {

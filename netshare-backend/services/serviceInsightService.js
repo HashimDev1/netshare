@@ -21,6 +21,7 @@ import {
 import { maskNodeRef } from './clientResearchDataService.js';
 import { summarizeResult } from './resultEvidenceService.js';
 import { analyzeSinglePerformanceTask } from './performanceAnalysisService.js';
+import { buildAccessibilityReportFromTaskResult } from './accessibilityAnalysisService.js';
 import { canonicalizeUrl, validatePublicCollectionUrl } from './intelligenceUrlService.js';
 import { extractCollectedDocument, extractObjectiveIntelligence } from './intelligenceExtractionService.js';
 import { classifyContentChange } from './contentChangeMonitorService.js';
@@ -380,8 +381,12 @@ const maybeEnhanceWithExternalAi = async ({
   }
 
   const visionImages = Array.isArray(images) && images.length > 0 ? images.slice(0, 1) : [];
+  const isAccessibility = serviceType === 'ACCESSIBILITY_TESTING';
   const prompt = [
     `Analyze stored NetShare client evidence for service "${serviceType}".`,
+    isAccessibility
+      ? 'Focus strictly on accessibility impact, affected user groups, prioritized practical HTML/ARIA fixes, and coverage limitations. Never repeat task IDs, HTTP latency/bytes, or claim untested color contrast or keyboard interactions passed.'
+      : '',
     question ? `Client follow-up question: ${question}` : 'Provide a concise executive summary, observed facts, interpretations, and practical recommendations.',
     visionImages.length > 0
       ? 'A verified viewport screenshot PNG is attached alongside deterministic telemetry. Report ONLY directly visible layout, contrast, clipping, overflow, or missing-asset observations grounded in the screenshot; never invent scores or hidden states.'
@@ -496,6 +501,7 @@ export const generateClientServiceInsight = async ({
   serviceType,
   targetId,
   question = null,
+  force = false,
   overrideAiConfig = null,
 }) => {
   if (!clientId) throw fail('Authentication required.', 401, 'UNAUTHORIZED');
@@ -1514,30 +1520,115 @@ export const generateClientServiceInsight = async ({
         evidenceRefs: [{ type: 'TaskResult', id: String(result._id), taskId: String(task._id), capturedAt: summaryEvidence.recordedAt }],
       };
     } else if (normalizedType === 'ACCESSIBILITY_TESTING') {
-      const a11y = summaryEvidence.accessibilitySummary || {};
-      const issues = a11y.issues || [];
-      baseline = {
+      if (!force && !question && result.accessibilityInsight) {
+        return {
+          ...result.accessibilityInsight,
+          aiHealth: {
+            ...(result.accessibilityInsight.aiHealth || {}),
+            cached: true,
+          },
+        };
+      }
+      const report = summaryEvidence.accessibilityReport || buildAccessibilityReportFromTaskResult(task, result);
+      const counts = report?.overview?.counts || {};
+      const findings = Array.isArray(report?.findings) ? report.findings : [];
+      const definiteIssues = findings.filter((f) => f.outcome === 'failed');
+      const reviewIssues = findings.filter((f) => f.outcome === 'needs_review');
+
+      baseline = finalizeStructuredBaseline({
         ...baseline,
-        summary: `Static HTML accessibility check for ${contract.sourceUrl || task.targetUrl} found ${issues.length} structural issue(s) (missing alt images: ${a11y.imagesMissingAlt ?? 0}, unlabeled inputs: ${a11y.unlabeledFormFields ?? 0}).`,
+        summary: report?.overview?.headline || `Accessibility scan completed for ${contract.sourceUrl || task.targetUrl}.`,
         observedFacts: [
-          `Document flags: htmlLang=${a11y.hasHtmlLang ?? 'N/A'}, title=${a11y.hasDocumentTitle ?? 'N/A'}, mainLandmark=${a11y.hasMainLandmark ?? 'N/A'}, viewportMeta=${a11y.hasViewportMeta ?? 'N/A'}, h1=${a11y.hasH1Heading ?? 'N/A'}.`,
-          `Inspected ${a11y.imageCount ?? 0} <img> tag(s): ${a11y.imagesMissingAlt ?? 0} missing alt attribute, ${a11y.imagesEmptyAltCount ?? 0} decorative empty alt.`,
-          `Landmarks/forms: ${a11y.navCount ?? 0} <nav>, ${a11y.unlabeledFormFields ?? 0} unlabeled form control(s), ${a11y.positiveTabIndexCount ?? 0} positive tabindex attribute(s).`,
+          ...(definiteIssues.slice(0, 4).map((f) => `${f.title} (${f.impact}): ${f.explanation}${f.affectedCount ? ` [${f.affectedCount} element(s)]` : ''}`)),
+          ...(reviewIssues.slice(0, 2).map((f) => `Needs review — ${f.title}: ${f.explanation}`)),
+          ...(definiteIssues.length === 0 && reviewIssues.length === 0
+            ? [`Inspected ${(report?.checks || []).filter((c) => c.outcome === 'passed').length} accessibility rule(s) cleanly (${counts.inspectedImages ?? 0} images, ${counts.inspectedControls ?? 0} form controls).`]
+            : []),
         ],
         interpretations: [
-          issues.length > 0
-            ? `${issues.length} deterministic HTML accessibility check(s) flagged items needing markup remediation.`
-            : 'All static HTML accessibility structure checks passed in the fetched markup.',
+          definiteIssues.length > 0
+            ? `Prioritize ${definiteIssues.filter((f) => ['critical', 'serious'].includes(f.impact)).length || definiteIssues.length} high/moderate-impact DOM or semantic barriers affecting screen-reader and keyboard/mobile users.`
+            : 'No definite static HTML barriers were found; resolve any flagged contextual review checks.',
+          report?.coverage?.renderedBrowser?.detail || 'Static HTML inspection only; client-side rendered scripts and visual color contrast were not tested.',
         ],
         recommendations: [
-          'Fix any missing <html lang>, <main> landmark, form <label for=...>, and informative image alt attributes.',
-          'Pair static HTML scans with Browser Page Inspection or manual assistive-technology testing for JS-rendered widgets and visual contrast.',
+          ...(findings.slice(0, 4).map((f) => `${f.title}: ${f.remediation?.summary || f.remediation?.codeExample || 'Update element markup to expose accessible semantics.'}`)),
+          'Verify color contrast ratios and live Tab/Enter keyboard navigation manually or via Browser Accessibility Inspection.',
+        ].slice(0, 5),
+        warnings: [
+          ...(report?.overview?.htmlTruncated ? [`Source HTML exceeded capture byte limit (${report.overview.capturedBytes} of ${report.overview.totalResponseBytes} bytes analyzed).`] : []),
+          ...(contract.warnings || []).slice(0, 2),
         ],
-        warnings: contract.warnings || [],
-        missingElements: a11y.limitations || [],
-        evidenceRefs: [{ type: 'TaskResult', id: String(result._id), taskId: String(task._id), capturedAt: summaryEvidence.recordedAt }],
-      };
-    } else {
+        missingElements: (report?.checks || [])
+          .filter((c) => c.outcome === 'not_tested')
+          .slice(0, 4)
+          .map((c) => `${c.title}: ${c.explanation}`),
+        evidenceRefs: [{ type: 'TaskResult', id: String(result._id), capturedAt: summaryEvidence.recordedAt }],
+      }, {
+        measuredMetrics: {
+          checkedRulesCount: (report?.checks || []).filter((c) => c.outcome !== 'not_tested').length,
+          failedChecks: counts.failedChecks ?? definiteIssues.length,
+          needsReviewChecks: counts.needsReviewChecks ?? reviewIssues.length,
+          passedChecks: counts.passedChecks ?? 0,
+          inspectedImages: counts.inspectedImages ?? 0,
+          inspectedControls: counts.inspectedControls ?? 0,
+          totalLinks: counts.totalLinks ?? 0,
+          totalButtons: counts.totalButtons ?? 0,
+        },
+        structuredData: {
+          testingMethod: report?.overview?.testingMethod || 'static_html',
+          findingsCount: findings.length,
+        },
+        requestedRegion: task.targetRegion,
+        verifiedRegions: [result.observedExitCountry || task.targetRegion].filter(Boolean),
+        contextualActions: buildContextualActions({
+          serviceType: normalizedType,
+          targetId: String(targetId),
+          targetUrl: task.targetUrl,
+          targetRegion: task.targetRegion,
+          projectId: task.intelligenceProjectId ? String(task.intelligenceProjectId) : null,
+          title: task.targetUrl,
+        }),
+      });
+
+      evidenceBlobForLlm = JSON.stringify({
+        serviceType: normalizedType,
+        targetUrl: report?.overview?.targetUrl || task.targetUrl,
+        testingMethod: report?.overview?.testingMethod,
+        headline: report?.overview?.headline,
+        counts,
+        findings: findings.slice(0, 10).map((f) => ({
+          ruleId: f.ruleId,
+          title: f.title,
+          outcome: f.outcome,
+          impact: f.impact,
+          explanation: f.explanation,
+          affectedUserGroups: f.affectedUserGroups,
+          affectedCount: f.affectedCount,
+          sampleSelectors: (f.elements || []).slice(0, 3).map((e) => e.selector),
+          remediation: f.remediation,
+          guideline: f.guideline,
+        })),
+        coverage: report?.coverage,
+      });
+
+      const enhanced = await maybeEnhanceWithExternalAi({
+        serviceType: normalizedType,
+        question,
+        baselineInsight: baseline,
+        untrustedEvidenceText: evidenceBlobForLlm,
+        images: visionImagesForLlm,
+        overrideAiConfig,
+      });
+
+      if (!question && result?._id) {
+        await TaskResult.updateOne(
+          { _id: result._id },
+          { $set: { accessibilityInsight: enhanced } }
+        ).catch(() => {});
+      }
+      return enhanced;
+    } else if (normalizedType === 'LOCALIZATION_TESTING') {
       const l10n = summaryEvidence.localizationSummary || {};
       baseline = {
         ...baseline,

@@ -40,7 +40,7 @@ const sslCertificateRunSchema = new mongoose.Schema({
   tlsHandshakeMs: { type: Number, min: 0, default: null },
   nodeRegion: { type: String, maxlength: 80, default: '' },
   observedExitCountryCode: { type: String, maxlength: 16, default: 'UNKNOWN' },
-  observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'], default: 'unknown' },
+  observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'cloud', 'external_probe', 'external_lighthouse', 'unknown'], default: 'unknown' },
   observedExternalVpn: { type: Boolean, default: false },
   errorReason: { type: String, maxlength: 1000, default: null },
   scheduledAt: { type: Date, default: Date.now },

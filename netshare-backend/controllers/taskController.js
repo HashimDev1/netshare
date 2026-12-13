@@ -50,6 +50,34 @@ import {
   summarizePerformanceGroup,
   buildPerformanceReportExport,
 } from "../services/performanceAnalysisService.js";
+import {
+  buildAccessibilityReportExport,
+  buildAccessibilityReportFromTaskResult,
+  compareAccessibilityReports,
+} from "../services/accessibilityAnalysisService.js";
+import {
+  EXECUTION_MODES,
+  getExecutionArchitectureCapabilities,
+  normalizeExecutionSource,
+} from "../services/unifiedExecutionService.js";
+import {
+  buildExecutionPlan,
+  getServiceCapabilityRegistry,
+} from "../services/executionPlannerService.js";
+import {
+  ALLOCATION_STRATEGIES,
+  createGroupExecutions,
+  getExecutionGroupSummary,
+  normalizeAllocationStrategy,
+} from "../services/multiNodeExecutionService.js";
+import {
+  buildGroupObservations,
+  normalizeTaskObservations,
+} from "../services/unifiedObservationService.js";
+import {
+  buildConsolidatedReport,
+  buildConsolidatedReportExport,
+} from "../services/consolidatedReportService.js";
 
 const TRANSACTIONS_UNAVAILABLE_MESSAGE =
   'Task submission is unavailable until MongoDB is configured as a replica set.';
@@ -92,6 +120,8 @@ const buildCapabilitiesPayload = () => ({
   mlShadowEvaluationEnabled: config.enableMlShadowEvaluation === true,
   mlReadyForProduction: false,
   pricingVersion: PRICING_VERSION,
+  executionArchitecture: getExecutionArchitectureCapabilities(),
+  serviceRegistry: getServiceCapabilityRegistry(),
 });
 
 export const getClientDashboard = async (req, res) => {
@@ -332,92 +362,512 @@ export const getServiceStatus = async (req, res) => {
 export const createTask = async (req, res) => {
   try {
     const {
-      targetUrl,
+      targetUrl: rawTargetUrl,
+      targetUrls,
       serviceType,
       targetRegion,
       targetRegions,
       executionLimit,
+      nodeCount = 1,
+      allocationStrategy: rawAllocationStrategy = null,
+      distributionMode = null,
+      preferredNetworkTypes = [],
+      requireDistinctNetworks = false,
+      executionSource: rawExecutionSource = EXECUTION_MODES.NODE,
+      externalProvider: rawExternalProvider = null,
+      objective = "",
       method = 'GET',
       timeoutMs = 25000,
       repeatIntervalMs = 0,
       maxCreditBudget = null,
     } = req.body;
-    const normalizedRegions = Array.isArray(targetRegions) && targetRegions.length > 0 && serviceType === 'performance_testing'
-      ? [...new Set(targetRegions.map((r) => String(r).trim()).filter(Boolean))]
-      : (targetRegion ? [String(targetRegion).trim()] : []);
-    const primaryRegion = normalizedRegions[0] || targetRegion;
-    const rawIdemKey = req.get?.("Idempotency-Key") || req.headers?.["idempotency-key"];
-    let clientRequestKey;
-    let requestHash;
-    if (rawIdemKey !== undefined && rawIdemKey !== "") {
-      if (typeof rawIdemKey !== "string" || !/^[A-Za-z0-9._:-]{8,100}$/.test(rawIdemKey)) {
-        return res.status(400).json({ message: "Invalid Idempotency-Key header" });
-      }
-      clientRequestKey = rawIdemKey;
-      requestHash = crypto
-        .createHash("sha256")
-        .update(JSON.stringify({
-          targetUrl,
+    const cleanedUrlsList = Array.isArray(targetUrls) && targetUrls.length > 0
+      ? [...new Set(targetUrls.map((u) => String(u || "").trim()).filter(Boolean))].slice(0, 25)
+      : (rawTargetUrl ? [String(rawTargetUrl).trim()] : []);
+    const targetUrl = cleanedUrlsList[0] || "";
+    let requestedMode = String(rawExecutionSource || EXECUTION_MODES.NODE).trim().toLowerCase();
+    let plannedExecution = null;
+    const normalizedExternalProviderInitial = rawExternalProvider && ["globalping", "pagespeed", "ripe_atlas"].includes(String(rawExternalProvider).toLowerCase())
+      ? String(rawExternalProvider).toLowerCase()
+      : null;
+
+    if (requestedMode === 'auto') {
+      try {
+        plannedExecution = await buildExecutionPlan({
+          objective,
           serviceType,
-          targetRegion: primaryRegion,
-          targetRegions: normalizedRegions,
-          method,
-          timeoutMs: Number(timeoutMs),
-          repeatIntervalMs: Number(repeatIntervalMs),
-          executionLimit: Number(executionLimit),
-          browserPageInspect: serviceType === BROWSER_PAGE_INSPECT ? (req.body?.browserPageInspect || null) : null,
-        }))
-        .digest("hex");
+          targetUrl,
+          targetRegion: targetRegion === 'Auto' ? '' : targetRegion,
+          targetRegions,
+          executionMode: 'auto',
+          externalProvider: normalizedExternalProviderInitial,
+          observationCount: executionLimit,
+          maxBudgetCredits: maxCreditBudget,
+          timeoutMs,
+        });
+        requestedMode = plannedExecution.approvedMode;
+      } catch (planErr) {
+        return res.status(planErr.status || 400).json({ message: planErr.message, code: planErr.code });
+      }
     }
 
-    if (!targetUrl || !serviceType || !primaryRegion || !executionLimit) {
+    const requestedExecutionSource = normalizeExecutionSource(requestedMode);
+    const normalizedExternalProvider =
+      plannedExecution?.coverageSummary?.externalProvider || normalizedExternalProviderInitial;
+    const registryEntry = getServiceCapabilityRegistry()[serviceType];
+    if (registryEntry && !registryEntry.supportedModes.includes(requestedExecutionSource)) {
       return res.status(400).json({
-        message:
-          "targetUrl, serviceType, targetRegion and executionLimit are required",
+        message: `Execution mode '${requestedExecutionSource}' is not supported for '${serviceType}'.`,
       });
     }
-
-    let browserOptions = null;
-    if (serviceType === PUBLIC_DATA_FETCH) {
-      if (!config.publicDataFetchEnabled) return res.status(404).json({ message: 'Service unavailable' });
-      try {
-        validatePublicDataFetchSubmission(req.body);
-        await validatePublicDataFetchTarget(targetUrl);
-      } catch (error) { return res.status(400).json({ message: error.message }); }
-    } else if (serviceType === BROWSER_PAGE_INSPECT) {
-      if (!isBrowserPageInspectAvailable(config.browserPageInspectEnabled)) {
-        return res.status(404).json({ message: 'Service unavailable' });
-      }
-      try {
-        browserOptions = validateBrowserPageInspectSubmission(req.body);
-        await validateBrowserPageInspectTarget(targetUrl);
-      } catch (error) { return res.status(400).json({ message: error.message }); }
-    } else if (serviceType === SSL_CERTIFICATE_CHECK) {
-      if (config.sslCertificateMonitorEnabled !== true) {
-        return res.status(404).json({ message: 'Service unavailable' });
-      }
-      try {
-        validateSslCheckSubmission(req.body);
-        await validateSslCheckTarget(targetUrl);
-      } catch (error) { return res.status(400).json({ message: error.message }); }
+    if (serviceType === BROWSER_PAGE_INSPECT && requestedExecutionSource === EXECUTION_MODES.CLOUD && !config.hybrid?.serverBrowserEnabled) {
+      return res.status(400).json({
+        message: "Cloud execution is not available for Browser Page Inspection on this deployment; use an Android Node or PageSpeed Insights external mode.",
+      });
     }
+    const resolvedTargetRegion = (targetRegion && targetRegion !== 'Auto')
+      ? String(targetRegion).trim()
+      : (plannedExecution?.coverageSummary?.targetRegions?.[0] ||
+        (requestedExecutionSource === EXECUTION_MODES.CLOUD ? 'Cloud' : (requestedExecutionSource === EXECUTION_MODES.EXTERNAL ? 'Global' : '')));
+    const normalizedRegions = Array.isArray(targetRegions) && targetRegions.length > 0
+      ? [...new Set(targetRegions.map((r) => String(r).trim()).filter(Boolean))]
+      : (resolvedTargetRegion ? [resolvedTargetRegion] : []);
+    const primaryRegion = normalizedRegions[0] || resolvedTargetRegion;
+const rawIdemKey = req.get?.("Idempotency-Key") || req.headers?.["idempotency-key"];
+let clientRequestKey;
+let requestHash;
+if (rawIdemKey !== undefined && rawIdemKey !== "") {
+  if (typeof rawIdemKey !== "string" || !/^[A-Za-z0-9._:-]{8,100}$/.test(rawIdemKey)) {
+    return res.status(400).json({ message: "Invalid Idempotency-Key header" });
+  }
+  clientRequestKey = rawIdemKey;
+  requestHash = crypto
+    .createHash("sha256")
+    .update(JSON.stringify({
+      targetUrl,
+      serviceType,
+      targetRegion: primaryRegion,
+      targetRegions: normalizedRegions,
+      executionSource: requestedExecutionSource,
+      externalProvider: normalizedExternalProvider,
+      method,
+      timeoutMs: Number(timeoutMs),
+      repeatIntervalMs: Number(repeatIntervalMs),
+      executionLimit: Number(executionLimit),
+      browserPageInspect: serviceType === BROWSER_PAGE_INSPECT ? (req.body?.browserPageInspect || null) : null,
+    }))
+    .digest("hex");
+}
 
-    if (!isValidUrl(targetUrl)) {
-      return res.status(400).json({ message: "Invalid target URL" });
+if (!targetUrl || !serviceType || !primaryRegion || !executionLimit) {
+  return res.status(400).json({
+    message:
+      "targetUrl, serviceType, targetRegion and executionLimit are required",
+  });
+}
+
+let browserOptions = null;
+if (serviceType === PUBLIC_DATA_FETCH) {
+  if (!config.publicDataFetchEnabled) return res.status(404).json({ message: 'Service unavailable' });
+  try {
+    validatePublicDataFetchSubmission(req.body);
+    await validatePublicDataFetchTarget(targetUrl);
+  } catch (error) { return res.status(400).json({ message: error.message }); }
+} else if (serviceType === BROWSER_PAGE_INSPECT) {
+  if (!isBrowserPageInspectAvailable(config.browserPageInspectEnabled)) {
+    return res.status(404).json({ message: 'Service unavailable' });
+  }
+  try {
+    browserOptions = validateBrowserPageInspectSubmission(req.body);
+    await validateBrowserPageInspectTarget(targetUrl);
+  } catch (error) { return res.status(400).json({ message: error.message }); }
+} else if (serviceType === SSL_CERTIFICATE_CHECK) {
+  if (config.sslCertificateMonitorEnabled !== true) {
+    return res.status(404).json({ message: 'Service unavailable' });
+  }
+  try {
+    validateSslCheckSubmission(req.body);
+    await validateSslCheckTarget(targetUrl);
+  } catch (error) { return res.status(400).json({ message: error.message }); }
+}
+
+if (!isValidUrl(targetUrl)) {
+  return res.status(400).json({ message: "Invalid target URL" });
+}
+for (const u of cleanedUrlsList) {
+  if (!isValidUrl(u)) return res.status(400).json({ message: `Invalid target URL: ${u}` });
+  const check = await validateTarget(u);
+  if (!check.valid) return res.status(400).json({ message: `Target rejected: ${check.reason}` });
+}
+
+if (!supportsMongoTransactions()) {
+  return res.status(503).json({ message: TRANSACTIONS_UNAVAILABLE_MESSAGE });
+}
+
+if (clientRequestKey) {
+  const priorTask = await TestingTask.findOne({ clientId: req.user._id, clientRequestKey });
+  if (priorTask) {
+    if (priorTask.requestHash !== requestHash) {
+      return res.status(409).json({ message: "Idempotency-Key already used for a different task submission" });
     }
-    const targetCheck = await validateTarget(targetUrl);
-    if (!targetCheck.valid) return res.status(400).json({ message: `Target rejected: ${targetCheck.reason}` });
+    return res.status(200).json({
+      message: "Existing task returned for idempotent submission",
+      task: priorTask,
+      deduplicated: true,
+    });
+  }
+}
 
-    if (!supportsMongoTransactions()) {
-      return res.status(503).json({ message: TRANSACTIONS_UNAVAILABLE_MESSAGE });
+const normalizedStrategy = normalizeAllocationStrategy({
+  allocationStrategy: rawAllocationStrategy,
+  distributionMode,
+  nodeCount,
+  targetUrls: cleanedUrlsList,
+  targetRegions: normalizedRegions,
+});
+const isGroupStrategy =
+  requestedExecutionSource !== EXECUTION_MODES.HYBRID &&
+  normalizedStrategy !== ALLOCATION_STRATEGIES.SINGLE_NODE &&
+  (cleanedUrlsList.length > 1 || Number(nodeCount) > 1 || normalizedRegions.length > 1 || (distributionMode === "multi_node" && Number(executionLimit) > 1));
+
+if (isGroupStrategy) {
+  const groupResult = await createGroupExecutions({
+    clientId: req.user._id,
+    serviceType,
+    targetUrl,
+    targetUrls: cleanedUrlsList,
+    targetRegion: primaryRegion,
+    targetRegions: normalizedRegions,
+    allocationStrategy: normalizedStrategy,
+    nodeCount: Number(nodeCount || 1),
+    executionLimit: Number(executionLimit || 1),
+    method: serviceType === 'performance_testing' ? String(method || 'GET').toUpperCase() : 'GET',
+    timeoutMs: serviceType === 'performance_testing' ? Math.min(30000, Math.max(1000, Number(timeoutMs || 25000))) : 25000,
+    repeatIntervalMs: serviceType === 'performance_testing' ? Math.min(10000, Math.max(0, Number(repeatIntervalMs || 0))) : 0,
+    executionSource: requestedExecutionSource,
+    externalProvider: normalizedExternalProvider,
+    preferredNetworkTypes,
+    requireDistinctNetworks,
+    maxCreditBudget,
+    browserOptions: serviceType === BROWSER_PAGE_INSPECT ? browserOptions : null,
+    clientRequestKey,
+    requestHash,
+  });
+
+  emitUserEvent(req.user._id, "wallet:updated", { reason: "task_reserved" });
+  return res.status(201).json({
+    message: `Submitted ${groupResult.tasks.length} ${normalizedStrategy.replace(/_/g, " ")} child task(s)`,
+    task: groupResult.tasks[0],
+    tasks: groupResult.tasks,
+    executionGroupId: groupResult.executionGroupId,
+    allocationStrategy: normalizedStrategy,
+    queue: groupResult.queueResults[0],
+    pricing: {
+      ...groupResult.primaryQuote,
+      quote: {
+        ...groupResult.primaryQuote?.quote,
+        totalCredits: groupResult.totalCost,
+        childCount: groupResult.tasks.length,
+      },
+    },
+  });
+}
+
+const regionQuotes = await Promise.all(
+  normalizedRegions.map((reg) =>
+    estimateTaskPrice({
+      targetRegion: reg,
+      executionLimit: Number(executionLimit),
+      serviceType,
+      estimatedBandwidthMB: Number(req.body?.estimatedBandwidthMB || 0),
+    })
+  )
+);
+const pricing = regionQuotes[0];
+const isHybridMode = requestedExecutionSource === EXECUTION_MODES.HYBRID;
+const isMultiRegionBatch = !isHybridMode && serviceType === 'performance_testing' && normalizedRegions.length > 1;
+const estimatedCost = isMultiRegionBatch
+  ? regionQuotes.reduce((sum, q) => sum + q.quote.totalCredits, 0)
+  : (isHybridMode
+    ? pricing.quote.totalCredits * (normalizedExternalProvider ? 3 : 2)
+    : pricing.quote.totalCredits);
+if (maxCreditBudget !== null && maxCreditBudget !== undefined && Number(maxCreditBudget) < estimatedCost) {
+  return res.status(400).json({
+    message: `Estimated cost (${estimatedCost} credits) exceeds your maximum budget (${maxCreditBudget} credits).`,
+  });
+}
+const isMultiNodePool =
+  !isHybridMode &&
+  !isMultiRegionBatch &&
+  req.body?.distributionMode === "multi_node" &&
+  Number(executionLimit) > 1 &&
+  ["performance_testing", "accessibility_testing", "localization_testing"].includes(serviceType);
+const executionGroupId = (isHybridMode || isMultiNodePool || isMultiRegionBatch) ? new mongoose.Types.ObjectId() : null;
+
+const wallet = await Wallet.findOne({ userId: req.user._id });
+
+if (!wallet || wallet.balance < estimatedCost) {
+  return res.status(400).json({
+    message: "Insufficient credits. Please add credits to your wallet.",
+  });
+}
+
+const normalizedMethod = serviceType === 'performance_testing'
+  ? String(method || 'GET').toUpperCase()
+  : 'GET';
+const safeTimeoutMs = serviceType === 'performance_testing'
+  ? Math.min(30000, Math.max(1000, Number(timeoutMs || 25000)))
+  : 25000;
+const safeRepeatIntervalMs = serviceType === 'performance_testing'
+  ? Math.min(10000, Math.max(0, Number(repeatIntervalMs || 0)))
+  : 0;
+
+const createdTasks = await runTransaction(async session => {
+  const owner = await User.findOneAndUpdate({
+    _id: req.user._id, status: 'active', isVerified: true,
+    role: { $in: ['platform_client', 'both'] }
+  }, { $set: { updatedAt: new Date() } }, { session });
+  if (!owner) throw Object.assign(new Error('Account cannot submit tasks'), { status: 403 });
+
+  if (isHybridMode) {
+    const hybridSpecs = [
+      {
+        source: EXECUTION_MODES.CLOUD,
+        region: 'Cloud',
+        provider: null,
+      },
+      {
+        source: EXECUTION_MODES.NODE,
+        region: primaryRegion,
+        provider: null,
+      },
+      ...(normalizedExternalProvider
+        ? [{
+          source: EXECUTION_MODES.EXTERNAL,
+          region: primaryRegion || 'Global',
+          provider: normalizedExternalProvider,
+        }]
+        : []),
+    ];
+    const perBranchCost = pricing.quote.totalCredits;
+    const children = [];
+    for (let idx = 0; idx < hybridSpecs.length; idx++) {
+      const spec = hybridSpecs[idx];
+      const [child] = await TestingTask.create([{
+        clientId: req.user._id,
+        ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
+        targetUrl,
+        method: normalizedMethod,
+        timeoutMs: safeTimeoutMs,
+        repeatIntervalMs: safeRepeatIntervalMs,
+        serviceType,
+        ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
+        targetRegion: spec.region,
+        executionLimit: Number(executionLimit),
+        executionGroupId,
+        executionSource: spec.source,
+        requestedExecutionMode: EXECUTION_MODES.HYBRID,
+        externalProvider: spec.provider,
+        hybridPlan: {
+          sources: hybridSpecs.map((s) => s.source),
+          branchIndex: idx + 1,
+          branchCount: hybridSpecs.length,
+        },
+        estimatedCost: perBranchCost,
+        pricingSnapshot: {
+          ...pricing.quote,
+          groupTotalCredits: estimatedCost,
+          branchSource: spec.source,
+        },
+        status: "pending",
+      }], { session });
+      await deductCredits({
+        userId: req.user._id,
+        taskId: child._id,
+        category: "task_charge",
+        amount: perBranchCost,
+        description: `Hybrid ${spec.source} task reserved for ${serviceType} (${idx + 1}/${hybridSpecs.length})`,
+        idempotencyKey: `task-submission:${child._id}`,
+        session,
+      });
+      children.push(child);
     }
+    return children;
+  }
 
-    if (clientRequestKey) {
-      const priorTask = await TestingTask.findOne({ clientId: req.user._id, clientRequestKey });
+  if (isMultiRegionBatch) {
+    const children = [];
+    for (let idx = 0; idx < normalizedRegions.length; idx++) {
+      const regionName = normalizedRegions[idx];
+      const regionPricing = regionQuotes[idx];
+      const regionCost = regionPricing.quote.totalCredits;
+      const [child] = await TestingTask.create([{
+        clientId: req.user._id,
+        ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
+        targetUrl,
+        method: normalizedMethod,
+        timeoutMs: safeTimeoutMs,
+        repeatIntervalMs: safeRepeatIntervalMs,
+        serviceType,
+        targetRegion: regionName,
+        executionLimit: Number(executionLimit),
+        executionGroupId,
+        estimatedCost: regionCost,
+        pricingSnapshot: {
+          ...regionPricing.quote,
+          groupTotalCredits: estimatedCost,
+          groupRegionCount: normalizedRegions.length,
+          regionIndex: idx + 1,
+        },
+        status: "pending",
+      }], { session });
+      await deductCredits({
+        userId: req.user._id,
+        taskId: child._id,
+        category: "task_charge",
+        amount: regionCost,
+        description: `Performance test cost deducted for ${regionName} (${idx + 1}/${normalizedRegions.length})`,
+        idempotencyKey: `task-submission:${child._id}`,
+        session,
+      });
+      children.push(child);
+    }
+    return children;
+  }
+
+  if (isMultiNodePool) {
+    const limit = Number(executionLimit);
+    const perExecCost = pricing.quote.perExecutionCredits;
+    const children = [];
+    for (let idx = 0; idx < limit; idx++) {
+      const childSnapshot = {
+        ...pricing.quote,
+        executionLimit: 1,
+        totalCredits: perExecCost,
+        groupTotalCredits: estimatedCost,
+        groupExecutionLimit: limit,
+        executionIndex: idx + 1,
+      };
+      const [child] = await TestingTask.create([{
+        clientId: req.user._id,
+        ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
+        targetUrl,
+        method: normalizedMethod,
+        timeoutMs: safeTimeoutMs,
+        repeatIntervalMs: safeRepeatIntervalMs,
+        serviceType,
+        targetRegion: primaryRegion,
+        executionLimit: 1,
+        executionGroupId,
+        estimatedCost: perExecCost,
+        pricingSnapshot: childSnapshot,
+        status: "pending",
+      }], { session });
+      await deductCredits({
+        userId: req.user._id,
+        taskId: child._id,
+        category: "task_charge",
+        amount: perExecCost,
+        description: `Task submission cost deducted for ${serviceType} (${idx + 1}/${limit})`,
+        idempotencyKey: `task-submission:${child._id}`,
+        session,
+      });
+      children.push(child);
+    }
+    return children;
+  }
+
+  const [singleTask] = await TestingTask.create([{
+    clientId: req.user._id,
+    ...(clientRequestKey ? { clientRequestKey, requestHash } : {}),
+    targetUrl,
+    method: normalizedMethod,
+    timeoutMs: safeTimeoutMs,
+    repeatIntervalMs: safeRepeatIntervalMs,
+    serviceType,
+    ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
+    targetRegion: primaryRegion,
+    executionLimit,
+    executionSource: requestedExecutionSource,
+    requestedExecutionMode: requestedExecutionSource,
+    requestedExecutionMode: String(rawExecutionSource || requestedExecutionSource).trim().toLowerCase() === 'auto' ? 'auto' : requestedExecutionSource,
+    externalProvider: requestedExecutionSource === EXECUTION_MODES.EXTERNAL ? (normalizedExternalProvider || "globalping") : null,
+    estimatedCost,
+    pricingSnapshot: pricing.quote,
+    status: "pending",
+  }], { session });
+  await deductCredits({
+    userId: req.user._id,
+    taskId: singleTask._id,
+    category: "task_charge",
+    amount: estimatedCost,
+    description: `Task submission cost deducted for ${serviceType}`,
+    idempotencyKey: `task-submission:${singleTask._id}`,
+    session,
+  });
+  return [singleTask];
+});
+const task = createdTasks[0];
+
+// Enqueue task(s) into Redis/in-memory Task Queue for real-time allocation
+let queueResult;
+try {
+  const enqueued = await Promise.all(createdTasks.map((t) => enqueueTask(t)));
+  queueResult = enqueued[0];
+} catch { queueResult = { queueType: 'persistent-pending', jobId: null }; }
+
+// Log audit record
+try {
+  await AdminLog.create({
+    adminId: req.user._id,
+    action: "CREATE_TASK",
+    details: `Task created & queued: ${serviceType} on ${targetUrl} (Cost: ${estimatedCost}, Queue: ${queueResult.queueType})`,
+    ipAddress: req.ip || "",
+  });
+} catch {
+  // Non-blocking log failure
+}
+
+notifyAndPush({
+  userId: req.user._id,
+  eventKey: `task:${task._id}:pending`,
+  type: "task_status",
+  title: "Task Submitted",
+  relatedType: "task",
+  relatedId: task._id,
+  message: `Task queued (${task.serviceType}) for ${task.targetRegion}. Reserved ${estimatedCost} credits.`,
+}).catch(() => { });
+emitUserEvent(req.user._id, "task:status", { taskId: String(task._id), status: "pending", serviceType: task.serviceType, targetRegion: task.targetRegion });
+emitUserEvent(req.user._id, "wallet:updated", { reason: "task_reserved" });
+
+return res.status(201).json({
+  message: isHybridMode
+    ? `Submitted ${createdTasks.length} hybrid child tasks across ${createdTasks.map((t) => t.executionSource).join(", ")}`
+    : isMultiRegionBatch
+      ? `Submitted ${createdTasks.length} regional performance tasks in parallel batch`
+      : "Task submitted and queued for execution",
+  task,
+  ...(plannedExecution ? { executionPlan: plannedExecution } : {}),
+  ...(isHybridMode || isMultiNodePool || isMultiRegionBatch ? { tasks: createdTasks, executionGroupId } : {}),
+  queue: queueResult,
+  pricing: isMultiRegionBatch
+    ? {
+      ...pricing,
+      quote: {
+        ...pricing.quote,
+        totalCredits: estimatedCost,
+        regionCount: normalizedRegions.length,
+        regions: normalizedRegions,
+      },
+    }
+    : pricing,
+});
+  } catch (error) {
+  if (error.code === 11000 && req.user?._id) {
+    const rawKey = req.get?.("Idempotency-Key") || req.headers?.["idempotency-key"];
+    if (rawKey) {
+      const priorTask = await TestingTask.findOne({ clientId: req.user._id, clientRequestKey: rawKey });
       if (priorTask) {
-        if (priorTask.requestHash !== requestHash) {
-          return res.status(409).json({ message: "Idempotency-Key already used for a different task submission" });
-        }
         return res.status(200).json({
           message: "Existing task returned for idempotent submission",
           task: priorTask,
@@ -425,247 +875,188 @@ export const createTask = async (req, res) => {
         });
       }
     }
+  }
+  if (error.status === 503) {
+    return res.status(503).json({ message: TRANSACTIONS_UNAVAILABLE_MESSAGE });
+  }
+  logger.error({ err: error }, 'Task creation failed');
+  const status = [400, 403, 409].includes(error.status) ? error.status : 500;
+  return res.status(status).json({
+    message: status === 500 ? 'Task creation failed. Please retry later.' : error.message,
+  });
+}
+};
 
-    const regionQuotes = await Promise.all(
-      normalizedRegions.map((reg) =>
-        estimateTaskPrice({
-          targetRegion: reg,
-          executionLimit: Number(executionLimit),
-          serviceType,
-          estimatedBandwidthMB: Number(req.body?.estimatedBandwidthMB || 0),
-        })
-      )
-    );
-    const pricing = regionQuotes[0];
-    const isMultiRegionBatch = serviceType === 'performance_testing' && normalizedRegions.length > 1;
-    const estimatedCost = isMultiRegionBatch
-      ? regionQuotes.reduce((sum, q) => sum + q.quote.totalCredits, 0)
-      : pricing.quote.totalCredits;
-    if (maxCreditBudget !== null && maxCreditBudget !== undefined && Number(maxCreditBudget) < estimatedCost) {
-      return res.status(400).json({
-        message: `Estimated cost (${estimatedCost} credits) exceeds your maximum budget (${maxCreditBudget} credits).`,
-      });
-    }
-    const isMultiNodePool =
-      !isMultiRegionBatch &&
-      req.body?.distributionMode === "multi_node" &&
-      Number(executionLimit) > 1 &&
-      ["performance_testing", "accessibility_testing", "localization_testing"].includes(serviceType);
-    const executionGroupId = (isMultiNodePool || isMultiRegionBatch) ? new mongoose.Types.ObjectId() : null;
-
-    const wallet = await Wallet.findOne({ userId: req.user._id });
-
-    if (!wallet || wallet.balance < estimatedCost) {
-      return res.status(400).json({
-        message: "Insufficient credits. Please add credits to your wallet.",
-      });
-    }
-
-    const normalizedMethod = serviceType === 'performance_testing'
-      ? String(method || 'GET').toUpperCase()
-      : 'GET';
-    const safeTimeoutMs = serviceType === 'performance_testing'
-      ? Math.min(30000, Math.max(1000, Number(timeoutMs || 25000)))
-      : 25000;
-    const safeRepeatIntervalMs = serviceType === 'performance_testing'
-      ? Math.min(10000, Math.max(0, Number(repeatIntervalMs || 0)))
-      : 0;
-
-    const createdTasks = await runTransaction(async session => {
-      const owner = await User.findOneAndUpdate({
-        _id: req.user._id, status: 'active', isVerified: true,
-        role: { $in: ['platform_client', 'both'] }
-      }, { $set: { updatedAt: new Date() } }, { session });
-      if (!owner) throw Object.assign(new Error('Account cannot submit tasks'), { status: 403 });
-
-      if (isMultiRegionBatch) {
-        const children = [];
-        for (let idx = 0; idx < normalizedRegions.length; idx++) {
-          const regionName = normalizedRegions[idx];
-          const regionPricing = regionQuotes[idx];
-          const regionCost = regionPricing.quote.totalCredits;
-          const [child] = await TestingTask.create([{
-            clientId: req.user._id,
-            ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
-            targetUrl,
-            method: normalizedMethod,
-            timeoutMs: safeTimeoutMs,
-            repeatIntervalMs: safeRepeatIntervalMs,
-            serviceType,
-            targetRegion: regionName,
-            executionLimit: Number(executionLimit),
-            executionGroupId,
-            estimatedCost: regionCost,
-            pricingSnapshot: {
-              ...regionPricing.quote,
-              groupTotalCredits: estimatedCost,
-              groupRegionCount: normalizedRegions.length,
-              regionIndex: idx + 1,
-            },
-            status: "pending",
-          }], { session });
-          await deductCredits({
-            userId: req.user._id,
-            taskId: child._id,
-            category: "task_charge",
-            amount: regionCost,
-            description: `Performance test cost deducted for ${regionName} (${idx + 1}/${normalizedRegions.length})`,
-            idempotencyKey: `task-submission:${child._id}`,
-            session,
-          });
-          children.push(child);
-        }
-        return children;
-      }
-
-      if (isMultiNodePool) {
-        const limit = Number(executionLimit);
-        const perExecCost = pricing.quote.perExecutionCredits;
-        const children = [];
-        for (let idx = 0; idx < limit; idx++) {
-          const childSnapshot = {
-            ...pricing.quote,
-            executionLimit: 1,
-            totalCredits: perExecCost,
-            groupTotalCredits: estimatedCost,
-            groupExecutionLimit: limit,
-            executionIndex: idx + 1,
-          };
-          const [child] = await TestingTask.create([{
-            clientId: req.user._id,
-            ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
-            targetUrl,
-            method: normalizedMethod,
-            timeoutMs: safeTimeoutMs,
-            repeatIntervalMs: safeRepeatIntervalMs,
-            serviceType,
-            targetRegion: primaryRegion,
-            executionLimit: 1,
-            executionGroupId,
-            estimatedCost: perExecCost,
-            pricingSnapshot: childSnapshot,
-            status: "pending",
-          }], { session });
-          await deductCredits({
-            userId: req.user._id,
-            taskId: child._id,
-            category: "task_charge",
-            amount: perExecCost,
-            description: `Task submission cost deducted for ${serviceType} (${idx + 1}/${limit})`,
-            idempotencyKey: `task-submission:${child._id}`,
-            session,
-          });
-          children.push(child);
-        }
-        return children;
-      }
-
-      const [singleTask] = await TestingTask.create([{
-        clientId: req.user._id,
-        ...(clientRequestKey ? { clientRequestKey, requestHash } : {}),
-        targetUrl,
-        method: normalizedMethod,
-        timeoutMs: safeTimeoutMs,
-        repeatIntervalMs: safeRepeatIntervalMs,
-        serviceType,
-        ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
-        targetRegion: primaryRegion,
-        executionLimit,
-        estimatedCost,
-        pricingSnapshot: pricing.quote,
-        status: "pending",
-      }], { session });
-      await deductCredits({
-        userId: req.user._id,
-        taskId: singleTask._id,
-        category: "task_charge",
-        amount: estimatedCost,
-        description: `Task submission cost deducted for ${serviceType}`,
-        idempotencyKey: `task-submission:${singleTask._id}`,
-        session,
-      });
-      return [singleTask];
+export const getExecutionGroupDetails = async (req, res) => {
+  try {
+    const group = await getExecutionGroupSummary(req.params.groupId, req.user);
+    if (!group) return res.status(404).json({ message: "Execution group not found" });
+    return res.json({ group });
+  } catch (error) {
+    return res.status(error.status || 500).json({
+      message: error.message || "Failed to load execution group details",
     });
-    const task = createdTasks[0];
+  }
+};
 
-    // Enqueue task(s) into Redis/in-memory Task Queue for real-time allocation
-    let queueResult;
-    try {
-      const enqueued = await Promise.all(createdTasks.map((t) => enqueueTask(t)));
-      queueResult = enqueued[0];
-    } catch { queueResult = { queueType: 'persistent-pending', jobId: null }; }
+export const getTaskObservations = async (req, res) => {
+  try {
+    const task = await TestingTask.findById(req.params.id)
+      .populate("assignedNodeId", "userId region lastNetworkType")
+      .lean();
+    if (!task) return res.status(404).json({ message: "Task not found" });
 
-    // Log audit record
-    try {
-      await AdminLog.create({
-        adminId: req.user._id,
-        action: "CREATE_TASK",
-        details: `Task created & queued: ${serviceType} on ${targetUrl} (Cost: ${estimatedCost}, Queue: ${queueResult.queueType})`,
-        ipAddress: req.ip || "",
-      });
-    } catch {
-      // Non-blocking log failure
+    const isOwner = String(task.clientId) === String(req.user._id);
+    const isAdmin = req.user.role === "admin";
+    const isNode = Boolean(
+      task.assignedNodeId?.userId &&
+      String(task.assignedNodeId.userId) === String(req.user._id)
+    );
+    if (!isOwner && !isAdmin && !isNode) {
+      return res.status(403).json({ message: "Access denied" });
     }
 
-    notifyAndPush({
-      userId: req.user._id,
-      eventKey: `task:${task._id}:pending`,
-      type: "task_status",
-      title: "Task Submitted",
-      relatedType: "task",
-      relatedId: task._id,
-      message: `Task queued (${task.serviceType}) for ${task.targetRegion}. Reserved ${estimatedCost} credits.`,
-    }).catch(() => { });
-    emitUserEvent(req.user._id, "task:status", { taskId: String(task._id), status: "pending", serviceType: task.serviceType, targetRegion: task.targetRegion });
-    emitUserEvent(req.user._id, "wallet:updated", { reason: "task_reserved" });
+    const result = await TaskResult.findOne({ taskId: task._id })
+      .select("-observedNodeIp -publicFetch.content -browserPageInspect.textContent")
+      .lean();
+    const observations = normalizeTaskObservations(task, result);
 
-    return res.status(201).json({
-      message: isMultiRegionBatch
-        ? `Submitted ${createdTasks.length} regional performance tasks in parallel batch`
-        : "Task submitted and queued for real-time edge node execution",
-      task,
-      ...(isMultiNodePool || isMultiRegionBatch ? { tasks: createdTasks, executionGroupId } : {}),
-      queue: queueResult,
-      pricing: isMultiRegionBatch
-        ? {
-          ...pricing,
-          quote: {
-            ...pricing.quote,
-            totalCredits: estimatedCost,
-            regionCount: normalizedRegions.length,
-            regions: normalizedRegions,
-          },
-        }
-        : pricing,
+    let groupObservations = null;
+    if (task.executionGroupId && (isOwner || isAdmin)) {
+      const siblingTasks = await TestingTask.find({
+        executionGroupId: task.executionGroupId,
+        clientId: task.clientId,
+      })
+        .sort({ createdAt: 1 })
+        .populate("assignedNodeId", "lastNetworkType")
+        .lean();
+      const siblingResults = await TaskResult.find({
+        taskId: { $in: siblingTasks.map((t) => t._id) },
+      })
+        .select("-observedNodeIp -publicFetch.content -browserPageInspect.textContent")
+        .lean();
+      const resMap = new Map(siblingResults.map((r) => [String(r.taskId), r]));
+      groupObservations = buildGroupObservations(siblingTasks, resMap);
+    }
+
+    return res.json({
+      taskId: String(task._id),
+      executionGroupId: task.executionGroupId || null,
+      executionSource: result?.executionSource || task.executionSource || "node",
+      observations,
+      ...(groupObservations ? { groupObservations } : {}),
     });
   } catch (error) {
-    if (error.code === 11000 && req.user?._id) {
-      const rawKey = req.get?.("Idempotency-Key") || req.headers?.["idempotency-key"];
-      if (rawKey) {
-        const priorTask = await TestingTask.findOne({ clientId: req.user._id, clientRequestKey: rawKey });
-        if (priorTask) {
-          return res.status(200).json({
-            message: "Existing task returned for idempotent submission",
-            task: priorTask,
-            deduplicated: true,
-          });
-        }
-      }
+    return res.status(error.status || 500).json({
+      message: error.message || "Failed to load task observations",
+    });
+  }
+};
+
+export const getTaskConsolidatedReport = async (req, res) => {
+  try {
+    const task = await TestingTask.findById(req.params.id)
+      .populate("assignedNodeId", "userId region lastNetworkType")
+      .lean();
+    if (!task) return res.status(404).json({ message: "Task not found" });
+
+    const isOwner = String(task.clientId) === String(req.user._id);
+    const isAdmin = req.user.role === "admin";
+    const isNode = Boolean(
+      task.assignedNodeId?.userId &&
+      String(task.assignedNodeId.userId) === String(req.user._id)
+    );
+    if (!isOwner && !isAdmin && !isNode) {
+      return res.status(403).json({ message: "Access denied" });
     }
-    if (error.status === 503) {
-      return res.status(503).json({ message: TRANSACTIONS_UNAVAILABLE_MESSAGE });
+
+    const result = await TaskResult.findOne({ taskId: task._id })
+      .select("-observedNodeIp -publicFetch.content -browserPageInspect.textContent")
+      .lean();
+
+    let report;
+    if (task.executionGroupId && (isOwner || isAdmin) && req.query?.scope !== "single") {
+      const siblingTasks = await TestingTask.find({
+        executionGroupId: task.executionGroupId,
+        clientId: task.clientId,
+      })
+        .sort({ createdAt: 1 })
+        .populate("assignedNodeId", "lastNetworkType")
+        .lean();
+      const siblingResults = await TaskResult.find({
+        taskId: { $in: siblingTasks.map((t) => t._id) },
+      })
+        .select("-observedNodeIp -publicFetch.content -browserPageInspect.textContent")
+        .lean();
+      report = buildConsolidatedReport({
+        executionGroupId: task.executionGroupId,
+        tasks: siblingTasks,
+        resultsByTaskId: new Map(siblingResults.map((r) => [String(r.taskId), r])),
+      });
+    } else {
+      report = buildConsolidatedReport({ task, result });
     }
-    logger.error({ err: error }, 'Task creation failed');
-    const status = [400, 403, 409].includes(error.status) ? error.status : 500;
-    return res.status(status).json({
-      message: status === 500 ? 'Task creation failed. Please retry later.' : error.message,
+
+    const fmt = req.query?.format ? String(req.query.format).toLowerCase() : null;
+    if (fmt && ["json", "md", "markdown", "html", "csv", "pdf"].includes(fmt)) {
+      const exported = await buildConsolidatedReportExport({
+        report,
+        format: fmt,
+        filenameBase: `netshare-consolidated-${task.executionGroupId || task._id}`,
+      });
+      res.setHeader("Content-Type", exported.contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
+      return res.status(200).send(exported.body);
+    }
+
+    return res.json({ report });
+  } catch (error) {
+    return res.status(error.status || 500).json({
+      message: error.message || "Failed to generate consolidated report",
+    });
+  }
+};
+
+export const downloadExecutionGroupReport = async (req, res) => {
+  try {
+    const group = await getExecutionGroupSummary(req.params.groupId, req.user);
+    if (!group) return res.status(404).json({ message: "Execution group not found" });
+
+    const fmt = String(req.query?.format || "json").toLowerCase();
+    if (!["json", "md", "markdown", "html", "csv", "pdf"].includes(fmt)) {
+      return res.status(400).json({ message: "Unsupported report format" });
+    }
+    const exported = await buildConsolidatedReportExport({
+      report: group.consolidatedReport,
+      format: fmt,
+      filenameBase: `netshare-group-${req.params.groupId}`,
+    });
+    res.setHeader("Content-Type", exported.contentType);
+    res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
+    return res.status(200).send(exported.body);
+  } catch (error) {
+    return res.status(error.status || 500).json({
+      message: error.message || "Failed to export execution group report",
+    });
+  }
+};
+
+export const planTaskExecution = async (req, res) => {
+  try {
+    const plan = await buildExecutionPlan(req.body || {});
+    const capability = getServiceCapabilityRegistry()[plan.serviceType] || null;
+    return res.json({ plan, capability });
+  } catch (error) {
+    return res.status(error.status || 400).json({
+      message: error.message || "Unable to create execution plan",
+      code: error.code || "EXECUTION_PLAN_ERROR",
     });
   }
 };
 
 export const estimateTaskCost = async (req, res) => {
   try {
-    const { targetRegion, executionLimit, serviceType, estimatedBandwidthMB } = req.body;
+    const { targetRegion, executionLimit, serviceType, estimatedBandwidthMB, executionMode } = req.body;
     const limit = Number(executionLimit);
 
     if (typeof targetRegion !== "string" || !targetRegion.trim() || targetRegion.length > 80) {
@@ -684,6 +1075,7 @@ export const estimateTaskCost = async (req, res) => {
       executionLimit: limit,
       serviceType: typeof serviceType === "string" && serviceType.trim() ? serviceType.trim() : null,
       estimatedBandwidthMB: Number(estimatedBandwidthMB || 0),
+      executionMode: typeof executionMode === "string" ? executionMode : "node",
     });
     return res.json(pricing);
   } catch (error) {
@@ -848,13 +1240,51 @@ export const getTaskById = async (req, res) => {
       }
     }
 
+    let accessibilityReport = null;
+    let accessibilityHistory = null;
+    if (task.serviceType === 'accessibility_testing' || result?.accessibilityAudit) {
+      accessibilityReport = evidence?.accessibilityReport || buildAccessibilityReportFromTaskResult(task, result);
+      const priorTasks = await TestingTask.find({
+        _id: { $ne: task._id },
+        clientId: task.clientId._id,
+        targetUrl: task.targetUrl,
+        serviceType: { $in: ['accessibility_testing', BROWSER_PAGE_INSPECT] },
+        status: { $in: ['completed', 'settled'] },
+      }).sort({ createdAt: -1 }).limit(8).lean();
+      if (priorTasks.length > 0) {
+        const priorResults = await TaskResult.find({ taskId: { $in: priorTasks.map((t) => t._id) } })
+          .select('taskId statusCode success completedAt resultData accessibilityAudit browserPageInspect')
+          .lean();
+        const prMap = new Map(priorResults.map((r) => [String(r.taskId), r]));
+        const priorScans = priorTasks
+          .map((pt) => {
+            const pr = prMap.get(String(pt._id));
+            if (!pr) return null;
+            return {
+              taskId: String(pt._id),
+              completedAt: pr.completedAt || pt.updatedAt,
+              report: buildAccessibilityReportFromTaskResult(pt, pr),
+            };
+          })
+          .filter(Boolean);
+        accessibilityHistory = compareAccessibilityReports(accessibilityReport, priorScans);
+      }
+    }
+
+    const consolidatedReport = buildConsolidatedReport({ task, result });
+
     return res.json({
       task,
       result,
       evidence,
+      observations: evidence?.observations || [],
+      consolidatedReport,
       ...(performanceAnalysis ? { performanceAnalysis } : {}),
       ...(groupComparison ? { groupComparison } : {}),
       ...(peerBrowserInspections ? { peerBrowserInspections } : {}),
+      ...(accessibilityReport ? { accessibilityReport } : {}),
+      ...(accessibilityHistory ? { accessibilityHistory } : {}),
+      ...(result?.accessibilityInsight ? { accessibilityInsight: result.accessibilityInsight } : {}),
       regionAttribution: {
         requestedRegion: task.targetRegion || null,
         assignedNodeRegion,
@@ -973,6 +1403,35 @@ export const downloadTaskReport = async (req, res) => {
     }
 
     const requestedFormat = String(req.query?.format || 'csv').toLowerCase();
+    if ((task.serviceType === 'accessibility_testing' || result.accessibilityAudit) && ['pdf', 'html', 'md', 'markdown', 'json', 'csv'].includes(requestedFormat)) {
+      const evidence = summarizeResult(task, result, { includeObservedNodeIp: isOwner || req.user.role === 'admin' });
+      const report = evidence?.accessibilityReport || buildAccessibilityReportFromTaskResult(task, result);
+      const exported = await buildAccessibilityReportExport({
+        task,
+        result,
+        evidence,
+        report,
+        format: requestedFormat,
+      });
+      res.setHeader("Content-Type", exported.contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
+      return res.status(200).send(exported.body);
+    }
+    if (["pdf", "html", "md", "markdown", "json"].includes(requestedFormat)) {
+      const sanitizedRes = result?.toObject ? result.toObject() : result;
+      if (sanitizedRes && !isOwner && req.user.role !== "admin") {
+        delete sanitizedRes.observedNodeIp;
+      }
+      const report = buildConsolidatedReport({ task, result: sanitizedRes });
+      const exported = await buildConsolidatedReportExport({
+        report,
+        format: requestedFormat,
+        filenameBase: `netshare-task-${task._id}`,
+      });
+      res.setHeader("Content-Type", exported.contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
+      return res.status(200).send(exported.body);
+    }
     if (task.serviceType === 'performance_testing' && ['pdf', 'html', 'json'].includes(requestedFormat)) {
       const evidence = summarizeResult(task, result, { includeObservedNodeIp: isOwner || req.user.role === 'admin' });
       const analysis = analyzeSinglePerformanceTask(task, result, evidence);
@@ -991,6 +1450,21 @@ export const downloadTaskReport = async (req, res) => {
         analysis,
         groupComparison,
         format: requestedFormat,
+      });
+      res.setHeader("Content-Type", exported.contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
+      return res.status(200).send(exported.body);
+    }
+    if (["pdf", "html", "md", "markdown", "json"].includes(requestedFormat)) {
+      const sanitizedRes = result?.toObject ? result.toObject() : result;
+      if (sanitizedRes && !isOwner && req.user.role !== "admin") {
+        delete sanitizedRes.observedNodeIp;
+      }
+      const report = buildConsolidatedReport({ task, result: sanitizedRes });
+      const exported = await buildConsolidatedReportExport({
+        report,
+        format: requestedFormat,
+        filenameBase: `netshare-task-${task._id}`,
       });
       res.setHeader("Content-Type", exported.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);

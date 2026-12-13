@@ -55,6 +55,8 @@ export const REGISTERED_TOOL_NAMES = Object.freeze([
   'GetTechnicalServiceResults',
   'SearchImportedProjects',
   'CompareProjects',
+  'PlanHybridExecution',
+  'GetConsolidatedReport',
 ]);
 
 export const CATEGORY_B_INTELLIGENCE_TOOLS = Object.freeze(
@@ -409,6 +411,24 @@ export const TOOL_METADATA = Object.freeze({
     cancellable: false,
     outputSummary: 'comparable, comparisonTable, extractedProductsSample[], sharedUrlDeltas[]',
   },
+  PlanHybridExecution: {
+    category: 'analysis',
+    service: 'hybrid_execution_planner',
+    costModel: { type: 'free' },
+    requiresDistributedNode: false,
+    timeoutMs: 10000,
+    cancellable: false,
+    outputSummary: 'plan, zeroCreditsSpent',
+  },
+  GetConsolidatedReport: {
+    category: 'evidence_read',
+    service: 'consolidated_intelligence_report',
+    costModel: { type: 'free' },
+    requiresDistributedNode: false,
+    timeoutMs: 15000,
+    cancellable: false,
+    outputSummary: 'report',
+  },
 });
 
 const DECLARATION_BY_NAME = new Map(AGENT_TOOL_DECLARATIONS.map(d => [d.name, d]));
@@ -461,6 +481,7 @@ const TOOL_RANGE_RULES = Object.freeze({
   GetUptimeIntelligence: { limit: { min: 1, max: 20 } },
   GetTechnicalServiceResults: { limit: { min: 1, max: 25 } },
   SearchImportedProjects: { limit: { min: 1, max: 25 } },
+  PlanHybridExecution: { executionLimit: { min: 1, max: 100 }, maxCreditBudget: { min: 1, max: 50000 } },
   CreateMonitoringRequest: {
     expectedStatusCode: { min: 100, max: 599 },
     warningDays: { min: 1, max: 90 },

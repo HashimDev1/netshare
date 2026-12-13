@@ -33,6 +33,12 @@ import { markContentChangeRunStarted } from '../services/contentChangeMonitorSer
 import { markEcommerceObservationStarted } from '../services/ecommerceMonitorService.js';
 import { markSslCertificateRunStarted } from '../services/sslCertificateMonitorService.js';
 import { notifyAndPush, emitUserEvent } from '../services/notificationService.js';
+import { executeNonNodeTask } from '../services/unifiedExecutionService.js';
+import {
+  ALLOCATION_STRATEGIES,
+  MULTI_NODE_LIMITS,
+  getSiblingGroupConstraints,
+} from '../services/multiNodeExecutionService.js';
 
 let bullWorker = null;
 let workerStartPromise = null;
@@ -98,11 +104,34 @@ export const processTaskJob = async (job) => {
     return { success: false, status: "failed", reason: "expired" };
   }
 
+  if (task.executionSource === "cloud" || task.executionSource === "external") {
+    const nonNodeOutcome = await executeNonNodeTask(task);
+    markTaskSettledInQueue(task._id);
+    return {
+      success: Boolean(nonNodeOutcome.result?.success),
+      status: nonNodeOutcome.task?.status || "settled",
+      executionSource: task.executionSource,
+    };
+  }
+
+  const groupConstraints = await getSiblingGroupConstraints(task);
+  if (
+    task.allocationStrategy === ALLOCATION_STRATEGIES.DISTRIBUTED_WORKLOAD &&
+    groupConstraints.sameDomainActiveCount >= MULTI_NODE_LIMITS.maxDomainConcurrentChildren &&
+    (job?.attemptsMade || 0) === 0
+  ) {
+    throw new Error(`Per-domain concurrency limit active for ${task.targetUrl}; delaying child dispatch.`);
+  }
+
   // ML and JS fallback only return nodes that passed the same eligibility gate.
   const ranking = await rankEligibleNodes(task.targetRegion, {
     taskId: task._id,
     serviceType: task.serviceType,
     connectionRequirement: task.connectionRequirement,
+    excludeNodeIds: groupConstraints.excludeNodeIds,
+    avoidNetworkIps: groupConstraints.avoidNetworkIps,
+    avoidUserIds: groupConstraints.avoidUserIds,
+    preferredNetworkTypes: task.preferredNetworkTypes,
     excludeUserId: (config.isProduction || (config.billing.preventSelfRewardFarming && !config.allowLocalhostTesting))
       ? String(task.clientId)
       : null,

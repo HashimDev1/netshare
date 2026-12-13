@@ -465,16 +465,16 @@ export const settleRegionalUptimeRun = async ({
         ? `Expected HTTP ${run.expectedStatusCode}; received HTTP ${status}`
         : `Expected content "${monitor.expectedContent}" was not matched`))
     : safeError(rd.error || pf?.error || 'No valid HTTP response was received');
-  run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+  run.nodeRegion = (node?.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
     ? node.egressCountryName
-    : (node.region || null);
-  run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+    : (node?.region || payload?.observedExitCountry || 'Cloud');
+  run.observedExitCountryCode = (node?.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
     ? node.egressCountryCode
-    : 'UNKNOWN';
-  run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+    : (payload?.observedExitCountryCode || 'UNKNOWN');
+  run.observedConnectionClass = node?.egressConnectionClass && node.egressConnectionClass !== 'unknown'
     ? node.egressConnectionClass
-    : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
-  run.observedExternalVpn = Boolean(node.externalVpnDetected);
+    : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : (payload?.observedConnectionClass || 'unknown')));
+  run.observedExternalVpn = Boolean(node?.externalVpnDetected);
   run.completedAt = new Date();
   await run.save({ session });
 

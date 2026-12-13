@@ -17,6 +17,74 @@ const finiteOr = (value, fallback) =>
   typeof value === "number" && Number.isFinite(value) ? value : fallback;
 const normalizedRegion = (value) => String(value || "").trim().toLowerCase();
 
+const parseVersionTuple = (versionStr) => {
+  const cleaned = String(versionStr || "").trim().replace(/^v/i, "").split(/[-+]/)[0];
+  if (!cleaned || !/^\d+(\.\d+){0,3}$/.test(cleaned)) return null;
+  return cleaned.split(".").slice(0, 3).map((part) => parseInt(part, 10) || 0);
+};
+
+const isVersionAtLeast = (actualVersion, minVersion) => {
+  const actual = parseVersionTuple(actualVersion);
+  const minimum = parseVersionTuple(minVersion);
+  if (!actual || !minimum) return false;
+  for (let i = 0; i < 3; i += 1) {
+    const a = actual[i] || 0;
+    const b = minimum[i] || 0;
+    if (a > b) return true;
+    if (a < b) return false;
+  }
+  return true;
+};
+
+export const nodeSupportsService = (node, serviceType = null, options = {}) => {
+  const minAppVersion = String(options?.minAppVersion || process.env.MIN_NODE_APP_VERSION || "").trim();
+  if (minAppVersion) {
+    if (!node?.appVersion || !isVersionAtLeast(node.appVersion, minAppVersion)) {
+      return false;
+    }
+  }
+  if (!serviceType) return true;
+  if (Array.isArray(node?.supportedServices) && node.supportedServices.length > 0) {
+    const wanted = String(serviceType).trim().toUpperCase();
+    const supportedSet = new Set(
+      node.supportedServices.map((item) => String(item || "").trim().toUpperCase()).filter(Boolean)
+    );
+    return supportedSet.has(wanted);
+  }
+  return true;
+};
+
+export const passesParticipationRestrictions = (node, options = {}) => {
+  if (!node) return false;
+  if (node.allowBackgroundParticipation === false) {
+    return false;
+  }
+  const networkType = String(node.lastNetworkType || "").trim().toLowerCase();
+  if (
+    node.wifiOnly === true &&
+    ["cellular", "mobile", "4g", "5g", "3g", "lte", "metered"].includes(networkType)
+  ) {
+    return false;
+  }
+  const minBattery = clamp(finiteOr(node.minBatteryPercent, 15), 5, 80);
+  if (
+    typeof node.batteryLevel === "number" &&
+    Number.isFinite(node.batteryLevel) &&
+    node.batteryLevel < minBattery &&
+    node.isCharging !== true
+  ) {
+    return false;
+  }
+  if (
+    node.batterySaverActive === true &&
+    node.isCharging !== true &&
+    String(options?.serviceType || "").trim().toUpperCase() === "BROWSER_PAGE_INSPECT"
+  ) {
+    return false;
+  }
+  return true;
+};
+
 const mlRuntimeState = {
   lastInferenceLatencyMs: null,
   lastRankingEngine: config.enableMlAllocation ? "pending" : "analytical_js_fallback",
@@ -251,6 +319,18 @@ export const isAllocationEligible = (node, targetRegion, now = Date.now(), optio
   if (options?.excludeUserId && String(node.userId) === String(options.excludeUserId)) {
     return false;
   }
+  if (
+    Array.isArray(options?.excludeNodeIds) &&
+    options.excludeNodeIds.some((id) => String(id) === String(node._id))
+  ) {
+    return false;
+  }
+  if (
+    options?.requiredNetworkType &&
+    String(node.lastNetworkType || '').toLowerCase() !== String(options.requiredNetworkType).toLowerCase()
+  ) {
+    return false;
+  }
   const limit = finiteOr(node.bandwidthLimitMB, 0);
   const used = finiteOr(node.usedBandwidthMB, 0);
   const activeTasks = finiteOr(node.currentActiveTasks, 0);
@@ -258,6 +338,12 @@ export const isAllocationEligible = (node, targetRegion, now = Date.now(), optio
   const seenAt = new Date(node.lastSeenAt).getTime();
 
   if (!passesEgressPolicy(node, now, options)) {
+    return false;
+  }
+  if (!nodeSupportsService(node, options?.serviceType, options)) {
+    return false;
+  }
+  if (!passesParticipationRestrictions(node, options)) {
     return false;
   }
 
@@ -312,10 +398,29 @@ export const calculateNodeScore = async (node, targetRegion, liveTelemetryMap = 
     regionMatch = 0.6;
   }
 
+  const rawStability = clamp(finiteOr(node.networkStabilityScore, 100), 0, 100) / 100;
+  const flapPenalty = Math.min(0.35, Math.max(0, finiteOr(node.recentNetworkChanges, 0) - 2) * 0.05);
+  const networkStabilityFactor = clamp(rawStability - flapPenalty, 0.1, 1);
+
+  const activeTasks = Math.max(0, finiteOr(node.currentActiveTasks, 0));
+  const maxTasks = Math.max(1, finiteOr(node.maxConcurrentTasks, 1));
+  const capacityHeadroom = clamp((maxTasks - activeTasks) / maxTasks, 0, 1);
+
+  let batteryBonus = 0;
+  if (node.isCharging === true) batteryBonus = 0.03;
+  else if (node.batterySaverActive === true) batteryBonus = -0.04;
+
   const socketConnected = isNodeConnected(node._id);
   const connectionMultiplier = socketConnected ? 1 : 0.8;
-  const score = (0.4 * reliabilityScore + 0.25 * latencyScore +
-    0.2 * bandwidthAvailability + 0.15 * regionMatch) * connectionMultiplier;
+  const baseScore =
+    0.32 * reliabilityScore +
+    0.22 * latencyScore +
+    0.15 * bandwidthAvailability +
+    0.12 * networkStabilityFactor +
+    0.09 * capacityHeadroom +
+    0.10 * regionMatch +
+    batteryBonus;
+  const score = clamp(baseScore * connectionMultiplier, 0, 1);
 
   return {
     nodeId: node._id,
@@ -327,6 +432,9 @@ export const calculateNodeScore = async (node, targetRegion, liveTelemetryMap = 
       latencyScore: Number(latencyScore.toFixed(4)),
       bandwidthAvailability: Number(bandwidthAvailability.toFixed(4)),
       regionMatch: Number(regionMatch.toFixed(4)),
+      networkStabilityScore: Number(networkStabilityFactor.toFixed(4)),
+      capacityHeadroom: Number(capacityHeadroom.toFixed(4)),
+      batteryBonus,
       liveLatency,
       heartbeatRecencySec,
     },
@@ -529,11 +637,20 @@ export const rankEligibleNodes = async (targetRegion, options = {}) => {
   const featuresById = new Map(features.map((f) => [f.id, f]));
   const nodesById = new Map(eligible.map((node) => [node._id.toString(), node]));
 
-  const shouldAttemptMl = options.enableMl !== undefined
-    ? Boolean(options.enableMl)
-    : (Boolean(options.fetchImpl) || (config.enableMlAllocation === true && Boolean(config.mlServiceUrl)));
+  const minTrainingSamples = Math.max(0, Number(process.env.ML_MIN_TRAINING_SAMPLES ?? 50) || 50);
+  const hasSufficientRealSamples =
+    options.realTrainingSamples === undefined ||
+    Number(options.realTrainingSamples) >= minTrainingSamples;
 
-  let fallbackReason = shouldAttemptMl ? null : "ML allocation disabled by configuration";
+  const shouldAttemptMl =
+    hasSufficientRealSamples &&
+    (options.enableMl !== undefined
+      ? Boolean(options.enableMl)
+      : (Boolean(options.fetchImpl) || (config.enableMlAllocation === true && Boolean(config.mlServiceUrl))));
+
+  let fallbackReason = !hasSufficientRealSamples
+    ? "Insufficient real training samples for ML primary ranking"
+    : (shouldAttemptMl ? null : "ML allocation disabled by configuration");
   if (shouldAttemptMl) {
     const t0 = Date.now();
     try {
@@ -594,13 +711,37 @@ export const rankEligibleNodes = async (targetRegion, options = {}) => {
   const topAnalytical = scored[0];
   const topFeatures = topAnalytical ? featuresById.get(topAnalytical.nodeId.toString()) : null;
   const rankedNodes = scored.map((entry) => entry.node);
-  if (options?.preferNonOwnerUserId) {
-    const ownerStr = String(options.preferNonOwnerUserId);
-    rankedNodes.sort((a, b) => {
-      const aSelf = String(a.userId) === ownerStr ? 1 : 0;
-      const bSelf = String(b.userId) === ownerStr ? 1 : 0;
-      return aSelf - bSelf;
-    });
+  const avoidIps = new Set(
+    (Array.isArray(options?.avoidNetworkIps) ? options.avoidNetworkIps : [])
+      .map((ip) => String(ip || '').trim())
+      .filter(Boolean)
+  );
+  const avoidUsers = new Set(
+    (Array.isArray(options?.avoidUserIds) ? options.avoidUserIds : [])
+      .map((uid) => String(uid || '').trim())
+      .filter(Boolean)
+  );
+  const preferredNetTypes = new Set(
+    (Array.isArray(options?.preferredNetworkTypes) ? options.preferredNetworkTypes : [])
+      .map((t) => String(t || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const ownerStr = options?.preferNonOwnerUserId ? String(options.preferNonOwnerUserId) : null;
+
+  if (ownerStr || avoidIps.size > 0 || avoidUsers.size > 0 || preferredNetTypes.size > 0) {
+    const scorePenalty = (node) => {
+      let penalty = 0;
+      if (ownerStr && String(node.userId) === ownerStr) penalty += 100;
+      const nodeIp = String(node.egressIp || node.connectionIp || node.observedIp || '').trim();
+      if (nodeIp && avoidIps.has(nodeIp)) penalty += 20;
+      if (avoidUsers.has(String(node.userId))) penalty += 10;
+      if (preferredNetTypes.size > 0) {
+        const nt = String(node.lastNetworkType || '').trim().toLowerCase();
+        if (!preferredNetTypes.has(nt)) penalty += 5;
+      }
+      return penalty;
+    };
+    rankedNodes.sort((a, b) => scorePenalty(a) - scorePenalty(b));
   }
   return {
     nodes: rankedNodes,

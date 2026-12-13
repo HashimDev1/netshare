@@ -13,11 +13,14 @@ import ClientLayout from "../../layouts/ClientLayout";
 import { preparePublicFetchResult } from "./publicDataFetchView.js";
 import PublicFetchViewer from "./PublicFetchViewer.jsx";
 import BrowserPageInspectResult from "./BrowserPageInspectResult.jsx";
+import AccessibilityResultView from "./AccessibilityResultView.jsx";
 import { downloadJson } from "./monitorExport.js";
 import { ResultEvidence } from "./ResultEvidence";
 import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
 import ServiceResultActionsBar from "../../components/client/ServiceResultActionsBar";
 import ServiceResultShell from "../../components/client/ServiceResultShell";
+import ConsolidatedReportCard from "../../components/client/ConsolidatedReportCard";
+import ServiceDomainResultPanels from "../../components/client/ServiceDomainResultPanels";
 import { useSocket } from "../../context/socketState";
 import "./TaskDetails.css";
 
@@ -57,6 +60,7 @@ export default function TaskDetails() {
   const { id } = useParams();
   const { socket } = useSocket() || {};
   const [data, setData] = useState(null);
+  const [groupSummary, setGroupSummary] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState(false);
@@ -107,6 +111,42 @@ export default function TaskDetails() {
     };
   }, [id, load, socket]);
 
+  useEffect(() => {
+    const groupId = data?.task?.executionGroupId;
+    if (!groupId) return undefined;
+    let cancelled = false;
+    axiosInstance
+      .get(`/tasks/groups/${encodeURIComponent(groupId)}`)
+      .then((res) => {
+        if (!cancelled && res.data?.group) {
+          setGroupSummary(res.data.group);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [data?.task?.executionGroupId, data?.task?.status]);
+
+  const downloadGroupReport = async (format = "pdf") => {
+    const groupId = data?.task?.executionGroupId;
+    if (!groupId) return;
+    try {
+      const response = await axiosInstance.get(
+        `/tasks/groups/${encodeURIComponent(groupId)}/report?format=${encodeURIComponent(format)}`,
+        { responseType: "blob" }
+      );
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `netshare-group-${groupId}.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (failure) {
+      setError(failure.response?.data?.message || "Group report download failed");
+    }
+  };
+
   const handleCopyId = () => {
     if (navigator.clipboard) {
       navigator.clipboard.writeText(id);
@@ -137,6 +177,7 @@ export default function TaskDetails() {
   const detail = result?.resultData || {};
   const isPublicFetch = ["PUBLIC_DATA_FETCH", "INTELLIGENCE_DOCUMENT_FETCH"].includes(task?.serviceType);
   const isBrowserInspect = task?.serviceType === "BROWSER_PAGE_INSPECT";
+  const isAccessibility = task?.serviceType === "accessibility_testing";
   const rawFetch = result?.publicFetch || result?.intelligenceFetch;
   const publicFetch = isPublicFetch
     ? preparePublicFetchResult(rawFetch, detail, result?.success === true)
@@ -161,13 +202,18 @@ export default function TaskDetails() {
   const isTerminal = terminalStates.has(task?.status);
   const hasCompletedResult = ["completed", "settled"].includes(task?.status) && Boolean(result);
   const executedTimestamp = result?.executedAt || result?.completedAt || null;
+  const executionSource = result?.executionSource || task?.executionSource || "node";
   const executionSourceLabel =
-    detail?.dataSource ||
-    (result?.observedExitCountry && result?.observedExitCountry !== "Unknown"
-      ? `Android Node (${task?.assignedNodeId?.deviceName || "Device"})`
-      : task?.assignedNodeId
-        ? `Android Node (${task.assignedNodeId.deviceName || "Assigned"})`
-        : "Pending assignment");
+    executionSource === "cloud"
+      ? (detail?.dataSource || "NetShare Cloud Executor")
+      : executionSource === "external"
+        ? (detail?.dataSource || `External Provider (${result?.providerIdentity || task?.externalProvider || "globalping"})`)
+        : detail?.dataSource ||
+          (result?.observedExitCountry && result?.observedExitCountry !== "Unknown"
+            ? `Android Node (${task?.assignedNodeId?.deviceName || "Device"})`
+            : task?.assignedNodeId
+              ? `Android Node (${task.assignedNodeId.deviceName || "Assigned"})`
+              : "Pending assignment");
   const executionStages = buildExecutionStages(task, data?.timeline, result);
   const insightDisabledMessage = !isTerminal
     ? "AI insights will be available after execution completes."
@@ -185,7 +231,23 @@ export default function TaskDetails() {
           </div>
         )}
 
-        {task && (
+        {task && isAccessibility && (
+          <AccessibilityResultView
+            task={task}
+            result={result}
+            evidence={data?.evidence}
+            report={data?.accessibilityReport}
+            history={data?.accessibilityHistory || null}
+            cachedInsight={data?.accessibilityInsight || null}
+            regionAttribution={regionAttribution}
+            timeline={data?.timeline || null}
+            billing={data?.billing || null}
+            onDownloadReport={downloadReport}
+            onReload={load}
+          />
+        )}
+
+        {task && !isAccessibility && (
           <ServiceResultShell
             backTo="/client/tasks"
             backLabel="Tasks"
@@ -213,16 +275,15 @@ export default function TaskDetails() {
                     >
                       <Download size={14} /> CSV
                     </button>
-                    {task?.serviceType === "performance_testing" && (
-                      <>
-                        <button type="button" onClick={() => downloadReport("pdf")} className="ps-btn-dark ps-no-print">
-                          <Download size={14} /> PDF
-                        </button>
-                        <button type="button" onClick={() => downloadReport("html")} className="ps-btn-dark ps-no-print">
-                          <Download size={14} /> HTML
-                        </button>
-                      </>
-                    )}
+                    <button type="button" onClick={() => downloadReport("pdf")} className="ps-btn-dark ps-no-print">
+                      <Download size={14} /> PDF
+                    </button>
+                    <button type="button" onClick={() => downloadReport("html")} className="ps-btn-dark ps-no-print">
+                      <Download size={14} /> HTML
+                    </button>
+                    <button type="button" onClick={() => downloadReport("md")} className="ps-btn-dark ps-no-print">
+                      <Download size={14} /> MD
+                    </button>
                   </>
                 )}
               </>
@@ -389,6 +450,18 @@ export default function TaskDetails() {
                   </div>
                 )}
 
+                {(groupSummary?.consolidatedReport || data?.consolidatedReport) && (
+                  <ConsolidatedReportCard
+                    report={
+                      (task?.executionGroupId ? groupSummary?.consolidatedReport : null) ||
+                      data.consolidatedReport
+                    }
+                    groupSummary={task?.executionGroupId ? groupSummary : null}
+                    currentTaskId={id}
+                    onDownloadGroupReport={downloadGroupReport}
+                  />
+                )}
+
                 <ServiceAiInsightCard
                   serviceType={String(task.serviceType || "").toUpperCase()}
                   targetId={id}
@@ -450,6 +523,7 @@ export default function TaskDetails() {
 
             {activeTab === "details" && (
               <div style={{ display: "grid", gap: 16 }}>
+                <ServiceDomainResultPanels task={task} result={result} />
                 {isPublicFetch && result && (
                   <PublicFetchViewer
                     task={task}
@@ -459,16 +533,17 @@ export default function TaskDetails() {
                     onError={setError}
                   />
                 )}
-                {isBrowserInspect && result && (
+                {isBrowserInspect && result && !detail?.categoryScores && (
                   <BrowserPageInspectResult
                     taskId={id}
                     result={result.browserPageInspect}
                     success={result.success === true}
                     detail={detail}
                     task={task}
+                    accessibilityReport={data?.accessibilityReport || null}
                   />
                 )}
-                {!isPublicFetch && !isBrowserInspect && (
+                {!isPublicFetch && (!isBrowserInspect || Boolean(detail?.categoryScores)) && (
                   <ResultEvidence task={task} evidence={data?.evidence} />
                 )}
               </div>

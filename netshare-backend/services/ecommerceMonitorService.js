@@ -1122,6 +1122,59 @@ const parseObservation = ({ monitor, publicFetch }) => {
   };
 };
 
+export const extractEcommerceProductFromResponse = ({
+  publicFetch,
+  targetUrl,
+  currency = null,
+  priceFieldPath = 'auto',
+  stockFieldPath = 'auto',
+} = {}) => {
+  const html = typeof publicFetch?.content === 'string' ? publicFetch.content : '';
+  const baseUrl = sanitizeHttpUrl(publicFetch?.finalUrl || targetUrl) || targetUrl;
+  let detectedCurrency = typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase() : null;
+  let metaDetails = null;
+  if (!detectedCurrency && /html/i.test(String(publicFetch?.contentType || ''))) {
+    const jsonLd = collectJsonLdProducts(html);
+    const meta = collectMetaTags(html);
+    metaDetails = pickHtmlMetadata(html, jsonLd, meta, baseUrl, null);
+    detectedCurrency = metaDetails.declaredCurrency || 'USD';
+  }
+  const activeCurrency = detectedCurrency || 'USD';
+  try {
+    const parsed = parseObservation({
+      monitor: {
+        productUrl: baseUrl,
+        currency: activeCurrency,
+        priceFieldPath,
+        stockFieldPath,
+      },
+      publicFetch,
+    });
+    const digits = fractionDigitsFor(activeCurrency);
+    return {
+      ok: true,
+      currency: activeCurrency,
+      ...parsed,
+      listedPrice: parsed.priceMinorUnits != null ? Number(minorUnitsToDecimal(parsed.priceMinorUnits, digits)) : null,
+      originalPrice: parsed.originalPriceMinorUnits != null ? Number(minorUnitsToDecimal(parsed.originalPriceMinorUnits, digits)) : null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      currency: activeCurrency,
+      error: err.message,
+      failureCategory: err.failureCategory || classifyFailureCategory({ publicFetch, reason: err.message }),
+      extractedTitle: metaDetails?.extractedTitle || null,
+      productImageUrl: metaDetails?.productImageUrl || null,
+      brand: metaDetails?.brand || null,
+      model: metaDetails?.model || null,
+      seller: metaDetails?.seller || null,
+      condition: metaDetails?.condition || 'unknown',
+      identifiers: metaDetails?.identifiers || null,
+    };
+  }
+};
+
 const evaluateMonitorAlertRules = ({ monitor, observation, now }) => {
   const rules = monitor.alertRules || {};
   const cooldownMs = Math.max(0, Number(rules.cooldownMinutes ?? 60)) * 60_000;
@@ -1181,13 +1234,13 @@ const setFailedObservation = async ({ observation, monitor, reason, failureCateg
   observation.responseSizeBytes = Number.isInteger(responseSizeBytes) ? responseSizeBytes : null;
   observation.nodeRegion = (node?.egressVerified && node?.egressCountryName && node.egressCountryName !== 'Unknown')
     ? node.egressCountryName
-    : (node?.region || null);
+    : (node?.region || publicFetch?.observedExitCountry || 'Cloud');
   observation.observedExitCountryCode = (node?.egressVerified && node?.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
     ? node.egressCountryCode
-    : 'UNKNOWN';
+    : (publicFetch?.observedExitCountryCode || 'UNKNOWN');
   observation.observedConnectionClass = node?.egressConnectionClass && node.egressConnectionClass !== 'unknown'
     ? node.egressConnectionClass
-    : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : 'unknown'));
+    : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : (publicFetch?.observedConnectionClass || 'unknown')));
   observation.observedExternalVpn = Boolean(node?.externalVpnDetected);
   observation.completedAt = new Date();
   await observation.save({ session });
@@ -1288,13 +1341,13 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   observation.responseSizeBytes = parsed.responseSizeBytes;
   observation.nodeRegion = (node?.egressVerified && node?.egressCountryName && node.egressCountryName !== 'Unknown')
     ? node.egressCountryName
-    : (node?.region || null);
+    : (node?.region || publicFetch?.observedExitCountry || 'Cloud');
   observation.observedExitCountryCode = (node?.egressVerified && node?.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
     ? node.egressCountryCode
-    : 'UNKNOWN';
+    : (publicFetch?.observedExitCountryCode || 'UNKNOWN');
   observation.observedConnectionClass = node?.egressConnectionClass && node.egressConnectionClass !== 'unknown'
     ? node.egressConnectionClass
-    : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : 'unknown'));
+    : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : (publicFetch?.observedConnectionClass || 'unknown')));
   observation.observedExternalVpn = Boolean(node?.externalVpnDetected);
   observation.completedAt = now;
 
@@ -1407,7 +1460,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
         relatedId: monitor._id,
         ...emailOptOut,
         message: `${monitor.extractedTitle || monitor.productName} dropped from ${oldPriceStr} to ${newPriceStr}.`,
-      }, session).catch(() => {});
+      }, session).catch(() => { });
     }
     if (triggeredAlerts.includes('price_below')) {
       const targetStr = `${monitor.currency} ${minorUnitsToDecimal(monitor.alertRules?.priceBelowMinorUnits, monitor.currencyFractionDigits)}`;
@@ -1421,7 +1474,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
         relatedId: monitor._id,
         ...emailOptOut,
         message: `${monitor.extractedTitle || monitor.productName} hit ${newPriceStr} (target ${targetStr}).`,
-      }, session).catch(() => {});
+      }, session).catch(() => { });
     }
     if (triggeredAlerts.includes('price_increase')) {
       const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
@@ -1435,7 +1488,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
         relatedId: monitor._id,
         ...emailOptOut,
         message: `${monitor.extractedTitle || monitor.productName} increased from ${oldPriceStr} to ${newPriceStr}.`,
-      }, session).catch(() => {});
+      }, session).catch(() => { });
     }
     if (triggeredAlerts.includes('restock') || triggeredAlerts.includes('out_of_stock')) {
       await notifyOnce({
@@ -1447,7 +1500,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
         relatedId: monitor._id,
         ...emailOptOut,
         message: `${monitor.extractedTitle || monitor.productName} is now ${parsed.stockAvailable ? 'in stock' : 'out of stock'}.`,
-      }, session).catch(() => {});
+      }, session).catch(() => { });
     }
   }
   return observation;
@@ -1843,7 +1896,7 @@ export const triggerEcommerceMonitorCheckNow = async ({ monitorId, clientId }) =
   await EcommerceMonitor.updateOne({ _id: monitor._id, inFlightRuns: 0 }, { $set: { nextRunAt: now } });
   const scheduled = await scheduleNextEcommerceObservation(monitor._id, now);
   if (!scheduled?.task) return { queued: false, alreadyRunning: true, monitor: publicMonitor(monitor) };
-  await enqueueTask(scheduled.task).catch(() => {});
+  await enqueueTask(scheduled.task).catch(() => { });
   const updated = await EcommerceMonitor.findById(monitor._id);
   return { queued: true, taskId: String(scheduled.task._id), observationId: String(scheduled.observation._id), monitor: publicMonitor(updated) };
 };

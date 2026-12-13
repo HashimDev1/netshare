@@ -8,7 +8,7 @@ const ecommerceObservationSchema = new mongoose.Schema({
   region: { type: String, required: true, maxlength: 80 },
   nodeRegion: { type: String, default: null, maxlength: 80 },
   observedExitCountryCode: { type: String, maxlength: 16, default: 'UNKNOWN' },
-  observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'], default: 'unknown' },
+  observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'cloud', 'external_probe', 'external_lighthouse', 'unknown'], default: 'unknown' },
   observedExternalVpn: { type: Boolean, default: false },
   costCredits: { type: Number, required: true, min: 1 },
   scheduledAt: { type: Date, required: true },

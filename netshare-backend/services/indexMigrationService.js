@@ -1,4 +1,10 @@
 import CreditTransaction from '../models/CreditTransaction.js';
+import TaskResult from '../models/TaskResult.js';
+
+const taskNodeFilter = { nodeId: { $type: 'objectId' } };
+const isCurrentTaskResultNodeIndex = index =>
+  index?.unique === true &&
+  index?.partialFilterExpression?.nodeId?.$type === 'objectId';
 
 const idempotencyFilter = { idempotencyKey: { $type: 'string' } };
 
@@ -51,4 +57,18 @@ export const ensureFinancialIndexes = async () => {
       partialFilterExpression: idempotencyFilter,
     }
   );
+
+  // Migrate legacy non-partial TaskResult { taskId, nodeId } unique index so Cloud/External
+  // runs (where nodeId is null) can coexist cleanly with exactly-once node deduplication.
+  const trCollection = TaskResult.collection;
+  const trIndexes = await listIndexesOrEmpty(trCollection);
+  const strayNamed = trIndexes.find(index => index.name === 'taskId_nodeId_objectid_unique');
+  if (strayNamed) {
+    await trCollection.dropIndex(strayNamed.name);
+  }
+  const existingTr = trIndexes.find(index => index.name === 'taskId_1_nodeId_1');
+  if (existingTr && !isCurrentTaskResultNodeIndex(existingTr)) {
+    await trCollection.dropIndex(existingTr.name);
+  }
+  await TaskResult.createIndexes();
 };

@@ -9,7 +9,9 @@ export const SSL_CERTIFICATE_CHECK_VERSION = 1;
 const reject = (message, code = 'INVALID_SSL_CHECK') =>
   Object.assign(new Error(message), { code });
 
-const allowedSubmissionFields = new Set(['targetUrl', 'serviceType', 'targetRegion', 'executionLimit']);
+const allowedSubmissionFields = new Set([
+  'targetUrl', 'serviceType', 'targetRegion', 'executionLimit', 'executionSource', 'externalProvider',
+]);
 const allowedPayloadFields = new Set([
   'contractVersion', 'serviceType', 'taskId', 'routingSessionId', 'nodeId', 'executedAt',
   'success', 'successRate', 'statusCode', 'latencyMs', 'bandwidthUsedMB',

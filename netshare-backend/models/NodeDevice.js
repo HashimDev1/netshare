@@ -291,6 +291,64 @@ const nodeDeviceSchema = new mongoose.Schema(
       default: "unknown",
     },
 
+    // Phase 4: Node capability, battery, participation consent & stability telemetry
+    supportedServices: {
+      type: [String],
+      default: [],
+    },
+
+    appVersion: {
+      type: String,
+      default: "",
+    },
+
+    batteryLevel: {
+      type: Number,
+      min: 0,
+      max: 100,
+      default: null,
+    },
+
+    isCharging: {
+      type: Boolean,
+      default: null,
+    },
+
+    batterySaverActive: {
+      type: Boolean,
+      default: false,
+    },
+
+    minBatteryPercent: {
+      type: Number,
+      min: 0,
+      max: 95,
+      default: 15,
+    },
+
+    wifiOnly: {
+      type: Boolean,
+      default: false,
+    },
+
+    allowBackgroundParticipation: {
+      type: Boolean,
+      default: true,
+    },
+
+    networkStabilityScore: {
+      type: Number,
+      min: 0,
+      max: 100,
+      default: 100,
+    },
+
+    recentNetworkChanges: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+
     apiKey: {
       type: String,
       unique: true,

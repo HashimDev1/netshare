@@ -24,7 +24,7 @@ export default function ServiceAiInsightCard({
   const [error, setError] = useState("");
   const [pendingNotice, setPendingNotice] = useState("");
 
-  const loadInsight = useCallback(async () => {
+  const loadInsight = useCallback(async (force = false) => {
     if (!enabled || !targetId || !serviceType) return;
     setLoading(true);
     setError("");
@@ -33,6 +33,7 @@ export default function ServiceAiInsightCard({
       const res = await generateServiceInsight({
         serviceType,
         targetId,
+        ...(force ? { force: true } : {}),
       });
       if (res?.ready === false) {
         setInsight(null);
@@ -111,7 +112,7 @@ export default function ServiceAiInsightCard({
               type="button"
               className="ps-btn-dark"
               disabled={loading}
-              onClick={loadInsight}
+              onClick={() => loadInsight(true)}
               style={{ fontSize: 12.5, padding: "6px 11px" }}
             >
               <RefreshCw size={13} /> {loading ? "Analyzing..." : "Refresh"}

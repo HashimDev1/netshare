@@ -8,7 +8,12 @@ import { HEALTH_CONFIG } from '../lib/nodeHealth.js';
 import config from '../config/env.js';
 import { isCountryVerificationFresh, normalizeCountry, getGeoIpMetadata, resolveSupportedCountry } from './geoIpService.js';
 import { getDevLocalhostDeviceRegion, isDevLocalhostDeviceEligibleEnabled } from '../config/localhostDevHelper.js';
-import { passesEgressPolicy, matchesCountry } from './taskAllocationService.js';
+import {
+  passesEgressPolicy,
+  matchesCountry,
+  nodeSupportsService,
+  passesParticipationRestrictions,
+} from './taskAllocationService.js';
 import { emitNodeAvailabilityUpdate } from './notificationService.js';
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -112,6 +117,7 @@ export const claimTaskOnNode = async (taskId, nodeId, region, options = {}) => {
           _id: taskId,
           status: 'pending',
           assignedNodeId: null,
+          excludeNodeIds: { $ne: nodeId },
           $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
         },
         { $set: { status: 'assigned', assignedNodeId: nodeId } },
@@ -154,12 +160,19 @@ export const claimTaskOnNode = async (taskId, nodeId, region, options = {}) => {
       );
       if (!node) throw Object.assign(new Error('Node capacity unavailable'), { code: 'NO_CAPACITY' });
 
-      // Canonical egress, connection requirement, & freshness cross-check aligned with rankEligibleNodes().
+      // Canonical egress, capability, participation restriction, & freshness cross-check aligned with rankEligibleNodes().
+      const resolvedServiceType = task.serviceType || options.serviceType;
       if (!passesEgressPolicy(node, now.getTime(), {
-        serviceType: task.serviceType || options.serviceType,
+        serviceType: resolvedServiceType,
         connectionRequirement: task.connectionRequirement || options.connectionRequirement,
       })) {
         throw Object.assign(new Error('Node eligibility or region mismatch'), { code: 'NO_CAPACITY' });
+      }
+      if (
+        !nodeSupportsService(node, resolvedServiceType, options) ||
+        !passesParticipationRestrictions(node, { serviceType: resolvedServiceType })
+      ) {
+        throw Object.assign(new Error('Node capability or participation restriction mismatch'), { code: 'NO_CAPACITY' });
       }
       if (!matchesCountry(node, region)) {
         throw Object.assign(new Error('Node country mismatch'), { code: 'NO_CAPACITY' });
@@ -193,17 +206,57 @@ export const claimTaskOnNode = async (taskId, nodeId, region, options = {}) => {
 
 // Only an unstarted, identity-bound assignment may be retried. Release the
 // task, route and capacity together, so a crash cannot orphan a reservation.
-export const releaseUnstartedAssignment = async (taskId, nodeId, routeId) => {
+export const releaseUnstartedAssignment = async (
+  taskId,
+  nodeId,
+  routeId,
+  reason = 'dc_open_timeout',
+  options = {}
+) => {
+  const now = new Date();
+  const incrementRecovery = Boolean(options?.incrementRecovery);
   const released = await runTransaction(async session => {
     const route = await RoutingSession.findOne({ _id: routeId, taskId, nodeId,
       status: { $in: ['created', 'negotiating'] } }).session(session);
     if (!route) return null;
-    const task = await TestingTask.findOneAndUpdate({ _id: taskId, assignedNodeId: nodeId, status: 'assigned' },
-      { $set: { status: 'pending', assignedNodeId: null } }, { new: true, session });
+    const taskFilter = {
+      _id: taskId,
+      assignedNodeId: nodeId,
+      status: 'assigned',
+      ...(incrementRecovery ? { $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] } : {}),
+    };
+    const existingTask = await TestingTask.findOne(taskFilter).session(session);
+    if (!existingTask) return null;
+    if (incrementRecovery) {
+      const cap = Math.max(0, Number(options?.maxRecoveryAttempts ?? existingTask.maxRecoveryAttempts ?? 2));
+      if ((existingTask.recoveryAttempts || 0) >= cap) {
+        return null;
+      }
+    }
+    const taskUpdate = incrementRecovery
+      ? {
+          $set: {
+            status: 'pending',
+            assignedNodeId: null,
+            'resultSummary.message': `Re-queued after pre-execution route interruption (${reason}).`,
+          },
+          $inc: { recoveryAttempts: 1 },
+        }
+      : { $set: { status: 'pending', assignedNodeId: null } };
+    const task = await TestingTask.findOneAndUpdate(
+      taskFilter,
+      taskUpdate,
+      { new: true, session }
+    );
     if (!task) return null;
-    await RoutingSession.updateOne({ _id: routeId }, { $set: { status: 'failed', endedAt: new Date(),
-      closeReason: 'dc_open_timeout', failureDetail: 'Assignment did not start before deadline' },
-      $push: { stateHistory: { from: route.status, to: 'failed', reason: 'assignment_timeout', timestamp: new Date() } } }, { session });
+    await RoutingSession.updateOne({ _id: routeId }, { $set: { status: 'failed', endedAt: now,
+      closeReason: ['node_disconnected', 'ice_failed', 'dc_open_timeout', 'negotiation_timeout'].includes(reason)
+        ? reason
+        : 'dc_open_timeout',
+      failureDetail: incrementRecovery
+        ? `Unstarted assignment released back to queue (${reason})`
+        : 'Assignment did not start before deadline' },
+      $push: { stateHistory: { from: route.status, to: 'failed', reason: incrementRecovery ? `recovery_${reason}` : 'assignment_timeout', timestamp: now } } }, { session });
     const releasedNode = await NodeDevice.findOneAndUpdate({ _id: nodeId }, [{ $set: {
       currentActiveTasks: { $max: [0, { $subtract: ['$currentActiveTasks', 1] }] },
       status: { $cond: [{ $in: ['$status', ['active', 'busy']] },

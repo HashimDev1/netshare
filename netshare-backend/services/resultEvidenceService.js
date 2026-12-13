@@ -1,4 +1,7 @@
 // Presentation calculations only. Never infer a measurement from a model default.
+import { buildAccessibilityReportFromTaskResult } from './accessibilityAnalysisService.js';
+import { normalizeTaskObservations } from './unifiedObservationService.js';
+
 export const measured = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 export const taskResultService = task => task.regionalUptimeMonitorId ? 'REGIONAL_UPTIME_MONITOR'
   : task.contentChangeMonitorId ? 'CONTENT_CHANGE_MONITOR'
@@ -18,37 +21,47 @@ export const evidenceOrigin = (task, result = null) =>
     ? { kind: 'recorded_physical', label: 'Recorded physical execution · Phase 10B', live: false }
     : { kind: 'persisted', label: 'Persisted execution record', live: false };
 
-const buildAccessibilitySummary = (executions = []) => {
-  const rows = executions.map(r => r.serviceEvidence).filter(Boolean);
-  if (!rows.length) return null;
-  const last = rows[rows.length - 1];
-  const issues = [];
-  if (last.hasHtmlLang === false) issues.push('Missing <html lang="..."> attribute.');
-  if (last.hasDocumentTitle === false) issues.push('Missing or blank <title> element.');
-  if (last.hasMainLandmark === false) issues.push('Missing <main> or role="main" landmark.');
-  if (last.hasViewportMeta === false) issues.push('Missing responsive viewport <meta> tag.');
-  if (Number(last.imagesMissingAlt) > 0) issues.push(`${last.imagesMissingAlt} image(s) missing alt attribute.`);
-  if (Number(last.unlabeledFormFields) > 0) issues.push(`${last.unlabeledFormFields} form control(s) without accessible label.`);
-  if (Number(last.positiveTabIndexCount) > 0) issues.push(`${last.positiveTabIndexCount} element(s) use positive tabindex.`);
+const buildAccessibilitySummary = (executions = [], task = null, result = null) => {
+  const report = result || executions.some((e) => e?.serviceEvidence)
+    ? buildAccessibilityReportFromTaskResult(task || {}, result || { resultData: { executions } })
+    : null;
+  if (!report && !executions.some((e) => e?.serviceEvidence)) return null;
+  const rows = executions.map((r) => r.serviceEvidence).filter(Boolean);
+  const last = rows[rows.length - 1] || {};
+  const checkByRule = new Map((report?.checks || []).map((c) => [c.ruleId, c]));
+  const triState = (ruleId, fallback) => {
+    const c = checkByRule.get(ruleId);
+    if (c?.outcome === 'passed') return true;
+    if (c?.outcome === 'failed') return false;
+    return typeof fallback === 'boolean' ? fallback : null;
+  };
+  const issues = (report?.findings || []).map((f) => f.title || f.explanation).filter(Boolean);
+  const counts = report?.overview?.counts || {};
   return {
-    httpReachable: last.httpReachable === true,
-    httpSuccess: last.httpSuccess === true,
-    hasHtmlLang: typeof last.hasHtmlLang === 'boolean' ? last.hasHtmlLang : null,
-    hasDocumentTitle: typeof last.hasDocumentTitle === 'boolean' ? last.hasDocumentTitle : null,
-    hasMainLandmark: typeof last.hasMainLandmark === 'boolean' ? last.hasMainLandmark : null,
-    hasViewportMeta: typeof last.hasViewportMeta === 'boolean' ? last.hasViewportMeta : null,
-    hasH1Heading: typeof last.hasH1Heading === 'boolean' ? last.hasH1Heading : null,
-    hasSkipLink: last.hasSkipLink === true,
-    imageCount: Number.isInteger(last.imageCount) ? last.imageCount : null,
-    imagesMissingAlt: Number.isInteger(last.imagesMissingAlt) ? last.imagesMissingAlt : null,
-    imagesEmptyAltCount: Number.isInteger(last.imagesEmptyAltCount) ? last.imagesEmptyAltCount : 0,
+    httpReachable: last.httpReachable === true || (typeof report?.evidence?.httpStatus === 'number' && report.evidence.httpStatus > 0),
+    httpSuccess: last.httpSuccess === true || (typeof report?.evidence?.httpStatus === 'number' && report.evidence.httpStatus >= 200 && report.evidence.httpStatus < 400),
+    hasHtmlLang: triState('html-has-lang', last.hasHtmlLang),
+    hasDocumentTitle: triState('document-title', last.hasDocumentTitle),
+    hasMainLandmark: triState('landmark-one-main', last.hasMainLandmark),
+    hasViewportMeta: triState('meta-viewport', last.hasViewportMeta),
+    hasH1Heading: triState('page-has-heading-one', last.hasH1Heading),
+    hasSkipLink: triState('skip-link', last.hasSkipLink) === true,
+    imageCount: counts.inspectedImages ?? (Number.isInteger(last.imageCount) ? last.imageCount : null),
+    imagesMissingAlt: counts.missingAltImages ?? (Number.isInteger(last.imagesMissingAlt) ? last.imagesMissingAlt : null),
+    imagesEmptyAltCount: counts.emptyAltImages ?? (Number.isInteger(last.imagesEmptyAltCount) ? last.imagesEmptyAltCount : 0),
     navCount: Number.isInteger(last.navCount) ? last.navCount : 0,
     headerCount: Number.isInteger(last.headerCount) ? last.headerCount : 0,
     footerCount: Number.isInteger(last.footerCount) ? last.footerCount : 0,
-    unlabeledFormFields: Number.isInteger(last.unlabeledFormFields) ? last.unlabeledFormFields : 0,
+    unlabeledFormFields: counts.unlabeledControls ?? (Number.isInteger(last.unlabeledFormFields) ? last.unlabeledFormFields : 0),
     positiveTabIndexCount: Number.isInteger(last.positiveTabIndexCount) ? last.positiveTabIndexCount : 0,
+    emptyLinkCount: counts.emptyLinks ?? null,
+    emptyButtonCount: counts.emptyButtons ?? null,
     issues,
-    limitations: ['Static HTML response scan — does not execute client-side JavaScript or compute visual CSS color contrast.'],
+    limitations: [
+      report?.coverage?.renderedBrowser?.detail || 'Static HTML response scan — does not execute client-side JavaScript or compute visual CSS color contrast.',
+      report?.coverage?.manualAndInteractive?.detail || 'Interactive keyboard navigation and screen-reader testing are not performed.',
+    ].filter(Boolean),
+    report,
   };
 };
 
@@ -207,7 +220,10 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
     byteSamples: bytes.length,
     throughputBytesPerSec,
   };
-  const accessibilitySummary = serviceName === 'accessibility_testing' ? buildAccessibilitySummary(executions) : null;
+  const accessibilitySummary = (serviceName === 'accessibility_testing' || result?.accessibilityAudit)
+    ? buildAccessibilitySummary(executions, task, result)
+    : null;
+  const accessibilityReport = accessibilitySummary?.report || null;
   const localizationSummary = serviceName === 'localization_testing' ? buildLocalizationSummary(executions) : null;
   const errorText = detail.error || (['failed', 'cancelled'].includes(task.status) ? task.resultSummary?.message : null) || null;
   const warnings = [
@@ -226,12 +242,19 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
     : (result.success === true ? 'completed' : 'failed');
   const httpStatus = executions.length ? executions.at(-1).statusCode : typed?.httpStatus ?? detail.httpStatus ?? (result?.sslCheck ? (result.sslCheck.trusted ? 200 : 0) : null);
 
+  const observations = normalizeTaskObservations(task, result);
+  const executionSource = result?.executionSource || task?.executionSource || 'node';
+  const providerIdentity = result?.providerIdentity || task?.externalProvider || (executionSource === 'cloud' ? 'netshare-cloud' : 'android-node');
+
   return {
     origin: result ? evidenceOrigin(task, result) : { kind: 'none', label: 'No recorded execution evidence', live: false },
     recordedAt: result?.completedAt || null,
     quality: executions.length || typed ? 'structured' : result ? 'legacy_limited' : 'no_result',
     hasResult: Boolean(result),
     success: typeof result?.success === 'boolean' ? result.success : null,
+    executionSource,
+    providerIdentity,
+    observations,
     error: errorText,
     executions,
     languages,
@@ -248,11 +271,15 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
     sslCheck: result?.sslCheck || (result?.resultData?.schemaVersion === 1 && result?.resultData?.serviceType === 'SSL_CERTIFICATE_CHECK' ? result.resultData : null),
     responseHeaders: executions.flatMap(row => row.serviceEvidence?.responseHeaders ? [row.serviceEvidence.responseHeaders] : []),
     accessibilitySummary,
+    accessibilityReport,
     localizationSummary,
     standardContract: {
       status,
       taskId: task?._id ? String(task._id) : null,
       projectId: task?.intelligenceProjectId ? String(task.intelligenceProjectId) : null,
+      executionSource,
+      providerIdentity,
+      observationsCount: observations.length,
       sourceUrl: typed?.finalUrl || executions.at(-1)?.finalUrl || task?.targetUrl || null,
       collectedAt: result?.completedAt || typed?.executedAt || null,
       region: result?.observedExitCountry && result.observedExitCountry !== 'Unknown'

@@ -22,6 +22,10 @@ export const DEFAULT_SERVICE_BASE_CREDITS = Object.freeze({
   SSL_CERTIFICATE_CHECK: 6,
   BROWSER_PAGE_INSPECT: 12,
   INTELLIGENCE_DOCUMENT_FETCH: 10,
+  ECOMMERCE_MONITOR: 10,
+  REGIONAL_UPTIME_MONITOR: 8,
+  CONTENT_CHANGE_MONITOR: 9,
+  SSL_CERTIFICATE_MONITOR: 6,
 });
 
 export const PRICING_CONFIG = Object.freeze({
@@ -190,6 +194,7 @@ export const calculatePrice = ({
   activeDemand,
   serviceType = null,
   estimatedBandwidthMB = 0,
+  executionMode = 'node',
   policy = null,
 }) => {
   const activePolicy = policy || buildDefaultPolicySnapshot();
@@ -267,9 +272,11 @@ export const calculatePrice = ({
   const perExecutionCredits = Math.ceil(clamp(rawPerExecution, minPerExec, maxPerExec));
   const totalCredits = Math.max(1, perExecutionCredits * limit);
 
-  const nodeSharePercent = Number(
-    activePolicy.nodeRevenueSharePercent ?? config.billing.nodeRevenueSharePercent
-  );
+  const normalizedMode = String(executionMode || 'node').trim().toLowerCase();
+  const isNonNodeExecution = ['cloud', 'external'].includes(normalizedMode);
+  const nodeSharePercent = isNonNodeExecution
+    ? 0
+    : Number(activePolicy.nodeRevenueSharePercent ?? config.billing.nodeRevenueSharePercent);
   const perExecSplit = splitRevenueSubunits(perExecutionCredits, nodeSharePercent);
   const totalSplit = {
     eligibleChargeSubunits: perExecSplit.eligibleChargeSubunits * limit,
@@ -285,6 +292,7 @@ export const calculatePrice = ({
   return {
     version: activePolicy.version || PRICING_VERSION,
     currency: "credits",
+    executionMode: normalizedMode,
     totalCredits,
     executionLimit: limit,
     perExecutionCredits: normalizeCredits(fromSubunits(toSubunits(totalCredits / limit))),
@@ -299,7 +307,7 @@ export const calculatePrice = ({
       totalNodeRewardPool: totalSplit.nodeRewardCredits,
       totalPlatformAllocation: totalSplit.platformAllocationCredits,
       pkrPerCredit: Number(activePolicy.pkrPerCredit ?? config.billing.pkrPerCredit),
-      nonExecutionShareApplied: false,
+      nonExecutionShareApplied: isNonNodeExecution,
     },
     factors: {
       serviceType: serviceKey || null,
@@ -331,6 +339,7 @@ export const estimateTaskPrice = async ({
   executionLimit,
   serviceType = null,
   estimatedBandwidthMB = 0,
+  executionMode = 'node',
 }) => {
   const [availabilityList, policy] = await Promise.all([
     getRegionAvailability([targetRegion]),
@@ -352,6 +361,7 @@ export const estimateTaskPrice = async ({
       activeDemand,
       serviceType,
       estimatedBandwidthMB,
+      executionMode,
       policy,
     }),
   };

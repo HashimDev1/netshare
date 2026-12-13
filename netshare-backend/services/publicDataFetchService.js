@@ -9,7 +9,9 @@ export const PUBLIC_DATA_FETCH_MAX_BYTES = 1024 * 1024; // 1 MiB
 
 const reject = (message, code = 'INVALID_PUBLIC_DATA_FETCH') =>
   Object.assign(new Error(message), { code });
-const allowedSubmissionFields = new Set(['targetUrl', 'serviceType', 'targetRegion', 'executionLimit']);
+const allowedSubmissionFields = new Set([
+  'targetUrl', 'serviceType', 'targetRegion', 'executionLimit', 'executionSource', 'externalProvider',
+]);
 const allowedResultFields = new Set([
   'schemaVersion', 'finalUrl', 'contentType', 'content', 'responseSizeBytes',
   'httpStatus', 'ttfbMs', 'totalTimeMs', 'tunForwarding', 'executions', 'error',

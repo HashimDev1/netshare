@@ -787,16 +787,16 @@ export const settleContentChangeRun = async ({
     run.httpStatus = Number.isInteger(httpStatus) ? httpStatus : null;
     run.responseLatencyMs = latency;
     run.errorReason = safeError(resultData.error || `Non-2xx or empty response (HTTP ${httpStatus ?? 'none'})`);
-    run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+    run.nodeRegion = (node?.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
       ? node.egressCountryName
-      : (node.region || null);
-    run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+      : (node?.region || resultData.observedExitCountry || null);
+    run.observedExitCountryCode = (node?.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
       ? node.egressCountryCode
-      : 'UNKNOWN';
-    run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+      : (resultData.observedExitCountryCode || 'UNKNOWN');
+    run.observedConnectionClass = node?.egressConnectionClass && node.egressConnectionClass !== 'unknown'
       ? node.egressConnectionClass
-      : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
-    run.observedExternalVpn = Boolean(node.externalVpnDetected);
+      : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : (resultData.observedConnectionClass || 'unknown')));
+    run.observedExternalVpn = Boolean(node?.externalVpnDetected);
     run.completedAt = new Date();
     await run.save({ session });
 
@@ -835,16 +835,16 @@ export const settleContentChangeRun = async ({
   run.contentType = contentType;
   run.responseSizeBytes = responseSizeBytes;
   run.sectionExtracted = Boolean(monitor.sectionSelector);
-  run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+  run.nodeRegion = (node?.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
     ? node.egressCountryName
-    : (node.region || null);
-  run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+    : (node?.region || resultData.observedExitCountry || null);
+  run.observedExitCountryCode = (node?.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
     ? node.egressCountryCode
-    : 'UNKNOWN';
-  run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+    : (resultData.observedExitCountryCode || 'UNKNOWN');
+  run.observedConnectionClass = node?.egressConnectionClass && node.egressConnectionClass !== 'unknown'
     ? node.egressConnectionClass
-    : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
-  run.observedExternalVpn = Boolean(node.externalVpnDetected);
+    : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : (resultData.observedConnectionClass || 'unknown')));
+  run.observedExternalVpn = Boolean(node?.externalVpnDetected);
   run.completedAt = new Date();
 
   const contentPreview = rawContent.slice(0, 2048);

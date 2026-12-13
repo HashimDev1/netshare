@@ -317,6 +317,84 @@ void main() {
     expect(pi['timingBreakdown']?['tcpConnectMs'], 8);
     expect(pi['timingBreakdown']?['tlsHandshakeMs'], 15);
   });
+
+  test('accepts runAccessibilityAudit with bundled-axe-readonly-audit scriptPolicy and forwards audit payload', () async {
+    final task = browserTask(
+      contract: {
+        'contractVersion': 1,
+        'serviceType': 'BROWSER_PAGE_INSPECT',
+        'taskId': _taskId,
+        'routingSessionId': _sessionId,
+        'targetUrl': _target,
+        'targetRegion': 'USA',
+        'method': 'GET',
+        'viewport': {'width': 1365, 'height': 768, 'deviceScaleFactor': 1},
+        'pageLoadTimeoutMs': 15000,
+        'maxTextBytes': 32768,
+        'captureScreenshot': true,
+        'runAccessibilityAudit': true,
+        'maxScreenshotBytes': 2097152,
+        'maxResources': 64,
+        'maxTotalBytes': 8388608,
+        'resourcePolicy': 'intercept-all-public-https-or-fail-closed',
+        'scriptPolicy': 'bundled-axe-readonly-audit',
+        'credentials': 'omit',
+        'redirectPolicy': 'same-origin-https-only',
+      },
+    );
+    expect(task.browserPageInspect!.runAccessibilityAudit, isTrue);
+
+    expect(
+      () => browserTask(
+        contract: {
+          'contractVersion': 1,
+          'serviceType': 'BROWSER_PAGE_INSPECT',
+          'taskId': _taskId,
+          'routingSessionId': _sessionId,
+          'targetUrl': _target,
+          'targetRegion': 'USA',
+          'method': 'GET',
+          'viewport': {'width': 1365, 'height': 768, 'deviceScaleFactor': 1},
+          'pageLoadTimeoutMs': 15000,
+          'maxTextBytes': 32768,
+          'captureScreenshot': true,
+          'runAccessibilityAudit': false,
+          'maxScreenshotBytes': 2097152,
+          'maxResources': 64,
+          'maxTotalBytes': 8388608,
+          'resourcePolicy': 'intercept-all-public-https-or-fail-closed',
+          'scriptPolicy': 'bundled-axe-readonly-audit',
+          'credentials': 'omit',
+          'redirectPolicy': 'same-origin-https-only',
+        },
+      ),
+      throwsFormatException,
+    );
+
+    final executor = BrowserPageInspectExecutor(
+      broker: BrowserResourceBroker(
+        taskScopedEgressEnforced: true,
+        dnsLookup: (_) async => [_publicIp],
+      ),
+      vpn: _FakeReadyVpn(),
+      renderer: _FakeAxeBrowserRenderer(),
+      screenshotUploader: _FakeScreenshotUploader(),
+    );
+    final result = await executor.execute(
+      task,
+      nodeId: 'node-1',
+      installedIps: [_publicIp.address],
+      cancellation: BrowserPageInspectCancellation(),
+    );
+    expect(result.success, isTrue);
+    final payload = result.toPayload(
+      taskId: _taskId,
+      sessionId: _sessionId,
+      nodeId: 'node-1',
+      targetRegion: 'USA',
+    );
+    expect(payload['resultData']?['accessibilityAudit']?['engine'], 'axe-core');
+  });
 }
 
 class _FakeReadyVpn implements PublicFetchVpn {
@@ -433,6 +511,44 @@ class _FakeRichBrowserRenderer implements BrowserRenderer {
         'tlsHandshakeMs': 15,
         'ttfbMs': 32,
         'pageLoadTimeMs': 110,
+      },
+    );
+  }
+}
+
+class _FakeAxeBrowserRenderer implements BrowserRenderer {
+  @override
+  Future<BrowserRenderedCapture> render({
+    required AuthorizedTaskRequest task,
+    required BrowserPageInspectAuthorization authorization,
+    required List<String> installedIps,
+  }) async {
+    expect(authorization.runAccessibilityAudit, isTrue);
+    return BrowserRenderedCapture(
+      success: true,
+      finalUrl: task.targetUrl,
+      httpStatus: 200,
+      pageTitle: 'Contrast Issue Demo',
+      textContent: 'Low contrast text',
+      pngBytes: Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+      pngSha256: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+      resourceCount: 1,
+      blockedResourceCount: 0,
+      transferredBytes: 1024,
+      ttfbMs: 25,
+      pageLoadTimeMs: 90,
+      totalTimeMs: 115,
+      accessibilityAudit: {
+        'engine': 'axe-core',
+        'engineVersion': '4.11.0',
+        'violations': [
+          {
+            'id': 'color-contrast',
+            'impact': 'serious',
+            'help': 'Elements must meet minimum color contrast ratio thresholds',
+            'nodeCount': 1,
+          },
+        ],
       },
     );
   }

@@ -40,6 +40,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONArray
+import org.json.JSONObject
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
@@ -128,6 +130,7 @@ object BrowserInspectRenderer {
         val timeoutMs = ((args["pageLoadTimeoutMs"] as? Number)?.toInt() ?: 15000).coerceIn(1000, 20000)
         val maxTextBytes = ((args["maxTextBytes"] as? Number)?.toInt() ?: 32768).coerceIn(0, 32768)
         val captureScreenshot = args["captureScreenshot"] as? Boolean ?: true
+        val runAccessibilityAudit = args["runAccessibilityAudit"] as? Boolean ?: false
         val maxScreenshotBytes = ((args["maxScreenshotBytes"] as? Number)?.toInt() ?: (2 * 1024 * 1024))
             .coerceIn(1, 2 * 1024 * 1024)
         val maxResources = ((args["maxResources"] as? Number)?.toInt() ?: 64).coerceIn(1, 64)
@@ -378,7 +381,8 @@ object BrowserInspectRenderer {
                 }
 
                 wv.settings.apply {
-                    javaScriptEnabled = false
+                    // Client script execution remains off unless the authorized audit explicitly enables bundled read-only axe-core.
+                    javaScriptEnabled = runAccessibilityAudit
                     allowFileAccess = false
                     allowContentAccess = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -475,8 +479,8 @@ object BrowserInspectRenderer {
                         if (url.isNullOrBlank() || url == "about:blank") return
                         webViewTitle.set(view?.title)
                         if (pageFinishedFired.compareAndSet(false, true)) {
-                            // Give compositor a short window to finish layout before bitmap draw
-                            mainHandler.postDelayed({ finishedLatch.countDown() }, 250L)
+                            // Give compositor and optional JS layout a short window before inspection/draw
+                            mainHandler.postDelayed({ finishedLatch.countDown() }, if (runAccessibilityAudit) 600L else 250L)
                         }
                     }
                 }
@@ -529,6 +533,11 @@ object BrowserInspectRenderer {
                     pageLoad = pageLoadMs
                 )
             )
+        }
+
+        var accessibilityAuditPayload: Map<String, Any?>? = null
+        if (runAccessibilityAudit) {
+            accessibilityAuditPayload = runBundledAxeAudit(appContext, webView, browserErrors)
         }
 
         var capturedPng: ByteArray? = null
@@ -657,9 +666,171 @@ object BrowserInspectRenderer {
                     "pageLoadTimeMs" to pageLoadMs.coerceIn(0, timeoutMs)
                 ),
                 "htmlContent" to truncateUtf8(rawHtml, 262144),
+                if (accessibilityAuditPayload != null) "accessibilityAudit" to accessibilityAuditPayload else "accessibilityAudit" to null,
                 "error" to null
             )
         )
+    }
+
+    private fun runBundledAxeAudit(
+        appContext: Context,
+        webView: WebView?,
+        browserErrors: MutableList<Map<String, String>>
+    ): Map<String, Any?>? {
+        val wv = webView ?: return null
+        val axeSource = try {
+            appContext.assets.open("axe.min.js").bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        } catch (e: Exception) {
+            if (browserErrors.size < 24) {
+                browserErrors.add(mapOf("source" to "accessibility_audit", "message" to "Offline axe-core bundle unavailable", "url" to ""))
+            }
+            return null
+        }
+
+        val runnerJs = """
+            (function() {
+              try {
+                if (!window.axe) { $axeSource }
+                window.__netshareAxeResult = null;
+                window.__netshareAxeDone = false;
+                if (!window.axe || typeof window.axe.run !== 'function') {
+                  window.__netshareAxeResult = JSON.stringify({ error: 'axe.run unavailable' });
+                  window.__netshareAxeDone = true;
+                  return 'ready';
+                }
+                window.axe.run(document, {
+                  resultTypes: ['violations', 'incomplete', 'passes', 'inapplicable'],
+                  runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice'] }
+                }).then(function(res) {
+                  var pick = function(arr, includeNodes) {
+                    return (arr || []).slice(0, 50).map(function(r) {
+                      return {
+                        id: String(r.id || '').slice(0, 80),
+                        impact: r.impact ? String(r.impact).slice(0, 24) : null,
+                        help: String(r.help || '').slice(0, 220),
+                        description: String(r.description || '').slice(0, 320),
+                        helpUrl: String(r.helpUrl || '').slice(0, 300),
+                        tags: Array.isArray(r.tags) ? r.tags.slice(0, 12) : [],
+                        nodeCount: Array.isArray(r.nodes) ? r.nodes.length : 0,
+                        nodes: includeNodes ? (r.nodes || []).slice(0, 15).map(function(n) {
+                          return {
+                            target: Array.isArray(n.target) ? n.target.slice(0, 4) : [],
+                            html: String(n.html || '').slice(0, 280),
+                            failureSummary: String(n.failureSummary || '').slice(0, 260)
+                          };
+                        }) : []
+                      };
+                    });
+                  };
+                  window.__netshareAxeResult = JSON.stringify({
+                    engine: 'axe-core',
+                    engineVersion: (window.axe && window.axe.version) ? String(window.axe.version).slice(0, 32) : null,
+                    violations: pick(res.violations, true),
+                    incomplete: pick(res.incomplete, true),
+                    passes: pick(res.passes, false),
+                    inapplicable: pick(res.inapplicable, false)
+                  });
+                  window.__netshareAxeDone = true;
+                }).catch(function(err) {
+                  window.__netshareAxeResult = JSON.stringify({ error: String((err && err.message) || err || 'axe failed').slice(0, 200) });
+                  window.__netshareAxeDone = true;
+                });
+                return 'started';
+              } catch (e) {
+                window.__netshareAxeResult = JSON.stringify({ error: String((e && e.message) || e || 'axe inject failed').slice(0, 200) });
+                window.__netshareAxeDone = true;
+                return 'error';
+              }
+            })();
+        """.trimIndent()
+
+        val injectLatch = CountDownLatch(1)
+        mainHandler.post {
+            try {
+                wv.evaluateJavascript(runnerJs) { injectLatch.countDown() }
+            } catch (_: Exception) {
+                injectLatch.countDown()
+            }
+        }
+        injectLatch.await(3, TimeUnit.SECONDS)
+
+        var rawJson: String? = null
+        val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+        while (System.nanoTime() < deadlineNs) {
+            val pollLatch = CountDownLatch(1)
+            val pollVal = AtomicReference<String?>(null)
+            mainHandler.post {
+                try {
+                    wv.evaluateJavascript("(function(){ return window.__netshareAxeDone ? window.__netshareAxeResult : null; })();") { value ->
+                        pollVal.set(value)
+                        pollLatch.countDown()
+                    }
+                } catch (_: Exception) {
+                    pollLatch.countDown()
+                }
+            }
+            pollLatch.await(1, TimeUnit.SECONDS)
+            val decoded = decodeEvaluateJavascriptString(pollVal.get())
+            if (decoded != null) {
+                rawJson = decoded
+                break
+            }
+            Thread.sleep(150L)
+        }
+
+        if (rawJson.isNullOrBlank() || rawJson.toByteArray(StandardCharsets.UTF_8).size > 196608) {
+            if (browserErrors.size < 24) {
+                browserErrors.add(mapOf("source" to "accessibility_audit", "message" to "axe-core execution timed out or exceeded 192 KiB limit", "url" to ""))
+            }
+            return null
+        }
+
+        return try {
+            val obj = JSONObject(rawJson)
+            if (obj.has("error") && !obj.isNull("error")) {
+                if (browserErrors.size < 24) {
+                    browserErrors.add(mapOf("source" to "accessibility_audit", "message" to obj.optString("error").take(220), "url" to ""))
+                }
+                return null
+            }
+            jsonObjectToMap(obj)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeEvaluateJavascriptString(raw: String?): String? {
+        if (raw == null || raw == "null") return null
+        return try {
+            JSONArray("[$raw]").optString(0).takeIf { it.isNotBlank() && it != "null" }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun jsonObjectToMap(obj: JSONObject): Map<String, Any?> {
+        val map = linkedMapOf<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            map[key] = jsonValueToKotlin(obj.opt(key))
+        }
+        return map
+    }
+
+    private fun jsonArrayToList(arr: JSONArray): List<Any?> {
+        val list = ArrayList<Any?>(arr.length())
+        for (i in 0 until arr.length()) {
+            list.add(jsonValueToKotlin(arr.opt(i)))
+        }
+        return list
+    }
+
+    private fun jsonValueToKotlin(value: Any?): Any? = when (value) {
+        null, JSONObject.NULL -> null
+        is JSONObject -> jsonObjectToMap(value)
+        is JSONArray -> jsonArrayToList(value)
+        else -> value
     }
 
     private fun selectPublicHeaders(headers: Map<String, String>): Map<String, String> {

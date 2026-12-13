@@ -171,6 +171,7 @@ class BrowserRenderedCapture {
   final Map<String, dynamic>? layoutMetrics;
   final Map<String, dynamic>? timingBreakdown;
   final String? htmlSnapshot;
+  final Map<String, dynamic>? accessibilityAudit;
 
   const BrowserRenderedCapture({
     required this.success,
@@ -196,6 +197,7 @@ class BrowserRenderedCapture {
     this.layoutMetrics,
     this.timingBreakdown,
     this.htmlSnapshot,
+    this.accessibilityAudit,
   });
 }
 
@@ -240,6 +242,7 @@ class NativeAndroidBrowserRenderer implements BrowserRenderer {
       'pageLoadTimeoutMs': authorization.pageLoadTimeoutMs,
       'maxTextBytes': authorization.allowedTextBytes,
       'captureScreenshot': authorization.captureScreenshot,
+      'runAccessibilityAudit': authorization.runAccessibilityAudit,
       'maxScreenshotBytes': BrowserPageInspectAuthorization.maxScreenshotBytes,
       'maxResources': BrowserPageInspectAuthorization.maxResources,
       'maxTotalBytes': BrowserPageInspectAuthorization.maxTotalBytes,
@@ -307,6 +310,9 @@ class NativeAndroidBrowserRenderer implements BrowserRenderer {
           ? Map<String, dynamic>.from(raw['timingBreakdown'] as Map)
           : null,
       htmlSnapshot: raw['htmlContent']?.toString(),
+      accessibilityAudit: raw['accessibilityAudit'] is Map
+          ? Map<String, dynamic>.from(raw['accessibilityAudit'] as Map)
+          : null,
     );
   }
 }
@@ -446,6 +452,7 @@ class BrowserPageInspectResult {
   final String? error;
   final DateTime executedAt;
   final Map<String, dynamic>? pageInspection;
+  final Map<String, dynamic>? accessibilityAudit;
 
   const BrowserPageInspectResult({
     required this.success,
@@ -467,6 +474,7 @@ class BrowserPageInspectResult {
     required this.error,
     required this.executedAt,
     this.pageInspection,
+    this.accessibilityAudit,
   });
 
   Map<String, dynamic> toPayload({
@@ -506,6 +514,7 @@ class BrowserPageInspectResult {
       'totalTimeMs': totalTimeMs,
       'error': error,
       if (pageInspection != null) 'pageInspection': pageInspection,
+      if (accessibilityAudit != null) 'accessibilityAudit': accessibilityAudit,
     },
   };
 }
@@ -763,6 +772,7 @@ class BrowserPageInspectExecutor {
         error: null,
         executedAt: DateTime.now().toUtc(),
         pageInspection: pageInspection,
+        accessibilityAudit: rendered.accessibilityAudit,
       );
     } on BrowserPageInspectFailure catch (error) {
       return failure(error.message);

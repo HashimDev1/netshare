@@ -384,7 +384,22 @@ function UptimeMonitorDetails() {
                             const isNodeFail = run.status === "failed" || /\b(?:node|webrtc|ice|offline|route_expired|no\s+eligible)\b/i.test(run.errorReason || "");
                             return (
                               <tr key={run._id || run.sequence}>
-                                <td>{run.nodeRegion || run.region || monitor.targetRegion}{run.observedConnectionClass && run.observedConnectionClass !== "unknown" ? ` (${run.observedConnectionClass === "vpn" ? "VPN" : "Direct"})` : ""}</td>
+                                <td>
+                                  {run.nodeRegion || run.region || monitor.targetRegion}
+                                  {run.observedConnectionClass && run.observedConnectionClass !== "unknown"
+                                    ? ` (${
+                                        run.observedConnectionClass === "vpn"
+                                          ? "VPN"
+                                          : run.observedConnectionClass === "cloud"
+                                            ? "Cloud"
+                                            : run.observedConnectionClass === "external_probe"
+                                              ? "External Probe"
+                                              : run.observedConnectionClass === "external_lighthouse"
+                                                ? "Lighthouse"
+                                                : "Direct"
+                                      })`
+                                    : ""}
+                                </td>
                                 <td>{run.httpStatus ?? "--"}</td>
                                 <td>
                                   {formatLatency(run.responseLatencyMs)}

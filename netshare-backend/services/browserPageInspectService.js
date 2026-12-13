@@ -38,10 +38,10 @@ export const getBrowserInspectCapabilities = () => ({
 const reject = (message, code = 'INVALID_BROWSER_PAGE_INSPECT') =>
   Object.assign(new Error(message), { code });
 const submissionFields = new Set([
-  'targetUrl', 'serviceType', 'targetRegion', 'executionLimit', 'browserPageInspect',
+  'targetUrl', 'serviceType', 'targetRegion', 'executionLimit', 'browserPageInspect', 'executionSource', 'externalProvider',
 ]);
 const optionsFields = new Set([
-  'contractVersion', 'viewport', 'pageLoadTimeoutMs', 'maxTextBytes', 'captureScreenshot',
+  'contractVersion', 'viewport', 'pageLoadTimeoutMs', 'maxTextBytes', 'captureScreenshot', 'runAccessibilityAudit',
 ]);
 const viewportFields = new Set(['width', 'height', 'deviceScaleFactor']);
 const payloadFields = new Set([
@@ -52,7 +52,8 @@ const payloadFields = new Set([
 const resultFields = new Set([
   'schemaVersion', 'finalUrl', 'httpStatus', 'pageTitle', 'viewport', 'textContent',
   'textSizeBytes', 'screenshotArtifact', 'resourceCount', 'blockedResourceCount',
-  'transferredBytes', 'ttfbMs', 'pageLoadTimeMs', 'totalTimeMs', 'pageInspection', 'error',
+  'transferredBytes', 'ttfbMs', 'pageLoadTimeMs', 'totalTimeMs', 'pageInspection',
+  'accessibilityAudit', 'error',
 ]);
 
 const safeTrim = (v, max = 500) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -581,12 +582,14 @@ const normalizedOptions = options => {
   const pageLoadTimeoutMs = input.pageLoadTimeoutMs ?? BROWSER_PAGE_INSPECT_DEFAULTS.pageLoadTimeoutMs;
   const maxTextBytes = input.maxTextBytes ?? BROWSER_PAGE_INSPECT_DEFAULTS.maxTextBytes;
   const captureScreenshot = input.captureScreenshot ?? BROWSER_PAGE_INSPECT_DEFAULTS.captureScreenshot;
+  const runAccessibilityAudit = input.runAccessibilityAudit ?? false;
   if (!isIntegerInRange(pageLoadTimeoutMs, 1000, 20000) ||
       !isIntegerInRange(maxTextBytes, 0, BROWSER_PAGE_INSPECT_MAX_TEXT_BYTES) ||
-      typeof captureScreenshot !== 'boolean') {
+      typeof captureScreenshot !== 'boolean' ||
+      typeof runAccessibilityAudit !== 'boolean') {
     throw reject('Browser task limits are invalid');
   }
-  return { viewport: normalizedViewport, pageLoadTimeoutMs, maxTextBytes, captureScreenshot };
+  return { viewport: normalizedViewport, pageLoadTimeoutMs, maxTextBytes, captureScreenshot, runAccessibilityAudit };
 };
 
 export const validateBrowserPageInspectTarget = async targetUrl => {
@@ -620,11 +623,12 @@ export const buildBrowserPageInspectRequest = (task, route) => {
     pageLoadTimeoutMs: options.pageLoadTimeoutMs,
     maxTextBytes: options.maxTextBytes,
     captureScreenshot: options.captureScreenshot,
+    runAccessibilityAudit: Boolean(options.runAccessibilityAudit),
     maxScreenshotBytes: BROWSER_PAGE_INSPECT_MAX_SCREENSHOT_BYTES,
     maxResources: BROWSER_PAGE_INSPECT_MAX_RESOURCES,
     maxTotalBytes: BROWSER_PAGE_INSPECT_MAX_TOTAL_BYTES,
     resourcePolicy: 'intercept-all-public-https-or-fail-closed',
-    scriptPolicy: 'disabled-no-client-script',
+    scriptPolicy: options.runAccessibilityAudit ? 'bundled-axe-readonly-audit' : 'disabled-no-client-script',
     credentials: 'omit',
     redirectPolicy: 'same-origin-https-only',
   };
@@ -756,6 +760,36 @@ export const validateBrowserPageInspectResult = async (
           nodeId: route.nodeId,
         });
 
+    const rawHtmlSnapshot = typeof data.pageInspection?.htmlSnapshot === 'string'
+      ? data.pageInspection.htmlSnapshot.slice(0, 262144)
+      : '';
+    const sanitizedBrowserAxeAudit = (() => {
+      const audit = data.accessibilityAudit;
+      if (!audit || typeof audit !== 'object' || Array.isArray(audit)) return null;
+      const cleanRules = (list) => (Array.isArray(list) ? list : []).slice(0, 60).map((r) => ({
+        id: safeTrim(r?.id, 80),
+        impact: safeTrim(r?.impact, 24) || null,
+        help: safeTrim(r?.help, 220),
+        description: safeTrim(r?.description, 320),
+        helpUrl: safeTrim(r?.helpUrl, 300),
+        tags: Array.isArray(r?.tags) ? r.tags.slice(0, 12).map((t) => safeTrim(t, 40)) : [],
+        nodeCount: Number.isInteger(r?.nodeCount) ? r.nodeCount : (Array.isArray(r?.nodes) ? r.nodes.length : 0),
+        nodes: (Array.isArray(r?.nodes) ? r.nodes : []).slice(0, 20).map((n) => ({
+          target: Array.isArray(n?.target) ? n.target.slice(0, 5).map((s) => safeTrim(s, 140)) : [safeTrim(n?.target, 140)],
+          html: safeTrim(n?.html, 300),
+          failureSummary: safeTrim(n?.failureSummary, 280),
+        })),
+      })).filter((r) => Boolean(r.id));
+      return {
+        engine: safeTrim(audit.engine || 'axe-core', 40),
+        engineVersion: safeTrim(audit.engineVersion, 32) || null,
+        violations: cleanRules(audit.violations),
+        incomplete: cleanRules(audit.incomplete),
+        passes: cleanRules(audit.passes),
+        inapplicable: cleanRules(audit.inapplicable),
+      };
+    })();
+
     return {
       schemaVersion: BROWSER_PAGE_INSPECT_VERSION,
       finalUrl: finalUrl.toString(), httpStatus: data.httpStatus,
@@ -766,6 +800,8 @@ export const validateBrowserPageInspectResult = async (
       ttfbMs: data.ttfbMs, pageLoadTimeMs: data.pageLoadTimeMs,
       totalTimeMs: data.totalTimeMs,
       pageInspection,
+      rawHtmlSnapshot,
+      accessibilityAuditPayload: sanitizedBrowserAxeAudit,
       error: null, executedAt,
     };
   }

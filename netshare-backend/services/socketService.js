@@ -467,6 +467,26 @@ export const sanitizeTelemetryPayload = (data) => {
   const allowedStatuses = ["online", "active", "busy", "idle", "paused", "offline"];
   const onlineStatus = allowedStatuses.includes(data.status) ? data.status : "active";
 
+  const parseNumRange = (val, min, max) => {
+    if (val === undefined || val === null || val === "") return null;
+    const n = Number(val);
+    return Number.isFinite(n) && n >= min && n <= max ? n : null;
+  };
+  const batteryLevel = parseNumRange(data.batteryLevel, 0, 100);
+  const minBatteryPercent = parseNumRange(data.minBatteryPercent, 5, 80);
+  const isCharging = typeof data.isCharging === "boolean" ? data.isCharging : null;
+  const batterySaverActive = typeof data.batterySaverActive === "boolean" ? data.batterySaverActive : null;
+  const wifiOnly = typeof data.wifiOnly === "boolean" ? data.wifiOnly : null;
+  const allowBackgroundParticipation = typeof data.allowBackgroundParticipation === "boolean"
+    ? data.allowBackgroundParticipation
+    : null;
+  const appVersion = typeof data.appVersion === "string" && data.appVersion.trim()
+    ? data.appVersion.trim().slice(0, 32)
+    : null;
+  const supportedServices = Array.isArray(data.supportedServices)
+    ? data.supportedServices.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 20)
+    : null;
+
   return {
     isValid: true,
     sanitized,
@@ -479,6 +499,14 @@ export const sanitizeTelemetryPayload = (data) => {
       onlineStatus,
       clientTimestamp,
       provenance: data.provenance,
+      batteryLevel,
+      minBatteryPercent,
+      isCharging,
+      batterySaverActive,
+      wifiOnly,
+      allowBackgroundParticipation,
+      appVersion,
+      supportedServices,
     },
   };
 };
@@ -528,16 +556,29 @@ export const receiveNodeTelemetry = async (nodeId, telemetryData) => {
     });
 
     // 2. Observational snapshot update
+    const snapshotSet = {
+      lastSeenAt: new Date(),
+      latencyMs: clean.latency,
+      networkStabilityScore: {
+        $min: [100, { $add: [{ $ifNull: ['$networkStabilityScore', 100] }, 1] }],
+      },
+      status: {
+        $cond: [{ $in: ['$status', ['active', 'busy']] },
+        { $cond: [{ $gte: ['$currentActiveTasks', '$maxConcurrentTasks'] }, 'busy', 'active'] }, '$status']
+      },
+    };
+    if (clean.batteryLevel !== null) snapshotSet.batteryLevel = clean.batteryLevel;
+    if (clean.minBatteryPercent !== null) snapshotSet.minBatteryPercent = clean.minBatteryPercent;
+    if (clean.isCharging !== null) snapshotSet.isCharging = clean.isCharging;
+    if (clean.batterySaverActive !== null) snapshotSet.batterySaverActive = clean.batterySaverActive;
+    if (clean.wifiOnly !== null) snapshotSet.wifiOnly = clean.wifiOnly;
+    if (clean.allowBackgroundParticipation !== null) snapshotSet.allowBackgroundParticipation = clean.allowBackgroundParticipation;
+    if (clean.appVersion !== null) snapshotSet.appVersion = clean.appVersion;
+    if (clean.supportedServices !== null) snapshotSet.supportedServices = clean.supportedServices;
+
     await NodeDevice.findByIdAndUpdate(nodeId, [
       {
-        $set: {
-          lastSeenAt: new Date(),
-          latencyMs: clean.latency,
-          status: {
-            $cond: [{ $in: ['$status', ['active', 'busy']] },
-            { $cond: [{ $gte: ['$currentActiveTasks', '$maxConcurrentTasks'] }, 'busy', 'active'] }, '$status']
-          },
-        }
+        $set: snapshotSet,
       },
     ]);
 
@@ -1021,6 +1062,14 @@ export const initSocketServer = async (httpServer) => {
           status,
           provenance,
           timestamp,
+          batteryLevel: data?.batteryLevel,
+          isCharging: data?.isCharging,
+          batterySaverActive: data?.batterySaverActive,
+          minBatteryPercent: data?.minBatteryPercent,
+          wifiOnly: data?.wifiOnly,
+          allowBackgroundParticipation: data?.allowBackgroundParticipation,
+          appVersion: data?.appVersion,
+          supportedServices: data?.supportedServices,
         });
 
         // Expire stale or outdated-GeoIP egress verification automatically during session heartbeats
@@ -1111,12 +1160,16 @@ export const initSocketServer = async (httpServer) => {
           const externalVpnDetected = Boolean(data?.externalVpnActive);
           const vpnRouted = Boolean(data?.vpnRouted ?? externalVpnDetected);
           const prevNode = await NodeDevice.findById(socket.node._id)
-            .select('externalVpnDetected vpnRouted networkRevision')
+            .select('externalVpnDetected vpnRouted networkRevision networkStabilityScore')
             .lean();
           const vpnStateChanged =
             Boolean(prevNode?.externalVpnDetected) !== externalVpnDetected ||
             Boolean(prevNode?.vpnRouted) !== vpnRouted ||
             networkType === 'vpn';
+          const nextStabilityScore = Math.max(
+            10,
+            (typeof prevNode?.networkStabilityScore === 'number' ? prevNode.networkStabilityScore : 100) - (vpnStateChanged ? 12 : 6)
+          );
           const updated = await NodeDevice.findByIdAndUpdate(
             socket.node._id,
             {
@@ -1139,10 +1192,14 @@ export const initSocketServer = async (httpServer) => {
                 vpnRouted,
                 splitTunnelDetected: false,
                 lastNetworkType: networkType,
+                networkStabilityScore: nextStabilityScore,
                 lastSeenAt: new Date(),
                 ...(!vpnStateChanged && !prevNode?.networkRevision ? { networkRevision: 1 } : {}),
               },
-              ...(vpnStateChanged ? { $inc: { networkRevision: 1 } } : {}),
+              $inc: {
+                recentNetworkChanges: 1,
+                ...(vpnStateChanged ? { networkRevision: 1 } : {}),
+              },
             },
             { new: true }
           );

@@ -39,7 +39,7 @@ const SECTIONS = [
   { id: "evidence", label: "Evidence & Export" },
 ];
 
-export default function BrowserPageInspectResult({ taskId, result, success, detail, task }) {
+export default function BrowserPageInspectResult({ taskId, result, success, detail, task, accessibilityReport = null }) {
   const view = prepareBrowserPageInspectResult(result, success);
   const [activeTab, setActiveTab] = useState("all");
   const [contentQuery, setContentQuery] = useState("");
@@ -713,6 +713,50 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                   <ul className="ps-bpi-ul" style={{ marginTop: 6 }}>
                     {tech.warnings.map((w, i) => <li key={i}>{w}</li>)}
                   </ul>
+                </div>
+              )}
+
+              {accessibilityReport && Array.isArray(accessibilityReport.checks) && (
+                <div className="ps-bpi-headings-box" style={{ marginTop: 14 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
+                    <span className="ps-meta-label" style={{ margin: 0 }}>
+                      Browser Accessibility Audit ({accessibilityReport.overview?.testingMethod === "browser_axe_core" ? "axe-core rendered DOM" : "Static + Layout"})
+                    </span>
+                    <span style={{ fontSize: 12.5, color: "var(--ps-text-secondary)" }}>
+                      {accessibilityReport.overview?.counts?.failedChecks ?? 0} failed ·{" "}
+                      {accessibilityReport.overview?.counts?.needsReviewChecks ?? 0} needs review ·{" "}
+                      {accessibilityReport.overview?.counts?.passedChecks ?? 0} passed
+                    </span>
+                  </div>
+                  <p style={{ margin: "0 0 10px", fontSize: 13, color: "var(--ps-text-secondary)" }}>
+                    {accessibilityReport.overview?.headline}
+                  </p>
+                  {accessibilityReport.findings?.length > 0 && (
+                    <div style={{ display: "grid", gap: 8 }}>
+                      {accessibilityReport.findings.slice(0, 8).map((f) => (
+                        <div
+                          key={f.ruleId}
+                          style={{
+                            padding: "8px 10px",
+                            borderRadius: 6,
+                            border: "1px solid var(--ps-border-subtle)",
+                            background: "rgba(255,255,255,0.02)",
+                            fontSize: 12.5,
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                            <strong>{f.title}</strong>
+                            <span style={{ color: f.outcome === "failed" ? "#fda4af" : "#fcd34d" }}>
+                              {f.outcome === "failed" ? "Failed" : "Needs review"}
+                              {f.impact ? ` · ${f.impact}` : ""}
+                              {f.affectedCount > 0 ? ` · ${f.affectedCount}` : ""}
+                            </span>
+                          </div>
+                          <div style={{ marginTop: 4, color: "var(--ps-text-muted)" }}>{f.explanation}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

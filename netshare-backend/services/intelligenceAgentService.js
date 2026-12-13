@@ -42,6 +42,9 @@ import {
 } from './aiProviderService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { emitUserEvent } from './notificationService.js';
+import { buildExecutionPlan } from './executionPlannerService.js';
+import { buildConsolidatedReport } from './consolidatedReportService.js';
+import { getExecutionArchitectureCapabilities } from './unifiedExecutionService.js';
 import {
   canonicalizeUrl,
   categorizeDiscoveredLink,
@@ -127,12 +130,16 @@ export const ALLOWED_AGENT_TOOLS = Object.freeze([
   'GetTechnicalServiceResults',
   'SearchImportedProjects',
   'CompareProjects',
+  'PlanHybridExecution',
+  'GetConsolidatedReport',
 ]);
 
 const UNIVERSAL_GLOBAL_SAFE_TOOLS = new Set([
   'GetTechnicalServiceResults',
   'SearchImportedProjects',
   'CompareProjects',
+  'PlanHybridExecution',
+  'GetConsolidatedReport',
   'GetPageInspectionResult',
   'GetSslIntelligence',
   'GetEcommerceIntelligence',
@@ -2393,6 +2400,7 @@ const invokeAgentToolUnbounded = async ({
     result = {
       totalOnlineNodes: globalSummary?.totalOnlineNodes ?? 0,
       totalEligibleNodes: globalSummary?.totalEligibleNodes ?? 0,
+      executionCapabilities: getExecutionArchitectureCapabilities(),
       requestedRegions,
       unavailableRegions: formattedRegions.filter(r => !r.available).map(r => ({
         region: r.region,
@@ -2483,6 +2491,59 @@ const invokeAgentToolUnbounded = async ({
       projectIds: targetProjectIds,
       focus: params?.focus || '',
     });
+  } else if (toolName === 'PlanHybridExecution') {
+    const targetUrl = String(params?.targetUrl || project?.startUrl || '').trim();
+    const check = await validatePublicCollectionUrl(targetUrl, { allowHttp: true });
+    if (!check.valid) throw fail(check.reason, 400, 'SECURITY_REJECTED');
+    const urlsList = Array.isArray(params?.targetUrls) ? params.targetUrls : [check.url];
+    for (const rawU of urlsList.slice(0, 25)) {
+      const uCheck = await validatePublicCollectionUrl(rawU, { allowHttp: true });
+      if (!uCheck.valid) throw fail(`Target rejected: ${uCheck.reason}`, 400, 'SECURITY_REJECTED');
+    }
+    const plan = await buildExecutionPlan({
+      serviceType: params?.serviceType || 'performance_testing',
+      targetUrl: check.url,
+      targetUrls: urlsList,
+      targetRegion: params?.targetRegion || project?.targetRegion || 'Pakistan',
+      targetRegions: Array.isArray(params?.targetRegions) ? params.targetRegions : [],
+      executionMode: params?.executionMode || 'auto',
+      externalProvider: params?.externalProvider || null,
+      allocationStrategy: params?.allocationStrategy || 'single_node',
+      executionLimit: params?.executionLimit || 1,
+      maxCreditBudget: params?.maxCreditBudget ?? null,
+    });
+    result = { plan, zeroCreditsSpent: true };
+  } else if (toolName === 'GetConsolidatedReport') {
+    const taskId = params?.taskId ? requireValidObjectId(params.taskId, 'taskId') : null;
+    const executionGroupId = params?.executionGroupId ? String(params.executionGroupId).trim().slice(0, 120) : null;
+    if (!taskId && !executionGroupId) {
+      throw fail('Provide either taskId or executionGroupId.', 400, 'MISSING_REPORT_IDENTIFIER');
+    }
+    const filter = executionGroupId
+      ? { clientId, executionGroupId }
+      : { _id: taskId, clientId };
+    const matchedTasks = await TestingTask.find(filter)
+      .sort({ createdAt: 1 })
+      .populate('assignedNodeId', 'lastNetworkType')
+      .lean();
+    if (!matchedTasks.length) {
+      throw fail('Matching task or execution group not found.', 404, 'TASK_NOT_FOUND');
+    }
+    const results = await TaskResult.find({ taskId: { $in: matchedTasks.map((t) => t._id) } })
+      .select('-observedNodeIp -publicFetch.content -browserPageInspect.textContent')
+      .lean();
+    const resMap = new Map(results.map((r) => [String(r.taskId), r]));
+    const report = matchedTasks.length > 1
+      ? buildConsolidatedReport({
+          executionGroupId: matchedTasks[0].executionGroupId || executionGroupId,
+          tasks: matchedTasks,
+          resultsByTaskId: resMap,
+        })
+      : buildConsolidatedReport({
+          task: matchedTasks[0],
+          result: resMap.get(String(matchedTasks[0]._id)) || null,
+        });
+    result = { report };
   }
 
   if (session) {

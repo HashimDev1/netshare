@@ -4,6 +4,7 @@ import { getQueueDiagnostics } from './taskQueueService.js';
 import { getMlDiagnostics, probeMlReadiness } from './taskAllocationService.js';
 import { getEmailDiagnostics } from './emailService.js';
 import { safepayProvider } from './paymentProviders/safepayProvider.js';
+import { getExternalProviderStatuses } from './externalExecutionProviders.js';
 
 /**
  * Builds an honest, sanitized status report of all NetShare infrastructure components
@@ -24,6 +25,7 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
   const turn = shouldProbeTurnApi ? getTurnDiagnostics() : preTurn;
   const smtp = getEmailDiagnostics();
   const safepay = safepayProvider.getConfigStatus();
+  const externalProviders = getExternalProviderStatuses();
 
   // 1. WebRTC TURN Relay state
   let turnHealth = 'not_configured';
@@ -253,6 +255,17 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
         ? `Safepay ${safepay.environment} hosted checkout is active alongside manual wallet top-up review.`
         : 'Bank Transfer, EasyPaisa, and JazzCash top-ups require receipt upload and admin review.',
     },
+    {
+      id: 'hybrid_execution',
+      name: 'Hybrid Cloud & External Providers',
+      status: config.hybrid?.cloudExecutionEnabled ? 'available' : 'operational_limited',
+      health: config.hybrid?.cloudExecutionEnabled ? 'healthy' : 'disabled',
+      statusLabel: config.hybrid?.cloudExecutionEnabled
+        ? `Cloud Active · Globalping ${externalProviders.globalping?.enabled ? 'On' : 'Off'} · PSI ${externalProviders.pagespeed?.enabled ? 'On' : 'Off'}`
+        : 'Android Nodes Only',
+      detail: `Cloud HTTP/TLS execution is ${config.hybrid?.cloudExecutionEnabled ? 'enabled' : 'disabled'} (server browser: ${config.hybrid?.serverBrowserEnabled ? 'enabled' : 'disabled'}). External providers: Globalping (${externalProviders.globalping?.enabled ? 'enabled' : 'disabled'}), PageSpeed Insights (${externalProviders.pagespeed?.enabled ? 'enabled' : 'disabled'}), RIPE Atlas (${externalProviders.ripe_atlas?.configured ? 'configured' : 'disabled'}).`,
+      ...(includeDetails ? { diagnostics: { cloudEnabled: Boolean(config.hybrid?.cloudExecutionEnabled), serverBrowserEnabled: Boolean(config.hybrid?.serverBrowserEnabled), externalProviders } } : {}),
+    },
   ];
 
   return {
@@ -285,6 +298,15 @@ export const buildInfrastructureStatus = async ({ refresh = false, includeDetail
         availabilityState: smtp.availabilityState,
       },
       payments: safepay.configured ? 'healthy' : 'not_configured',
+      hybrid: {
+        cloudExecutionEnabled: Boolean(config.hybrid?.cloudExecutionEnabled),
+        serverBrowserEnabled: Boolean(config.hybrid?.serverBrowserEnabled),
+        externalProviders: {
+          globalping: Boolean(externalProviders.globalping?.enabled),
+          pagespeed: Boolean(externalProviders.pagespeed?.enabled),
+          ripe_atlas: Boolean(externalProviders.ripe_atlas?.configured),
+        },
+      },
     },
     infrastructure,
     details: includeDetails

@@ -13,7 +13,10 @@ const taskResultSchema = new mongoose.Schema(
     nodeId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "NodeDevice",
-      required: true,
+      required: function () {
+        return !this.executionSource || this.executionSource === "node";
+      },
+      default: null,
       index: true,
     },
 
@@ -27,8 +30,29 @@ const taskResultSchema = new mongoose.Schema(
     nodeUserId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      required: function () {
+        return !this.executionSource || this.executionSource === "node";
+      },
+      default: null,
       index: true,
+    },
+
+    executionSource: {
+      type: String,
+      enum: ["node", "cloud", "external", "hybrid"],
+      default: "node",
+      index: true,
+    },
+
+    providerIdentity: {
+      type: String,
+      maxlength: 64,
+      default: null,
+    },
+
+    providerMetadata: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
     },
 
     serviceType: {
@@ -75,7 +99,7 @@ const taskResultSchema = new mongoose.Schema(
 
     provenance: {
       type: String,
-      enum: ['physical_device', 'automated_test', 'simulated_dev', 'historical_unverified', 'historical_import'],
+      enum: ['physical_device', 'cloud_executor', 'external_provider', 'automated_test', 'simulated_dev', 'historical_unverified', 'historical_import'],
       default: 'simulated_dev',
       index: true,
     },
@@ -112,7 +136,7 @@ const taskResultSchema = new mongoose.Schema(
 
     observedConnectionClass: {
       type: String,
-      enum: ['direct', 'vpn', 'proxy', 'hosting', 'unknown'],
+      enum: ['direct', 'vpn', 'proxy', 'hosting', 'cloud', 'external_probe', 'external_lighthouse', 'unknown'],
       default: 'unknown',
     },
 
@@ -128,10 +152,12 @@ const taskResultSchema = new mongoose.Schema(
 
     publicFetch: {
       contractVersion: { type: Number },
-      content: { type: String, validate: {
-        validator: value => value == null || Buffer.byteLength(value, 'utf8') <= PUBLIC_DATA_FETCH_MAX_BYTES,
-        message: 'Public fetch content exceeds 1 MiB',
-      } },
+      content: {
+        type: String, validate: {
+          validator: value => value == null || Buffer.byteLength(value, 'utf8') <= PUBLIC_DATA_FETCH_MAX_BYTES,
+          message: 'Public fetch content exceeds 1 MiB',
+        }
+      },
       contentType: { type: String, maxlength: 100 },
       httpStatus: { type: Number },
       sourceNodeId: { type: mongoose.Schema.Types.ObjectId, ref: 'NodeDevice' },
@@ -153,10 +179,12 @@ const taskResultSchema = new mongoose.Schema(
         height: { type: Number, min: 320, max: 2160 },
         deviceScaleFactor: { type: Number, enum: [1, 1.5, 2] },
       },
-      textContent: { type: String, validate: {
-        validator: value => value == null || Buffer.byteLength(value, 'utf8') <= 32 * 1024,
-        message: 'Browser extracted text exceeds 32 KiB',
-      } },
+      textContent: {
+        type: String, validate: {
+          validator: value => value == null || Buffer.byteLength(value, 'utf8') <= 32 * 1024,
+          message: 'Browser extracted text exceeds 32 KiB',
+        }
+      },
       textSizeBytes: { type: Number, min: 0, max: 32 * 1024 },
       screenshotArtifact: {
         artifactId: { type: String, match: /^[a-f0-9]{32}$/ },
@@ -208,10 +236,12 @@ const taskResultSchema = new mongoose.Schema(
       contentType: { type: String, maxlength: 120 },
       httpStatus: { type: Number, min: 0, max: 599 },
       responseSizeBytes: { type: Number, min: 0, max: 4 * 1024 * 1024 },
-      content: { type: String, validate: {
-        validator: value => value == null || Buffer.byteLength(value, 'utf8') <= PUBLIC_DATA_FETCH_MAX_BYTES,
-        message: 'Inline intelligence document content exceeds 1 MiB',
-      } },
+      content: {
+        type: String, validate: {
+          validator: value => value == null || Buffer.byteLength(value, 'utf8') <= PUBLIC_DATA_FETCH_MAX_BYTES,
+          message: 'Inline intelligence document content exceeds 1 MiB',
+        }
+      },
       documentArtifact: {
         artifactId: { type: String, match: /^[a-f0-9]{32}$/ },
         contentType: { type: String, maxlength: 120 },
@@ -229,13 +259,31 @@ const taskResultSchema = new mongoose.Schema(
       type: Date,
       default: Date.now,
     },
+
+    accessibilityAudit: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
+    accessibilityInsight: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
   },
-  { timestamps: true }
+  { timestamps: true, autoIndex: false }
 );
 
 // Enforce exactly-once result persistence for a task on its assigned node,
 // including duplicate delivery handled by different backend processes.
-taskResultSchema.index({ taskId: 1, nodeId: 1 }, { unique: true });
+taskResultSchema.index(
+  { taskId: 1, nodeId: 1 },
+  {
+    name: "taskId_1_nodeId_1",
+    unique: true,
+    partialFilterExpression: { nodeId: { $type: "objectId" } },
+  }
+);
+taskResultSchema.index({ taskId: 1, executionSource: 1, providerIdentity: 1 });
 taskResultSchema.index({ provenance: 1, completedAt: -1 });
 
 export default mongoose.model("TaskResult", taskResultSchema);

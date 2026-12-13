@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netshare_node_app/services/task_executor_service.dart';
@@ -119,5 +120,40 @@ void main() {
       ),
     );
     expect(find.text('No recorded latency samples.'), findsOneWidget);
+  });
+
+  test('accessibility extractor parses unquoted attributes and preserves explicit false hasH1Heading', () {
+    const html =
+        '<!doctype html><html lang=en dir=ltr><head>'
+        '<meta data-rh=true name=viewport content="width=device-width, initial-scale=1.0">'
+        '<title>Blog · React Native</title>'
+        '</head><body><main><nav></nav>'
+        '<img src="/a.png" alt="Hero"><img src="/b.png" alt="">'
+        '<input type=text id=q><label for=user>User</label><input type=text id=user>'
+        '<div id=dup></div><div id=dup></div>'
+        '</main></body></html>';
+    final ev = TaskExecutorService.serviceEvidence(
+      serviceType: 'accessibility_testing',
+      statusCode: 200,
+      headers: const {'content-type': 'text/html; charset=utf-8'},
+      bodyBytes: utf8.encode(html),
+      latencyMs: 120,
+    );
+    expect(ev['hasHtmlLang'], isTrue);
+    expect(ev['htmlLangValue'], 'en');
+    expect(ev['hasViewportMeta'], isTrue);
+    expect(ev['viewportContent'], 'width=device-width, initial-scale=1.0');
+    expect(ev['hasDocumentTitle'], isTrue);
+    expect(ev['documentTitleText'], 'Blog · React Native');
+    expect(ev['hasMainLandmark'], isTrue);
+    expect(ev['hasH1Heading'], isFalse);
+    expect(ev['h1Count'], 0);
+    expect(ev['imageCount'], 2);
+    expect(ev['imagesMissingAlt'], 0);
+    expect(ev['imagesEmptyAltCount'], 1);
+    expect(ev['unlabeledFormFields'], 1);
+    expect(ev['duplicateIdCount'], 1);
+    expect(ev['htmlSample'], html);
+    expect(ev['htmlTruncated'], isFalse);
   });
 }

@@ -1213,6 +1213,7 @@ export const generateServiceInsightHandler = async (req, res, next) => {
       serviceType: req.body?.serviceType,
       targetId: req.body?.targetId,
       question: req.body?.question || null,
+      force: Boolean(req.body?.force),
     });
     if (insight && insight.ready === false) {
       return res.json({

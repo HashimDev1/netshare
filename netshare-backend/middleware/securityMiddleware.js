@@ -143,16 +143,25 @@ export const sanitizeInputs = (req, res, next) => {
  */
 export const validateTaskSubmission = (req, res, next) => {
   const {
-    targetUrl,
     serviceType,
-    targetRegion,
     targetRegions,
+    targetUrls,
     executionLimit,
+    executionSource = 'node',
     method = 'GET',
     timeoutMs,
     repeatIntervalMs,
     maxCreditBudget,
   } = req.body;
+  let { targetRegion, targetUrl } = req.body;
+  if (!targetUrl && Array.isArray(targetUrls) && targetUrls.length > 0) {
+    targetUrl = String(targetUrls[0] || '').trim();
+    req.body.targetUrl = targetUrl;
+  }
+  if (!targetRegion && !Array.isArray(targetRegions) && ['cloud', 'external', 'auto'].includes(String(executionSource || '').toLowerCase())) {
+    targetRegion = executionSource === 'cloud' ? 'Cloud' : (executionSource === 'external' ? 'Global' : 'Auto');
+    req.body.targetRegion = targetRegion;
+  }
 
   const hasRegionsArray = Array.isArray(targetRegions) && targetRegions.length > 0;
   if (!targetUrl || !serviceType || (!targetRegion && !hasRegionsArray) || !executionLimit) {
@@ -196,6 +205,11 @@ export const validateTaskSubmission = (req, res, next) => {
     "PUBLIC_DATA_FETCH",
     BROWSER_PAGE_INSPECT,
     SSL_CERTIFICATE_CHECK,
+    "INTELLIGENCE_DOCUMENT_FETCH",
+    "ECOMMERCE_MONITOR",
+    "REGIONAL_UPTIME_MONITOR",
+    "CONTENT_CHANGE_MONITOR",
+    "SSL_CERTIFICATE_MONITOR",
   ];
   if (!supportedServices.includes(serviceType)) {
     return res.status(400).json({ message: "Unsupported service type" });
@@ -214,8 +228,8 @@ export const validateTaskSubmission = (req, res, next) => {
   req.body.method = normalizedMethod;
 
   if (hasRegionsArray) {
-    if (serviceType !== 'performance_testing') {
-      return res.status(400).json({ message: 'Multi-region batch array is only supported for performance testing' });
+    if (serviceType !== 'performance_testing' && !['multi_node_verification', 'distributed_workload'].includes(String(req.body?.allocationStrategy || ''))) {
+      return res.status(400).json({ message: 'Multi-region batch array is only supported for performance testing or multi-node groups' });
     }
     if (targetRegions.length > 10 || targetRegions.some((r) => typeof r !== 'string' || !r.trim() || r.length > 80)) {
       return res.status(400).json({ message: 'targetRegions must contain 1 to 10 valid region names' });

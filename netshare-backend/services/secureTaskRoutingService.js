@@ -50,6 +50,8 @@ import config from '../config/env.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { cleanupScreenshotArtifactsForTask } from './screenshotArtifactService.js';
 import { settleTaskResult } from './taskSettlementService.js';
+import { releaseUnstartedAssignment } from './allocationClaimService.js';
+import { enqueueTask, getRedisRuntimeSettings } from './taskQueueService.js';
 import { failRegionalUptimeRun } from './regionalUptimeMonitorService.js';
 import { failEcommerceObservation } from './ecommerceMonitorService.js';
 import { failContentChangeRun } from './contentChangeMonitorService.js';
@@ -100,7 +102,7 @@ const terminateAndroidRouteOnce = async (routingSessionId, {
     let taskId = context?.taskId || null;
     let routeDoc = null;
     if (key) {
-      routeDoc = await RoutingSession.findById(key).select('taskId status').lean();
+      routeDoc = await RoutingSession.findById(key).select('taskId nodeId status').lean();
       if (!taskId && routeDoc?.taskId) {
         taskId = routeDoc.taskId.toString();
       }
@@ -110,11 +112,49 @@ const terminateAndroidRouteOnce = async (routingSessionId, {
       }
     }
 
+    let taskDoc = null;
     if (taskId) {
-      const taskDoc = await TestingTask.findById(taskId).select('status').lean();
+      taskDoc = await TestingTask.findById(taskId)
+        .select('status expiresAt recoveryAttempts maxRecoveryAttempts intelligenceProjectId')
+        .lean();
       if (taskDoc && ['completed', 'settled'].includes(taskDoc.status)) {
         if (key) closePeer(key, 'already_settled');
         return { terminated: false, alreadyCompleted: true };
+      }
+    }
+
+    const RECOVERABLE_CLOSE_REASONS = new Set([
+      'node_disconnected',
+      'ice_failed',
+      'dc_open_timeout',
+      'negotiation_timeout',
+    ]);
+    const isPreExecution =
+      routeDoc &&
+      ['created', 'negotiating'].includes(routeDoc.status) &&
+      taskDoc?.status === 'assigned' &&
+      !taskDoc.intelligenceProjectId &&
+      (!taskDoc.expiresAt || new Date(taskDoc.expiresAt) > new Date());
+    if (RECOVERABLE_CLOSE_REASONS.has(reason) && isPreExecution && routeDoc.nodeId) {
+      const configuredMax = getRedisRuntimeSettings(process.env).maxRecoveryAttempts;
+      const cap = Math.min(taskDoc.maxRecoveryAttempts ?? 2, configuredMax);
+      if ((taskDoc.recoveryAttempts || 0) < cap) {
+        const recoveredTask = await releaseUnstartedAssignment(taskId, routeDoc.nodeId, key, reason, {
+          incrementRecovery: true,
+          maxRecoveryAttempts: cap,
+        });
+        if (recoveredTask) {
+          closePeer(key, reason);
+          await enqueueTask(recoveredTask, { fromRecovery: true, force: true }).catch((err) => {
+            logger.warn({ err: err?.message, taskId }, 'Failed to re-enqueue recovered task; background recovery will retry');
+          });
+          emitUserEvent(recoveredTask.clientId, 'task:status', {
+            taskId: String(recoveredTask._id),
+            status: 'pending',
+            reason: `requeued_${reason}`,
+          });
+          return { terminated: true, recoveredToPending: true, alreadyCompleted: false };
+        }
       }
     }
 

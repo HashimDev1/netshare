@@ -78,7 +78,9 @@ export const recoverPersistedTasks = async (now = new Date()) => {
       : settings.maxPendingAgeMs;
     const exceededExplicitExpiry = Boolean(task.expiresAt && +new Date(task.expiresAt) <= nowMs);
     const exceededMaxAge = exceededExplicitExpiry || (nowMs - createdMs) >= effectiveMaxAgeMs;
-    const exceededMaxAttempts = prev && prev.attempts >= settings.maxRecoveryAttempts;
+    const exceededMaxAttempts =
+      (prev && prev.attempts >= settings.maxRecoveryAttempts) ||
+      ((task.recoveryAttempts || 0) >= Math.min(task.maxRecoveryAttempts ?? settings.maxRecoveryAttempts, settings.maxRecoveryAttempts));
 
     const ownerUser = await User.findById(task.clientId).select('status').lean();
     const ownerMissingOrBlocked = !ownerUser || ownerUser.status === 'blocked';

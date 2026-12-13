@@ -12,6 +12,10 @@ import {
   parseViewportPreset,
 } from "./browserPageInspectView.js";
 import { isAllowedDevLocalhostUrl } from "../../utils/devUrlValidation";
+import {
+  getExternalProvidersForService,
+  getSupportedModesForService,
+} from "../../utils/serviceCapabilities";
 import "./EcommerceMonitors.css";
 
 const HELP_SECTIONS = [
@@ -30,11 +34,11 @@ const HELP_SECTIONS = [
 ];
 
 const SERVICE_DESCRIPTIONS = {
-  accessibility_testing: "Checks regional HTTP availability and core HTML accessibility attributes.",
+  accessibility_testing: "Checks regional HTTP reachability and 17 structural HTML/ARIA accessibility rules (static scan; does not measure CSS contrast or JS DOM).",
   performance_testing: "Measures HTTP response status, latency, TTFB, and payload size from the selected region.",
   localization_testing: "Audits regional HTTP Content-Language headers and localized HTML metadata.",
   PUBLIC_DATA_FETCH: "Fetches a public HTTPS resource (HTML, JSON, or text up to 1 MiB) in Reader & Preview view.",
-  BROWSER_PAGE_INSPECT: "Renders an HTTPS page via controlled mobile WebView, capturing bounded text and screenshot.",
+  BROWSER_PAGE_INSPECT: "Renders an HTTPS page via Android WebView, capturing screenshot, DOM layout overflow, and optional offline axe-core audit.",
   SSL_CERTIFICATE_CHECK: "Inspects live X.509 certificate validity, issuer chain, and expiration countdown.",
 };
 
@@ -46,13 +50,14 @@ function SubmitTask() {
     searchParams.get("serviceType") || searchParams.get("service") || "accessibility_testing";
   const prefillRegion = searchParams.get("targetRegion") || "";
   const prefillMultiRegion = searchParams.get("multiRegion") === "1";
+  const prefillRunA11yAudit = searchParams.get("runAccessibilityAudit") === "1";
 
   const [form, setForm] = useState({
     targetUrl: prefillUrl,
     method: "GET",
     serviceType: prefillService,
     targetRegion: prefillRegion,
-    executionLimit: ["PUBLIC_DATA_FETCH", "BROWSER_PAGE_INSPECT", "SSL_CERTIFICATE_CHECK"].includes(prefillService)
+    executionLimit: ["PUBLIC_DATA_FETCH", "BROWSER_PAGE_INSPECT", "SSL_CERTIFICATE_CHECK", "accessibility_testing"].includes(prefillService)
       ? 1
       : 5,
     timeoutMs: 25000,
@@ -73,10 +78,17 @@ function SubmitTask() {
   const [publicFetchEnabled, setPublicFetchEnabled] = useState(false);
   const [browserInspectEnabled, setBrowserInspectEnabled] = useState(false);
   const [sslCheckEnabled, setSslCheckEnabled] = useState(false);
+  const [capabilitiesPayload, setCapabilitiesPayload] = useState(null);
+  const [executionMode, setExecutionMode] = useState("auto");
+  const [externalProvider, setExternalProvider] = useState("");
+  const [allocationStrategy, setAllocationStrategy] = useState("single_node");
+  const [additionalUrlsText, setAdditionalUrlsText] = useState("");
+  const [executionPlan, setExecutionPlan] = useState(null);
   const [walletBalance, setWalletBalance] = useState(null);
   const [viewport, setViewport] = useState("1365x768@1");
   const [pageLoadTimeoutMs, setPageLoadTimeoutMs] = useState(15000);
   const [captureScreenshot, setCaptureScreenshot] = useState(true);
+  const [runAccessibilityAudit, setRunAccessibilityAudit] = useState(prefillRunA11yAudit);
   const idempotencyKeyRef = useRef("");
   const requestSignatureRef = useRef("");
 
@@ -88,10 +100,12 @@ function SubmitTask() {
     ]).then(([capRes, walletRes]) => {
       if (!active) return;
       if (capRes.status === "fulfilled") {
+        setCapabilitiesPayload(capRes.value?.data || null);
         setPublicFetchEnabled(isPublicDataFetchEnabled(capRes.value?.data));
         setBrowserInspectEnabled(isBrowserPageInspectEnabled(capRes.value?.data));
         setSslCheckEnabled(capRes.value?.data?.sslCertificateCheckEnabled === true);
       } else {
+        setCapabilitiesPayload(null);
         setPublicFetchEnabled(false);
         setBrowserInspectEnabled(false);
         setSslCheckEnabled(false);
@@ -109,11 +123,28 @@ function SubmitTask() {
     () => (availability.regions || []).filter((c) => c.available),
     [availability.regions]
   );
+  const supportedModes = useMemo(
+    () => getSupportedModesForService(capabilitiesPayload, form.serviceType),
+    [capabilitiesPayload, form.serviceType]
+  );
+  const effectiveExecutionMode = supportedModes.some((m) => m.id === executionMode)
+    ? executionMode
+    : (supportedModes[0]?.id || "node");
+  const availableExternalProviders = useMemo(
+    () => getExternalProvidersForService(capabilitiesPayload, form.serviceType),
+    [capabilitiesPayload, form.serviceType]
+  );
+  const effectiveExternalProvider = availableExternalProviders.some((p) => p.id === externalProvider)
+    ? externalProvider
+    : (availableExternalProviders[0]?.id || "");
+  const requiresAndroidNode = effectiveExecutionMode === "node";
   const hasAvailableCountry = availableCountries.length > 0;
   const matchedRegionObj = availableCountries.find(
     (c) => (c.countryName || c.region).toLowerCase() === form.targetRegion.toLowerCase()
   ) || availableCountries[0] || null;
-  const activeRegion = matchedRegionObj ? matchedRegionObj.countryName || matchedRegionObj.region : "";
+  const activeRegion = matchedRegionObj
+    ? matchedRegionObj.countryName || matchedRegionObj.region
+    : (requiresAndroidNode ? "" : (form.targetRegion || (effectiveExecutionMode === "external" ? "Global" : "Cloud")));
 
   const isSingleRunService = ["PUBLIC_DATA_FETCH", "BROWSER_PAGE_INSPECT", "SSL_CERTIFICATE_CHECK"].includes(
     form.serviceType
@@ -124,15 +155,19 @@ function SubmitTask() {
     Number(form.executionLimit) <= 100;
 
   const isPerformance = form.serviceType === "performance_testing";
+  const parsedAdditionalUrls = useMemo(
+    () => additionalUrlsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+    [additionalUrlsText]
+  );
   const effectiveRegionsList = useMemo(() => {
-    if (!isPerformance || !multiRegionMode) {
+    if (!multiRegionMode || (!isPerformance && allocationStrategy !== "multi_node_verification")) {
       return activeRegion ? [activeRegion] : [];
     }
     const availableSet = new Set(availableCountries.map((c) => c.countryName || c.region));
     const filtered = selectedRegions.filter((r) => availableSet.has(r));
     if (filtered.length > 0) return filtered;
     return activeRegion ? [activeRegion] : [];
-  }, [isPerformance, multiRegionMode, selectedRegions, availableCountries, activeRegion]);
+  }, [isPerformance, allocationStrategy, multiRegionMode, selectedRegions, availableCountries, activeRegion]);
 
   const effectivePricing = effectiveRegionsList.length > 0 && hasValidExecutionLimit ? pricing : null;
   const effectiveQuoteLoading = effectiveRegionsList.length > 0 && hasValidExecutionLimit ? quoteLoading : false;
@@ -148,16 +183,41 @@ function SubmitTask() {
     const timer = setTimeout(async () => {
       try {
         setQuoteLoading(true);
-        const quotes = await Promise.all(
-          effectiveRegionsList.map((reg) =>
-            axiosInstance.post(
-              "/tasks/estimate",
-              { targetRegion: reg, executionLimit: limit, serviceType: form.serviceType },
-              { signal: controller.signal }
+        const [quotes, planRes] = await Promise.all([
+          Promise.all(
+            effectiveRegionsList.map((reg) =>
+              axiosInstance.post(
+                "/tasks/estimate",
+                {
+                  targetRegion: reg,
+                  executionLimit: limit,
+                  serviceType: form.serviceType,
+                  executionMode: effectiveExecutionMode,
+                },
+                { signal: controller.signal }
+              )
             )
-          )
-        );
-        const totalCredits = quotes.reduce((sum, r) => sum + Number(r.data?.quote?.totalCredits || 0), 0);
+          ),
+          axiosInstance.post(
+            "/tasks/plan",
+            {
+              serviceType: form.serviceType,
+              targetUrl: form.targetUrl.trim() || "https://example.com",
+              targetUrls: [form.targetUrl.trim() || "https://example.com", ...parsedAdditionalUrls],
+              targetRegion: effectiveRegionsList[0],
+              targetRegions: effectiveRegionsList,
+              executionMode: effectiveExecutionMode,
+              externalProvider: effectiveExternalProvider || undefined,
+              allocationStrategy,
+              executionLimit: limit,
+              maxCreditBudget: form.maxCreditBudget !== "" ? Number(form.maxCreditBudget) : undefined,
+            },
+            { signal: controller.signal }
+          ).catch(() => null),
+        ]);
+        const plan = planRes?.data?.plan || null;
+        if (!controller.signal.aborted) setExecutionPlan(plan);
+        const totalCredits = plan?.budgetSummary?.estimatedTotalCredits ?? quotes.reduce((sum, r) => sum + Number(r.data?.quote?.totalCredits || 0), 0);
         if (!Number.isFinite(totalCredits) || totalCredits < 1) {
           throw new Error("Invalid price estimate");
         }
@@ -170,6 +230,7 @@ function SubmitTask() {
       } catch (requestError) {
         if (requestError.code !== "ERR_CANCELED") {
           setPricing(null);
+          setExecutionPlan(null);
           setQuoteError(
             requestError.response?.data?.message || "Price estimate unavailable."
           );
@@ -183,7 +244,18 @@ function SubmitTask() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [form.executionLimit, form.serviceType, effectiveRegionsList, quoteRetry]);
+  }, [
+    form.executionLimit,
+    form.serviceType,
+    form.targetUrl,
+    form.maxCreditBudget,
+    effectiveRegionsList,
+    effectiveExecutionMode,
+    effectiveExternalProvider,
+    allocationStrategy,
+    parsedAdditionalUrls,
+    quoteRetry,
+  ]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -196,7 +268,7 @@ function SubmitTask() {
     const nextForm = { ...form, [name]: value };
     if (
       name === "serviceType" &&
-      ["PUBLIC_DATA_FETCH", "BROWSER_PAGE_INSPECT", "SSL_CERTIFICATE_CHECK"].includes(value)
+      ["PUBLIC_DATA_FETCH", "BROWSER_PAGE_INSPECT", "SSL_CERTIFICATE_CHECK", "accessibility_testing"].includes(value)
     ) {
       nextForm.executionLimit = 1;
     }
@@ -263,11 +335,24 @@ function SubmitTask() {
       if (parsedBudget !== null && (!Number.isFinite(parsedBudget) || parsedBudget < effectivePricing.totalCredits)) {
         throw new Error(`Maximum budget (${parsedBudget} credits) is below estimated cost (${effectivePricing.totalCredits} credits).`);
       }
+      const allUrls = [targetUrl.toString()];
+      for (const extraRaw of parsedAdditionalUrls) {
+        const extraUrl = new URL(extraRaw);
+        if (["http:", "https:"].includes(extraUrl.protocol) && !extraUrl.username && !extraUrl.password) {
+          allUrls.push(extraUrl.toString());
+        }
+      }
       const payload = {
         targetUrl: targetUrl.toString(),
+        ...(allUrls.length > 1 ? { targetUrls: allUrls } : {}),
         serviceType: form.serviceType,
-        targetRegion: effectiveRegionsList[0] || activeRegion,
-        ...(isPerformance && effectiveRegionsList.length > 1 ? { targetRegions: effectiveRegionsList } : {}),
+        targetRegion: effectiveRegionsList[0] || activeRegion || "Cloud",
+        ...(effectiveRegionsList.length > 1 ? { targetRegions: effectiveRegionsList } : {}),
+        executionMode: effectiveExecutionMode,
+        ...(effectiveExecutionMode === "external" && effectiveExternalProvider
+          ? { externalProvider: effectiveExternalProvider }
+          : {}),
+        ...(allocationStrategy !== "single_node" ? { allocationStrategy } : {}),
         executionLimit: Number(form.executionLimit),
         ...(!isRestrictedService ? { method: isPerformance ? form.method : "GET" } : {}),
         ...(isPerformance ? {
@@ -283,6 +368,7 @@ function SubmitTask() {
               pageLoadTimeoutMs: Number(pageLoadTimeoutMs),
               maxTextBytes: 32768,
               captureScreenshot,
+              runAccessibilityAudit,
             },
           }
           : {}),
@@ -327,8 +413,8 @@ function SubmitTask() {
   const canSubmit =
     !loading &&
     !effectiveQuoteLoading &&
-    Boolean(activeRegion) &&
-    hasAvailableCountry &&
+    Boolean(activeRegion || !requiresAndroidNode) &&
+    (!requiresAndroidNode || hasAvailableCountry) &&
     Boolean(effectivePricing) &&
     hasValidExecutionLimit &&
     !serviceDisabled &&
@@ -418,7 +504,118 @@ function SubmitTask() {
                   </option>
                 </select>
                 <small>{SERVICE_DESCRIPTIONS[form.serviceType] || ""}</small>
+                {form.serviceType === "accessibility_testing" && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: "10px 12px",
+                      borderRadius: 8,
+                      border: "1px solid var(--ps-border-subtle)",
+                      background: "var(--ps-surface-card)",
+                      fontSize: 12.5,
+                      color: "var(--ps-text-secondary)",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 12,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span>
+                      <strong>Scope:</strong> Static HTML scan checks structure (language, title, headings, landmarks, alt text, labels, ARIA, links/buttons) without running CSS/JS.
+                    </span>
+                    {browserInspectEnabled && (
+                      <button
+                        type="button"
+                        className="ps-btn-dark"
+                        style={{ height: 30, fontSize: 12 }}
+                        onClick={() => {
+                          setRunAccessibilityAudit(true);
+                          setForm((prev) => ({
+                            ...prev,
+                            serviceType: "BROWSER_PAGE_INSPECT",
+                            executionLimit: 1,
+                          }));
+                        }}
+                      >
+                        Switch to Browser + axe-core Audit
+                      </button>
+                    )}
+                  </div>
+                )}
               </label>
+
+              <label className="ec-field">
+                <span>Execution mode</span>
+                <select
+                  id="task-execution-mode"
+                  value={effectiveExecutionMode}
+                  onChange={(e) => setExecutionMode(e.target.value)}
+                >
+                  {supportedModes.map((mode) => (
+                    <option key={mode.id} value={mode.id}>
+                      {mode.label}
+                    </option>
+                  ))}
+                </select>
+                <small>
+                  {effectiveExecutionMode === "auto"
+                    ? "Automatically picks eligible nodes, cloud, or external networks."
+                    : effectiveExecutionMode === "cloud"
+                      ? "Executes directly via NetShare Cloud without requiring online Android devices."
+                      : effectiveExecutionMode === "external"
+                        ? "Runs via authorized Globalping / PageSpeed measurement networks."
+                        : effectiveExecutionMode === "hybrid"
+                          ? "Combines multiple execution sources for verification and cross-comparison."
+                          : "Executes over a verified participating Android device."}
+                </small>
+              </label>
+
+              {effectiveExecutionMode === "external" && availableExternalProviders.length > 0 && (
+                <label className="ec-field">
+                  <span>External provider</span>
+                  <select
+                    id="task-external-provider"
+                    value={effectiveExternalProvider}
+                    onChange={(e) => setExternalProvider(e.target.value)}
+                  >
+                    {availableExternalProviders.map((prov) => (
+                      <option key={prov.id} value={prov.id}>
+                        {prov.name}
+                      </option>
+                    ))}
+                  </select>
+                  <small>External results remain explicitly separated from Android node data.</small>
+                </label>
+              )}
+
+              {effectiveExecutionMode !== "external" && (
+                <label className="ec-field">
+                  <span>Allocation strategy</span>
+                  <select
+                    id="task-allocation-strategy"
+                    value={allocationStrategy}
+                    onChange={(e) => setAllocationStrategy(e.target.value)}
+                  >
+                    <option value="single_node">Single execution</option>
+                    <option value="multi_node_verification">Multi-node / multi-region verification</option>
+                    <option value="distributed_workload">Distributed workload (multiple URLs)</option>
+                  </select>
+                </label>
+              )}
+
+              {allocationStrategy === "distributed_workload" && (
+                <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                  <span>Additional target URLs (one per line, up to 24 extra)</span>
+                  <textarea
+                    id="task-additional-urls"
+                    rows={3}
+                    placeholder={"https://example.com/pricing\nhttps://example.com/docs"}
+                    value={additionalUrlsText}
+                    onChange={(e) => setAdditionalUrlsText(e.target.value)}
+                  />
+                </label>
+              )}
 
               <label className="ec-field">
                 <span>Execution region</span>
@@ -427,8 +624,13 @@ function SubmitTask() {
                   name="targetRegion"
                   value={activeRegion}
                   onChange={handleChange}
-                  disabled={!hasAvailableCountry}
+                  disabled={requiresAndroidNode && !hasAvailableCountry}
                 >
+                  {!requiresAndroidNode && !hasAvailableCountry && (
+                    <option value={effectiveExecutionMode === "external" ? "Global" : "Cloud"}>
+                      {effectiveExecutionMode === "external" ? "Global External Network" : "NetShare Cloud"}
+                    </option>
+                  )}
                   {availability.regions?.length > 0 ? (
                     availability.regions.map((c) => {
                       const name = c.countryName || c.region;
@@ -611,13 +813,30 @@ function SubmitTask() {
                     />
                     <span>Include page screenshot</span>
                   </label>
+                  <label
+                    style={{
+                      gridColumn: "1 / -1",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      fontSize: 13,
+                      color: "var(--ps-text-secondary)",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={runAccessibilityAudit}
+                      onChange={(e) => setRunAccessibilityAudit(e.target.checked)}
+                    />
+                    <span>Run rendered browser accessibility audit (offline axe-core for color contrast, ARIA, &amp; DOM checks)</span>
+                  </label>
                 </>
               )}
             </div>
 
-            {!availability.loading && !hasAvailableCountry && (
+            {!availability.loading && requiresAndroidNode && !hasAvailableCountry && (
               <div className="ps-alert error" role="status" style={{ marginTop: 14, marginBottom: 0 }}>
-                <span>No eligible regional nodes are currently online.</span>
+                <span>No eligible regional nodes are currently online. Switch execution mode to Automatic Recommended or Cloud to run without Android nodes.</span>
               </div>
             )}
           </section>
@@ -654,9 +873,20 @@ function SubmitTask() {
               </div>
               <div>
                 <dt>Eligible nodes</dt>
-                <dd>{hasAvailableCountry ? `${eligibleNodeCount} ready` : "0 online"}</dd>
+                <dd>{hasAvailableCountry ? `${eligibleNodeCount} ready` : (requiresAndroidNode ? "0 online" : "Cloud/Ext ready")}</dd>
               </div>
+              {executionPlan && (
+                <div>
+                  <dt>Planned mode</dt>
+                  <dd style={{ textTransform: "capitalize" }}>{executionPlan.approvedMode || effectiveExecutionMode}</dd>
+                </div>
+              )}
             </dl>
+            {executionPlan?.recommendationReason && (
+              <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--ps-text-muted)" }}>
+                {executionPlan.recommendationReason}
+              </p>
+            )}
 
             {insufficientBalance && (
               <div className="ps-alert error" role="alert" style={{ marginBottom: 12 }}>

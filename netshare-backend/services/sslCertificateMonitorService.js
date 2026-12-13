@@ -461,16 +461,16 @@ export const settleSslCertificateRun = async ({ task, node, sslCheck, session, e
     run.analysisStatus = failedInfo.analysisStatus;
     run.failureCategory = failedInfo.failureCategory;
     run.errorReason = safeError(sslCheck?.error || 'TLS handshake could not inspect peer certificate');
-    run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+    run.nodeRegion = (node?.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
       ? node.egressCountryName
-      : (node.region || monitor.targetRegion);
-    run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+      : (node?.region || (task?.executionSource === 'cloud' ? 'Cloud' : monitor.targetRegion));
+    run.observedExitCountryCode = (node?.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
       ? node.egressCountryCode
-      : 'UNKNOWN';
-    run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+      : (task?.executionSource === 'cloud' ? 'CLOUD' : 'UNKNOWN');
+    run.observedConnectionClass = node?.egressConnectionClass && node.egressConnectionClass !== 'unknown'
       ? node.egressConnectionClass
-      : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
-    run.observedExternalVpn = Boolean(node.externalVpnDetected);
+      : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : (task?.executionSource === 'cloud' ? 'cloud' : 'unknown')));
+    run.observedExternalVpn = Boolean(node?.externalVpnDetected);
     run.completedAt = new Date();
     await run.save({ session });
 
@@ -556,16 +556,16 @@ export const settleSslCertificateRun = async ({ task, node, sslCheck, session, e
   run.daysRemaining = sslCheck.daysRemaining;
   run.tlsProtocol = sslCheck.tlsProtocol;
   run.tlsHandshakeMs = sslCheck.tlsHandshakeMs;
-  run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
+  run.nodeRegion = (node?.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
     ? node.egressCountryName
-    : (node.region || monitor.targetRegion);
-  run.observedExitCountryCode = (node.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
+    : (node?.region || (task?.executionSource === 'cloud' ? 'Cloud' : monitor.targetRegion));
+  run.observedExitCountryCode = (node?.egressVerified && node.egressCountryCode && node.egressCountryCode !== 'UNKNOWN')
     ? node.egressCountryCode
-    : 'UNKNOWN';
-  run.observedConnectionClass = node.egressConnectionClass && node.egressConnectionClass !== 'unknown'
+    : (task?.executionSource === 'cloud' ? 'CLOUD' : 'UNKNOWN');
+  run.observedConnectionClass = node?.egressConnectionClass && node.egressConnectionClass !== 'unknown'
     ? node.egressConnectionClass
-    : (node.externalVpnDetected ? 'vpn' : (node.egressVerified ? 'direct' : 'unknown'));
-  run.observedExternalVpn = Boolean(node.externalVpnDetected);
+    : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : (task?.executionSource === 'cloud' ? 'cloud' : 'unknown')));
+  run.observedExternalVpn = Boolean(node?.externalVpnDetected);
   run.errorReason = sslCheck.trustError || (!effectiveTrusted && hostnameMatch === false ? 'Certificate does not match hostname' : null);
   run.completedAt = new Date();
   await run.save({ session });

@@ -337,6 +337,7 @@ class BrowserPageInspectAuthorization {
   final int pageLoadTimeoutMs;
   final int allowedTextBytes;
   final bool captureScreenshot;
+  final bool runAccessibilityAudit;
 
   const BrowserPageInspectAuthorization({
     required this.taskId,
@@ -347,6 +348,7 @@ class BrowserPageInspectAuthorization {
     required this.pageLoadTimeoutMs,
     required this.allowedTextBytes,
     required this.captureScreenshot,
+    this.runAccessibilityAudit = false,
   });
 
   factory BrowserPageInspectAuthorization.fromPayload(
@@ -388,6 +390,7 @@ class BrowserPageInspectAuthorization {
       'pageLoadTimeoutMs',
       'maxTextBytes',
       'captureScreenshot',
+      'runAccessibilityAudit',
       'maxScreenshotBytes',
       'maxResources',
       'maxTotalBytes',
@@ -427,11 +430,14 @@ class BrowserPageInspectAuthorization {
         allowedTextBytes < 0 ||
         allowedTextBytes > maxTextBytes ||
         p['captureScreenshot'] is! bool ||
+        (p['runAccessibilityAudit'] != null && p['runAccessibilityAudit'] is! bool) ||
         p['maxScreenshotBytes'] != maxScreenshotBytes ||
         p['maxResources'] != maxResources ||
         p['maxTotalBytes'] != maxTotalBytes ||
         p['resourcePolicy'] != 'intercept-all-public-https-or-fail-closed' ||
-        p['scriptPolicy'] != 'disabled-no-client-script' ||
+        (p['scriptPolicy'] != 'disabled-no-client-script' &&
+            !(p['runAccessibilityAudit'] == true &&
+                p['scriptPolicy'] == 'bundled-axe-readonly-audit')) ||
         p['credentials'] != 'omit' ||
         p['redirectPolicy'] != 'same-origin-https-only' ||
         p.keys.any((key) => !fields.contains(key))) {
@@ -446,6 +452,7 @@ class BrowserPageInspectAuthorization {
       pageLoadTimeoutMs: pageLoadTimeout,
       allowedTextBytes: allowedTextBytes,
       captureScreenshot: p['captureScreenshot'] as bool,
+      runAccessibilityAudit: p['runAccessibilityAudit'] == true,
     );
   }
 }

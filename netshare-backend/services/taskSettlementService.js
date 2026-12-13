@@ -36,6 +36,11 @@ import {
   assertSslCheckIdentity, validateSslCheckResult,
 } from './sslCheckService.js';
 import {
+  ACCESSIBILITY_HTML_MAX_SAMPLE_BYTES,
+  analyzeAccessibilityHtml,
+  buildAccessibilityReportFromLegacy,
+} from './accessibilityAnalysisService.js';
+import {
   INTELLIGENCE_DOCUMENT_FETCH,
   INTELLIGENCE_DOCUMENT_FETCH_VERSION,
   assertIntelligenceDocumentIdentity,
@@ -184,6 +189,34 @@ const validatedResultData = (task, node, data) => {
           : {}),
         ...(Number.isInteger(evidence.positiveTabIndexCount) && finiteMetric(evidence.positiveTabIndexCount, 100000)
           ? { positiveTabIndexCount: evidence.positiveTabIndexCount }
+          : {}),
+        ...(typeof evidence.htmlLangValue === 'string' && evidence.htmlLangValue.trim()
+          ? { htmlLangValue: shortText(evidence.htmlLangValue, 48) }
+          : {}),
+        ...(typeof evidence.viewportContent === 'string' && evidence.viewportContent.trim()
+          ? { viewportContent: shortText(evidence.viewportContent, 200) }
+          : {}),
+        ...(typeof evidence.documentTitleText === 'string' && evidence.documentTitleText.trim()
+          ? { documentTitleText: shortText(evidence.documentTitleText, 200) }
+          : {}),
+        ...(Number.isInteger(evidence.h1Count) && finiteMetric(evidence.h1Count, 10000)
+          ? { h1Count: evidence.h1Count }
+          : {}),
+        ...(Number.isInteger(evidence.emptyLinkCount) && finiteMetric(evidence.emptyLinkCount, 100000)
+          ? { emptyLinkCount: evidence.emptyLinkCount }
+          : {}),
+        ...(Number.isInteger(evidence.emptyButtonCount) && finiteMetric(evidence.emptyButtonCount, 100000)
+          ? { emptyButtonCount: evidence.emptyButtonCount }
+          : {}),
+        ...(Number.isInteger(evidence.duplicateIdCount) && finiteMetric(evidence.duplicateIdCount, 100000)
+          ? { duplicateIdCount: evidence.duplicateIdCount }
+          : {}),
+        ...(Number.isInteger(evidence.ariaIssueCount) && finiteMetric(evidence.ariaIssueCount, 100000)
+          ? { ariaIssueCount: evidence.ariaIssueCount }
+          : {}),
+        ...(typeof evidence.htmlTruncated === 'boolean' ? { htmlTruncated: evidence.htmlTruncated } : {}),
+        ...(finiteMetric(evidence.totalResponseBytes, 1024 * 1024 * 1024)
+          ? { totalResponseBytes: evidence.totalResponseBytes }
           : {}),
         ...(finiteMetric(evidence.ttfbMs, 300000) ? { ttfbMs: evidence.ttfbMs } : {}),
         ...(finiteMetric(evidence.dnsLookupMs, 300000) ? { dnsLookupMs: evidence.dnsLookupMs } : {}),
@@ -429,11 +462,57 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         sslCheck,
       });
 
+      const extractAccessibilityAudit = () => {
+        if (task.serviceType === BROWSER_PAGE_INSPECT && browserInspect && (task.browserPageInspect?.runAccessibilityAudit || browserInspect.accessibilityAuditPayload)) {
+          return analyzeAccessibilityHtml({
+            html: browserInspect.rawHtmlSnapshot || '',
+            statusCode: browserInspect.httpStatus,
+            finalUrl: browserInspect.finalUrl,
+            targetUrl: task.targetUrl,
+            totalBodyBytes: browserInspect.transferredBytes,
+            capturedBytes: browserInspect.rawHtmlSnapshot ? Buffer.byteLength(browserInspect.rawHtmlSnapshot, 'utf8') : 0,
+            completedAt: browserInspect.executedAt || new Date(),
+            testingMethod: browserInspect.accessibilityAuditPayload ? 'browser_axe_core' : 'browser_rendered',
+            browserAudit: browserInspect.accessibilityAuditPayload || null,
+            layoutMetrics: browserInspect.pageInspection?.visualDiagnostics || null,
+          });
+        }
+        if (task.serviceType === 'accessibility_testing') {
+          const execs = Array.isArray(payload.resultData?.executions) ? payload.resultData.executions : [];
+          const lastSampleExec = [...execs].reverse().find(
+            (e) => typeof e?.serviceEvidence?.htmlSample === 'string' && e.serviceEvidence.htmlSample.length > 0
+          ) || execs[execs.length - 1] || null;
+          const rawSample = lastSampleExec?.serviceEvidence?.htmlSample;
+          if (typeof rawSample === 'string' && rawSample.length > 0) {
+            const boundedSample = Buffer.byteLength(rawSample, 'utf8') > ACCESSIBILITY_HTML_MAX_SAMPLE_BYTES
+              ? rawSample.slice(0, ACCESSIBILITY_HTML_MAX_SAMPLE_BYTES)
+              : rawSample;
+            return analyzeAccessibilityHtml({
+              html: boundedSample,
+              headers: lastSampleExec?.serviceEvidence?.responseHeaders || null,
+              statusCode: lastSampleExec?.statusCode ?? statusCode,
+              finalUrl: lastSampleExec?.finalUrl || task.targetUrl,
+              targetUrl: task.targetUrl,
+              contentType: lastSampleExec?.contentType || '',
+              totalBodyBytes: lastSampleExec?.serviceEvidence?.totalResponseBytes ?? lastSampleExec?.responseSizeBytes ?? null,
+              capturedBytes: Buffer.byteLength(boundedSample, 'utf8'),
+              htmlTruncated: Boolean(lastSampleExec?.serviceEvidence?.htmlTruncated),
+              completedAt: lastSampleExec?.completedAt || new Date(),
+              testingMethod: 'static_html',
+            });
+          }
+          return buildAccessibilityReportFromLegacy(task, { statusCode, success: payload.success, resultData, completedAt: new Date() });
+        }
+        return null;
+      };
+      const accessibilityAudit = extractAccessibilityAudit();
+
       const [result] = await TaskResult.create([{
         taskId: task._id, clientId: task.clientId, nodeId: node._id, nodeUserId: node.userId,
         serviceType: task.serviceType, targetUrl: task.targetUrl, success: payload.success,
         successRate, latencyMs: latency, packetLoss, bandwidthUsedMB: bandwidth,
         statusCode, resultData, completedAt: new Date(),
+        ...(accessibilityAudit ? { accessibilityAudit } : {}),
         targetRegion: task.targetRegion,
         observedExitCountry: resolvedObservedCountry,
         observedExitCountryCode: resolvedObservedCode,

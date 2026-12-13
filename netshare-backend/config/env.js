@@ -837,7 +837,7 @@ const config = Object.freeze({
     );
     const platformRevenueSharePercent =
       Number.isFinite(rawPlatformShare) &&
-      Math.abs(rawPlatformShare + nodeRevenueSharePercent - 100) < 0.001
+        Math.abs(rawPlatformShare + nodeRevenueSharePercent - 100) < 0.001
         ? rawPlatformShare
         : Number((100 - nodeRevenueSharePercent).toFixed(2));
     const rawPkrRate = Number(process.env.PKR_PER_CREDIT ?? 1);
@@ -849,6 +849,31 @@ const config = Object.freeze({
       preventSelfRewardFarming: process.env.PREVENT_SELF_REWARD_FARMING !== 'false',
     });
   })(),
+  hybrid: Object.freeze({
+    cloudExecutionEnabled: process.env.CLOUD_EXECUTION_ENABLED !== 'false',
+    serverBrowserEnabled: process.env.SERVER_BROWSER_EXECUTION_ENABLED === 'true',
+    cloudTimeoutMs: boundedInt(process.env.CLOUD_EXECUTION_TIMEOUT_MS, 15000, 1000, 30000),
+    cloudMaxResponseBytes: boundedInt(process.env.CLOUD_EXECUTION_MAX_BYTES, 2 * 1024 * 1024, 65536, 4 * 1024 * 1024),
+    globalping: Object.freeze({
+      enabled: process.env.GLOBALPING_ENABLED !== 'false',
+      apiToken: String(process.env.GLOBALPING_API_TOKEN || '').trim(),
+      baseUrl: String(process.env.GLOBALPING_BASE_URL || 'https://api.globalping.io/v1').replace(/\/+$/, ''),
+      timeoutMs: boundedInt(process.env.GLOBALPING_TIMEOUT_MS, 15000, 2000, 30000),
+      maxProbes: boundedInt(process.env.GLOBALPING_MAX_PROBES, 5, 1, 20),
+    }),
+    pagespeed: Object.freeze({
+      enabled: process.env.PAGESPEED_INSIGHTS_ENABLED !== 'false',
+      apiKey: String(process.env.PAGESPEED_API_KEY || '').trim(),
+      baseUrl: String(process.env.PAGESPEED_BASE_URL || 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed').trim(),
+      timeoutMs: boundedInt(process.env.PAGESPEED_TIMEOUT_MS, 25000, 3000, 45000),
+    }),
+    ripeAtlas: Object.freeze({
+      enabled: process.env.RIPE_ATLAS_ENABLED === 'true',
+      apiKey: String(process.env.RIPE_ATLAS_API_KEY || '').trim(),
+      baseUrl: String(process.env.RIPE_ATLAS_BASE_URL || 'https://atlas.ripe.net/api/v2').replace(/\/+$/, ''),
+      timeoutMs: boundedInt(process.env.RIPE_ATLAS_TIMEOUT_MS, 15000, 2000, 30000),
+    }),
+  }),
 });
 
 if (!isProduction && config.jwt.secret === 'netshare_dev_secret_change_me') {

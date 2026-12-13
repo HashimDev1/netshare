@@ -900,6 +900,37 @@ export const AGENT_TOOL_DECLARATIONS = Object.freeze([
       },
     },
   },
+  {
+    name: 'PlanHybridExecution',
+    description: 'Plan a Cloud, Android Node, External Network (Globalping/PageSpeed), or Hybrid execution across supported NetShare services and compute exact credit estimates with ZERO spend.',
+    parameters: {
+      type: 'object',
+      properties: {
+        serviceType: { type: 'string', description: 'Service type e.g. performance_testing, PUBLIC_DATA_FETCH, accessibility_testing, ECOMMERCE_MONITOR, SSL_CERTIFICATE_CHECK, BROWSER_PAGE_INSPECT' },
+        targetUrl: { type: 'string', description: 'Primary public http(s) URL' },
+        targetUrls: { type: 'array', items: { type: 'string' }, description: 'Optional list of target URLs for distributed execution' },
+        targetRegion: { type: 'string', description: 'Primary target region (e.g. Pakistan, Cloud, Germany)' },
+        targetRegions: { type: 'array', items: { type: 'string' }, description: 'Optional multiple target regions' },
+        executionMode: { type: 'string', enum: ['auto', 'cloud', 'node', 'external', 'hybrid'], description: 'Execution mode (defaults to auto)' },
+        externalProvider: { type: 'string', enum: ['globalping', 'pagespeed', 'ripe_atlas'], description: 'Optional external network provider' },
+        allocationStrategy: { type: 'string', enum: ['single_node', 'multi_node_verification', 'distributed_workload'], description: 'Optional multi-node strategy' },
+        executionLimit: { type: 'integer', description: 'Executions per target (default 1)' },
+        maxCreditBudget: { type: 'integer', description: 'Optional maximum budget ceiling' },
+      },
+      required: ['serviceType', 'targetUrl'],
+    },
+  },
+  {
+    name: 'GetConsolidatedReport',
+    description: 'Retrieve consolidated intelligence report, cross-source comparison (Node vs Cloud vs External), verified findings, and methodology disclosures for a task or executionGroupId. Zero credits.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Optional TestingTask ObjectId' },
+        executionGroupId: { type: 'string', description: 'Optional execution group identifier' },
+      },
+    },
+  },
 ]);
 
 export const analyzeStoredProducts = (products = [], { keyword = '' } = {}) => {

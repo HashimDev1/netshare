@@ -10,6 +10,11 @@ import {
   completeTask,
   failTask,
   estimateTaskCost,
+  planTaskExecution,
+  getExecutionGroupDetails,
+  getTaskObservations,
+  getTaskConsolidatedReport,
+  downloadExecutionGroupReport,
   downloadTaskReport,
   getTaskGroupComparison,
   compareBrowserInspectionTasks,
@@ -65,6 +70,13 @@ router.post(
 );
 
 router.post(
+  "/plan",
+  protect,
+  allowRoles("platform_client", "both"),
+  planTaskExecution
+);
+
+router.post(
   "/estimate",
   protect,
   allowRoles("platform_client", "both"),
@@ -79,6 +91,10 @@ router.get(
 );
 
 router.get('/results', protect, allowRoles('platform_client', 'both'), getClientResults);
+router.get("/groups/:groupId", protect, getExecutionGroupDetails);
+router.get("/groups/:groupId/report", protect, downloadExecutionGroupReport);
+router.get("/:id/observations", protect, getTaskObservations);
+router.get("/:id/consolidated-report", protect, getTaskConsolidatedReport);
 router.get("/:id/group-comparison", protect, getTaskGroupComparison);
 router.get("/:id/browser-compare", protect, compareBrowserInspectionTasks);
 router.get("/:id/report", protect, downloadTaskReport);
