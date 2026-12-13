@@ -260,6 +260,7 @@ const collectedDocumentSchema = new mongoose.Schema(
 );
 
 collectedDocumentSchema.index({ projectId: 1, canonicalUrl: 1 }, { unique: true });
+collectedDocumentSchema.index({ projectId: 1, contentSha256: 1 });
 collectedDocumentSchema.index({ clientId: 1, canonicalUrl: 1, executedAt: -1 });
 collectedDocumentSchema.index(
   { projectId: 1, title: 'text', plainText: 'text' },

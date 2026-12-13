@@ -3,7 +3,7 @@ import net from 'node:net';
 import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { validateTarget } from './targetValidationService.js';
 
-const TRACKING_PARAM_RE = /^(?:utm_[a-z0-9_]+|fbclid|gclid|dclid|mc_cid|mc_eid|yclid|_hsenc|_hsmi)$/i;
+const TRACKING_PARAM_RE = /^(?:utm_[a-z0-9_]+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|mc_cid|mc_eid|yclid|_hsenc|_hsmi|ref_src|ref_url|igshid|si|spm)$/i;
 const CREDENTIAL_PARAM_RE = /(?:token|api[_-]?key|password|secret|credential|signature|auth|session|cookie)/i;
 const INTERNAL_HOST_RE = /(?:^|\.)(?:localhost|local|internal|lan|home|arpa|onion|intranet|corp)$/i;
 
@@ -285,4 +285,36 @@ export const isUrlAllowedByRobots = (policy, urlString) => {
     }
   }
   return !bestRule || bestRule.type !== 'disallow';
+};
+
+/**
+ * Extracts bounded public URLs from standard XML sitemaps without executing XML external entities.
+ */
+export const parseSitemapUrls = (xmlText = '', { baseUrl = null, seedDomain = '', allowedDomains = [], maxUrls = 60 } = {}) => {
+  const raw = String(xmlText || '');
+  if (!raw || raw.length > 2 * 1024 * 1024) return [];
+  const results = [];
+  const seen = new Set();
+  const locRe = /<loc\b[^>]*>([\s\S]*?)<\/loc>/gi;
+  let match;
+  while ((match = locRe.exec(raw)) !== null && results.length < maxUrls) {
+    const candidateRaw = String(match[1] || '')
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/&amp;/gi, '&')
+      .trim();
+    const canon = canonicalizeUrl(candidateRaw, baseUrl);
+    if (!canon || seen.has(canon)) continue;
+    let host = '';
+    try { host = new URL(canon).hostname.toLowerCase(); } catch { continue; }
+    if (!isDomainAllowed(host, allowedDomains, seedDomain)) continue;
+    seen.add(canon);
+    results.push({
+      url: canon,
+      canonicalUrl: canon,
+      label: new URL(canon).pathname || canon,
+      category: categorizeDiscoveredLink(canon, '', { seedDomain, allowedDomains }),
+      fromSitemap: true,
+    });
+  }
+  return results;
 };

@@ -66,7 +66,7 @@ export const validatePublicDataFetchTarget = async targetUrl => {
 
 export const validatePublicDataFetchSubmission = body => {
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
-      Object.keys(body).some(key => !allowedSubmissionFields.has(key))) {
+      Object.keys(body).some(key => !allowedSubmissionFields.has(key) && !(key === 'method' && body.method === 'GET'))) {
     throw reject('Only targetUrl, serviceType, targetRegion and executionLimit are accepted');
   }
   if (body.serviceType !== PUBLIC_DATA_FETCH || body.executionLimit !== 1) {

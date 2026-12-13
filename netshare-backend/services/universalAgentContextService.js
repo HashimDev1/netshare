@@ -104,7 +104,7 @@ export const enrichProjectsForDashboard = async ({ clientId, projects = [] }) =>
     ]),
     RegionalUptimeMonitor.find({ clientId, status: 'active' }).select('targetUrl lastRunAt').lean(),
     ContentChangeMonitor.find({ clientId, status: 'active' }).select('targetUrl changeStatus lastRunAt').lean(),
-    EcommerceMonitor.find({ clientId, status: 'active' }).select('productUrl priceDirection stockAvailable lastRunAt').lean(),
+    EcommerceMonitor.find({ clientId, deletedAt: null, status: 'active' }).select('productUrl priceDirection stockAvailable lastRunAt').lean(),
     SslCertificateMonitor.find({ clientId, status: 'active' }).select('targetUrl hostname lastCertificateStatus lastRunAt').lean(),
   ]);
 

@@ -46,7 +46,71 @@ export function ResultEvidence({ task, evidence }) {
         <Metric label="Exit country" value={evidence.observedExitCountry || 'Not recorded'} note={evidence.observedExitCountryCode ? `ISO code: ${evidence.observedExitCountryCode}` : 'Country not detected'} />
       </section>
       {evidence.error && <div className="ev-notice" role="status">{evidence.error}</div>}
-      {task.serviceType === 'performance_testing' && <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution performance</h2><span>Average TTFB: {displayMetric(metrics.averageTtfbMs, 'ms')} · p95: {displayMetric(metrics.p95LatencyMs, 'ms')} · Node exit: {evidence.observedExitCountry || 'Unspecified'}</span></div><div className="ev-metrics" style={{ marginBottom: 14 }}><Metric label="p50 Latency" value={displayMetric(metrics.p50LatencyMs, 'ms')} /><Metric label="p95 Latency" value={displayMetric(metrics.p95LatencyMs, 'ms')} /><Metric label="p99 Latency" value={displayMetric(metrics.p99LatencyMs, 'ms')} /><Metric label="Throughput" value={metrics.throughputBytesPerSec != null ? `${Math.round(metrics.throughputBytesPerSec).toLocaleString()} B/s` : 'Not recorded'} /></div><p className="ev-note" style={{ marginBottom: 12 }}>Measures Android HttpClient request timings over active tunnel — does not isolate DNS/TCP/TLS sockets separately or browser Web Vitals (LCP/CLS/INP).</p><EvidenceChart rows={rows} demo={isDemo} /><div style={{ marginTop: 14 }}><EvidenceChart rows={rows} valueKey="ttfbMs" label="Time to first byte (TTFB)" demo={isDemo} /></div></section>}
+      {task.serviceType === 'performance_testing' && (() => {
+        const hasSocketPhases =
+          metrics.averageDnsLookupMs != null ||
+          metrics.averageTcpConnectMs != null ||
+          metrics.averageTlsHandshakeMs != null ||
+          metrics.averageContentDownloadMs != null;
+        const failureEntries = Object.entries(metrics.failureBreakdown || {});
+        const sampleCount = metrics.latencySamples || 0;
+        return (
+          <section className="ev-panel">
+            <div className="ev-panel-heading">
+              <h2>Execution performance</h2>
+              <span>
+                {metrics.successRatePercent != null ? `Success rate: ${metrics.successRatePercent}% · ` : ''}
+                TTFB: {displayMetric(metrics.averageTtfbMs, 'ms')} · Node exit: {evidence.observedExitCountry || 'Unspecified'}
+              </span>
+            </div>
+            <div className="ev-metrics" style={{ marginBottom: 14 }}>
+              <Metric label="Success rate" value={metrics.successRatePercent != null ? `${metrics.successRatePercent}%` : 'Not recorded'} note={`${metrics.successfulExecutions || 0}/${metrics.recordedExecutions || 0} requests`} />
+              {metrics.medianLatencyMs != null && <Metric label="Median latency" value={displayMetric(metrics.medianLatencyMs, 'ms')} />}
+              {metrics.consistencyScorePercent != null && <Metric label="Consistency" value={`${metrics.consistencyScorePercent}%`} note={metrics.stdDevLatencyMs != null ? `σ ${metrics.stdDevLatencyMs} ms` : undefined} />}
+              {metrics.percentilesMeaningful || (sampleCount >= 2 && metrics.p95LatencyMs != null) ? <Metric label="p95 Latency" value={displayMetric(metrics.p95LatencyMs, 'ms')} /> : null}
+              {metrics.percentilesMeaningful || (sampleCount >= 2 && metrics.p99LatencyMs != null) ? <Metric label="p99 Latency" value={displayMetric(metrics.p99LatencyMs, 'ms')} /> : null}
+              <Metric label="Throughput" value={metrics.throughputBytesPerSec != null ? `${Math.round(metrics.throughputBytesPerSec).toLocaleString()} B/s` : 'Not recorded'} />
+            </div>
+            {hasSocketPhases && (
+              <div className="ev-metrics" style={{ marginBottom: 14 }}>
+                {metrics.averageDnsLookupMs != null && <Metric label="DNS lookup (avg)" value={displayMetric(metrics.averageDnsLookupMs, 'ms')} />}
+                {metrics.averageTcpConnectMs != null && <Metric label="TCP connect (avg)" value={displayMetric(metrics.averageTcpConnectMs, 'ms')} />}
+                {metrics.averageTlsHandshakeMs != null && <Metric label="TLS handshake (avg)" value={displayMetric(metrics.averageTlsHandshakeMs, 'ms')} />}
+                {metrics.averageTtfbMs != null && <Metric label="TTFB (avg)" value={displayMetric(metrics.averageTtfbMs, 'ms')} />}
+                {metrics.averageContentDownloadMs != null && <Metric label="Content download (avg)" value={displayMetric(metrics.averageContentDownloadMs, 'ms')} />}
+              </div>
+            )}
+            {failureEntries.length > 0 && (
+              <div className="ev-notice" role="status" style={{ marginBottom: 12 }}>
+                <strong>Failure categories:</strong>{' '}
+                {failureEntries.map(([cat, n]) => `${cat.replaceAll('_', ' ')} (${n})`).join(' · ')}
+              </div>
+            )}
+            <p className="ev-note" style={{ marginBottom: 12 }}>
+              {hasSocketPhases
+                ? 'Measures Android HTTP/socket timings (DNS, TCP, TLS, TTFB, download) over active tunnel — does not represent browser page load or Web Vitals.'
+                : 'Measures Android HttpClient request timings over active tunnel — does not isolate DNS/TCP/TLS sockets separately or browser Web Vitals (LCP/CLS/INP).'}
+            </p>
+            {sampleCount >= 2 ? (
+              <>
+                {!metrics.percentilesMeaningful && (
+                  <p className="ev-note" style={{ marginBottom: 10 }}>
+                    Percentiles (p95/p99) require at least 5 repeated observations (currently {sampleCount}).
+                  </p>
+                )}
+                <EvidenceChart rows={rows} demo={isDemo} />
+                {metrics.ttfbSamples >= 2 && (
+                  <div style={{ marginTop: 14 }}>
+                    <EvidenceChart rows={rows} valueKey="ttfbMs" label="Time to first byte (TTFB)" demo={isDemo} />
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="ev-note">Trend charts and latency percentiles require at least 2 repeated requests (5+ for p95/p99).</p>
+            )}
+          </section>
+        );
+      })()}
       {task.serviceType === 'accessibility_testing' && (() => {
         const latestAcc = [...rows].reverse().find(r => r.serviceEvidence)?.serviceEvidence || null;
         const a11ySummary = evidence.accessibilitySummary || {};
@@ -236,10 +300,10 @@ export function MonitorEvidence({ kind, data, demo = false }) {
   const uptime = kind === 'uptime';
   const recorded = runs.filter(row => ['completed', 'failed', 'first_observation', 'no_change', 'changed'].includes(row.status));
   return <section className="ev-panel ev-monitor-evidence"><div className="ev-panel-heading"><h2>{uptime ? 'Availability and latency history' : 'Content observation timeline'}</h2><span>{demo ? 'DEMO DATA / sample monitor history' : 'Persisted monitor records'}</span></div>
-    {uptime && <p>{summary.successfulChecks ?? 'Not recorded'} successful checks · {summary.unavailableChecks ?? 'Not recorded'} unavailable checks. HTTP mismatches count as downtime.</p>}
-    {uptime && <EvidenceChart rows={runs.map(row => ({ ...row, latencyMs: row.responseLatencyMs }))} label="Probe latency" demo={demo} />}
+    {uptime && <p>{summary.successfulChecks ?? 'Not recorded'} successful checks · {summary.unavailableChecks ?? 'Not recorded'} unavailable checks · Coverage: {summary.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}%` : 'N/A'}.</p>}
+    {uptime && (recorded.length >= 2 ? <EvidenceChart rows={runs.map(row => ({ ...row, latencyMs: row.responseLatencyMs }))} label="Probe latency" demo={demo} /> : <p className="ev-note">At least 2 checks are required before plotting a latency trend chart.</p>)}
     {!uptime && <p>Changes compare SHA-256 hashes of recorded responses; bounded 2 KiB baseline vs latest response snippets are shown when recorded.</p>}
-    {!uptime && <EvidenceChart rows={runs.map(row => ({ ...row, latencyMs: row.responseLatencyMs }))} label="Content probe latency" demo={demo} />}
+    {!uptime && (recorded.length >= 2 ? <EvidenceChart rows={runs.map(row => ({ ...row, latencyMs: row.responseLatencyMs }))} label="Content probe latency" demo={demo} /> : <p className="ev-note">At least 2 checks are required before plotting a latency trend chart.</p>)}
     {recorded.length ? <ol className="ev-timeline">{[...recorded].reverse().map(row => <li key={row._id || row.sequence}><span className={`ev-timeline-dot ${row.status === 'failed' || uptime && row.availabilitySuccess === false ? 'is-failed' : ''}`} /><div><strong>Check #{row.sequence} · {uptime ? row.status === 'failed' ? 'Failed' : row.availabilitySuccess ? 'Available' : 'Unavailable' : row.status.replaceAll('_', ' ')}</strong><span>{displayDate(row.completedAt)} · {row.nodeRegion || row.region || 'Region not recorded'}</span>{row.contentHash && <code title={row.contentHash}>{row.contentHash}</code>}{row.errorReason && <p>{row.errorReason}</p>}</div></li>)}</ol> : <p>No completed or failed checks have been recorded.</p>}
   </section>;
 }

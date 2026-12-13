@@ -205,6 +205,10 @@ const agentSessionSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    workflowConfig: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     toolInvocations: {
       type: [
         {

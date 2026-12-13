@@ -21,6 +21,7 @@ import {
   formatLatency,
   getMonitorStatusMeta,
   getMonitorLifecycleActions,
+  formatOutcomeMeta,
   isRegionalUptimeMonitorEnabled,
 } from "./regionalUptimeView";
 import "./UptimeMonitorDetails.css";
@@ -39,6 +40,8 @@ function UptimeMonitorDetails() {
   const [cancelError, setCancelError] = useState("");
   const [runPage, setRunPage] = useState(1);
   const [activeTab, setActiveTab] = useState("overview");
+  const [checkNowBusy, setCheckNowBusy] = useState(false);
+  const [actionNotice, setActionNotice] = useState("");
 
   const fetchDetails = useCallback(async ({ silent = false } = {}) => {
     try {
@@ -127,6 +130,35 @@ function UptimeMonitorDetails() {
     }
   };
 
+  const handleCheckNow = async () => {
+    try {
+      setCheckNowBusy(true);
+      setActionNotice("");
+      setCancelError("");
+      await axiosInstance.post(`/uptime-monitors/${id}/check-now`);
+      setActionNotice("Immediate regional check scheduled and queued.");
+      await fetchDetails({ silent: true });
+    } catch (err) {
+      setCancelError(err.response?.data?.message || "Could not schedule immediate check.");
+    } finally {
+      setCheckNowBusy(false);
+    }
+  };
+
+  const handleExportFormat = async (format) => {
+    try {
+      const response = await axiosInstance.get(`/uptime-monitors/${id}/report?format=${encodeURIComponent(format)}`, { responseType: "blob" });
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `netshare-uptime-${id}.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.response?.data?.message || `Failed to export ${format.toUpperCase()} report.`);
+    }
+  };
+
   const monitor = data?.monitor;
   const summary = data?.summary;
   const runs = data?.runs || [];
@@ -158,13 +190,18 @@ function UptimeMonitorDetails() {
           </div>
         )}
 
-        {error && (
+        {(error || cancelError) && (
           <div className="ps-alert error" role="alert" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 14 }}>
             <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <AlertTriangle size={18} />
-              <span>{error}{monitor ? " Showing previously loaded records." : ""}</span>
+              <span>{cancelError || error}{monitor && !cancelError ? " Showing previously loaded records." : ""}</span>
             </span>
             <button type="button" className="ps-btn-dark" onClick={() => void fetchDetails()}>Retry</button>
+          </div>
+        )}
+        {actionNotice && (
+          <div className="ps-alert success" role="status" style={{ marginBottom: 14 }}>
+            <span>{actionNotice}</span>
           </div>
         )}
 
@@ -186,6 +223,11 @@ function UptimeMonitorDetails() {
                 <button type="button" className="ps-btn-dark" onClick={fetchDetails} disabled={loading}>
                   <RefreshCw size={14} className={loading ? "spin" : ""} /> Refresh
                 </button>
+                {monitor.status === "active" && featureEnabled && (
+                  <button type="button" className="ps-btn-white" onClick={handleCheckNow} disabled={checkNowBusy || monitor.inFlightRuns > 0}>
+                    {checkNowBusy ? "Scheduling..." : monitor.inFlightRuns > 0 ? "Check Running" : "Check Now"}
+                  </button>
+                )}
                 {actions?.canPause && featureEnabled && (
                   <button type="button" className="ps-btn-dark" disabled={stateBusy} onClick={() => handleTogglePause("pause")}>
                     {stateBusy ? "Pausing..." : "Pause"}
@@ -196,6 +238,9 @@ function UptimeMonitorDetails() {
                     {stateBusy ? "Resuming..." : "Resume"}
                   </button>
                 )}
+                <button type="button" className="ps-btn-dark" onClick={() => handleExportFormat("pdf")}>
+                  <Download size={14} /> PDF
+                </button>
                 {actions?.canCancel && (
                   <button type="button" className="ps-btn-danger" onClick={() => setShowCancelModal(true)}>
                     <Ban size={14} /> Cancel
@@ -204,10 +249,25 @@ function UptimeMonitorDetails() {
               </>
             }
             metrics={[
-              { label: "Uptime Ratio", value: formatUptimePercent(summary?.uptimePercent), tone: summary?.uptimePercent >= 99 ? "good" : summary?.uptimePercent != null ? "warn" : "neutral" },
-              { label: "Median Latency", value: formatLatency(summary?.p50LatencyMs) },
-              { label: "Tail Latency (p95)", value: formatLatency(summary?.p95LatencyMs) },
-              { label: "Measured Checks", value: `${summary?.measuredChecks ?? 0} (${monitor.failedRuns || 0} failed)` },
+              {
+                label: "Observed Availability",
+                value: formatUptimePercent(summary?.observedAvailabilityPercent ?? summary?.uptimePercent),
+                tone: (summary?.observedAvailabilityPercent ?? summary?.uptimePercent) >= 99 ? "good" : (summary?.observedAvailabilityPercent ?? summary?.uptimePercent) != null ? "warn" : "neutral",
+              },
+              {
+                label: "Monitoring Coverage",
+                value: summary?.monitoringCoveragePercent != null
+                  ? `${summary.monitoringCoveragePercent}% (${summary.missedIntervals || 0} missed)`
+                  : "Pending",
+                tone: (summary?.missedIntervals || 0) > 0 ? "warn" : "good",
+              },
+              {
+                label: "Avg / p95 Latency",
+                value: summary?.percentilesMeaningful
+                  ? `${formatLatency(summary?.averageLatencyMs)} / ${formatLatency(summary?.p95LatencyMs)}`
+                  : formatLatency(summary?.averageLatencyMs),
+              },
+              { label: "Target Checks", value: `${summary?.targetMeasuredChecks ?? summary?.measuredChecks ?? 0} (${monitor.failedRuns || 0} failed)` },
             ]}
             actionsBar={
               <ServiceResultActionsBar
@@ -236,6 +296,24 @@ function UptimeMonitorDetails() {
                   targetId={id}
                   targetLabel={monitor.targetUrl}
                 />
+
+                {summary?.outcomeBreakdown && (
+                  <div className="ps-card" style={{ padding: 16 }}>
+                    <h3 style={{ margin: "0 0 10px", fontSize: 14.5, fontWeight: 600, color: "#fff" }}>Observation State Breakdown</h3>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                      {Object.entries(summary.outcomeBreakdown)
+                        .filter(([, count]) => count > 0)
+                        .map(([key, count]) => {
+                          const badge = formatOutcomeMeta(key);
+                          return (
+                            <span key={key} className={`ps-badge ${badge.tone}`}>
+                              {badge.label}: {count}
+                            </span>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
 
                 <div className="ps-card ps-table-panel-card" style={{ padding: 18 }}>
                   <div className="ps-panel-header-row" style={{ marginBottom: 10 }}>
@@ -317,15 +395,16 @@ function UptimeMonitorDetails() {
                                   )}
                                 </td>
                                 <td>
-                                  {run.errorReason ? (
-                                    <span style={{ color: isNodeFail ? "#fbbf24" : "#fb7185", fontSize: 12 }}>
-                                      {run.failureCategory ? `[${run.failureCategory.replaceAll("_", " ")}] ` : (isNodeFail ? "Node Connection Failure: " : "Target Website Failure: ")}{run.errorReason}
-                                    </span>
-                                  ) : run.availabilitySuccess === true ? (
-                                    <span style={{ color: "#34d399", fontSize: 12 }}>Available (HTTP {run.httpStatus})</span>
-                                  ) : (
-                                    <span style={{ color: "var(--ps-text-dim)", fontSize: 12 }}>{run.status}</span>
-                                  )}
+                                  {(() => {
+                                    const outcome = formatOutcomeMeta(run.outcomeCategory || (run.availabilitySuccess ? "available" : run.status === "failed" ? (isNodeFail ? "node_unavailable" : "target_unavailable") : "unknown"));
+                                    return (
+                                      <div style={{ display: "grid", gap: 4 }}>
+                                        <div><span className={`ps-badge ${outcome.tone}`}>{outcome.label}</span></div>
+                                        {run.errorReason && <span style={{ color: isNodeFail ? "#fbbf24" : "#fb7185", fontSize: 12 }}>{run.errorReason}</span>}
+                                        {run.contentMatched === false && <span style={{ color: "#fb7185", fontSize: 11.5 }}>Expected text missing</span>}
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                                 <td>{new Date(run.completedAt || run.scheduledAt).toLocaleString()}</td>
                               </tr>
@@ -400,17 +479,22 @@ function UptimeMonitorDetails() {
                 <div className="ps-card ps-table-panel-card">
                   <div className="ps-panel-header-row">
                     <h3 style={{ margin: 0, fontSize: 15, fontWeight: 650, color: "#fff" }}>Execution Run Log ({runs.length})</h3>
-                    <button
-                      type="button"
-                      className="ps-btn-dark"
-                      onClick={() => downloadCsv(
-                        `uptime-monitor-${monitor._id}.csv`,
-                        ["Sequence", "Status", "Available", "HTTP Status", "Expected", "Latency (ms)", "Region", "Node Region", "Timestamp", "Error"],
-                        runs.map((r) => [r.sequence, r.status, r.availabilitySuccess === true ? "Yes" : r.availabilitySuccess === false ? "No" : "", r.httpStatus ?? "", r.expectedStatusCode ?? monitor.expectedStatusCode ?? "", r.responseLatencyMs ?? "", r.region || monitor.targetRegion || "", r.nodeRegion || "", r.completedAt || r.scheduledAt || "", r.errorReason || ""])
-                      )}
-                    >
-                      <Download size={13} /> Export CSV
-                    </button>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button type="button" className="ps-btn-dark" onClick={() => handleExportFormat("html")}>
+                        <Download size={13} /> Export HTML
+                      </button>
+                      <button
+                        type="button"
+                        className="ps-btn-dark"
+                        onClick={() => downloadCsv(
+                          `uptime-monitor-${monitor._id}.csv`,
+                          ["Sequence", "Status", "Outcome", "Available", "HTTP Status", "Expected", "Latency (ms)", "Region", "Node Region", "Timestamp", "Error"],
+                          runs.map((r) => [r.sequence, r.status, r.outcomeCategory || "", r.availabilitySuccess === true ? "Yes" : r.availabilitySuccess === false ? "No" : "", r.httpStatus ?? "", r.expectedStatusCode ?? monitor.expectedStatusCode ?? "", r.responseLatencyMs ?? "", r.region || monitor.targetRegion || "", r.nodeRegion || "", r.completedAt || r.scheduledAt || "", r.errorReason || ""])
+                        )}
+                      >
+                        <Download size={13} /> Export CSV
+                      </button>
+                    </div>
                   </div>
                   <div className="ps-table-wrapper">
                     <table className="ps-data-table">

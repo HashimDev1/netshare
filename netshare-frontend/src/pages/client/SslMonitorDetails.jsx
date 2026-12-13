@@ -4,7 +4,7 @@ import axiosInstance from '../../api/axiosInstance';
 import ClientLayout from '../../layouts/ClientLayout';
 import { useSocket } from '../../context/socketState';
 import { actualRefundCredits, certStatusLabel, classifySslHealth, displayTimestamp, formatIssuerShort, formatSslExpiration } from './sslMonitorView';
-import { downloadCsv, downloadJson } from './monitorExport';
+import { downloadCsv, downloadJson, triggerBlobDownload } from './monitorExport';
 import { EvidenceChart } from './ResultEvidence';
 import ServiceAiInsightCard from '../../components/client/ServiceAiInsightCard';
 import ServiceResultActionsBar from '../../components/client/ServiceResultActionsBar';
@@ -25,6 +25,9 @@ export default function SslMonitorDetails() {
   const [revision, setRevision] = useState(0);
   const [runPage, setRunPage] = useState(1);
   const [activeTab, setActiveTab] = useState('overview');
+  const [checkingNow, setCheckingNow] = useState(false);
+  const [alertBusy, setAlertBusy] = useState(false);
+  const [alertSaved, setAlertSaved] = useState('');
 
   const load = useCallback(async signal => {
     setLoading(true);
@@ -105,6 +108,52 @@ export default function SslMonitorDetails() {
     }
   };
 
+  const handleCheckNow = async () => {
+    try {
+      setCheckingNow(true);
+      setCancelError('');
+      await axiosInstance.post(`/ssl-monitors/${encodeURIComponent(id)}/check-now`);
+      setRevision(v => v + 1);
+    } catch (err) {
+      setCancelError(err.response?.data?.message || err.message || 'Could not schedule immediate SSL check.');
+    } finally {
+      setCheckingNow(false);
+    }
+  };
+
+  const handleDownloadReport = async format => {
+    try {
+      const res = await axiosInstance.get(`/ssl-monitors/${encodeURIComponent(id)}/report?format=${format}`, { responseType: 'blob' });
+      const mimeMap = {
+        pdf: 'application/pdf',
+        html: 'text/html;charset=utf-8',
+        csv: 'text/csv;charset=utf-8',
+        json: 'application/json;charset=utf-8',
+      };
+      triggerBlobDownload(`netshare-ssl-${monitor?.hostname || id}.${format}`, res.data, mimeMap[format] || 'application/octet-stream');
+    } catch (err) {
+      setCancelError(err.response?.data?.message || `Failed to export ${format.toUpperCase()} report.`);
+    }
+  };
+
+  const handleAlertPrefToggle = async (key, value) => {
+    if (!monitor) return;
+    try {
+      setAlertBusy(true);
+      setAlertSaved('');
+      const nextPrefs = { ...(monitor.alertPreferences || {}), [key]: value };
+      const res = await axiosInstance.put(`/ssl-monitors/${encodeURIComponent(id)}/alerts`, { alertPreferences: nextPrefs });
+      if (res.data?.monitor) {
+        setData(prev => ({ ...prev, monitor: res.data.monitor }));
+        setAlertSaved('Alert preferences saved.');
+      }
+    } catch (err) {
+      setCancelError(err.response?.data?.message || 'Could not update SSL alert preferences.');
+    } finally {
+      setAlertBusy(false);
+    }
+  };
+
   return (
     <ClientLayout pageTitle="SSL Certificate Intelligence" pageSubtitle="Certificate status, expiration & TLS checks">
       <main className="ec-page">
@@ -118,10 +167,11 @@ export default function SslMonitorDetails() {
         {loading && !monitor && <div className="ec-empty">Loading SSL certificate observations…</div>}
 
         {monitor && (() => {
-          const obsStatus = certStatusLabel(monitor.lastCertificateStatus);
-          const obsTone = monitor.lastCertificateStatus === 'valid'
+          const effectiveStatus = monitor.lastAnalysisStatus || monitor.lastCertificateStatus;
+          const obsStatus = certStatusLabel(effectiveStatus);
+          const obsTone = ['valid', 'renewed'].includes(effectiveStatus)
             ? 'good'
-            : ['expiring_soon', 'changed', 'pending'].includes(monitor.lastCertificateStatus)
+            : ['expiring_soon', 'changed', 'pending'].includes(effectiveStatus)
               ? 'warn'
               : 'bad';
           const scheduleNotice = monitor.status === 'budget_exhausted'
@@ -148,6 +198,11 @@ export default function SslMonitorDetails() {
               headerActions={
                 <>
                   <button type="button" className="ps-btn-dark" disabled={loading} onClick={() => setRevision(v => v + 1)}>Refresh</button>
+                  {monitor.status === 'active' && monitor.inFlightRuns === 0 && enabled && (
+                    <button type="button" className="ps-btn-white" disabled={checkingNow} onClick={handleCheckNow}>{checkingNow ? 'Checking…' : 'Check Now'}</button>
+                  )}
+                  <button type="button" className="ps-btn-dark" onClick={() => handleDownloadReport('pdf')}>PDF</button>
+                  <button type="button" className="ps-btn-dark" onClick={() => handleDownloadReport('html')}>HTML</button>
                   {canPause && <button type="button" className="ps-btn-dark" disabled={stateBusy} onClick={() => togglePause('pause')}>{stateBusy ? 'Pausing…' : 'Pause'}</button>}
                   {canResume && <button type="button" className="ps-btn-white" disabled={stateBusy} onClick={() => togglePause('resume')}>{stateBusy ? 'Resuming…' : 'Resume'}</button>}
                   {canCancel && <button type="button" className="ps-btn-danger" onClick={() => setShowConfirm(true)}>Cancel</button>}
@@ -155,8 +210,8 @@ export default function SslMonitorDetails() {
               }
               metrics={[
                 { label: 'Certificate Status', value: obsStatus, tone: obsTone },
-                { label: 'Expires In', value: formatSslExpiration(monitor.lastDaysRemaining, monitor.lastCertificateStatus, monitor.lastValidTo), tone: monitor.lastDaysRemaining != null && monitor.lastDaysRemaining <= (monitor.warningDays || 14) ? 'warn' : 'neutral' },
-                { label: 'Completed Checks', value: summary?.measuredChecks ?? monitor.completedRuns ?? 0 },
+                { label: 'Expires In', value: formatSslExpiration(monitor), tone: monitor.lastDaysRemaining != null && monitor.lastDaysRemaining <= (monitor.warningDays || 14) ? 'warn' : 'neutral' },
+                { label: 'Coverage', value: summary?.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}% (${summary.measuredChecks}/${summary.scheduledExpectedChecks})` : (summary?.measuredChecks ?? monitor.completedRuns ?? 0) },
                 { label: 'Monitor State', value: monitor.status?.replaceAll('_', ' ') || 'Active' },
               ]}
               actionsBar={
@@ -189,6 +244,32 @@ export default function SslMonitorDetails() {
                     </section>
                   )}
 
+                  {summary?.missedIntervals > 0 && (
+                    <div className="ps-alert" role="status">
+                      <span>{summary.missedIntervals} scheduled SSL check(s) delayed or missed ({summary.monitoringCoveragePercent ?? 0}% coverage) due to offline node windows or infrastructure sleep.</span>
+                    </div>
+                  )}
+
+                  <section className="ec-panel">
+                    <div className="ec-panel-heading">
+                      <div><h2>Certificate Verification Posture</h2></div>
+                      <span>{monitor.lastTlsProtocol || 'TLS pending'}</span>
+                    </div>
+                    <div className="ec-progress-breakdown" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
+                      <div><span>Issuer</span><strong style={{ display: 'block' }}>{formatIssuerShort(monitor.lastIssuer)}</strong></div>
+                      <div><span>Hostname Match</span><strong style={{ display: 'block' }}>{monitor.lastHostnameMatch === true ? 'Matched' : monitor.lastHostnameMatch === false ? 'Mismatch' : 'Pending'}</strong></div>
+                      <div><span>Chain Trust</span><strong style={{ display: 'block' }}>{monitor.lastIsSelfSigned ? 'Self-signed' : monitor.lastChainTrusted === true ? 'CA Trusted' : monitor.lastChainTrusted === false ? 'Untrusted Chain' : 'Pending'}</strong></div>
+                      <div><span>Fingerprint Continuity</span><strong style={{ display: 'block' }}>{monitor.lastRenewalDetected ? 'Renewed (Valid)' : monitor.certificateChanged ? 'Fingerprint Changed' : 'Consistent'}</strong></div>
+                    </div>
+                    {Array.isArray(monitor.lastSubjectAltNames) && monitor.lastSubjectAltNames.length > 0 && (
+                      <div style={{ marginTop: 12, fontSize: 12, color: 'var(--ps-text-muted)' }}>
+                        <strong>Subject Alternative Names ({monitor.lastSubjectAltNames.length}):</strong>{' '}
+                        {monitor.lastSubjectAltNames.slice(0, 10).join(', ')}
+                        {monitor.lastSubjectAltNames.length > 10 ? ` (+${monitor.lastSubjectAltNames.length - 10} more)` : ''}
+                      </div>
+                    )}
+                  </section>
+
                   <ServiceAiInsightCard
                     serviceType="SSL_CERTIFICATE_MONITOR"
                     targetId={id}
@@ -204,7 +285,7 @@ export default function SslMonitorDetails() {
                         <div className="ec-panel-heading">
                           <div><h2>Expiration Window</h2></div>
                           <strong style={{ color: monitor.lastDaysRemaining <= (monitor.warningDays || 14) ? '#fbbf24' : '#34d399' }}>
-                            {formatSslExpiration(monitor.lastDaysRemaining, monitor.lastCertificateStatus, monitor.lastValidTo)}
+                            {formatSslExpiration(monitor)}
                           </strong>
                         </div>
                         <progress
@@ -234,8 +315,37 @@ export default function SslMonitorDetails() {
                       <div><span>Issuer</span><strong style={{ display: 'block', wordBreak: 'break-all' }} title={monitor.lastIssuer || ''}>{formatIssuerShort(monitor.lastIssuer)}</strong></div>
                       <div><span>Valid From</span><strong style={{ display: 'block' }}>{displayTimestamp(monitor.lastValidFrom)}</strong></div>
                       <div><span>Valid To</span><strong style={{ display: 'block' }}>{displayTimestamp(monitor.lastValidTo)}</strong></div>
-                      <div><span>Hostname Validation</span><strong style={{ display: 'block' }}>{monitor.lastTrusted === true ? 'Trusted & Domain Matched' : monitor.lastTrusted === false ? 'Failed Verification' : 'Pending'}</strong></div>
+                      <div><span>Hostname Validation</span><strong style={{ display: 'block' }}>{monitor.lastHostnameMatch === true ? 'Domain Matched' : monitor.lastHostnameMatch === false ? 'Hostname Mismatch' : (monitor.lastTrusted === true ? 'Trusted & Domain Matched' : 'Pending')}</strong></div>
                       <div><span>Next Scheduled Check</span><strong style={{ display: 'block' }}>{monitor.nextRunAt ? displayTimestamp(monitor.nextRunAt) : 'None remaining'}</strong></div>
+                    </div>
+                  </section>
+
+                  <section className="ec-panel">
+                    <div className="ec-panel-heading">
+                      <div><h2>Alert Preferences</h2></div>
+                      {alertSaved && <span style={{ fontSize: 12, color: 'var(--ps-emerald)' }}>{alertSaved}</span>}
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 13 }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.notifyOnExpiringSoon !== false} onChange={e => handleAlertPrefToggle('notifyOnExpiringSoon', e.target.checked)} />
+                        <span>Expiring soon</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.notifyOnExpired !== false} onChange={e => handleAlertPrefToggle('notifyOnExpired', e.target.checked)} />
+                        <span>Expired certificate</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.notifyOnHostnameMismatch !== false} onChange={e => handleAlertPrefToggle('notifyOnHostnameMismatch', e.target.checked)} />
+                        <span>Hostname mismatch</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.notifyOnRenewal !== false} onChange={e => handleAlertPrefToggle('notifyOnRenewal', e.target.checked)} />
+                        <span>Certificate renewals</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.emailEnabled !== false} onChange={e => handleAlertPrefToggle('emailEnabled', e.target.checked)} />
+                        <span>Brevo email alerts</span>
+                      </label>
                     </div>
                   </section>
 
@@ -251,8 +361,8 @@ export default function SslMonitorDetails() {
                         {changeEvents.map(ev => (
                           <li key={ev._id || ev.sequence}>
                             <strong>Check #{ev.sequence}</strong> ({displayTimestamp(ev.completedAt || ev.scheduledAt)}) —{' '}
-                            {ev.issuerChanged ? `Issuer changed to ${ev.issuer || 'unknown'}` : 'Certificate fingerprint rotated'}{' '}
-                            ({ev.certificateStatus || ev.status})
+                            {ev.renewalDetected ? 'Certificate renewed cleanly' : ev.issuerChanged ? `Issuer changed to ${ev.issuer || 'unknown'}` : 'Certificate fingerprint rotated'}{' '}
+                            ({certStatusLabel(ev.analysisStatus || ev.certificateStatus || ev.status)})
                           </li>
                         ))}
                       </ul>

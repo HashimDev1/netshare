@@ -12,6 +12,8 @@ import {
 } from "../../utils/regionOptions";
 import {
   CONTENT_CHANGE_MONITOR_LIMITS,
+  CONTENT_CHANGE_SENSITIVITIES,
+  CONTENT_OBJECTIVE_CATEGORIES,
   generateContentChangeIdempotencyKey,
   isContentChangeMonitorCreationEnabled,
   validateContentChangeInput,
@@ -36,9 +38,23 @@ function CreateContentChangeMonitor() {
   const [searchParams] = useSearchParams();
   const availability = useRegionAvailability();
 
+  const [mode, setMode] = useState("single");
   const [form, setForm] = useState(() => ({
+    name: "",
     targetUrl: searchParams.get("targetUrl") || "",
+    urlsText: searchParams.get("targetUrl") || "",
     targetRegion: searchParams.get("targetRegion") || "",
+    targetRegions: searchParams.get("targetRegion") ? [searchParams.get("targetRegion")] : [],
+    objectiveCategory: "general",
+    objective: "",
+    sectionSelector: "",
+    sensitivity: "medium",
+    watchKeywordsText: "",
+    emailEnabled: true,
+    notifyOnMeaningfulChange: true,
+    notifyOnPriceChange: true,
+    notifyOnAvailabilityChange: true,
+    notifyOnKeywords: true,
     intervalMinutes: Number(searchParams.get("intervalMinutes")) || 60,
     maxRuns: Number(searchParams.get("maxRuns")) || 50,
     creditBudget: Number(searchParams.get("creditBudget")) || 500,
@@ -47,6 +63,13 @@ function CreateContentChangeMonitor() {
   const availableCountries = getAvailableCountries(availability.regions);
   const hasAvailableCountry = availableCountries.length > 0;
   const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion);
+  const selectedRegions = mode === "project"
+    ? (form.targetRegions.length ? form.targetRegions : (activeRegion ? [activeRegion] : []))
+    : (activeRegion ? [activeRegion] : []);
+  const projectUrls = form.urlsText
+    .split(/[\r\n,]+/)
+    .map((u) => u.trim())
+    .filter(Boolean);
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [walletBalance, setWalletBalance] = useState(null);
@@ -151,6 +174,69 @@ function CreateContentChangeMonitor() {
       setSubmitError("Content change monitoring is currently unavailable.");
       return;
     }
+    const watchKeywords = form.watchKeywordsText
+      .split(/[,;\r\n]+/)
+      .map((k) => k.trim())
+      .filter(Boolean)
+      .slice(0, 15);
+    const alertPreferences = {
+      notifyOnMeaningfulChange: form.notifyOnMeaningfulChange,
+      notifyOnPriceChange: form.notifyOnPriceChange,
+      notifyOnAvailabilityChange: form.notifyOnAvailabilityChange,
+      notifyOnKeywords: form.notifyOnKeywords,
+      emailEnabled: form.emailEnabled,
+    };
+
+    if (mode === "project") {
+      if (!form.name.trim()) {
+        setFieldErrors({ name: "Project name is required." });
+        return;
+      }
+      if (!projectUrls.length || projectUrls.length > 25) {
+        setFieldErrors({ urlsText: "Provide between 1 and 25 valid HTTPS URLs (one per line)." });
+        return;
+      }
+      if (!selectedRegions.length) {
+        setFieldErrors({ targetRegion: "Select at least one online region." });
+        return;
+      }
+      const requiredBudget = perRunCredits ? projectUrls.length * selectedRegions.length * perRunCredits * Number(form.maxRuns || 1) : Number(form.creditBudget || 0);
+      const effectiveLimit = Number(form.creditBudget) || requiredBudget;
+      if (walletBalance !== null && walletBalance < effectiveLimit) {
+        setSubmitError(`Insufficient wallet balance (${walletBalance} credits available; ${effectiveLimit} requested).`);
+        return;
+      }
+      try {
+        setSubmitting(true);
+        setSubmitError("");
+        const idempotencyKey = generateContentChangeIdempotencyKey();
+        await axiosInstance.post(
+          "/content-change-monitors/projects",
+          {
+            name: form.name.trim(),
+            targetUrls: projectUrls,
+            targetRegions: selectedRegions,
+            objectiveCategory: form.objectiveCategory,
+            objective: form.objective.trim() || undefined,
+            sectionSelector: form.sectionSelector.trim() || undefined,
+            sensitivity: form.sensitivity,
+            watchKeywords,
+            alertPreferences,
+            intervalMinutes: Number(form.intervalMinutes),
+            maxRunsPerMonitor: Number(form.maxRuns),
+            creditLimit: effectiveLimit,
+          },
+          { headers: { "Idempotency-Key": idempotencyKey } }
+        );
+        navigate("/client/content-monitors");
+      } catch (err) {
+        setSubmitError(err.response?.data?.message || err.message || "Failed to create monitoring project.");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const { valid, errors } = validateContentChangeInput(
       { ...form, targetRegion: activeRegion },
       perRunCredits
@@ -170,8 +256,15 @@ function CreateContentChangeMonitor() {
       const res = await axiosInstance.post(
         "/content-change-monitors",
         {
+          ...(form.name.trim() ? { name: form.name.trim() } : {}),
           targetUrl: form.targetUrl.trim(),
           targetRegion: activeRegion,
+          objectiveCategory: form.objectiveCategory,
+          ...(form.objective.trim() ? { objective: form.objective.trim() } : {}),
+          ...(form.sectionSelector.trim() ? { sectionSelector: form.sectionSelector.trim() } : {}),
+          sensitivity: form.sensitivity,
+          watchKeywords,
+          alertPreferences,
           intervalMinutes: Number(form.intervalMinutes),
           maxRuns: Number(form.maxRuns),
           creditBudget: Number(form.creditBudget),
@@ -216,43 +309,124 @@ function CreateContentChangeMonitor() {
 
         <form className="ec-form-layout" onSubmit={handleSubmit} noValidate>
           <section className="ec-panel ec-form">
+            <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={mode === "single" ? "ps-btn-white" : "ps-btn-dark"}
+                onClick={() => setMode("single")}
+              >
+                Single Page Monitor
+              </button>
+              <button
+                type="button"
+                className={mode === "project" ? "ps-btn-white" : "ps-btn-dark"}
+                onClick={() => setMode("project")}
+              >
+                Multi-Page Project
+              </button>
+            </div>
+
             <div className="ec-form-grid">
-              <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
-                <span>Target HTTPS URL</span>
-                <input
-                  type="url"
-                  placeholder="https://example.com/pricing"
-                  value={form.targetUrl}
-                  onChange={(e) => handleChange("targetUrl", e.target.value)}
-                  aria-invalid={Boolean(fieldErrors.targetUrl)}
-                  disabled={submitting || !creationEnabled}
-                />
-                {fieldErrors.targetUrl && <small className="ec-field-error">{fieldErrors.targetUrl}</small>}
-              </label>
+              {mode === "project" ? (
+                <>
+                  <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                    <span>Project name</span>
+                    <input
+                      type="text"
+                      placeholder="e.g. Competitor Pricing & Policy Watch"
+                      value={form.name}
+                      onChange={(e) => handleChange("name", e.target.value)}
+                      disabled={submitting || !creationEnabled}
+                    />
+                    {fieldErrors.name && <small className="ec-field-error">{fieldErrors.name}</small>}
+                  </label>
+                  <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                    <span>Webpage HTTPS URLs (one per line, up to 25)</span>
+                    <textarea
+                      rows={4}
+                      placeholder={"https://example.com/pricing\nhttps://example.com/terms\nhttps://example.com/changelog"}
+                      value={form.urlsText}
+                      onChange={(e) => handleChange("urlsText", e.target.value)}
+                      disabled={submitting || !creationEnabled}
+                    />
+                    {fieldErrors.urlsText && <small className="ec-field-error">{fieldErrors.urlsText}</small>}
+                  </label>
+                  <div className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                    <span>Execution regions</span>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+                      {availableCountries.length ? availableCountries.map((country) => {
+                        const rName = country.countryName || country.region;
+                        const checked = selectedRegions.includes(rName);
+                        return (
+                          <label key={rName} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: "1px solid var(--ps-border-subtle)", borderRadius: 8, fontSize: 12.5, cursor: "pointer" }}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const next = checked ? selectedRegions.filter((r) => r !== rName) : [...selectedRegions, rName].slice(0, 5);
+                                handleChange("targetRegions", next);
+                              }}
+                            />
+                            <span>{formatRegionOptionLabel(country)}</span>
+                          </label>
+                        );
+                      }) : <small style={{ color: "var(--ps-text-muted)" }}>No active regions online</small>}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                    <span>Target HTTPS URL</span>
+                    <input
+                      type="url"
+                      placeholder="https://example.com/pricing"
+                      value={form.targetUrl}
+                      onChange={(e) => handleChange("targetUrl", e.target.value)}
+                      aria-invalid={Boolean(fieldErrors.targetUrl)}
+                      disabled={submitting || !creationEnabled}
+                    />
+                    {fieldErrors.targetUrl && <small className="ec-field-error">{fieldErrors.targetUrl}</small>}
+                  </label>
+
+                  <label className="ec-field">
+                    <span>Execution region</span>
+                    <select
+                      value={activeRegion}
+                      onChange={(e) => handleChange("targetRegion", e.target.value)}
+                      disabled={submitting || !creationEnabled || !hasAvailableCountry}
+                    >
+                      {availability.regions?.length > 0 ? (
+                        availability.regions.map((country) => {
+                          const name = country.countryName || country.region;
+                          return (
+                            <option key={country.countryCode || name} value={name} disabled={!country.available}>
+                              {formatRegionOptionLabel(country)}
+                            </option>
+                          );
+                        })
+                      ) : (
+                        <option value="">
+                          {availability.loading ? "Checking live regions..." : "No active regions available"}
+                        </option>
+                      )}
+                    </select>
+                    {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
+                  </label>
+                </>
+              )}
 
               <label className="ec-field">
-                <span>Execution region</span>
+                <span>Monitoring objective</span>
                 <select
-                  value={activeRegion}
-                  onChange={(e) => handleChange("targetRegion", e.target.value)}
-                  disabled={submitting || !creationEnabled || !hasAvailableCountry}
+                  value={form.objectiveCategory}
+                  onChange={(e) => handleChange("objectiveCategory", e.target.value)}
+                  disabled={submitting || !creationEnabled}
                 >
-                  {availability.regions?.length > 0 ? (
-                    availability.regions.map((country) => {
-                      const name = country.countryName || country.region;
-                      return (
-                        <option key={country.countryCode || name} value={name} disabled={!country.available}>
-                          {formatRegionOptionLabel(country)}
-                        </option>
-                      );
-                    })
-                  ) : (
-                    <option value="">
-                      {availability.loading ? "Checking live regions..." : "No active regions available"}
-                    </option>
-                  )}
+                  {CONTENT_OBJECTIVE_CATEGORIES.map((opt) => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
                 </select>
-                {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
               </label>
 
               <label className="ec-field">
@@ -272,7 +446,7 @@ function CreateContentChangeMonitor() {
               </label>
 
               <label className="ec-field">
-                <span>Credit budget</span>
+                <span>{mode === "project" ? "Total project credit budget" : "Credit budget"}</span>
                 <input
                   type="number"
                   min={perRunCredits || 1}
@@ -284,15 +458,50 @@ function CreateContentChangeMonitor() {
                 />
                 {fieldErrors.creditBudget && <small className="ec-field-error">{fieldErrors.creditBudget}</small>}
               </label>
+
+              <label className="ec-field">
+                <span>Sensitivity</span>
+                <select
+                  value={form.sensitivity}
+                  onChange={(e) => handleChange("sensitivity", e.target.value)}
+                  disabled={submitting || !creationEnabled}
+                >
+                  {CONTENT_CHANGE_SENSITIVITIES.map((s) => (
+                    <option key={s.value} value={s.value}>{s.label}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="ec-field">
+                <span>Section selector (optional CSS)</span>
+                <input
+                  type="text"
+                  placeholder="e.g. #pricing, main, .product-offer"
+                  value={form.sectionSelector}
+                  onChange={(e) => handleChange("sectionSelector", e.target.value)}
+                  disabled={submitting || !creationEnabled}
+                />
+              </label>
+
+              <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                <span>Watched keywords (optional, comma-separated)</span>
+                <input
+                  type="text"
+                  placeholder="e.g. price, out of stock, privacy, launch"
+                  value={form.watchKeywordsText}
+                  onChange={(e) => handleChange("watchKeywordsText", e.target.value)}
+                  disabled={submitting || !creationEnabled}
+                />
+              </label>
             </div>
 
             <details style={{ marginTop: 16 }}>
               <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--ps-text-secondary)", fontWeight: 500 }}>
-                Advanced Settings
+                Advanced Settings &amp; Alert Triggers
               </summary>
               <div className="ec-form-grid" style={{ marginTop: 12 }}>
                 <label className="ec-field">
-                  <span>Maximum scheduled checks</span>
+                  <span>Maximum scheduled checks{mode === "project" ? " (per page)" : ""}</span>
                   <input
                     type="number"
                     min={1}
@@ -315,6 +524,36 @@ function CreateContentChangeMonitor() {
                     disabled={submitting || !creationEnabled}
                   />
                 </label>
+
+                <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                  <span>Goal description (optional)</span>
+                  <input
+                    type="text"
+                    placeholder="What specific update matters to your business?"
+                    value={form.objective}
+                    onChange={(e) => handleChange("objective", e.target.value)}
+                    disabled={submitting || !creationEnabled}
+                  />
+                </label>
+
+                <div className="ec-field" style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", gap: 14 }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                    <input type="checkbox" checked={form.emailEnabled} onChange={(e) => handleChange("emailEnabled", e.target.checked)} />
+                    <span>Email notifications</span>
+                  </label>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                    <input type="checkbox" checked={form.notifyOnPriceChange} onChange={(e) => handleChange("notifyOnPriceChange", e.target.checked)} />
+                    <span>Pricing shifts</span>
+                  </label>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                    <input type="checkbox" checked={form.notifyOnAvailabilityChange} onChange={(e) => handleChange("notifyOnAvailabilityChange", e.target.checked)} />
+                    <span>Availability changes</span>
+                  </label>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                    <input type="checkbox" checked={form.notifyOnKeywords} onChange={(e) => handleChange("notifyOnKeywords", e.target.checked)} />
+                    <span>Watched keyword alerts</span>
+                  </label>
+                </div>
               </div>
             </details>
           </section>

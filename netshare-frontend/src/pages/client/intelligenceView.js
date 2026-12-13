@@ -1,9 +1,13 @@
 export function validateResearchProjectForm(form) {
   const title = String(form?.title || "").trim();
   const objective = String(form?.objective || "").trim();
-  const startUrl = String(form?.startUrl || "").trim();
-  const maxPages = Number.parseInt(form?.maxPages ?? 15, 10);
-  const crawlDepth = Number.parseInt(form?.crawlDepth ?? 1, 10);
+  const researchMode = form?.researchMode || "objective_research";
+  const rawSeeds = Array.isArray(form?.seedUrls) && form.seedUrls.length > 0
+    ? form.seedUrls
+    : (form?.startUrl ? [form.startUrl] : []);
+  const startUrl = String(rawSeeds[0] || form?.startUrl || "").trim();
+  const maxPages = Number.parseInt(form?.maxPages ?? 10, 10);
+  const crawlDepth = Number.parseInt(form?.crawlDepth ?? 2, 10);
   const maxCreditBudget = Number(form?.maxCreditBudget ?? 0);
 
   if (title.length < 3 || title.length > 180) {
@@ -12,14 +16,20 @@ export function validateResearchProjectForm(form) {
   if (objective.length < 10 || objective.length > 2500) {
     return "Research objective must be between 10 and 2500 characters.";
   }
-  let parsed;
-  try {
-    parsed = new URL(startUrl);
-  } catch {
-    return "Enter a valid public HTTP or HTTPS starting URL.";
+  if (researchMode === "multi_url" && rawSeeds.length === 0) {
+    return "Enter at least one public HTTP or HTTPS URL for Multi-URL research.";
   }
-  if (!["http:", "https:"].includes(parsed.protocol)) {
-    return "Only http:// and https:// public URLs are allowed.";
+  const urlsToCheck = rawSeeds.length > 0 ? rawSeeds : [startUrl];
+  for (const candidateUrl of urlsToCheck) {
+    let parsed;
+    try {
+      parsed = new URL(String(candidateUrl || "").trim());
+    } catch {
+      return `Enter a valid public HTTP or HTTPS URL${urlsToCheck.length > 1 ? ` (${candidateUrl})` : ""}.`;
+    }
+    if (!["http:", "https:"].includes(parsed.protocol)) {
+      return "Only http:// and https:// public URLs are allowed.";
+    }
   }
   if (!form?.targetRegion) {
     return "Select an active execution region.";
@@ -344,8 +354,10 @@ export function normalizeCompareUrls(urls = []) {
 
 export function buildInvestigationPlanRoute({
   mode = "research",
+  researchMode = "objective_research",
   objective = "",
   startUrl = "",
+  seedUrls = [],
   compareUrls = [],
   selectedProjectIds = [],
   targetRegion = "",
@@ -436,7 +448,8 @@ export function buildInvestigationPlanRoute({
   }
 
   // Default: research
-  if (cleanUrl) {
+  const hasSeedUrls = Array.isArray(seedUrls) && seedUrls.some((u) => String(u || "").trim());
+  if (cleanUrl || (researchMode === "multi_url" && hasSeedUrls)) {
     return { kind: "create_project", frequencyMinutes: null };
   }
   if (cleanObjective.length < 3) {

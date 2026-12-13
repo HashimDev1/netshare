@@ -16,7 +16,11 @@ import TestingTask from '../models/TestingTask.js';
 import config from '../config/env.js';
 import logger from '../lib/logger.js';
 import { enqueueTask } from './taskQueueService.js';
-import { scheduleNextContentChangeRun, isContentChangeMonitorExecutable } from './contentChangeMonitorService.js';
+import {
+  scheduleNextContentChangeRun,
+  isContentChangeMonitorExecutable,
+  recoverStaleContentChangeRuns,
+} from './contentChangeMonitorService.js';
 
 const BATCH_SIZE      = 25;
 const RECONCILE_LIMIT = 100;
@@ -26,16 +30,30 @@ export const runContentChangeSchedulerTick = async (now = new Date()) => {
   if (!isContentChangeMonitorExecutable()) return { scheduled: 0, enqueued: 0 };
   let scheduled = 0;
   let enqueued  = 0;
+  try {
+    await recoverStaleContentChangeRuns(now, 10);
+  } catch (error) {
+    logger.warn({ err: error }, 'Content change stale recovery check failed');
+  }
   const enqueuedTaskIds = new Set();
 
   const due = await ContentChangeMonitor.find({
     status: 'active',
+    deletedAt: null,
     nextRunAt: { $lte: now },
     inFlightRuns: 0,
-  }).sort({ nextRunAt: 1 }).limit(BATCH_SIZE).select('_id').lean();
+  }).sort({ nextRunAt: 1 }).limit(BATCH_SIZE).select('_id targetUrl').lean();
 
+  const seenHostsThisTick = new Set();
   for (const candidate of due) {
     try {
+      let hostKey = '';
+      try { hostKey = new URL(candidate.targetUrl).hostname.toLowerCase(); } catch {}
+      if (hostKey && seenHostsThisTick.has(hostKey)) {
+        // Per-domain burst throttling: defer same host to next tick rather than spiking target
+        continue;
+      }
+      if (hostKey) seenHostsThisTick.add(hostKey);
       const claimed = await scheduleNextContentChangeRun(candidate._id, now);
       if (!claimed) continue;
       scheduled += 1;

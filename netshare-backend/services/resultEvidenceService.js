@@ -85,7 +85,16 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
   const executions = records.map(record => ({
     execution: record.execution, success: typeof record.success === 'boolean' ? record.success : null,
     statusCode: measured(record.statusCode), latencyMs: measured(record.latencyMs),
-    ttfbMs: measured(record.ttfbMs), responseSizeBytes: measured(record.responseSizeBytes),
+    ttfbMs: measured(record.ttfbMs),
+    dnsLookupMs: measured(record.dnsLookupMs ?? record.serviceEvidence?.dnsLookupMs),
+    tcpConnectMs: measured(record.tcpConnectMs ?? record.serviceEvidence?.tcpConnectMs),
+    tlsHandshakeMs: measured(record.tlsHandshakeMs ?? record.serviceEvidence?.tlsHandshakeMs),
+    contentDownloadMs: measured(record.contentDownloadMs ?? record.serviceEvidence?.contentDownloadMs),
+    redirectCount: Number.isInteger(record.redirectCount ?? record.serviceEvidence?.redirectCount)
+      ? (record.redirectCount ?? record.serviceEvidence?.redirectCount)
+      : null,
+    failureCategory: record.failureCategory || null,
+    responseSizeBytes: measured(record.responseSizeBytes),
     startedAt: record.startedAt || null, completedAt: record.completedAt || null,
     finalUrl: record.finalUrl || null, contentType: record.contentType || null,
     serviceEvidence: record.serviceEvidence || null, tunForwarding: record.tunForwarding || null,
@@ -100,6 +109,17 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
     const time = measured(typed.totalTimeMs);
     if (time !== null) latencies.push(time);
   }
+  const dnsSamples = samples(executions, 'dnsLookupMs');
+  if (!dnsSamples.length && measured(detail.dnsLookupMs) !== null) dnsSamples.push(detail.dnsLookupMs);
+  const tcpSamples = samples(executions, 'tcpConnectMs');
+  if (!tcpSamples.length && measured(detail.tcpConnectMs) !== null) tcpSamples.push(detail.tcpConnectMs);
+  const tlsSamples = samples(executions, 'tlsHandshakeMs');
+  if (!tlsSamples.length && measured(detail.tlsHandshakeMs) !== null) tlsSamples.push(detail.tlsHandshakeMs);
+  const contentDownloadSamples = samples(executions, 'contentDownloadMs');
+  if (!contentDownloadSamples.length && measured(detail.contentDownloadMs) !== null) contentDownloadSamples.push(detail.contentDownloadMs);
+  const redirectSamples = executions
+    .map(row => row?.redirectCount ?? row?.serviceEvidence?.redirectCount)
+    .filter(v => Number.isInteger(v) && v >= 0);
   const ttfb = samples(executions, 'ttfbMs');
   const ttfbValue = typed ? (result.success === true || (typed.ttfbMs ?? typed.tlsHandshakeMs) > 0 ? (typed.ttfbMs ?? typed.tlsHandshakeMs) : null) : detail.ttfbMs;
   if (!ttfb.length && measured(ttfbValue) !== null) ttfb.push(ttfbValue);
@@ -119,24 +139,70 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
   const languages = [...new Set(executions.flatMap(row => [row.serviceEvidence?.contentLanguage, row.serviceEvidence?.htmlLanguage]).filter(Boolean))];
   const serviceName = taskResultService(task);
   const avgLatencyMs = average(latencies);
+  const sortedLatencies = [...latencies].sort((a, b) => a - b);
+  const medianLatencyMs = sortedLatencies.length >= 2
+    ? (sortedLatencies.length % 2 === 1
+      ? sortedLatencies[Math.floor(sortedLatencies.length / 2)]
+      : Math.round(((sortedLatencies[sortedLatencies.length / 2 - 1] + sortedLatencies[sortedLatencies.length / 2]) / 2) * 10) / 10)
+    : null;
+  const stdDevLatencyMs = sortedLatencies.length >= 2 && avgLatencyMs !== null
+    ? Math.round(Math.sqrt(sortedLatencies.reduce((acc, v) => acc + ((v - avgLatencyMs) ** 2), 0) / sortedLatencies.length) * 10) / 10
+    : null;
+  const consistencyScorePercent = stdDevLatencyMs !== null && avgLatencyMs > 0
+    ? Math.max(0, Math.min(100, Math.round((1 - stdDevLatencyMs / avgLatencyMs) * 100)))
+    : null;
+  const failureBreakdown = {};
+  for (const row of executions) {
+    if (row?.success === false) {
+      const errMsg = String(row.error || '').toLowerCase();
+      const cat = row.failureCategory
+        || (row.statusCode >= 400 ? 'http_error'
+          : errMsg.includes('timed out') || errMsg.includes('timeout') ? 'timeout'
+            : errMsg.includes('dns') || errMsg.includes('host lookup') ? 'dns_failure'
+              : errMsg.includes('tls') || errMsg.includes('handshake') || errMsg.includes('certificate') ? 'tls_failure'
+                : 'network_error');
+      failureBreakdown[cat] = (failureBreakdown[cat] || 0) + 1;
+    }
+  }
   const totalBytes = bytes.length ? bytes.reduce((a, b) => a + b, 0) : null;
   const totalLatMs = latencies.reduce((a, b) => a + b, 0);
   const throughputBytesPerSec = totalBytes !== null && totalLatMs > 0
     ? Math.round((totalBytes * 1000) / totalLatMs)
     : null;
+  const successfulExecutions = executions.filter(row => row.success === true).length;
+  const failedExecutions = executions.filter(row => row.success === false).length;
+  const successRatePercent = executions.length
+    ? Math.round((successfulExecutions / executions.length) * 100)
+    : (result?.success === true ? 100 : result ? 0 : null);
+  const hasSocketBreakdown = dnsSamples.length > 0 || tcpSamples.length > 0 || tlsSamples.length > 0;
   const metrics = {
     recordedExecutions: executions.length,
-    successfulExecutions: executions.filter(row => row.success === true).length,
-    failedExecutions: executions.filter(row => row.success === false).length,
+    successfulExecutions,
+    failedExecutions,
+    successRatePercent,
     averageLatencyMs: avgLatencyMs,
+    medianLatencyMs,
     minLatencyMs: latencies.length ? Math.min(...latencies) : null,
     maxLatencyMs: latencies.length ? Math.max(...latencies) : null,
-    p50LatencyMs: percentile(latencies, 0.5),
-    p95LatencyMs: percentile(latencies, 0.95),
-    p99LatencyMs: percentile(latencies, 0.99),
+    stdDevLatencyMs,
+    consistencyScorePercent,
+    p50LatencyMs: latencies.length >= 2 ? percentile(latencies, 0.5) : null,
+    p95LatencyMs: latencies.length >= 5 ? percentile(latencies, 0.95) : null,
+    p99LatencyMs: latencies.length >= 5 ? percentile(latencies, 0.99) : null,
+    percentilesMeaningful: latencies.length >= 5,
     averageTtfbMs: average(ttfb),
+    averageDnsLookupMs: average(dnsSamples),
+    averageTcpConnectMs: average(tcpSamples),
+    averageTlsHandshakeMs: average(tlsSamples),
+    averageContentDownloadMs: average(contentDownloadSamples),
+    redirectCount: redirectSamples.length ? Math.max(...redirectSamples) : null,
+    failureBreakdown,
     latencySamples: latencies.length,
     ttfbSamples: ttfb.length,
+    dnsSamples: dnsSamples.length,
+    tcpSamples: tcpSamples.length,
+    tlsSamples: tlsSamples.length,
+    downloadSamples: contentDownloadSamples.length,
     transferredBytes: totalBytes,
     byteSamples: bytes.length,
     throughputBytesPerSec,
@@ -150,7 +216,9 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
     ...(accessibilitySummary?.limitations || []),
     ...(localizationSummary?.limitations || []),
     ...(serviceName === 'performance_testing' && latencies.length > 0
-      ? ['Measures Android HttpClient request timings over active tunnel — does not isolate DNS/TCP/TLS sockets separately or browser Web Vitals.']
+      ? [hasSocketBreakdown
+        ? 'Measures Android HTTP/socket timings (DNS, TCP, TLS, TTFB, download) over active tunnel — does not represent full browser page load or Web Vitals.'
+        : 'Measures Android HttpClient request timings over active tunnel — DNS/TCP/TLS socket isolation not recorded on this run, and does not represent browser Web Vitals.']
       : []),
   ];
   const status = !result

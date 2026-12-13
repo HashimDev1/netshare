@@ -9,19 +9,46 @@ import { isEcommerceMonitorExecutable, scheduleNextEcommerceObservation } from '
 
 const BATCH_SIZE = 25;
 const RECONCILE_LIMIT = 100;
+const MIN_DOMAIN_INTERVAL_MS = 10_000;
 let schedulerTimer = null;
+const recentDomainDispatch = new Map();
 
 export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
   if (!isEcommerceMonitorExecutable()) return { scheduled: 0, enqueued: 0 };
   let scheduled = 0;
   let enqueued = 0;
+  let rateLimited = 0;
   const enqueuedTaskIds = new Set();
-  const due = await EcommerceMonitor.find({ status: 'active', nextRunAt: { $lte: now }, inFlightRuns: 0 })
-    .sort({ nextRunAt: 1 }).limit(BATCH_SIZE).select('_id').lean();
+  const due = await EcommerceMonitor.find({
+    status: 'active',
+    deletedAt: null,
+    nextRunAt: { $lte: now },
+    inFlightRuns: 0,
+  })
+    .sort({ nextRunAt: 1 })
+    .limit(BATCH_SIZE)
+    .select('_id websiteDomain productUrl')
+    .lean();
+
+  const nowMs = now.getTime();
   for (const candidate of due) {
     try {
+      const domain = candidate.websiteDomain || (() => {
+        try { return new URL(candidate.productUrl).hostname.toLowerCase(); } catch { return ''; }
+      })();
+      if (domain) {
+        const lastAt = recentDomainDispatch.get(domain) || 0;
+        if ((nowMs - lastAt) < MIN_DOMAIN_INTERVAL_MS) {
+          rateLimited += 1;
+          continue;
+        }
+      }
       const claimed = await scheduleNextEcommerceObservation(candidate._id, now);
       if (!claimed) continue;
+      if (domain) {
+        if (recentDomainDispatch.size > 500) recentDomainDispatch.clear();
+        recentDomainDispatch.set(domain, nowMs);
+      }
       scheduled += 1;
       await enqueueTask(claimed.task);
       enqueued += 1;
@@ -41,7 +68,7 @@ export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
     try { await enqueueTask(task); enqueued += 1; }
     catch (error) { logger.warn({ err: error, taskId: String(task._id) }, 'Queued e-commerce observation remains pending'); }
   }
-  return { scheduled, enqueued };
+  return { scheduled, enqueued, ...(rateLimited > 0 ? { rateLimited } : {}) };
 };
 
 export const startEcommerceMonitorScheduler = () => {

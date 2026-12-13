@@ -59,6 +59,8 @@ function UptimeMonitors() {
   const navigate = useNavigate();
   const { socket } = useSocket();
   const [monitors, setMonitors] = useState([]);
+  const [projects, setProjects] = useState([]);
+  const [selectedProjectId, setSelectedProjectId] = useState("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -75,12 +77,14 @@ function UptimeMonitors() {
     try {
       setLoading(true);
       setError("");
-      const [capRes, res] = await Promise.all([
+      const [capRes, res, projRes] = await Promise.all([
         axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} })),
         axiosInstance.get("/uptime-monitors"),
+        axiosInstance.get("/uptime-monitors/projects").catch(() => ({ data: { projects: [] } })),
       ]);
       setFeatureEnabled(isRegionalUptimeMonitorEnabled(capRes.data));
       setMonitors(res.data?.monitors || []);
+      setProjects(projRes.data?.projects || []);
     } catch (err) {
       setError(
         err.response?.data?.message ||
@@ -121,10 +125,11 @@ function UptimeMonitors() {
   const filteredMonitors = useMemo(() => {
     const q = search.trim().toLowerCase();
     const rows = monitors.filter((m) => {
+      if (selectedProjectId !== "all" && String(m.projectId || "") !== selectedProjectId) return false;
       if (statusFilter !== "all" && m.status !== statusFilter) return false;
       if (regionFilter !== "all" && m.targetRegion !== regionFilter) return false;
       if (q) {
-        const hay = `${m.targetUrl || ""} ${m.targetRegion || ""}`.toLowerCase();
+        const hay = `${m.targetUrl || ""} ${m.name || ""} ${m.targetRegion || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -142,7 +147,7 @@ function UptimeMonitors() {
       );
     }
     return rows;
-  }, [monitors, search, statusFilter, regionFilter, sortBy]);
+  }, [monitors, selectedProjectId, search, statusFilter, regionFilter, sortBy]);
 
   const stats = useMemo(() => {
     let availableEndpoints = 0;
@@ -236,6 +241,51 @@ function UptimeMonitors() {
             },
           ]}
         />
+
+        {projects.length > 0 && (
+          <section className="ps-monitor-panel" aria-label="Monitoring projects" style={{ marginBottom: 14 }}>
+            <div className="ps-panel-header-row" style={{ marginBottom: 10 }}>
+              <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600, color: "#fff" }}>
+                Monitoring Projects ({projects.length})
+              </h2>
+              {selectedProjectId !== "all" && (
+                <button type="button" className="ps-btn-dark" style={{ height: 28, fontSize: 12 }} onClick={() => setSelectedProjectId("all")}>
+                  Show all monitors
+                </button>
+              )}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+              {projects.map((proj) => {
+                const isSelected = selectedProjectId === String(proj._id);
+                return (
+                  <div
+                    key={proj._id}
+                    className="ps-card"
+                    style={{
+                      padding: 14,
+                      cursor: "pointer",
+                      borderColor: isSelected ? "var(--ps-emerald)" : "var(--ps-border-subtle)",
+                    }}
+                    onClick={() => setSelectedProjectId(isSelected ? "all" : String(proj._id))}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <strong style={{ color: "#fff", fontSize: 13.5 }}>{proj.name}</strong>
+                      <span className="ps-badge completed">{proj.activeMonitorCount}/{proj.monitorCount} active</span>
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--ps-text-muted)", marginTop: 6 }}>
+                      {proj.targetUrls?.length || 0} website(s) · {proj.targetRegions?.join(", ")}
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginTop: 8 }}>
+                      <span>Avail: <strong>{proj.observedAvailabilityPercent != null ? `${proj.observedAvailabilityPercent}%` : "N/A"}</strong></span>
+                      <span>Coverage: <strong>{proj.monitoringCoveragePercent != null ? `${proj.monitoringCoveragePercent}%` : "N/A"}</strong></span>
+                      {proj.ongoingIncidentsCount > 0 && <span style={{ color: "#fb7185" }}>{proj.ongoingIncidentsCount} active incident</span>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         <section className="ps-monitor-panel" aria-label="Regional uptime monitors">
           <MonitorToolbar

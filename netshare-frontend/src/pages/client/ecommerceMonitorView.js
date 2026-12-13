@@ -106,6 +106,21 @@ export function formatPriceDelta(currentMinor, previousMinor, currency, exponent
   return formatted === 'Not recorded' ? null : `${sign}${formatted}`;
 }
 
+export const CONDITION_OPTIONS = [
+  { value: 'unknown', label: 'Unspecified' },
+  { value: 'new', label: 'New' },
+  { value: 'refurbished', label: 'Refurbished' },
+  { value: 'used', label: 'Used / Pre-owned' },
+  { value: 'open_box', label: 'Open Box' },
+];
+
+export const MATCH_STATUS_META = {
+  verified: { label: 'Verified Match', tone: 'good' },
+  probable: { label: 'Probable Match', tone: 'warn' },
+  unconfirmed: { label: 'Unconfirmed', tone: 'neutral' },
+  different: { label: 'Different Product', tone: 'bad' },
+};
+
 export function classifyEcommerceHealth(monitor) {
   if (!monitor?.lastFailureCategory && !monitor?.lastErrorReason) return null;
   const cat = monitor.lastFailureCategory || 'network_error';

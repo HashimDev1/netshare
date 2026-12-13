@@ -26,12 +26,18 @@ import {
   askResearchAgent,
   cancelAgentRun,
   compareCollectedSources,
+  createCrossServiceWorkflowPlan,
   createResearchPlanForObjective,
+  generateProjectAiAnalysis,
   invokeAgentTool,
+  listWorkflowTemplates,
   resumeAgentSessionAfterCollection,
   searchCollectionDocuments,
   stripInternalToolMeta,
+  updateAgentSessionPlan,
 } from '../services/intelligenceAgentService.js';
+import { getIntelligenceObjectStore } from '../services/storageAdapterService.js';
+import { sanitizeOriginalHtmlSnapshot } from '../services/intelligenceExportService.js';
 import { checkAiProviderConnection, getAiProviderHealth } from '../services/aiProviderService.js';
 
 const assertValidObjectId = (value, label = 'id') => {
@@ -206,10 +212,10 @@ export const getProjectDetail = async (req, res, next) => {
     const [frontier, documents, approvals, exportsList, allSessions, priceQuote, tasks] = await Promise.all([
       CrawlFrontierItem.find({
         projectId: project._id,
-        ...(includeRobots ? {} : { isRobotsFile: { $ne: true } }),
-      }).sort({ depth: 1, createdAt: 1 }).lean(),
+        ...(includeRobots ? {} : { isRobotsFile: { $ne: true }, isSitemapFile: { $ne: true } }),
+      }).sort({ depth: 1, relevanceScore: -1, createdAt: 1 }).lean(),
       CollectedDocument.find({ projectId: project._id })
-        .select('-rawInlineExcerpt')
+        .select('-rawInlineExcerpt -plainText -blocks')
         .sort({ createdAt: 1 })
         .lean(),
       CollectionApproval.find({ projectId: project._id }).sort({ createdAt: -1 }).limit(30).lean(),
@@ -413,7 +419,37 @@ export const getDocumentDetail = async (req, res, next) => {
       clientId: req.user._id,
     }).populate('assignedNodeId', 'deviceName region egressCountryName egressCountryCode provenance').lean();
     if (!doc) return res.status(404).json({ message: 'Collected document not found.' });
+
+    if (
+      doc.rawStorageKey &&
+      req.query.includeRaw !== '0' &&
+      /html/i.test(String(doc.contentType || ''))
+    ) {
+      try {
+        const stored = await getIntelligenceObjectStore().get(doc.rawStorageKey);
+        if (stored?.bytes && stored.bytes.length <= 512 * 1024) {
+          doc.rawHtmlSnapshot = sanitizeOriginalHtmlSnapshot(stored.bytes.toString('utf8'));
+        }
+      } catch {
+        // Optional snapshot fallback: reader still works with blocks/headings/paragraphs
+      }
+    }
     return res.json({ document: doc });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const analyzeProjectHandler = async (req, res, next) => {
+  try {
+    assertValidObjectId(req.params.id, 'projectId');
+    const force = req.body?.force === true || req.query?.force === '1';
+    const result = await generateProjectAiAnalysis({
+      projectId: req.params.id,
+      clientId: req.user._id,
+      force,
+    });
+    return res.json(result);
   } catch (err) {
     return next(err);
   }
@@ -1355,6 +1391,70 @@ export const exportUniversalAgentSessionHandler = async (req, res, next) => {
       includeAiAnalysis,
     });
     return res.status(201).json({ exportArtifact: artifact, export: artifact });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const listWorkflowsHandler = async (req, res, next) => {
+  try {
+    return res.json({ workflows: listWorkflowTemplates() });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const launchWorkflowPlanHandler = async (req, res, next) => {
+  try {
+    const projectId = req.body?.projectId ? assertValidObjectId(req.body.projectId, 'projectId') : null;
+    const sessionId = req.body?.sessionId ? assertValidObjectId(req.body.sessionId, 'sessionId') : null;
+    const result = await createCrossServiceWorkflowPlan({
+      clientId: req.user._id,
+      templateId: req.body?.templateId || null,
+      objective: req.body?.objective || '',
+      targetUrls: req.body?.targetUrls || (req.body?.targetUrl ? [req.body.targetUrl] : []),
+      targetRegions: req.body?.targetRegions || (req.body?.targetRegion ? [req.body.targetRegion] : []),
+      maxEstimatedCredits: req.body?.maxEstimatedCredits ?? null,
+      projectId,
+      importedProjectIds: Array.isArray(req.body?.importedProjectIds) ? req.body.importedProjectIds : [],
+      sessionId,
+      createNew: Boolean(req.body?.createNew),
+    });
+    return res.status(201).json(result);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const updateAgentPlanHandler = async (req, res, next) => {
+  try {
+    const sessionId = assertValidObjectId(req.params.sessionId, 'sessionId');
+    const session = await updateAgentSessionPlan({
+      sessionId,
+      clientId: req.user._id,
+      objective: req.body?.objective,
+      targetUrls: req.body?.targetUrls,
+      targetRegions: req.body?.targetRegions,
+      maxEstimatedCredits: req.body?.maxEstimatedCredits,
+      steps: req.body?.steps,
+      cancelPlan: Boolean(req.body?.cancelPlan),
+    });
+    return res.json({ session });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const resumeUniversalAgentHandler = async (req, res, next) => {
+  try {
+    const sessionId = assertValidObjectId(req.body?.sessionId || req.params?.sessionId, 'sessionId');
+    const projectId = req.body?.projectId ? assertValidObjectId(req.body.projectId, 'projectId') : null;
+    const out = await resumeAgentSessionAfterCollection({
+      projectId,
+      clientId: req.user._id,
+      sessionId,
+    });
+    return res.json(out);
   } catch (err) {
     return next(err);
   }

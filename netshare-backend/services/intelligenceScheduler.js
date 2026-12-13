@@ -13,6 +13,7 @@ import {
   processDueCollectionApprovals,
   requestCollectionApproval,
 } from './intelligenceApprovalService.js';
+import { recoverStaleAgentSessions } from './intelligenceAgentService.js';
 import { getIntelligenceObjectStore } from './storageAdapterService.js';
 import logger from '../lib/logger.js';
 
@@ -26,8 +27,9 @@ export const runIntelligenceSchedulerTick = async () => {
   try {
     const now = new Date();
 
-    // 0. Process authoritative 3-minute approval timeouts (auto-approve opt-in OR expire)
+    // 0. Process authoritative 3-minute approval timeouts and recover orphaned running agent sessions
     await processDueCollectionApprovals(now);
+    await recoverStaleAgentSessions(now).catch(() => {});
 
     // 1. Reclaim orphaned Intelligence frontier dispatches after backend/Redis interruptions (>90s still pending)
     const staleDispatchCutoff = new Date(Date.now() - 90 * 1000);

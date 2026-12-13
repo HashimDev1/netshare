@@ -142,11 +142,22 @@ export const sanitizeInputs = (req, res, next) => {
  * Task submission authorization: validates URL scheme, safe hostnames, and service limits
  */
 export const validateTaskSubmission = (req, res, next) => {
-  const { targetUrl, serviceType, targetRegion, executionLimit, method = 'GET' } = req.body;
+  const {
+    targetUrl,
+    serviceType,
+    targetRegion,
+    targetRegions,
+    executionLimit,
+    method = 'GET',
+    timeoutMs,
+    repeatIntervalMs,
+    maxCreditBudget,
+  } = req.body;
 
-  if (!targetUrl || !serviceType || !targetRegion || !executionLimit) {
+  const hasRegionsArray = Array.isArray(targetRegions) && targetRegions.length > 0;
+  if (!targetUrl || !serviceType || (!targetRegion && !hasRegionsArray) || !executionLimit) {
     return res.status(400).json({
-      message: "targetUrl, serviceType, targetRegion, and executionLimit are required",
+      message: "targetUrl, serviceType, targetRegion (or targetRegions), and executionLimit are required",
     });
   }
 
@@ -189,12 +200,52 @@ export const validateTaskSubmission = (req, res, next) => {
   if (!supportedServices.includes(serviceType)) {
     return res.status(400).json({ message: "Unsupported service type" });
   }
-  if (method !== 'GET') {
-    return res.status(400).json({ message: 'Only GET requests are supported for client tasks' });
+  const normalizedMethod = String(method || 'GET').trim().toUpperCase();
+  const methodAllowed = serviceType === 'performance_testing'
+    ? ['GET', 'HEAD'].includes(normalizedMethod)
+    : normalizedMethod === 'GET';
+  if (!methodAllowed) {
+    return res.status(400).json({
+      message: serviceType === 'performance_testing'
+        ? 'Performance testing only supports GET or HEAD requests'
+        : 'Only GET requests are supported for client tasks',
+    });
+  }
+  req.body.method = normalizedMethod;
+
+  if (hasRegionsArray) {
+    if (serviceType !== 'performance_testing') {
+      return res.status(400).json({ message: 'Multi-region batch array is only supported for performance testing' });
+    }
+    if (targetRegions.length > 10 || targetRegions.some((r) => typeof r !== 'string' || !r.trim() || r.length > 80)) {
+      return res.status(400).json({ message: 'targetRegions must contain 1 to 10 valid region names' });
+    }
+  } else if (typeof targetRegion !== "string" || !targetRegion.trim() || targetRegion.length > 80) {
+    return res.status(400).json({ message: "Target region must be between 1 and 80 characters" });
   }
 
-  if (typeof targetRegion !== "string" || !targetRegion.trim() || targetRegion.length > 80) {
-    return res.status(400).json({ message: "Target region must be between 1 and 80 characters" });
+  if (timeoutMs !== undefined && timeoutMs !== null) {
+    const parsedTimeout = Number(timeoutMs);
+    if (!Number.isInteger(parsedTimeout) || parsedTimeout < 1000 || parsedTimeout > 30000) {
+      return res.status(400).json({ message: 'timeoutMs must be an integer between 1000 and 30000 ms' });
+    }
+    req.body.timeoutMs = parsedTimeout;
+  }
+
+  if (repeatIntervalMs !== undefined && repeatIntervalMs !== null) {
+    const parsedInterval = Number(repeatIntervalMs);
+    if (!Number.isInteger(parsedInterval) || parsedInterval < 0 || parsedInterval > 10000) {
+      return res.status(400).json({ message: 'repeatIntervalMs must be an integer between 0 and 10000 ms' });
+    }
+    req.body.repeatIntervalMs = parsedInterval;
+  }
+
+  if (maxCreditBudget !== undefined && maxCreditBudget !== null) {
+    const parsedBudget = Number(maxCreditBudget);
+    if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) {
+      return res.status(400).json({ message: 'maxCreditBudget must be a positive number' });
+    }
+    req.body.maxCreditBudget = parsedBudget;
   }
 
   const limitNum = Number(executionLimit);

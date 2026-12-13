@@ -77,22 +77,36 @@ export const parseCsvText = (rawText) => {
   };
 };
 
+const CHROME_CONTAINER_SELECTOR = [
+  'script', 'style', 'noscript', 'template', 'iframe', 'svg', 'canvas',
+  'footer', 'aside', '[role="contentinfo"]', '[role="banner"]',
+  '[hidden]', '[aria-hidden="true"]',
+  '.cookie-banner', '.cookie-consent', '.newsletter', '.social-share',
+].join(', ');
+
 const extractLinksFromHtmlCheerio = ($, baseUrl, options = {}) => {
   const seen = new Map();
-  $('a[href], link[rel="alternate"][href], link[rel="canonical"][href]').each((_, el) => {
-    if (seen.size >= MAX_EXTRACTED_LINKS) return false;
-    const rawHref = $(el).attr('href');
-    const canon = canonicalizeUrl(rawHref, baseUrl);
-    if (!canon || seen.has(canon)) return;
-    if (matchesExcludedPattern(canon, options.excludedPatterns)) return;
-    const label = collapse($(el).text()) || collapse($(el).attr('title')) || canon;
-    const category = categorizeDiscoveredLink(canon, label, {
-      seedDomain: options.seedDomain,
-      allowedDomains: options.allowedDomains,
-      contentTypeHint: $(el).attr('type') || '',
+  // Collect links inside main/article containers first, then general document body excluding header/footer chrome
+  const primaryContainers = $('main, article, [role="main"]');
+  const scanSelector = (root) => {
+    $(root).find('a[href]').each((_, el) => {
+      if (seen.size >= MAX_EXTRACTED_LINKS) return false;
+      if ($(el).closest('footer, [role="contentinfo"], .cookie-banner, .social-share').length > 0) return;
+      const rawHref = $(el).attr('href');
+      const canon = canonicalizeUrl(rawHref, baseUrl);
+      if (!canon || seen.has(canon)) return;
+      if (matchesExcludedPattern(canon, options.excludedPatterns)) return;
+      const label = collapse($(el).text()) || collapse($(el).attr('title')) || collapse($(el).attr('aria-label')) || canon;
+      const category = categorizeDiscoveredLink(canon, label, {
+        seedDomain: options.seedDomain,
+        allowedDomains: options.allowedDomains,
+        contentTypeHint: $(el).attr('type') || '',
+      });
+      seen.set(canon, { url: canon, canonicalUrl: canon, label: label.slice(0, 240), category });
     });
-    seen.set(canon, { url: canon, canonicalUrl: canon, label: label.slice(0, 240), category });
-  });
+  };
+  if (primaryContainers.length > 0) scanSelector(primaryContainers);
+  scanSelector($.root());
   return [...seen.values()];
 };
 
@@ -115,7 +129,6 @@ const extractJsonLdData = ($) => {
 export const extractHtmlDocument = (rawHtml, finalUrl, options = {}) => {
   const html = String(rawHtml || '');
   const $ = cheerio.load(html);
-  const fullLinks = extractLinksFromHtmlCheerio($, finalUrl, options);
   const jsonLd = extractJsonLdData($);
 
   const metaVal = (selectors) => {
@@ -137,7 +150,8 @@ export const extractHtmlDocument = (rawHtml, finalUrl, options = {}) => {
   for (const item of jsonLd) {
     if (!publishedAt && typeof item.datePublished === 'string') publishedAt = collapse(item.datePublished);
     if (!author && item.author?.name) author = collapse(item.author.name);
-    if (String(item['@type'] || '').toLowerCase().includes('product') && item.name) {
+    const typeLower = String(item['@type'] || '').toLowerCase();
+    if (typeLower.includes('product') && item.name) {
       const offer = Array.isArray(item.offers) ? item.offers[0] : item.offers;
       ldProducts.push({
         source: 'json-ld',
@@ -147,11 +161,35 @@ export const extractHtmlDocument = (rawHtml, finalUrl, options = {}) => {
         availability: offer?.availability ? String(offer.availability).replace(/^https?:\/\/schema\.org\//i, '') : null,
         url: canonicalizeUrl(item.url || finalUrl, finalUrl) || finalUrl,
       });
+    } else if (/(?:article|blogposting|newsarticle|techarticle)/.test(typeLower) && (item.headline || item.name)) {
+      ldProducts.push({
+        source: `json-ld:${typeLower}`,
+        recordKind: 'article',
+        name: collapse(item.headline || item.name),
+        author: item.author?.name ? collapse(item.author.name) : null,
+        publishedAt: item.datePublished ? collapse(item.datePublished) : null,
+        summary: item.description ? collapse(item.description).slice(0, 240) : null,
+        url: canonicalizeUrl(item.url || finalUrl, finalUrl) || finalUrl,
+      });
+    } else if (typeLower.includes('faqpage') && Array.isArray(item.mainEntity)) {
+      for (const qa of item.mainEntity.slice(0, 15)) {
+        if (qa?.name && qa?.acceptedAnswer?.text) {
+          ldProducts.push({
+            source: 'json-ld:faq',
+            recordKind: 'faq',
+            name: collapse(qa.name).slice(0, 180),
+            summary: collapse(qa.acceptedAnswer.text).slice(0, 320),
+            url: finalUrl,
+          });
+        }
+      }
     }
   }
 
-  // Strip chrome & scripts only AFTER extracting full-page navigation links & JSON-LD
-  $('script, style, noscript, template, iframe, svg, canvas, nav, footer, aside, [hidden], [aria-hidden="true"]').remove();
+  // Strip footer/banner/cookie chrome BEFORE link extraction and strip remaining nav/aside chrome before prose extraction
+  $(CHROME_CONTAINER_SELECTOR).remove();
+  const fullLinks = extractLinksFromHtmlCheerio($, finalUrl, options);
+  $('nav, aside, header').remove();
   $('[style]').each((_, el) => {
     const st = $(el).attr('style') || '';
     if (/(?:^|;)\s*display\s*:\s*none\b/i.test(st)) $(el).remove();
@@ -647,55 +685,115 @@ export const extractCollectedDocument = async ({
 };
 
 const OBJECTIVE_PRIORITY_TERMS = [
-  { re: /\b(?:price|pricing|plan|plans|tier|quote|cost|fee|tariff|rate|shop|store|product|catalog|catalogue|buy)\b/i, weight: 30, tag: 'pricing_or_product' },
-  { re: /\b(?:about|company|team|leadership|profile|overview|who-we-are|mission|investor)\b/i, weight: 22, tag: 'company_info' },
-  { re: /\b(?:spec|specs|specification|feature|features|datasheet|compare|comparison|benchmark)\b/i, weight: 24, tag: 'specs_or_features' },
-  { re: /\b(?:docs|documentation|api|guide|reference|manual|sdk|faq|help|support)\b/i, weight: 20, tag: 'documentation' },
-  { re: /\b(?:contact|address|location|office|support|sales|email|phone)\b/i, weight: 18, tag: 'contact' },
-  { re: /\b(?:policy|privacy|terms|warranty|return|shipping|delivery|refund|sla)\b/i, weight: 14, tag: 'policies' },
+  { re: /\b(?:price|pricing|plan|plans|tier|quote|cost|fee|tariff|rate|shop|store|product|catalog|catalogue|buy)\b/i, weight: 28, tag: 'pricing_or_product', purpose: 'pricing' },
+  { re: /\b(?:about|company|team|leadership|profile|overview|who-we-are|mission|investor)\b/i, weight: 22, tag: 'company_info', purpose: 'company' },
+  { re: /\b(?:spec|specs|specification|feature|features|datasheet|compare|comparison|benchmark)\b/i, weight: 24, tag: 'specs_or_features', purpose: 'product' },
+  { re: /\b(?:docs|documentation|api|guide|guides|reference|manual|sdk|faq|help|support|tutorial)\b/i, weight: 24, tag: 'documentation', purpose: 'documentation' },
+  { re: /\b(?:blog|article|articles|news|post|posts|release|releases|changelog|announcement|update|updates|upgrade)\b/i, weight: 22, tag: 'article_or_release', purpose: 'article' },
+  { re: /\b(?:contact|address|location|office|support|sales|email|phone)\b/i, weight: 18, tag: 'contact', purpose: 'contact' },
+  { re: /\b(?:policy|privacy|terms|warranty|return|shipping|delivery|refund|sla)\b/i, weight: 12, tag: 'policies', purpose: 'company' },
 ];
 
-const NOISE_LINK_RE = /(?:login|signin|sign-in|signup|register|cart|checkout|wishlist|share=|utm_|javascript:|mailto:|tel:|#)/i;
+const NOISE_LINK_RE = /(?:login|signin|sign-in|signup|register|cart|checkout|wishlist|share=|utm_|javascript:|mailto:|tel:|cookie|privacy-policy|terms-of-service|#|facebook\.com\/sharer|twitter\.com\/intent)/i;
+
+export const inferObjectiveType = ({
+  objective = '',
+  projectCategory = 'general',
+  objectiveType = null,
+  finalUrl = '',
+  title = '',
+  extractedRecords = [],
+} = {}) => {
+  if (objectiveType && objectiveType !== 'general' && objectiveType !== 'custom') return objectiveType;
+  if (projectCategory === 'market_pricing') return 'ecommerce';
+  const hay = `${objective} ${finalUrl} ${title}`.toLowerCase();
+  if (/\b(?:price|pricing|product|buy|shop|store|sku|catalog|ecommerce|seller|compare prices)\b/i.test(hay) ||
+      (extractedRecords || []).some(r => r?.price != null)) {
+    return 'ecommerce';
+  }
+  if (/\/(?:blog|news|articles?|releases?)\b/i.test(finalUrl || '') || /\b(?:blog|article|news|release|changelog|announcement|post)\b/i.test(hay)) {
+    return 'news_article';
+  }
+  if (/\/(?:docs|api|guide|reference)\b/i.test(finalUrl || '') || /\b(?:docs|documentation|api|sdk|reference|tutorial|manual|guide)\b/i.test(hay)) {
+    return 'documentation';
+  }
+  if (/\b(?:company|about|leadership|team|contact|vendor|overview|mission)\b/i.test(hay)) {
+    return 'company';
+  }
+  return objectiveType || 'custom';
+};
 
 /**
  * Scores and sorts discovered links so bounded crawling inspects pages matching the
  * customer objective before low-value chrome/pagination links.
  */
-export const prioritizeLinksForObjective = (links = [], objective = '', projectCategory = 'general') => {
+export const prioritizeLinksForObjective = (links = [], objective = '', projectCategory = 'general', objectiveType = null) => {
   if (!Array.isArray(links) || links.length === 0) return [];
   const objWords = collapse(objective)
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter(w => w.length >= 3);
 
+  const resolvedType = inferObjectiveType({ objective, projectCategory, objectiveType });
+
   return [...links]
     .map((link, index) => {
       const hay = `${link?.url || ''} ${link?.label || ''}`.toLowerCase();
       let score = 0;
       const matchedReasons = [];
+      let linkPurpose = link?.category && link.category !== 'internal' ? link.category : 'page';
+
       for (const word of objWords) {
         if (hay.includes(word)) {
-          score += 15;
-          if (matchedReasons.length < 3) matchedReasons.push(`objective:${word}`);
+          score += 18;
+          if (matchedReasons.length < 3) matchedReasons.push(`Matches "${word}"`);
         }
       }
       for (const rule of OBJECTIVE_PRIORITY_TERMS) {
         if (rule.re.test(hay)) {
           score += rule.weight;
           matchedReasons.push(rule.tag);
+          if (linkPurpose === 'page') linkPurpose = rule.purpose;
         }
       }
-      if (projectCategory === 'market_pricing' && /price|pricing|product|shop|buy|discount|sale/i.test(hay)) score += 20;
-      if (projectCategory === 'competitor_intelligence' && /about|pricing|product|compare|feature/i.test(hay)) score += 16;
+      if (projectCategory === 'market_pricing' || resolvedType === 'ecommerce') {
+        if (/price|pricing|product|shop|buy|discount|sale/i.test(hay)) score += 20;
+      }
+      if (resolvedType === 'documentation' || link?.category === 'docs') {
+        if (/docs|guide|api|reference|manual|tutorial/i.test(hay)) score += 20;
+      }
+      if (resolvedType === 'news_article' || link?.category === 'article') {
+        if (/blog|article|news|release|changelog|post|\b20\d{2}\b/i.test(hay)) score += 20;
+      }
+      if (projectCategory === 'competitor_intelligence' || resolvedType === 'company') {
+        if (/about|pricing|product|compare|feature|contact/i.test(hay)) score += 16;
+      }
       if (projectCategory === 'security_audit' && /security|trust|privacy|compliance|status|terms/i.test(hay)) score += 18;
-      if (link?.category === 'product' || link?.category === 'docs') score += 10;
-      if (NOISE_LINK_RE.test(hay)) score -= 40;
-      return { link, score, index, matchedReasons };
+      if (['product', 'docs', 'article', 'pdf'].includes(link?.category)) score += 10;
+      if (link?.fromSitemap) {
+        score += 6;
+        matchedReasons.push('sitemap_entry');
+      }
+      if (NOISE_LINK_RE.test(hay)) score -= 45;
+      if (link?.category === 'external') score -= 12;
+
+      return {
+        link,
+        score,
+        index,
+        linkPurpose,
+        relevanceReason: matchedReasons.length > 0
+          ? matchedReasons.slice(0, 3).join(' · ')
+          : (score < 0 ? 'Low-priority navigation/chrome link' : 'Internal discovered page'),
+        matchedReasons,
+      };
     })
     .sort((a, b) => (b.score - a.score) || (a.index - b.index))
     .map(entry => ({
       ...entry.link,
       relevanceScore: entry.score,
+      linkPurpose: entry.linkPurpose,
+      relevanceReason: entry.relevanceReason,
       relevanceReasons: [...new Set(entry.matchedReasons)].slice(0, 4),
     }));
 };
@@ -711,6 +809,7 @@ export const extractObjectiveIntelligence = ({
   description = '',
   siteName = '',
   headings = [],
+  paragraphs = [],
   tables = [],
   links = [],
   extractedRecords = [],
@@ -813,15 +912,32 @@ export const extractObjectiveIntelligence = ({
       .map(h => ({ name: collapse(h.text), price: null, availability: null, source: 'heading', url: finalUrl || null })),
   ];
 
-  const prioritizedLinks = prioritizeLinksForObjective(links, objective, 'general').slice(0, 25);
+  const objectiveType = inferObjectiveType({
+    objective,
+    finalUrl,
+    title,
+    extractedRecords,
+  });
+
+  const prioritizedLinks = prioritizeLinksForObjective(links, objective, 'general', objectiveType).slice(0, 25);
 
   const missingInformation = [];
   if (!description) missingInformation.push('No explicit meta or executive page description found.');
-  if (!publishedPricing.length) missingInformation.push('No published prices or currency figures detected on this page.');
-  if (!emailMatches.length && !phoneMatches.length) missingInformation.push('No public business email or telephone number detected on this page.');
-  if (!specifications.length && !(tables || []).length) missingInformation.push('No structured specification tables present on this page.');
+  if (objectiveType === 'ecommerce' && !publishedPricing.length) {
+    missingInformation.push('No published prices or currency figures detected on this product/pricing page.');
+  }
+  if (objectiveType === 'company' && !emailMatches.length && !phoneMatches.length) {
+    missingInformation.push('No public business email or telephone number detected on this company page.');
+  }
+  if (objectiveType === 'documentation' && !(headings || []).length) {
+    missingInformation.push('No structured technical section headings were detected on this documentation page.');
+  }
+  if (objectiveType === 'news_article' && !(paragraphs || []).length && !bodyText.trim() && !(headings || []).length) {
+    missingInformation.push('Minimal article prose content extracted from this page.');
+  }
 
   return {
+    objectiveType,
     organizationNames,
     businessDescriptions: [description, ...(headings || []).slice(0, 3).map(h => h.text)].filter(Boolean).slice(0, 4),
     productsAndServices: productsAndServices.slice(0, 25),

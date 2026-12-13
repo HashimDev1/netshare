@@ -172,6 +172,9 @@ export const getPublicFetchLibrary = async (params = {}, options = {}) =>
 export const generateProjectExport = async (id, payload) =>
   (await axiosInstance.post(`/intelligence/projects/${encodeURIComponent(id)}/exports`, payload)).data;
 
+export const analyzeIntelligenceProject = async (id, force = false) =>
+  (await axiosInstance.post(`/intelligence/projects/${encodeURIComponent(id)}/analyze`, { force })).data;
+
 export const listUniversalAgentSessions = async (params = {}) =>
   (await axiosInstance.get("/intelligence/agent/sessions", { params })).data;
 
@@ -257,6 +260,18 @@ export const askUniversalAgentStream = async (payload, { onEvent, signal } = {})
   if (streamError) throw streamError;
   return finalResult;
 };
+
+export const resumeUniversalAgent = async (payload = {}) =>
+  (await axiosInstance.post("/intelligence/agent/resume", payload)).data;
+
+export const listWorkflowTemplates = async () =>
+  (await axiosInstance.get("/intelligence/workflows")).data;
+
+export const launchWorkflowPlan = async (payload = {}) =>
+  (await axiosInstance.post("/intelligence/workflows/plan", payload)).data;
+
+export const updateAgentSessionPlan = async (sessionId, payload = {}) =>
+  (await axiosInstance.patch(`/intelligence/agent/sessions/${encodeURIComponent(sessionId)}/plan`, payload)).data;
 
 export const cancelUniversalAgent = async (payload = {}) =>
   (await axiosInstance.post("/intelligence/agent/cancel", payload)).data;

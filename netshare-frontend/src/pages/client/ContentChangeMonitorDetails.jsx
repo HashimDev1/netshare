@@ -11,12 +11,14 @@ import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useSocket } from "../../context/socketState";
 import { MonitorEvidence } from "./ResultEvidence";
-import { buildLineDiff, buildSideBySideDiff, downloadCsv, downloadJson } from "./monitorExport";
+import { buildLineDiff, buildSideBySideDiff, downloadCsv, downloadJson, triggerBlobDownload } from "./monitorExport";
 import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
 import ServiceResultActionsBar from "../../components/client/ServiceResultActionsBar";
 import ServiceResultShell from "../../components/client/ServiceResultShell";
 import {
+  buildContentFindingSummary,
   formatLatency,
+  formatObjectiveLabel,
   getMonitorStatusMeta,
   getMonitorLifecycleActions,
   getChangeStatusMeta,
@@ -40,6 +42,9 @@ function ContentChangeMonitorDetails() {
   const [diffViewMode, setDiffViewMode] = useState("diff");
   const [runPage, setRunPage] = useState(1);
   const [activeTab, setActiveTab] = useState("overview");
+  const [checkingNow, setCheckingNow] = useState(false);
+  const [alertBusy, setAlertBusy] = useState(false);
+  const [alertSaved, setAlertSaved] = useState("");
 
   const fetchDetails = useCallback(async ({ silent = false } = {}) => {
     try {
@@ -128,6 +133,54 @@ function ContentChangeMonitorDetails() {
     }
   };
 
+  const handleCheckNow = async () => {
+    try {
+      setCheckingNow(true);
+      setCancelError("");
+      await axiosInstance.post(`/content-change-monitors/${encodeURIComponent(id)}/check-now`);
+      await fetchDetails({ silent: true });
+    } catch (err) {
+      setCancelError(err.response?.data?.message || err.message || "Could not schedule check now.");
+    } finally {
+      setCheckingNow(false);
+    }
+  };
+
+  const handleDownloadReport = async (format) => {
+    try {
+      const res = await axiosInstance.get(`/content-change-monitors/${encodeURIComponent(id)}/report?format=${format}`, {
+        responseType: "blob",
+      });
+      const mimeMap = {
+        pdf: "application/pdf",
+        html: "text/html;charset=utf-8",
+        csv: "text/csv;charset=utf-8",
+        json: "application/json;charset=utf-8",
+      };
+      triggerBlobDownload(`netshare-content-${id}.${format}`, res.data, mimeMap[format] || "application/octet-stream");
+    } catch (err) {
+      setCancelError(err.response?.data?.message || `Failed to export ${format.toUpperCase()} report.`);
+    }
+  };
+
+  const handleAlertPrefToggle = async (key, value) => {
+    if (!monitor) return;
+    try {
+      setAlertBusy(true);
+      setAlertSaved("");
+      const nextPrefs = { ...(monitor.alertPreferences || {}), [key]: value };
+      const res = await axiosInstance.put(`/content-change-monitors/${encodeURIComponent(id)}/alerts`, { alertPreferences: nextPrefs });
+      if (res.data?.monitor) {
+        setData((prev) => ({ ...prev, monitor: res.data.monitor }));
+        setAlertSaved("Alert preferences saved.");
+      }
+    } catch (err) {
+      setCancelError(err.response?.data?.message || "Could not update alert preferences.");
+    } finally {
+      setAlertBusy(false);
+    }
+  };
+
   const monitor = data?.monitor;
   const summary = data?.summary;
   const runs = data?.runs || [];
@@ -140,6 +193,7 @@ function ContentChangeMonitorDetails() {
         baselineContentHash: monitor.baselineContentHash,
       })
     : null;
+  const findingSummary = monitor ? buildContentFindingSummary(monitor, runs) : null;
 
   return (
     <ClientLayout pageTitle="Content Change Monitoring" pageSubtitle="Snapshot diff & baseline tracking">
@@ -203,6 +257,17 @@ function ContentChangeMonitorDetails() {
                   <button type="button" className="ps-btn-dark" onClick={fetchDetails} disabled={loading}>
                     <RefreshCw size={14} className={loading ? "spin" : ""} /> Refresh
                   </button>
+                  {monitor.status === "active" && monitor.inFlightRuns === 0 && featureEnabled && (
+                    <button type="button" className="ps-btn-white" disabled={checkingNow} onClick={handleCheckNow}>
+                      {checkingNow ? "Checking..." : "Check Now"}
+                    </button>
+                  )}
+                  <button type="button" className="ps-btn-dark" onClick={() => handleDownloadReport("pdf")}>
+                    <Download size={14} /> PDF
+                  </button>
+                  <button type="button" className="ps-btn-dark" onClick={() => handleDownloadReport("html")}>
+                    HTML
+                  </button>
                   {actions?.canPause && featureEnabled && (
                     <button type="button" className="ps-btn-dark" disabled={stateBusy} onClick={() => handleTogglePause("pause")}>
                       {stateBusy ? "Pausing..." : "Pause"}
@@ -223,8 +288,8 @@ function ContentChangeMonitorDetails() {
               metrics={[
                 { label: "Snapshot State", value: snapshotMetricLabel, tone: monitor.changeStatus === "changed" ? "warn" : "good" },
                 { label: "Total Changes", value: summary?.totalChanges ?? monitor.totalChanges ?? 0 },
-                { label: "Completed Checks", value: `${summary?.measuredChecks || monitor.completedRuns || 0} / ${monitor.maxRuns}` },
-                { label: "Avg Latency", value: formatLatency(summary?.averageLatencyMs) },
+                { label: "Coverage", value: summary?.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}% (${summary.measuredChecks}/${summary.scheduledExpectedChecks})` : `${summary?.measuredChecks || monitor.completedRuns || 0} / ${monitor.maxRuns}` },
+                { label: "Objective", value: formatObjectiveLabel(monitor.objectiveCategory) },
               ]}
               actionsBar={
                 <ServiceResultActionsBar
@@ -250,6 +315,73 @@ function ContentChangeMonitorDetails() {
             >
               {activeTab === "overview" && (
                 <div style={{ display: "grid", gap: 16 }}>
+                  {findingSummary && (
+                    <section className="ps-card" style={{ padding: 18 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                        <div>
+                          <div style={{ fontSize: 12, color: "var(--ps-text-muted)", marginBottom: 4 }}>
+                            {formatObjectiveLabel(monitor.objectiveCategory)}
+                            {findingSummary.observedAt ? ` · Observed ${new Date(findingSummary.observedAt).toLocaleString()}` : ""}
+                          </div>
+                          <h2 style={{ margin: 0, fontSize: 17, color: "#fff" }}>{findingSummary.headline}</h2>
+                          <p style={{ margin: "6px 0 0", fontSize: 13.5, color: "var(--ps-text-secondary)" }}>
+                            <strong>Why it matters:</strong> {findingSummary.relevance}
+                          </p>
+                          <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--ps-text-muted)" }}>
+                            <strong>Recommended action:</strong> {findingSummary.action}
+                          </p>
+                        </div>
+                        {findingSummary.priceDelta?.fromAmount != null && findingSummary.priceDelta?.toAmount != null && (
+                          <div style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid var(--ps-border-subtle)", background: "var(--ps-surface-card)" }}>
+                            <div style={{ fontSize: 11, color: "var(--ps-text-muted)" }}>Verified Price Change</div>
+                            <strong style={{ fontSize: 14, color: "#fff" }}>
+                              {findingSummary.priceDelta.currency} {findingSummary.priceDelta.fromAmount} → {findingSummary.priceDelta.toAmount}
+                              {findingSummary.priceDelta.percentChange != null ? ` (${findingSummary.priceDelta.percentChange >= 0 ? "+" : ""}${findingSummary.priceDelta.percentChange}%)` : ""}
+                            </strong>
+                          </div>
+                        )}
+                      </div>
+
+                      {findingSummary.matchedKeywords?.length > 0 && (
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
+                          {findingSummary.matchedKeywords.map((kw) => (
+                            <span key={kw} className="ps-badge pending">Keyword: {kw}</span>
+                          ))}
+                        </div>
+                      )}
+
+                      {findingSummary.diffHunks?.length > 0 && (
+                        <div style={{ marginTop: 14, borderTop: "1px solid var(--ps-border-subtle)", paddingTop: 12 }}>
+                          <div style={{ fontSize: 12.5, fontWeight: 600, color: "#fff", marginBottom: 8 }}>Before vs After</div>
+                          <div style={{ display: "grid", gap: 6, fontSize: 12.5 }}>
+                            {findingSummary.diffHunks.slice(0, 8).map((hunk, idx) => (
+                              <div key={idx} style={{ display: "grid", gap: 4 }}>
+                                {hunk.before && (
+                                  <div style={{ padding: "4px 8px", borderRadius: 6, background: "rgba(239, 68, 68, 0.14)", color: "#fca5a5" }}>
+                                    - {hunk.before}
+                                  </div>
+                                )}
+                                {hunk.after && (
+                                  <div style={{ padding: "4px 8px", borderRadius: 6, background: "rgba(16, 185, 129, 0.14)", color: "#6ee7b7" }}>
+                                    + {hunk.after}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {summary?.missedIntervals > 0 && (
+                    <div className="ps-alert" role="status">
+                      <span>
+                        {summary.missedIntervals} scheduled interval(s) missed or delayed ({summary.monitoringCoveragePercent ?? 0}% coverage) due to offline node windows or infrastructure sleep. Failed runs never overwrite your baseline.
+                      </span>
+                    </div>
+                  )}
+
                   <ServiceAiInsightCard
                     serviceType="CONTENT_CHANGE_MONITOR"
                     targetId={id}
@@ -259,78 +391,120 @@ function ContentChangeMonitorDetails() {
               )}
 
               {activeTab === "details" && (
-                <div className="ps-card" style={{ padding: 18 }}>
-                  {(monitor.baselineContentPreview || monitor.lastContentPreview) ? (() => {
-                    const diff = buildLineDiff(monitor.baselineContentPreview || "", monitor.lastContentPreview || monitor.baselineContentPreview || "");
-                    const sideBySide = buildSideBySideDiff(monitor.baselineContentPreview || "", monitor.lastContentPreview || monitor.baselineContentPreview || "");
-                    return (
-                      <div>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-                          <span className="ccm-hash-box-label">
-                            Previous vs Current Version ({diff.identical ? "No changes in captured snippet" : `+${sideBySide.addedCount} added · -${sideBySide.removedCount} removed`})
-                            {monitor.lastChangeCategory ? ` · Category: ${monitor.lastChangeCategory} (${monitor.lastChangeImportance || "medium"} importance)` : ""}
-                          </span>
-                          <div style={{ display: "flex", gap: 6 }}>
-                            <button type="button" className={diffViewMode === "diff" ? "ps-btn-white" : "ps-btn-dark"} onClick={() => setDiffViewMode("diff")}>
-                              Line Diff
-                            </button>
-                            <button type="button" className={diffViewMode === "side_by_side" ? "ps-btn-white" : "ps-btn-dark"} onClick={() => setDiffViewMode("side_by_side")}>
-                              Side by Side
-                            </button>
+                <div style={{ display: "grid", gap: 16 }}>
+                  <div className="ps-card" style={{ padding: 18 }}>
+                    {(monitor.baselineNormalizedText || monitor.lastNormalizedText || monitor.baselineContentPreview || monitor.lastContentPreview) ? (() => {
+                      const prevSnap = monitor.baselineNormalizedText || monitor.baselineContentPreview || "";
+                      const currSnap = monitor.lastNormalizedText || monitor.lastContentPreview || prevSnap;
+                      const diff = buildLineDiff(prevSnap, currSnap);
+                      const sideBySide = buildSideBySideDiff(prevSnap, currSnap);
+                      return (
+                        <div>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                            <span className="ccm-hash-box-label">
+                              Normalized Before vs After ({diff.identical ? "No meaningful changes" : `+${sideBySide.addedCount} added · -${sideBySide.removedCount} removed`})
+                              {monitor.lastChangeCategory ? ` · ${monitor.lastChangeCategory} (${monitor.lastChangeImportance || "medium"})` : ""}
+                            </span>
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button type="button" className={diffViewMode === "diff" ? "ps-btn-white" : "ps-btn-dark"} onClick={() => setDiffViewMode("diff")}>
+                                Line Diff
+                              </button>
+                              <button type="button" className={diffViewMode === "side_by_side" ? "ps-btn-white" : "ps-btn-dark"} onClick={() => setDiffViewMode("side_by_side")}>
+                                Side by Side
+                              </button>
+                            </div>
                           </div>
+                          {diffViewMode === "diff" ? (
+                            <div className="ccm-hash-box" style={{ maxHeight: 360, overflow: "auto", fontFamily: "monospace", fontSize: 12 }}>
+                              {diff.rows.map((row, idx) => (
+                                <div
+                                  key={idx}
+                                  style={{
+                                    display: "flex",
+                                    gap: 8,
+                                    padding: "2px 6px",
+                                    borderRadius: 4,
+                                    background: row.type === "added" ? "rgba(16, 185, 129, 0.16)" : row.type === "removed" ? "rgba(239, 68, 68, 0.16)" : "transparent",
+                                    color: row.type === "added" ? "#6ee7b7" : row.type === "removed" ? "#fca5a5" : "#cbd5e1",
+                                    whiteSpace: "pre-wrap",
+                                    wordBreak: "break-word",
+                                  }}
+                                >
+                                  <span style={{ opacity: 0.7, minWidth: 22 }}>{row.type === "added" ? "+" : row.type === "removed" ? "-" : " "}</span>
+                                  <span>{row.text}</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="ccm-crypto-hashes-grid">
+                              <div className="ccm-hash-box" style={{ maxHeight: 360, overflow: "auto" }}>
+                                <span className="ccm-hash-box-label">Previous Version</span>
+                                <div style={{ marginTop: 6, fontFamily: "monospace", fontSize: 11.5 }}>
+                                  {sideBySide.left.map((row, idx) => (
+                                    <div key={idx} style={{ padding: "2px 6px", borderRadius: 4, background: row.type === "removed" ? "rgba(239, 68, 68, 0.18)" : "transparent", color: row.type === "removed" ? "#fca5a5" : row.type === "empty" ? "#475569" : "#cbd5e1", whiteSpace: "pre-wrap", wordBreak: "break-word", minHeight: 18 }}>
+                                      {row.type === "removed" ? `- ${row.text}` : row.text || " "}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                              <div className="ccm-hash-box" style={{ maxHeight: 360, overflow: "auto" }}>
+                                <span className="ccm-hash-box-label">Current Version</span>
+                                <div style={{ marginTop: 6, fontFamily: "monospace", fontSize: 11.5 }}>
+                                  {sideBySide.right.map((row, idx) => (
+                                    <div key={idx} style={{ padding: "2px 6px", borderRadius: 4, background: row.type === "added" ? "rgba(16, 185, 129, 0.18)" : "transparent", color: row.type === "added" ? "#6ee7b7" : row.type === "empty" ? "#475569" : "#cbd5e1", whiteSpace: "pre-wrap", wordBreak: "break-word", minHeight: 18 }}>
+                                      {row.type === "added" ? `+ ${row.text}` : row.text || " "}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          <details style={{ marginTop: 14 }}>
+                            <summary style={{ cursor: "pointer", fontSize: 12.5, color: "var(--ps-text-muted)" }}>
+                              Advanced: Raw Captured HTML Preview Comparison
+                            </summary>
+                            <pre style={{ marginTop: 8, maxHeight: 200, overflow: "auto", fontSize: 11.5, color: "var(--ps-text-secondary)", whiteSpace: "pre-wrap" }}>
+                              {monitor.lastContentPreview || "No raw snapshot captured."}
+                            </pre>
+                          </details>
                         </div>
-                        {diffViewMode === "diff" ? (
-                          <div className="ccm-hash-box" style={{ maxHeight: 360, overflow: "auto", fontFamily: "monospace", fontSize: 12 }}>
-                            {diff.rows.map((row, idx) => (
-                              <div
-                                key={idx}
-                                style={{
-                                  display: "flex",
-                                  gap: 8,
-                                  padding: "2px 6px",
-                                  borderRadius: 4,
-                                  background: row.type === "added" ? "rgba(16, 185, 129, 0.16)" : row.type === "removed" ? "rgba(239, 68, 68, 0.16)" : "transparent",
-                                  color: row.type === "added" ? "#6ee7b7" : row.type === "removed" ? "#fca5a5" : "#cbd5e1",
-                                  whiteSpace: "pre-wrap",
-                                  wordBreak: "break-word",
-                                }}
-                              >
-                                <span style={{ opacity: 0.7, minWidth: 22 }}>{row.type === "added" ? "+" : row.type === "removed" ? "-" : " "}</span>
-                                <span>{row.text}</span>
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="ccm-crypto-hashes-grid">
-                            <div className="ccm-hash-box" style={{ maxHeight: 360, overflow: "auto" }}>
-                              <span className="ccm-hash-box-label">Previous Version</span>
-                              <div style={{ marginTop: 6, fontFamily: "monospace", fontSize: 11.5 }}>
-                                {sideBySide.left.map((row, idx) => (
-                                  <div key={idx} style={{ padding: "2px 6px", borderRadius: 4, background: row.type === "removed" ? "rgba(239, 68, 68, 0.18)" : "transparent", color: row.type === "removed" ? "#fca5a5" : row.type === "empty" ? "#475569" : "#cbd5e1", whiteSpace: "pre-wrap", wordBreak: "break-word", minHeight: 18 }}>
-                                    {row.type === "removed" ? `- ${row.text}` : row.text || " "}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                            <div className="ccm-hash-box" style={{ maxHeight: 360, overflow: "auto" }}>
-                              <span className="ccm-hash-box-label">Current Version</span>
-                              <div style={{ marginTop: 6, fontFamily: "monospace", fontSize: 11.5 }}>
-                                {sideBySide.right.map((row, idx) => (
-                                  <div key={idx} style={{ padding: "2px 6px", borderRadius: 4, background: row.type === "added" ? "rgba(16, 185, 129, 0.18)" : "transparent", color: row.type === "added" ? "#6ee7b7" : row.type === "empty" ? "#475569" : "#cbd5e1", whiteSpace: "pre-wrap", wordBreak: "break-word", minHeight: 18 }}>
-                                    {row.type === "added" ? `+ ${row.text}` : row.text || " "}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                        )}
+                      );
+                    })() : (
+                      <div className="ps-empty-state">
+                        <p>Text snapshot previews will appear once the first baseline observation completes.</p>
                       </div>
-                    );
-                  })() : (
-                    <div className="ps-empty-state">
-                      <p>Text snapshot previews will appear once the first baseline observation completes.</p>
+                    )}
+                  </div>
+
+                  <div className="ps-card" style={{ padding: 18 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                      <h3 style={{ margin: 0, fontSize: 15, color: "#fff" }}>Alert Preferences</h3>
+                      {alertSaved && <span style={{ fontSize: 12, color: "var(--ps-emerald)" }}>{alertSaved}</span>}
                     </div>
-                  )}
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 14, fontSize: 13 }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.notifyOnMeaningfulChange !== false} onChange={(e) => handleAlertPrefToggle("notifyOnMeaningfulChange", e.target.checked)} />
+                        <span>Meaningful changes</span>
+                      </label>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.notifyOnPriceChange !== false} onChange={(e) => handleAlertPrefToggle("notifyOnPriceChange", e.target.checked)} />
+                        <span>Pricing changes</span>
+                      </label>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.notifyOnAvailabilityChange !== false} onChange={(e) => handleAlertPrefToggle("notifyOnAvailabilityChange", e.target.checked)} />
+                        <span>Availability changes</span>
+                      </label>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.notifyOnKeywords !== false} onChange={(e) => handleAlertPrefToggle("notifyOnKeywords", e.target.checked)} />
+                        <span>Watched keyword triggers</span>
+                      </label>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <input type="checkbox" disabled={alertBusy} checked={monitor.alertPreferences?.emailEnabled !== false} onChange={(e) => handleAlertPrefToggle("emailEnabled", e.target.checked)} />
+                        <span>Brevo email alerts</span>
+                      </label>
+                    </div>
+                  </div>
                 </div>
               )}
 

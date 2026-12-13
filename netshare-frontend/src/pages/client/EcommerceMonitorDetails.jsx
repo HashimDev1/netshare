@@ -4,6 +4,7 @@ import axiosInstance from '../../api/axiosInstance';
 import ClientLayout from '../../layouts/ClientLayout';
 import { useSocket } from '../../context/socketState';
 import {
+  MATCH_STATUS_META,
   actualRefundCredits,
   classifyEcommerceHealth,
   displayTimestamp,
@@ -37,6 +38,10 @@ export default function EcommerceMonitorDetails() {
   const [data, setData] = useState(null); const [capabilities, setCapabilities] = useState(null);
   const [loading, setLoading] = useState(true); const [error, setError] = useState('');
   const [cancelError, setCancelError] = useState(''); const [cancelling, setCancelling] = useState(false); const [stateBusy, setStateBusy] = useState(false); const [showConfirm, setShowConfirm] = useState(false); const [revision, setRevision] = useState(0);
+  const [notice, setNotice] = useState('');
+  const [checkNowBusy, setCheckNowBusy] = useState(false);
+  const [alertsForm, setAlertsForm] = useState(null);
+  const [alertsBusy, setAlertsBusy] = useState(false);
   const load = useCallback(async signal => {
     setLoading(true); setError('');
     try {
@@ -47,7 +52,19 @@ export default function EcommerceMonitorDetails() {
       ]);
       if (!response.data?.monitor || !response.data?.summary || !Array.isArray(response.data?.observations)) throw new Error('The stored observation response is incomplete.');
       if (history.data?.monitorId !== id || !Array.isArray(history.data?.observations)) throw new Error('The stored observation history response is incomplete.');
-      setCapabilities(cap.data); setData({ ...response.data, observations: history.data.observations });
+      setCapabilities(cap.data);
+      setData({ ...response.data, observations: history.data.observations });
+      const rules = response.data.monitor?.alertRules;
+      if (rules) {
+        setAlertsForm({
+          priceBelow: rules.priceBelow || '',
+          priceDropPercent: rules.priceDropPercent ?? '',
+          priceIncreaseEnabled: Boolean(rules.priceIncreaseEnabled),
+          restockAlert: rules.restockAlert !== false,
+          outOfStockAlert: rules.outOfStockAlert !== false,
+          cooldownMinutes: rules.cooldownMinutes ?? 60,
+        });
+      }
     } catch (err) { if (err.code !== 'ERR_CANCELED') setError(err.response?.data?.message || err.message || 'Could not load product observations.'); }
     finally { setLoading(false); }
   }, [id]);
@@ -75,6 +92,62 @@ export default function EcommerceMonitorDetails() {
       setObsPage(1);
     });
   }, [id]);
+
+  const handleCheckNow = async () => {
+    setCheckNowBusy(true); setCancelError(''); setNotice('');
+    try {
+      const res = await axiosInstance.post(`/ecommerce-monitors/${encodeURIComponent(id)}/check-now`);
+      setNotice(res.data?.queued ? 'Scheduled immediate check across available regional nodes.' : 'A check is already in flight for this listing.');
+      setRevision(v => v + 1);
+    } catch (err) {
+      setCancelError(err.response?.data?.message || err.message || 'Check-now failed.');
+    } finally { setCheckNowBusy(false); }
+  };
+
+  const handleMatchReview = async (nextMatchStatus) => {
+    setStateBusy(true); setCancelError(''); setNotice('');
+    try {
+      const res = await axiosInstance.put(`/ecommerce-monitors/${encodeURIComponent(id)}/match`, { matchStatus: nextMatchStatus });
+      if (res.data?.monitor) setData(prev => ({ ...prev, monitor: res.data.monitor }));
+      setNotice(`Product match status updated to "${nextMatchStatus}".`);
+    } catch (err) {
+      setCancelError(err.response?.data?.message || 'Could not update product match status.');
+    } finally { setStateBusy(false); }
+  };
+
+  const handleSaveAlerts = async (e) => {
+    e.preventDefault();
+    if (!alertsForm) return;
+    setAlertsBusy(true); setCancelError(''); setNotice('');
+    try {
+      const res = await axiosInstance.put(`/ecommerce-monitors/${encodeURIComponent(id)}/alerts`, {
+        priceBelow: String(alertsForm.priceBelow || '').trim() || null,
+        priceDropPercent: String(alertsForm.priceDropPercent || '').trim() ? Number(alertsForm.priceDropPercent) : null,
+        priceIncreaseEnabled: Boolean(alertsForm.priceIncreaseEnabled),
+        restockAlert: Boolean(alertsForm.restockAlert),
+        outOfStockAlert: Boolean(alertsForm.outOfStockAlert),
+        cooldownMinutes: Number(alertsForm.cooldownMinutes || 60),
+      });
+      if (res.data?.monitor) setData(prev => ({ ...prev, monitor: res.data.monitor }));
+      setNotice('Alert rules saved.');
+    } catch (err) {
+      setCancelError(err.response?.data?.message || 'Could not save alert rules.');
+    } finally { setAlertsBusy(false); }
+  };
+
+  const handleExportReport = async (fmt) => {
+    try {
+      const res = await axiosInstance.get(`/ecommerce-monitors/${encodeURIComponent(id)}/export?format=${fmt}`, { responseType: 'blob' });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ecommerce-monitor-${id}.${fmt}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setCancelError(err.response?.data?.message || `Failed to export ${fmt.toUpperCase()} report.`);
+    }
+  };
   const togglePause = async action => {
     setStateBusy(true); setCancelError('');
     try { const response = await axiosInstance.put(`/ecommerce-monitors/${encodeURIComponent(id)}/${action}`); if (response.data?.monitor) setData(previous => ({ ...previous, monitor: response.data.monitor })); }
@@ -91,6 +164,7 @@ export default function EcommerceMonitorDetails() {
     <main className="ec-page">
       {error && <div className="ps-alert error" role="alert">{error}{!monitor && <button className="ps-btn-dark" onClick={() => setRevision(value => value + 1)}>Retry</button>}</div>}
       {cancelError && <div className="ps-alert error" role="alert">{cancelError}</div>}
+      {notice && <div className="ec-health-banner is-healthy" role="status" style={{ padding: '10px 14px' }}><span>{notice}</span></div>}
       {loading && !monitor && <div className="ec-empty">Loading persisted product observations…</div>}
 
       {monitor && (() => {
@@ -117,6 +191,11 @@ export default function EcommerceMonitorDetails() {
             headerActions={
               <>
                 <button type="button" className="ps-btn-dark" disabled={loading} onClick={() => setRevision(value => value + 1)}>Refresh</button>
+                {monitor.status === 'active' && enabled && (
+                  <button type="button" className="ps-btn-white" disabled={checkNowBusy || monitor.inFlightRuns > 0} onClick={handleCheckNow}>
+                    {checkNowBusy ? 'Queuing…' : (monitor.inFlightRuns > 0 ? 'Check Running' : 'Check Now')}
+                  </button>
+                )}
                 {canPause && <button type="button" className="ps-btn-dark" disabled={stateBusy} onClick={() => togglePause('pause')}>{stateBusy ? 'Pausing…' : 'Pause'}</button>}
                 {canResume && <button type="button" className="ps-btn-white" disabled={stateBusy} onClick={() => togglePause('resume')}>{stateBusy ? 'Resuming…' : 'Resume'}</button>}
                 {canCancel && <button type="button" className="ps-btn-danger" onClick={() => setShowConfirm(true)}>Cancel</button>}
@@ -193,6 +272,22 @@ export default function EcommerceMonitorDetails() {
                           {monitor.seller && <span><strong>Seller:</strong> {monitor.seller}</span>}
                           {monitor.deliveryInfo && <span><strong>Delivery:</strong> {monitor.deliveryInfo}</span>}
                           {monitor.warrantyInfo && <span><strong>Warranty:</strong> {monitor.warrantyInfo}</span>}
+                          {monitor.condition && monitor.condition !== 'unknown' && <span><strong>Condition:</strong> {monitor.condition}</span>}
+                          {monitor.identifiers?.sku && <span><strong>SKU:</strong> {monitor.identifiers.sku}</span>}
+                          {monitor.identifiers?.gtin && <span><strong>GTIN:</strong> {monitor.identifiers.gtin}</span>}
+                          {monitor.lowestObservedPriceMinorUnits != null && (
+                            <span><strong>Historical Low:</strong> {formatMinorUnits(monitor.lowestObservedPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}</span>
+                          )}
+                        </div>
+                      )}
+                      {monitor.matchStatus && (
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', margin: '6px 0' }}>
+                          <span className={`ps-badge ${(MATCH_STATUS_META[monitor.matchStatus]?.tone === 'good') ? 'completed' : (MATCH_STATUS_META[monitor.matchStatus]?.tone === 'bad') ? 'failed' : ''}`}>
+                            {MATCH_STATUS_META[monitor.matchStatus]?.label || monitor.matchStatus}
+                          </span>
+                          {monitor.isStale && <span className="ps-badge failed">Stale observation</span>}
+                          <button type="button" className="ps-btn-dark" style={{ height: 26, fontSize: 11, padding: '0 8px' }} disabled={stateBusy} onClick={() => handleMatchReview('verified')}>Verify Match</button>
+                          <button type="button" className="ps-btn-dark" style={{ height: 26, fontSize: 11, padding: '0 8px' }} disabled={stateBusy} onClick={() => handleMatchReview('different')}>Mark Different</button>
                         </div>
                       )}
                       {monitor.productDescription && (
@@ -219,7 +314,49 @@ export default function EcommerceMonitorDetails() {
 
             {activeTab === 'details' && (
               <div style={{ display: 'grid', gap: 16 }}>
-                {competitorRows.length > 1 ? (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12.5, color: 'var(--ps-text-secondary)' }}>Download Report:</span>
+                  {['pdf', 'html', 'csv', 'json'].map(fmt => (
+                    <button key={fmt} type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={() => handleExportReport(fmt)}>
+                      Export {fmt.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+
+                {Array.isArray(data?.comparisons) && data.comparisons.length > 0 && data.comparisons.map(grp => (
+                  <section key={grp.bucketKey} className="ec-panel">
+                    <div className="ec-panel-heading">
+                      <div>
+                        <h2>Seller Comparison — {grp.productGroupName} ({grp.currency})</h2>
+                        <span style={{ fontSize: 12, color: 'var(--ps-text-secondary)' }}>{grp.comparisonBasisLabel}</span>
+                      </div>
+                      {grp.bestAvailableOffer && (
+                        <strong style={{ fontSize: 13, color: '#34d399' }}>
+                          Lowest Observed: {grp.bestAvailableOffer.seller} ({formatMinorUnits(grp.bestAvailableOffer.priceMinorUnits, grp.currency, grp.currencyFractionDigits)})
+                        </strong>
+                      )}
+                    </div>
+                    <div className="ec-table-wrap">
+                      <table className="ec-table">
+                        <thead><tr><th>Seller</th><th>Match</th><th>Listed Price</th><th>Shipping / Delivered</th><th>Stock</th><th>Freshness</th></tr></thead>
+                        <tbody>
+                          {grp.listings.map(row => (
+                            <tr key={row.monitorId} style={row.monitorId === id ? { background: 'rgba(16, 185, 129, 0.08)' } : undefined}>
+                              <td><strong>{row.seller}</strong><small>{row.websiteDomain}</small></td>
+                              <td>{MATCH_STATUS_META[row.matchStatus]?.label || row.matchStatus}</td>
+                              <td><strong>{row.listedPriceMinorUnits != null ? formatMinorUnits(row.listedPriceMinorUnits, grp.currency, grp.currencyFractionDigits) : 'Pending'}</strong></td>
+                              <td>{row.deliveredPriceMinorUnits != null ? formatMinorUnits(row.deliveredPriceMinorUnits, grp.currency, grp.currencyFractionDigits) : (row.deliveryInfo || 'Listed only')}</td>
+                              <td>{row.stockAvailable === true ? 'In Stock' : row.stockAvailable === false ? 'Out of Stock' : 'Unknown'}</td>
+                              <td>{row.isStale ? 'Stale' : 'Fresh'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                ))}
+
+                {(!data?.comparisons?.length && competitorRows.length > 1) ? (
                   <section className="ec-panel">
                     <div className="ec-panel-heading">
                       <div><h2>Tracked Products ({competitorRows.length})</h2></div>
@@ -242,9 +379,46 @@ export default function EcommerceMonitorDetails() {
                       </table>
                     </div>
                   </section>
-                ) : (
+                ) : (!data?.comparisons?.length && (
                   <section className="ec-panel">
-                    <div className="ec-empty">Add additional competitor product monitors to compare sellers side by side.</div>
+                    <div className="ec-empty">Add additional competitor product monitors in the same project to compare sellers side by side.</div>
+                  </section>
+                ))}
+
+                {alertsForm && (
+                  <section className="ec-panel">
+                    <div className="ec-panel-heading">
+                      <div><h2>Price &amp; Stock Alert Rules</h2></div>
+                      <span>Notifications + Brevo email without duplicate alerts</span>
+                    </div>
+                    <form onSubmit={handleSaveAlerts} className="ec-form-grid">
+                      <label className="ec-field">
+                        <span>Alert when price at or below ({monitor.currency})</span>
+                        <input type="text" value={alertsForm.priceBelow} placeholder="e.g. 250.00" onChange={e => setAlertsForm(p => ({ ...p, priceBelow: e.target.value }))} />
+                      </label>
+                      <label className="ec-field">
+                        <span>Minimum drop % to trigger alert</span>
+                        <input type="number" min="0.1" max="99" step="0.5" value={alertsForm.priceDropPercent} placeholder="Any drop" onChange={e => setAlertsForm(p => ({ ...p, priceDropPercent: e.target.value }))} />
+                      </label>
+                      <label className="ec-field">
+                        <span>Alert cooldown (minutes)</span>
+                        <input type="number" min="0" max="10080" value={alertsForm.cooldownMinutes} onChange={e => setAlertsForm(p => ({ ...p, cooldownMinutes: e.target.value }))} />
+                      </label>
+                      <div className="ec-field" style={{ justifyContent: 'center', gap: 6 }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                          <input type="checkbox" checked={alertsForm.restockAlert} onChange={e => setAlertsForm(p => ({ ...p, restockAlert: e.target.checked }))} /> Restock alerts
+                        </label>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                          <input type="checkbox" checked={alertsForm.outOfStockAlert} onChange={e => setAlertsForm(p => ({ ...p, outOfStockAlert: e.target.checked }))} /> Out-of-stock alerts
+                        </label>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                          <input type="checkbox" checked={alertsForm.priceIncreaseEnabled} onChange={e => setAlertsForm(p => ({ ...p, priceIncreaseEnabled: e.target.checked }))} /> Price increase alerts
+                        </label>
+                      </div>
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <button type="submit" className="ps-btn-white" disabled={alertsBusy}>{alertsBusy ? 'Saving…' : 'Save Alert Rules'}</button>
+                      </div>
+                    </form>
                   </section>
                 )}
 

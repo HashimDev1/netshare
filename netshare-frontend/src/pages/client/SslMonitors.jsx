@@ -37,9 +37,9 @@ const HELP_SECTIONS = [
 ];
 
 const statusToneClass = (certStatus) => {
-  if (certStatus === "valid") return "completed";
+  if (certStatus === "valid" || certStatus === "renewed") return "completed";
   if (certStatus === "expiring_soon" || certStatus === "changed") return "pending";
-  if (["expired", "untrusted", "failed"].includes(certStatus)) return "failed";
+  if (["expired", "untrusted", "hostname_mismatch", "untrusted_chain", "self_signed", "failed", "tls_handshake_failure", "unreachable"].includes(certStatus)) return "failed";
   return "";
 };
 
@@ -47,6 +47,9 @@ export default function SslMonitors() {
   const navigate = useNavigate();
   const { socket } = useSocket();
   const [monitors, setMonitors] = useState([]);
+  const [projects, setProjects] = useState([]);
+  const [selectedProjectId, setSelectedProjectId] = useState("all");
+  const [projectDetail, setProjectDetail] = useState(null);
   const [capabilities, setCapabilities] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -64,9 +67,10 @@ export default function SslMonitors() {
     setLoading(true);
     setError("");
     try {
-      const [capRes, listRes] = await Promise.all([
+      const [capRes, listRes, projRes] = await Promise.all([
         axiosInstance.get("/tasks/capabilities", { signal }),
         axiosInstance.get("/ssl-monitors?limit=100", { signal }),
+        axiosInstance.get("/ssl-monitors/projects", { signal }).catch(() => ({ data: { projects: [] } })),
       ]);
       setCapabilities(capRes.data);
       if (
@@ -76,6 +80,7 @@ export default function SslMonitors() {
         throw new Error("Unable to read SSL monitors.");
       }
       setMonitors(listRes.data.monitors);
+      setProjects(projRes.data?.projects || []);
     } catch (err) {
       if (err.code !== "ERR_CANCELED") {
         setError(
@@ -117,6 +122,7 @@ export default function SslMonitors() {
   const filteredMonitors = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const rows = monitors.filter((m) => {
+      if (selectedProjectId !== "all" && String(m.projectId || "") !== selectedProjectId) return false;
       if (healthFilter === "valid" && m.lastCertificateStatus !== "valid") return false;
       if (
         healthFilter === "attention" &&
@@ -151,7 +157,30 @@ export default function SslMonitors() {
       );
     }
     return rows;
-  }, [monitors, searchQuery, healthFilter, regionFilter, sortBy]);
+  }, [monitors, selectedProjectId, searchQuery, healthFilter, regionFilter, sortBy]);
+
+  useEffect(() => {
+    if (selectedProjectId === "all") return undefined;
+    let active = true;
+    axiosInstance
+      .get(`/ssl-monitors/projects/${encodeURIComponent(selectedProjectId)}`)
+      .then((res) => { if (active) setProjectDetail(res.data); })
+      .catch(() => { if (active) setProjectDetail(null); });
+    return () => { active = false; };
+  }, [selectedProjectId, revision]);
+
+  const handleCheckNow = async (monitor) => {
+    try {
+      setBusyId(monitor._id);
+      setActionError("");
+      await axiosInstance.post(`/ssl-monitors/${encodeURIComponent(monitor._id)}/check-now`);
+      setRevision((v) => v + 1);
+    } catch (err) {
+      setActionError(err.response?.data?.message || "Could not schedule immediate SSL check.");
+    } finally {
+      setBusyId("");
+    }
+  };
 
   const handleTogglePause = async (monitor) => {
     const action = monitor.status === "paused" ? "resume" : "pause";
@@ -230,6 +259,76 @@ export default function SslMonitors() {
           ]}
         />
 
+        {projects.length > 0 && (
+          <section className="ps-card" style={{ padding: 14, marginBottom: 14 }} aria-label="SSL domain projects">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+              <strong style={{ fontSize: 13.5, color: "#fff" }}>Multi-Domain SSL Projects ({projects.length})</strong>
+              {selectedProjectId !== "all" && (
+                <button type="button" className="ps-btn-dark" style={{ height: 28, fontSize: 12 }} onClick={() => setSelectedProjectId("all")}>
+                  Show All Domains
+                </button>
+              )}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
+              {projects.map((p) => {
+                const isSelected = selectedProjectId === String(p._id);
+                return (
+                  <button
+                    key={p._id}
+                    type="button"
+                    onClick={() => setSelectedProjectId(isSelected ? "all" : String(p._id))}
+                    style={{
+                      textAlign: "left",
+                      padding: "10px 12px",
+                      borderRadius: 8,
+                      border: `1px solid ${isSelected ? "var(--ps-emerald)" : "var(--ps-border-subtle)"}`,
+                      background: "var(--ps-surface-card)",
+                      color: "var(--ps-text-primary)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>{p.name}</div>
+                    <div style={{ fontSize: 12, color: "var(--ps-text-muted)", marginTop: 2 }}>
+                      {p.monitorCount} domain(s) · {p.healthyCount} valid · {p.attentionRequiredCount > 0 ? `${p.attentionRequiredCount} need attention` : "All healthy"}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedProjectId !== "all" && projectDetail?.attentionSummary?.length > 0 && (
+              <div className="ps-table-wrapper" style={{ marginTop: 12 }}>
+                <table className="ps-monitor-table">
+                  <thead>
+                    <tr>
+                      <th>Domain</th>
+                      <th>Analysis</th>
+                      <th>Days Left</th>
+                      <th>Hostname / Chain</th>
+                      <th>Attention</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {projectDetail.attentionSummary.map((row) => (
+                      <tr key={row.monitorId} onClick={() => navigate(`/client/ssl-monitors/${row.monitorId}`)} style={{ cursor: "pointer" }}>
+                        <td><strong>{row.hostname}</strong> <span style={{ fontSize: 11.5, color: "var(--ps-text-muted)" }}>({row.targetRegion})</span></td>
+                        <td><span className={`ps-badge ${statusToneClass(row.analysisStatus || row.certificateStatus)}`}>{certStatusLabel(row.analysisStatus || row.certificateStatus)}</span></td>
+                        <td>{row.daysRemaining != null ? `${row.daysRemaining} d` : "—"}</td>
+                        <td>
+                          {row.hostnameMatch === false ? "Hostname mismatch" : row.isSelfSigned ? "Self-signed" : row.chainTrusted === false ? "Untrusted chain" : row.hostnameMatch === true ? "Trusted" : "Pending"}
+                        </td>
+                        <td style={{ color: row.requiresAttention ? "#fb7185" : "var(--ps-emerald)", fontWeight: 600 }}>
+                          {row.requiresAttention ? "Action needed" : "OK"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
         <section className="ps-monitor-panel" aria-label="SSL Certificate Inventory">
           <MonitorToolbar
             search={searchQuery}
@@ -295,7 +394,7 @@ export default function SslMonitors() {
                 </thead>
                 <tbody>
                   {filteredMonitors.map((monitor) => {
-                    const certStatus = monitor.lastCertificateStatus || "pending";
+                    const certStatus = monitor.lastAnalysisStatus || monitor.lastCertificateStatus || "pending";
                     const monitorPaused = monitor.status === "paused";
                     const monitorExhausted = monitor.status === "budget_exhausted";
                     const monitorEnded = ["completed", "cancelled"].includes(monitor.status);
@@ -307,16 +406,16 @@ export default function SslMonitors() {
                         icon: <Eye size={14} />,
                         onClick: () => navigate(`/client/ssl-monitors/${monitor._id}`),
                       },
-                      {
-                        label: "Check again",
-                        icon: <RefreshCw size={14} />,
-                        onClick: () =>
-                          navigate(
-                            `/client/submit-task?serviceType=SSL_CERTIFICATE_CHECK&targetUrl=${encodeURIComponent(
-                              monitor.targetUrl || ""
-                            )}&targetRegion=${encodeURIComponent(monitor.targetRegion || "")}`
-                          ),
-                      },
+                      ...(monitor.status === "active" && monitor.inFlightRuns === 0
+                        ? [
+                            {
+                              label: "Check now",
+                              icon: <RefreshCw size={14} />,
+                              disabled: busyId === monitor._id,
+                              onClick: () => handleCheckNow(monitor),
+                            },
+                          ]
+                        : []),
                       ...(["active", "paused"].includes(monitor.status)
                         ? [
                             {

@@ -37,13 +37,24 @@ function CreateUptimeMonitor() {
   const availability = useRegionAvailability();
 
   const [form, setForm] = useState(() => ({
+    name: "",
     targetUrl: searchParams.get("targetUrl") || "",
+    targetUrlsText: searchParams.get("targetUrl") || "",
     targetRegion: searchParams.get("targetRegion") || "",
+    selectedRegions: searchParams.get("targetRegion") ? [searchParams.get("targetRegion")] : [],
     expectedStatusCode: 200,
+    latencyThresholdMs: 2000,
+    expectedContent: "",
     intervalMinutes: Number(searchParams.get("intervalMinutes")) || 15,
     maxRuns: Number(searchParams.get("maxRuns")) || 50,
     creditBudget: Number(searchParams.get("creditBudget")) || 500,
+    notifyOnDown: true,
+    notifyOnDegraded: true,
+    notifyOnRecovery: true,
+    emailEnabled: true,
+    cooldownMinutes: 15,
   }));
+  const [projectMode, setProjectMode] = useState(searchParams.get("mode") === "project");
 
   const availableCountries = getAvailableCountries(availability.regions);
   const hasAvailableCountry = availableCountries.length > 0;
@@ -153,6 +164,54 @@ function CreateUptimeMonitor() {
       setSubmitError("Regional uptime monitoring is currently unavailable.");
       return;
     }
+    if (projectMode) {
+      const urls = form.targetUrlsText
+        .split(/\r?\n|,/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const regs = form.selectedRegions.length ? form.selectedRegions : (activeRegion ? [activeRegion] : []);
+      if (urls.length === 0) {
+        setFieldErrors({ targetUrl: "Enter at least one HTTPS URL for the monitoring project." });
+        return;
+      }
+      if (!form.name.trim()) {
+        setFieldErrors({ name: "Enter a project name." });
+        return;
+      }
+      try {
+        setSubmitting(true);
+        setSubmitError("");
+        const idempotencyKey = generateUptimeIdempotencyKey();
+        await axiosInstance.post(
+          "/uptime-monitors/projects",
+          {
+            name: form.name.trim(),
+            targetUrls: urls,
+            targetRegions: regs,
+            expectedStatusCode: Number(form.expectedStatusCode),
+            latencyThresholdMs: form.latencyThresholdMs ? Number(form.latencyThresholdMs) : null,
+            expectedContent: form.expectedContent.trim() || null,
+            intervalMinutes: Number(form.intervalMinutes),
+            maxRunsPerMonitor: Number(form.maxRuns),
+            creditLimit: Number(form.creditBudget),
+            alertPreferences: {
+              notifyOnDown: form.notifyOnDown,
+              notifyOnDegraded: form.notifyOnDegraded,
+              notifyOnRecovery: form.notifyOnRecovery,
+              emailEnabled: form.emailEnabled,
+              cooldownMinutes: Number(form.cooldownMinutes) || 15,
+            },
+          },
+          { headers: { "Idempotency-Key": idempotencyKey } }
+        );
+        navigate("/client/uptime-monitors");
+      } catch (err) {
+        setSubmitError(err.response?.data?.message || err.message || "Failed to create monitoring project.");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     const { valid, errors } = validateRegionalUptimeInput(
       { ...form, targetRegion: activeRegion },
       perRunCredits
@@ -174,6 +233,16 @@ function CreateUptimeMonitor() {
         {
           targetUrl: form.targetUrl.trim(),
           targetRegion: activeRegion,
+          ...(form.name.trim() ? { name: form.name.trim() } : {}),
+          ...(form.latencyThresholdMs ? { latencyThresholdMs: Number(form.latencyThresholdMs) } : {}),
+          ...(form.expectedContent.trim() ? { expectedContent: form.expectedContent.trim() } : {}),
+          alertPreferences: {
+            notifyOnDown: form.notifyOnDown,
+            notifyOnDegraded: form.notifyOnDegraded,
+            notifyOnRecovery: form.notifyOnRecovery,
+            emailEnabled: form.emailEnabled,
+            cooldownMinutes: Number(form.cooldownMinutes) || 15,
+          },
           expectedStatusCode: Number(form.expectedStatusCode),
           intervalMinutes: Number(form.intervalMinutes),
           maxRuns: Number(form.maxRuns),
@@ -219,44 +288,115 @@ function CreateUptimeMonitor() {
 
         <form className="ec-form-layout" onSubmit={handleSubmit} noValidate>
           <section className="ec-panel ec-form">
+            <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={!projectMode ? "ps-btn-white" : "ps-btn-dark"}
+                onClick={() => setProjectMode(false)}
+              >
+                Single Endpoint Monitor
+              </button>
+              <button
+                type="button"
+                className={projectMode ? "ps-btn-white" : "ps-btn-dark"}
+                onClick={() => setProjectMode(true)}
+              >
+                Multi-Site / Multi-Region Project
+              </button>
+            </div>
             <div className="ec-form-grid">
               <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
-                <span>Target HTTPS URL</span>
+                <span>{projectMode ? "Project name" : "Monitor label (optional)"}</span>
                 <input
-                  type="url"
-                  placeholder="https://api.example.com/health"
-                  value={form.targetUrl}
-                  onChange={(e) => handleChange("targetUrl", e.target.value)}
-                  aria-invalid={Boolean(fieldErrors.targetUrl)}
+                  type="text"
+                  placeholder={projectMode ? "e.g., Production API & Checkout" : "e.g., Production Healthcheck"}
+                  value={form.name}
+                  onChange={(e) => handleChange("name", e.target.value)}
                   disabled={!featureEnabled || submitting}
                 />
-                {fieldErrors.targetUrl && <small className="ec-field-error">{fieldErrors.targetUrl}</small>}
+                {fieldErrors.name && <small className="ec-field-error">{fieldErrors.name}</small>}
               </label>
 
-              <label className="ec-field">
-                <span>Execution region</span>
-                <select
-                  value={activeRegion}
-                  onChange={(e) => handleChange("targetRegion", e.target.value)}
-                  disabled={!featureEnabled || submitting || !hasAvailableCountry}
-                >
-                  {availability.regions?.length > 0 ? (
-                    availability.regions.map((country) => {
-                      const name = country.countryName || country.region;
+              {!projectMode ? (
+                <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                  <span>Target HTTPS URL</span>
+                  <input
+                    type="url"
+                    placeholder="https://api.example.com/health"
+                    value={form.targetUrl}
+                    onChange={(e) => handleChange("targetUrl", e.target.value)}
+                    aria-invalid={Boolean(fieldErrors.targetUrl)}
+                    disabled={!featureEnabled || submitting}
+                  />
+                  {fieldErrors.targetUrl && <small className="ec-field-error">{fieldErrors.targetUrl}</small>}
+                </label>
+              ) : (
+                <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                  <span>Target HTTPS URLs (one per line)</span>
+                  <textarea
+                    rows={3}
+                    placeholder={"https://example.com\nhttps://api.example.com/health"}
+                    value={form.targetUrlsText}
+                    onChange={(e) => handleChange("targetUrlsText", e.target.value)}
+                    disabled={!featureEnabled || submitting}
+                  />
+                  {fieldErrors.targetUrl && <small className="ec-field-error">{fieldErrors.targetUrl}</small>}
+                </label>
+              )}
+
+              {!projectMode ? (
+                <label className="ec-field">
+                  <span>Execution region</span>
+                  <select
+                    value={activeRegion}
+                    onChange={(e) => handleChange("targetRegion", e.target.value)}
+                    disabled={!featureEnabled || submitting || !hasAvailableCountry}
+                  >
+                    {availability.regions?.length > 0 ? (
+                      availability.regions.map((country) => {
+                        const name = country.countryName || country.region;
+                        return (
+                          <option key={country.countryCode || name} value={name} disabled={!country.available}>
+                            {formatRegionOptionLabel(country)}
+                          </option>
+                        );
+                      })
+                    ) : (
+                      <option value="">
+                        {availability.loading ? "Checking live regions..." : "No active regions available"}
+                      </option>
+                    )}
+                  </select>
+                  {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
+                </label>
+              ) : (
+                <div className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                  <span>Select execution regions</span>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+                    {availableCountries.map((country) => {
+                      const regName = country.countryName || country.region;
+                      const checked = form.selectedRegions.includes(regName);
                       return (
-                        <option key={country.countryCode || name} value={name} disabled={!country.available}>
-                          {formatRegionOptionLabel(country)}
-                        </option>
+                        <label key={regName} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${checked ? "var(--ps-emerald)" : "var(--ps-border-subtle)"}`, borderRadius: 6, fontSize: 12.5, cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              handleChange(
+                                "selectedRegions",
+                                checked
+                                  ? form.selectedRegions.filter((r) => r !== regName)
+                                  : [...form.selectedRegions, regName]
+                              );
+                            }}
+                          />
+                          <span>{regName} ({country.eligibleNodes} ready)</span>
+                        </label>
                       );
-                    })
-                  ) : (
-                    <option value="">
-                      {availability.loading ? "Checking live regions..." : "No active regions available"}
-                    </option>
-                  )}
-                </select>
-                {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
-              </label>
+                    })}
+                  </div>
+                </div>
+              )}
 
               <label className="ec-field">
                 <span>Check frequency</span>
@@ -320,6 +460,48 @@ function CreateUptimeMonitor() {
                   />
                   {fieldErrors.maxRuns && <small className="ec-field-error">{fieldErrors.maxRuns}</small>}
                 </label>
+
+                <label className="ec-field">
+                  <span>Latency alert threshold (ms)</span>
+                  <input
+                    type="number"
+                    min={50}
+                    max={120000}
+                    value={form.latencyThresholdMs}
+                    onChange={(e) => handleChange("latencyThresholdMs", e.target.value)}
+                    disabled={!featureEnabled || submitting}
+                  />
+                </label>
+
+                <label className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                  <span>Optional expected response text</span>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    placeholder="Optional keyword/substring required in HTTP response body"
+                    value={form.expectedContent}
+                    onChange={(e) => handleChange("expectedContent", e.target.value)}
+                    disabled={!featureEnabled || submitting}
+                  />
+                </label>
+
+                <div className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                  <span>Alert preferences</span>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 14, marginTop: 4, fontSize: 13 }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <input type="checkbox" checked={form.notifyOnDown} onChange={(e) => handleChange("notifyOnDown", e.target.checked)} /> Outage alerts
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <input type="checkbox" checked={form.notifyOnDegraded} onChange={(e) => handleChange("notifyOnDegraded", e.target.checked)} /> Latency threshold alerts
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <input type="checkbox" checked={form.notifyOnRecovery} onChange={(e) => handleChange("notifyOnRecovery", e.target.checked)} /> Recovery notices
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <input type="checkbox" checked={form.emailEnabled} onChange={(e) => handleChange("emailEnabled", e.target.checked)} /> Email alerts (Brevo)
+                    </label>
+                  </div>
+                </div>
 
                 <label className="ec-field">
                   <span>Custom interval (minutes)</span>

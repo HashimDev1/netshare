@@ -482,19 +482,42 @@ export const evaluateEvidenceCoverage = ({ project, docs = [], frontier = [], pe
  * attempting to redirect NetShare residential nodes to unrequested third-party URLs.
  */
 export const detectPromptInjectionCollectionRisk = ({ url, canonicalUrl, domain, userPrompt = '', project = null, frontier = [] }) => {
-  const lowerDomain = String(domain || '').toLowerCase();
-  const seedDomain = String(project?.seedDomain || '').toLowerCase();
-  const allowedDomains = Array.isArray(project?.allowedDomains) ? project.allowedDomains.map(d => String(d).toLowerCase()) : [];
+  const lowerDomain = String(domain || '').trim().toLowerCase().replace(/\.$/, '');
+  const seedDomain = String(project?.seedDomain || '').trim().toLowerCase().replace(/\.$/, '');
+  const allowedDomains = Array.isArray(project?.allowedDomains)
+    ? project.allowedDomains.map(d => String(d || '').trim().toLowerCase().replace(/\.$/, '')).filter(Boolean)
+    : [];
 
-  if (lowerDomain === seedDomain || allowedDomains.includes(lowerDomain)) {
+  const hostMatches = (target, authorized) =>
+    Boolean(target && authorized && (target === authorized || target.endsWith(`.${authorized}`)));
+
+  if (hostMatches(lowerDomain, seedDomain) || allowedDomains.some(d => hostMatches(lowerDomain, d))) {
     return { safe: true, basis: 'project_seed_or_allowed_domain' };
   }
-  const inFrontier = frontier.some(f => f.canonicalUrl === canonicalUrl || String(f.domain || '').toLowerCase() === lowerDomain);
+  const inFrontier = frontier.some(f => {
+    const fDom = String(f.domain || '').trim().toLowerCase().replace(/\.$/, '');
+    return f.canonicalUrl === canonicalUrl || (fDom && lowerDomain === fDom);
+  });
   if (inFrontier) {
     return { safe: true, basis: 'existing_project_frontier' };
   }
-  const combinedUserScope = `${userPrompt} ${project?.objective || ''}`.toLowerCase();
-  if (combinedUserScope.includes(lowerDomain) || combinedUserScope.includes(String(url || '').toLowerCase())) {
+
+  const combinedUserScope = `${userPrompt || ''} ${project?.objective || ''}`.toLowerCase();
+  const explicitUrls = combinedUserScope.match(/https?:\/\/[^\s"'<>)]+/g) || [];
+  const explicitHosts = new Set();
+  for (const rawU of explicitUrls) {
+    try {
+      explicitHosts.add(new URL(rawU).hostname.toLowerCase().replace(/\.$/, ''));
+    } catch {
+      // ignore malformed URL token
+    }
+  }
+  const domainTokens = combinedUserScope.match(/\b(?:[a-z0-9-]+\.)+[a-z]{2,24}\b/g) || [];
+  for (const tok of domainTokens) {
+    explicitHosts.add(tok.replace(/\.$/, ''));
+  }
+
+  if ([...explicitHosts].some(h => hostMatches(lowerDomain, h))) {
     return { safe: true, basis: 'explicitly_named_by_user' };
   }
 
@@ -690,9 +713,12 @@ export const AGENT_TOOL_DECLARATIONS = Object.freeze([
     parameters: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'Public http/https URL to inspect' },
+        url: { type: 'string', description: 'Public HTTPS URL on port 443 to inspect' },
         targetRegion: { type: 'string', description: 'Optional target country/region' },
         captureScreenshot: { type: 'boolean', description: 'Capture PNG visual screenshot (default true)' },
+        viewportWidth: { type: 'integer', description: 'Optional viewport width in px (320-1920, e.g. 390, 768, 1365, 1920)' },
+        viewportHeight: { type: 'integer', description: 'Optional viewport height in px (320-2160, e.g. 844, 1024, 768, 1080)' },
+        deviceScaleFactor: { type: 'number', description: 'Optional DPR (1, 1.5, or 2)' },
         title: { type: 'string', description: 'Approval title' },
       },
     },

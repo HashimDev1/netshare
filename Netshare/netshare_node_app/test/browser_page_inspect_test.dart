@@ -293,6 +293,30 @@ void main() {
     expect(result.screenshotArtifact?['artifactId'], '0123456789abcdef0123456789abcdef');
     expect(uploader.calls, 1);
   });
+
+  test('forwards WebView layout metrics, browser errors, and network timing breakdown inside pageInspection', () async {
+    final executor = BrowserPageInspectExecutor(
+      broker: BrowserResourceBroker(taskScopedEgressEnforced: true),
+      vpn: _FakeReadyVpn(),
+      renderer: _FakeRichBrowserRenderer(),
+      screenshotUploader: _FakeScreenshotUploader(),
+    );
+    final result = await executor.execute(
+      browserTask(),
+      nodeId: 'node-12b',
+      installedIps: ['8.8.8.8'],
+      cancellation: BrowserPageInspectCancellation(),
+    );
+    expect(result.success, isTrue);
+    final pi = result.pageInspection;
+    expect(pi, isNotNull);
+    expect(pi!['layoutMetrics']?['horizontalOverflowDetected'], isTrue);
+    expect(pi['layoutMetrics']?['horizontalOverflowPx'], 42);
+    expect((pi['browserErrors'] as List).length, 1);
+    expect((pi['resources'] as List).length, 1);
+    expect(pi['timingBreakdown']?['tcpConnectMs'], 8);
+    expect(pi['timingBreakdown']?['tlsHandshakeMs'], 15);
+  });
 }
 
 class _FakeReadyVpn implements PublicFetchVpn {
@@ -359,5 +383,57 @@ class _FakeScreenshotUploader implements BrowserScreenshotUploader {
       'sizeBytes': pngBytes.length,
       'sha256': sha256,
     };
+  }
+}
+
+class _FakeRichBrowserRenderer implements BrowserRenderer {
+  @override
+  Future<BrowserRenderedCapture> render({
+    required AuthorizedTaskRequest task,
+    required BrowserPageInspectAuthorization authorization,
+    required List<String> installedIps,
+  }) async {
+    return BrowserRenderedCapture(
+      success: true,
+      finalUrl: task.targetUrl,
+      httpStatus: 200,
+      pageTitle: 'Rich Rendered Title',
+      textContent: 'Content with overflow and console issue',
+      pngBytes: Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+      pngSha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      resourceCount: 3,
+      blockedResourceCount: 0,
+      transferredBytes: 2048,
+      ttfbMs: 32,
+      pageLoadTimeMs: 110,
+      totalTimeMs: 140,
+      layoutMetrics: {
+        'viewportWidthPx': 360,
+        'contentWidthPx': 402,
+        'horizontalOverflowDetected': true,
+        'horizontalOverflowPx': 42,
+      },
+      browserErrors: [
+        {
+          'category': 'console_error',
+          'message': 'TypeError: Cannot read properties of undefined',
+          'url': 'https://example.com/app.js',
+        },
+      ],
+      resources: [
+        {
+          'url': 'https://example.com/app.js',
+          'type': 'script',
+          'statusCode': 200,
+          'failed': false,
+        },
+      ],
+      timingBreakdown: {
+        'tcpConnectMs': 8,
+        'tlsHandshakeMs': 15,
+        'ttfbMs': 32,
+        'pageLoadTimeMs': 110,
+      },
+    );
   }
 }

@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import * as cheerio from 'cheerio';
+import PDFDocument from 'pdfkit';
 import EcommerceMonitor from '../models/EcommerceMonitor.js';
 import EcommerceObservation from '../models/EcommerceObservation.js';
+import EcommerceProject from '../models/EcommerceProject.js';
 import TestingTask from '../models/TestingTask.js';
 import User from '../models/User.js';
 import Wallet from '../models/Wallet.js';
@@ -16,6 +18,20 @@ import config from '../config/env.js';
 import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
 import { notifyOnce } from './notificationService.js';
+import { enqueueTask } from './taskQueueService.js';
+import {
+  CONDITION_VALUES,
+  MATCH_STATUS_VALUES,
+  buildCanonicalProductKey,
+  buildPriceComparisonGroups,
+  discoverCandidateListingsForClient,
+  evaluateListingMatch,
+  extractShippingDetails,
+  isMonitorObservationStale,
+  normalizeCondition,
+  normalizeIdentifiers,
+  selectPrimaryOffer,
+} from './ecommerceIdentityService.js';
 
 export const ECOMMERCE_MONITOR = 'ECOMMERCE_MONITOR';
 export const ECOMMERCE_MONITOR_LIMITS = Object.freeze({
@@ -288,7 +304,18 @@ const publicMonitor = monitor => {
   value.currentPrice = minorUnitsToDecimal(value.currentPriceMinorUnits, value.currencyFractionDigits);
   value.previousPrice = minorUnitsToDecimal(value.previousPriceMinorUnits, value.currencyFractionDigits);
   value.originalPrice = minorUnitsToDecimal(value.originalPriceMinorUnits, value.currencyFractionDigits);
+  value.shippingPrice = minorUnitsToDecimal(value.shippingMinorUnits, value.currencyFractionDigits);
+  value.totalDeliveredPrice = minorUnitsToDecimal(value.totalDeliveredMinorUnits, value.currencyFractionDigits);
+  value.lowestObservedPrice = minorUnitsToDecimal(value.lowestObservedPriceMinorUnits, value.currencyFractionDigits);
+  value.highestObservedPrice = minorUnitsToDecimal(value.highestObservedPriceMinorUnits, value.currencyFractionDigits);
   value.priceChangePercent = percentFromBasisPoints(value.priceChangeBasisPoints);
+  value.isStale = isMonitorObservationStale(value);
+  if (value.alertRules && value.alertRules.priceBelowMinorUnits != null) {
+    value.alertRules = {
+      ...value.alertRules,
+      priceBelow: minorUnitsToDecimal(value.alertRules.priceBelowMinorUnits, value.currencyFractionDigits),
+    };
+  }
   return value;
 };
 
@@ -299,6 +326,8 @@ const publicObservation = observation => {
   value.price = minorUnitsToDecimal(value.priceMinorUnits, value.currencyFractionDigits);
   value.previousPrice = minorUnitsToDecimal(value.previousPriceMinorUnits, value.currencyFractionDigits);
   value.originalPrice = minorUnitsToDecimal(value.originalPriceMinorUnits, value.currencyFractionDigits);
+  value.shippingPrice = minorUnitsToDecimal(value.shippingMinorUnits, value.currencyFractionDigits);
+  value.totalDeliveredPrice = minorUnitsToDecimal(value.totalDeliveredMinorUnits, value.currencyFractionDigits);
   value.direction = value.priceDirection;
   value.priceChangePercent = percentFromBasisPoints(value.priceChangeBasisPoints);
   return value;
@@ -319,7 +348,47 @@ export const isEcommerceMonitorExecutable = () =>
 const allowedSubmissionFields = new Set([
   'productName', 'productUrl', 'targetRegion', 'priceFieldPath', 'currency', 'stockFieldPath',
   'intervalMinutes', 'maxRuns', 'creditBudget',
+  'projectId', 'productGroupName', 'condition', 'identifiers', 'alertRules', 'seller', 'variant',
 ]);
+
+export const normalizeAlertRules = (rawRules, currency) => {
+  if (!rawRules || typeof rawRules !== 'object' || Array.isArray(rawRules)) {
+    return {
+      priceBelowMinorUnits: null,
+      priceDropPercent: null,
+      priceIncreaseEnabled: false,
+      restockAlert: true,
+      outOfStockAlert: true,
+      cooldownMinutes: 60,
+    };
+  }
+  let priceBelowMinorUnits = null;
+  if (rawRules.priceBelowMinorUnits != null && rawRules.priceBelowMinorUnits !== '') {
+    const n = Number(rawRules.priceBelowMinorUnits);
+    if (!Number.isSafeInteger(n) || n < 0) throw failRun('Alert price threshold must be a non-negative integer minor-unit amount');
+    priceBelowMinorUnits = n;
+  } else if (rawRules.priceBelow != null && rawRules.priceBelow !== '') {
+    priceBelowMinorUnits = priceToMinorUnits(normalizeHtmlPriceToken(String(rawRules.priceBelow)), currency);
+  }
+  let priceDropPercent = null;
+  if (rawRules.priceDropPercent != null && rawRules.priceDropPercent !== '') {
+    const p = Number(rawRules.priceDropPercent);
+    if (!Number.isFinite(p) || p <= 0 || p > 99) throw failRun('Price drop alert percentage must be between 0.1 and 99');
+    priceDropPercent = Number(p.toFixed(2));
+  }
+  const cooldownMinutes = rawRules.cooldownMinutes != null && rawRules.cooldownMinutes !== ''
+    ? Math.max(0, Math.min(10080, Math.round(Number(rawRules.cooldownMinutes))))
+    : 60;
+  if (!Number.isFinite(cooldownMinutes)) throw failRun('Alert cooldown must be a valid number of minutes');
+  return {
+    priceBelowMinorUnits,
+    priceDropPercent,
+    priceIncreaseEnabled: Boolean(rawRules.priceIncreaseEnabled),
+    restockAlert: rawRules.restockAlert !== false,
+    outOfStockAlert: rawRules.outOfStockAlert !== false,
+    cooldownMinutes,
+  };
+};
 
 export const validateEcommerceMonitorSubmission = input => {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !allowedSubmissionFields.has(key))) {
@@ -354,8 +423,26 @@ export const validateEcommerceMonitorSubmission = input => {
   const priceFieldPath = validateEcommerceFieldPath(input.priceFieldPath);
   const stockFieldPath = validateEcommerceFieldPath(input.stockFieldPath, { optional: true });
   if (stockFieldPath && stockFieldPath !== 'auto' && stockFieldPath === priceFieldPath) throw failRun('Price and stock paths must be different');
+
+  let projectId = null;
+  if (input.projectId != null && input.projectId !== '') {
+    if (!mongoose.isValidObjectId(String(input.projectId))) throw failRun('Invalid e-commerce project ID');
+    projectId = new mongoose.Types.ObjectId(String(input.projectId));
+  }
+  const productGroupName = typeof input.productGroupName === 'string' && input.productGroupName.trim()
+    ? input.productGroupName.trim().slice(0, 120)
+    : productName;
+  const condition = input.condition ? normalizeCondition(input.condition) : 'unknown';
+  if (input.condition && !CONDITION_VALUES.includes(condition)) throw failRun('Unsupported product condition');
+  const identifiers = normalizeIdentifiers({ explicit: input.identifiers });
+  const alertRules = normalizeAlertRules(input.alertRules, currency);
+  const seller = typeof input.seller === 'string' && input.seller.trim() ? input.seller.trim().slice(0, 160) : null;
+  const variant = typeof input.variant === 'string' && input.variant.trim() ? input.variant.trim().slice(0, 160) : null;
+
   return {
+    projectId,
     productName,
+    productGroupName,
     productUrl: parsed.toString(),
     targetRegion: region,
     priceFieldPath,
@@ -365,6 +452,12 @@ export const validateEcommerceMonitorSubmission = input => {
     intervalMinutes: input.intervalMinutes,
     maxRuns: input.maxRuns,
     creditBudget: input.creditBudget,
+    condition,
+    identifiers,
+    alertRules,
+    seller,
+    variant,
+    productKey: buildCanonicalProductKey({ productGroupName, productName, condition, variant, identifiers }),
   };
 };
 
@@ -422,7 +515,11 @@ export const createEcommerceMonitor = async ({ clientId, input, idempotencyKey, 
     }
     const owner = await User.findOne({ _id: clientId, status: 'active', isVerified: true, role: { $in: ['platform_client', 'both'] } }).session(session);
     if (!owner) throw failRun('Account cannot create e-commerce monitors', 403, 'ACCOUNT_NOT_AUTHORIZED');
-    const activeCount = await EcommerceMonitor.countDocuments({ clientId, status: { $in: ['active', 'paused'] } }).session(session);
+    if (submission.projectId) {
+      const proj = await EcommerceProject.findOne({ _id: submission.projectId, clientId, deletedAt: null }).session(session);
+      if (!proj) throw failRun('Referenced e-commerce monitoring project was not found', 404, 'PROJECT_NOT_FOUND');
+    }
+    const activeCount = await EcommerceMonitor.countDocuments({ clientId, deletedAt: null, status: { $in: ['active', 'paused'] } }).session(session);
     if (activeCount >= ECOMMERCE_MONITOR_LIMITS.maxActivePerClient) throw failRun('Active e-commerce monitor quota reached', 429, 'MONITOR_QUOTA_EXCEEDED');
     const wallet = await Wallet.findOne({ userId: clientId }).session(session);
     if (!wallet || wallet.balance < submission.creditBudget) throw failRun('Insufficient credits for the approved monitor budget', 400, 'INSUFFICIENT_CREDITS');
@@ -631,41 +728,41 @@ export const querySimpleCssValue = (html, rawSelector) => {
   return null;
 };
 
-const extractHtmlValue = (html, { docs, products }, meta, fieldPath, isStock = false) => {
-  if (!fieldPath) return { found: false, value: undefined };
+const extractHtmlValue = (html, { docs, products }, meta, fieldPath, isStock = false, currency = null) => {
+  if (!fieldPath) return { found: false, value: undefined, source: null };
   if (fieldPath === 'auto') {
     for (const prod of products) {
-      const offer = Array.isArray(prod.offers) ? prod.offers[0] : prod.offers;
+      const offer = selectPrimaryOffer(prod.offers, { targetCurrency: currency });
       if (!isStock) {
         const candidate = offer?.priceSpecification?.price ?? offer?.price ?? offer?.lowPrice ?? prod.price;
-        if (candidate !== undefined) return { found: true, value: candidate };
+        if (candidate !== undefined) return { found: true, value: candidate, source: 'json_ld_product_offer' };
       } else if (offer?.availability !== undefined) {
-        return { found: true, value: offer.availability };
+        return { found: true, value: offer.availability, source: 'json_ld_product_offer' };
       }
     }
     const metaKeys = isStock
       ? ['product:availability', 'og:availability', 'availability']
       : ['product:price:amount', 'og:price:amount', 'price:amount', 'price'];
     for (const key of metaKeys) {
-      if (meta[key] !== undefined) return { found: true, value: meta[key] };
+      if (meta[key] !== undefined) return { found: true, value: meta[key], source: `meta:${key}` };
     }
     const itempropVal = querySimpleCssValue(html, isStock ? '[itemprop=availability]' : '[itemprop=price]');
-    if (itempropVal != null) return { found: true, value: itempropVal };
-    return { found: false, value: undefined };
+    if (itempropVal != null) return { found: true, value: itempropVal, source: isStock ? 'microdata:availability' : 'microdata:price' };
+    return { found: false, value: undefined, source: null };
   }
   if (fieldPath.startsWith('meta:')) {
     const key = fieldPath.slice(5).toLowerCase();
-    return Object.hasOwn(meta, key) ? { found: true, value: meta[key] } : { found: false, value: undefined };
+    return Object.hasOwn(meta, key) ? { found: true, value: meta[key], source: fieldPath } : { found: false, value: undefined, source: null };
   }
   if (fieldPath.startsWith('css:')) {
     const val = querySimpleCssValue(html, fieldPath.slice(4));
-    return val != null ? { found: true, value: val } : { found: false, value: undefined };
+    return val != null ? { found: true, value: val, source: fieldPath } : { found: false, value: undefined, source: null };
   }
   for (const container of [...products, ...docs]) {
     const res = readOwnPath(container, fieldPath);
-    if (res.found) return res;
+    if (res.found) return { ...res, source: `jsonld_path:${fieldPath}` };
   }
-  return { found: false, value: undefined };
+  return { found: false, value: undefined, source: null };
 };
 
 const pickImageFromValue = (val, baseUrl) => {
@@ -733,6 +830,9 @@ const pickJsonMetadata = (document, baseUrl) => {
       }
     }
   }
+  const conditionCandidates = ['condition', 'itemCondition', 'product.condition', 'product.itemCondition', 'data.condition'];
+  const rawCond = firstStr(conditionCandidates);
+  const identifiers = normalizeIdentifiers({ jsonDocument: document, specifications });
   return {
     extractedTitle: shortOptionalText(firstStr(titleCandidates), 240),
     productImageUrl,
@@ -745,11 +845,16 @@ const pickJsonMetadata = (document, baseUrl) => {
     seller: shortOptionalText(firstStr(sellerCandidates), 160),
     warrantyInfo: shortOptionalText(firstStr(warrantyCandidates), 240),
     deliveryInfo: shortOptionalText(firstStr(deliveryCandidates), 240),
+    condition: normalizeCondition(rawCond),
+    identifiers,
+    shippingMinorUnits: null,
+    deliveryPricingStatus: 'listed_only',
+    shippingSource: null,
     specifications,
   };
 };
 
-const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
+const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl, currency = null) => {
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
   let extractedTitle = meta['og:title'] || meta['twitter:title'] || (titleMatch ? titleMatch[1] : null);
   let productImageUrl = sanitizeHttpUrl(meta['og:image'] || meta['twitter:image'] || '', baseUrl);
@@ -763,6 +868,7 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
   let seller = meta['og:site_name'] || null;
   let warrantyInfo = null;
   let deliveryInfo = null;
+  let rawCondition = meta['product:condition'] || meta.condition || null;
   const specifications = {};
 
   for (const prod of products) {
@@ -772,6 +878,7 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
     if (!brand) brand = typeof prod.brand === 'string' ? prod.brand : prod.brand?.name || null;
     if (!model) model = prod.model || prod.sku || prod.mpn || null;
     if (!variant) variant = prod.color || prod.size || prod.pattern || null;
+    if (!rawCondition && prod.itemCondition) rawCondition = prod.itemCondition;
     if (Array.isArray(prod.additionalProperty)) {
       for (const prop of prod.additionalProperty.slice(0, 20)) {
         if (prop?.name && prop?.value != null) {
@@ -779,9 +886,10 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
         }
       }
     }
-    const offer = Array.isArray(prod.offers) ? prod.offers[0] : prod.offers;
+    const offer = selectPrimaryOffer(prod.offers, { targetCurrency: currency });
     if (!declaredCurrency && typeof offer?.priceCurrency === 'string') declaredCurrency = offer.priceCurrency;
     if (!seller) seller = typeof offer?.seller === 'string' ? offer.seller : offer?.seller?.name || null;
+    if (!rawCondition && offer?.itemCondition) rawCondition = offer.itemCondition;
     if (!warrantyInfo && offer?.warranty) warrantyInfo = typeof offer.warranty === 'string' ? offer.warranty : offer.warranty?.name || null;
     if (!deliveryInfo && offer?.shippingDetails) {
       const sd = Array.isArray(offer.shippingDetails) ? offer.shippingDetails[0] : offer.shippingDetails;
@@ -803,6 +911,7 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
   if (!promotionText) promotionText = querySimpleCssValue(html, '[itemprop=discount]');
   if (!brand) brand = querySimpleCssValue(html, '[itemprop=brand]');
   if (!model) model = querySimpleCssValue(html, '[itemprop=sku]') || querySimpleCssValue(html, '[itemprop=model]');
+  if (!rawCondition) rawCondition = querySimpleCssValue(html, '[itemprop=itemCondition]');
 
   // Extract visible specification table key-values and stated warranty/delivery lines if absent
   try {
@@ -827,6 +936,17 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
     }
   } catch { /* ignore */ }
 
+  const cleanSpecs = Object.keys(specifications).length > 0 ? specifications : null;
+  const identifiers = normalizeIdentifiers({ products, meta, specifications: cleanSpecs });
+  const shippingDetails = extractShippingDetails({
+    products,
+    deliveryInfo: shortOptionalText(deliveryInfo, 240),
+    html,
+    currency: currency || 'PKR',
+    priceToMinorUnits,
+    normalizeHtmlPriceToken,
+  });
+
   return {
     extractedTitle: shortOptionalText(extractedTitle, 240),
     productImageUrl,
@@ -840,7 +960,12 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl) => {
     seller: shortOptionalText(seller, 160),
     warrantyInfo: shortOptionalText(warrantyInfo, 240),
     deliveryInfo: shortOptionalText(deliveryInfo, 240),
-    specifications: Object.keys(specifications).length > 0 ? specifications : null,
+    condition: normalizeCondition(rawCondition),
+    identifiers,
+    shippingMinorUnits: shippingDetails.shippingMinorUnits,
+    deliveryPricingStatus: shippingDetails.deliveryPricingStatus,
+    shippingSource: shippingDetails.shippingSource,
+    specifications: cleanSpecs,
   };
 };
 
@@ -922,36 +1047,42 @@ const parseObservation = ({ monitor, publicFetch }) => {
   let priceMinorUnits;
   let stockAvailable = null;
   let metaDetails;
+  let priceSource = monitor.priceFieldPath;
+  let stockSource = monitor.stockFieldPath || null;
   if (isJson) {
     let document;
     try { document = parseJsonExactNumbers(publicFetch.content); } catch { throw failRun('Product endpoint returned malformed JSON', 400, 'INVALID_ECOMMERCE_MONITOR', 'unsupported_content'); }
     const priceField = readOwnPath(document, monitor.priceFieldPath);
     if (!priceField.found) throw failRun('Configured price field was missing from the JSON response', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
     priceMinorUnits = priceToMinorUnits(priceField.value, monitor.currency);
+    priceSource = `json:${monitor.priceFieldPath}`;
     if (monitor.stockFieldPath) {
       const stockField = readOwnPath(document, monitor.stockFieldPath);
       if (!stockField.found) throw failRun('Configured stock field was missing from the JSON response', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
       stockAvailable = classifyStock(stockField.value);
+      stockSource = `json:${monitor.stockFieldPath}`;
     }
     metaDetails = pickJsonMetadata(document, baseUrl);
   } else {
     const jsonLd = collectJsonLdProducts(publicFetch.content);
     const meta = collectMetaTags(publicFetch.content);
-    metaDetails = pickHtmlMetadata(publicFetch.content, jsonLd, meta, baseUrl);
+    metaDetails = pickHtmlMetadata(publicFetch.content, jsonLd, meta, baseUrl, monitor.currency);
     if (metaDetails.declaredCurrency && /^[A-Z]{3}$/.test(metaDetails.declaredCurrency) && metaDetails.declaredCurrency !== monitor.currency) {
       throw failRun(`Page currency (${metaDetails.declaredCurrency}) does not match monitor currency (${monitor.currency})`, 400, 'INVALID_ECOMMERCE_MONITOR', 'currency_mismatch');
     }
-    const priceField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.priceFieldPath, false);
+    const priceField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.priceFieldPath, false, monitor.currency);
     if (!priceField.found) {
       const challenge = detectHtmlChallengeOrJsShell(publicFetch.content);
       if (challenge) throw failRun(challenge.reason, 400, 'INVALID_ECOMMERCE_MONITOR', challenge.category);
       throw failRun('Configured price selector/metadata was missing from the HTML page', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
     }
     priceMinorUnits = priceToMinorUnits(normalizeHtmlPriceToken(priceField.value), monitor.currency);
+    priceSource = priceField.source || monitor.priceFieldPath;
     if (monitor.stockFieldPath) {
-      const stockField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.stockFieldPath, true);
+      const stockField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.stockFieldPath, true, monitor.currency);
       if (!stockField.found) throw failRun('Configured stock selector/metadata was missing from the HTML page', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
       stockAvailable = classifyStock(stockField.value);
+      stockSource = stockField.source || monitor.stockFieldPath;
     }
   }
   const { originalPriceMinorUnits, discountPercent } = computeOriginalAndDiscount({
@@ -959,6 +1090,8 @@ const parseObservation = ({ monitor, publicFetch }) => {
     priceMinorUnits,
     currency: monitor.currency,
   });
+  const shippingMinorUnits = Number.isInteger(metaDetails.shippingMinorUnits) ? metaDetails.shippingMinorUnits : null;
+  const totalDeliveredMinorUnits = shippingMinorUnits != null ? priceMinorUnits + shippingMinorUnits : null;
   return {
     priceMinorUnits, stockAvailable, httpStatus: publicFetch.httpStatus,
     originalPriceMinorUnits, discountPercent,
@@ -972,10 +1105,70 @@ const parseObservation = ({ monitor, publicFetch }) => {
     seller: metaDetails.seller || null,
     warrantyInfo: metaDetails.warrantyInfo || null,
     deliveryInfo: metaDetails.deliveryInfo || null,
+    condition: metaDetails.condition || 'unknown',
+    identifiers: metaDetails.identifiers || null,
+    shippingMinorUnits,
+    totalDeliveredMinorUnits,
+    deliveryPricingStatus: metaDetails.deliveryPricingStatus || (shippingMinorUnits === 0 ? 'free' : shippingMinorUnits != null ? 'included' : 'listed_only'),
+    sourceEvidence: {
+      priceSource,
+      stockSource,
+      shippingSource: metaDetails.shippingSource || null,
+      finalUrl: baseUrl,
+    },
     specifications: metaDetails.specifications || null,
     responseLatencyMs: Number.isFinite(publicFetch.totalTimeMs) ? publicFetch.totalTimeMs : null,
     responseSizeBytes: Buffer.byteLength(publicFetch.content, 'utf8')
   };
+};
+
+const evaluateMonitorAlertRules = ({ monitor, observation, now }) => {
+  const rules = monitor.alertRules || {};
+  const cooldownMs = Math.max(0, Number(rules.cooldownMinutes ?? 60)) * 60_000;
+  const lastMap = (monitor.lastAlertedAt && typeof monitor.lastAlertedAt === 'object') ? monitor.lastAlertedAt : {};
+  const canFire = (key) => {
+    const prev = lastMap[key] ? new Date(lastMap[key]).getTime() : 0;
+    return !prev || (now.getTime() - prev) >= cooldownMs;
+  };
+  const fired = [];
+  const nextAlertedAt = { ...lastMap };
+  const absPct = observation.priceChangeBasisPoints != null
+    ? Math.abs(observation.priceChangeBasisPoints) / 100
+    : null;
+
+  if (observation.priceDirection === 'decrease') {
+    const thresholdPct = Number(rules.priceDropPercent);
+    const passesPct = !Number.isFinite(thresholdPct) || thresholdPct <= 0 || (absPct != null && absPct >= thresholdPct);
+    if (passesPct && canFire('priceDrop')) {
+      fired.push('price_drop');
+      nextAlertedAt.priceDrop = now;
+    }
+  }
+  if (
+    rules.priceBelowMinorUnits != null &&
+    Number.isSafeInteger(observation.priceMinorUnits) &&
+    observation.priceMinorUnits <= rules.priceBelowMinorUnits &&
+    (observation.previousPriceMinorUnits == null || observation.previousPriceMinorUnits > rules.priceBelowMinorUnits) &&
+    canFire('priceBelow')
+  ) {
+    fired.push('price_below');
+    nextAlertedAt.priceBelow = now;
+  }
+  if (observation.priceDirection === 'increase' && rules.priceIncreaseEnabled === true && canFire('priceIncrease')) {
+    fired.push('price_increase');
+    nextAlertedAt.priceIncrease = now;
+  }
+  if (observation.stockChanged) {
+    if (observation.stockAvailable === true && rules.restockAlert !== false && canFire('restock')) {
+      fired.push('restock');
+      nextAlertedAt.restock = now;
+    }
+    if (observation.stockAvailable === false && rules.outOfStockAlert !== false && canFire('outOfStock')) {
+      fired.push('out_of_stock');
+      nextAlertedAt.outOfStock = now;
+    }
+  }
+  return { fired, nextAlertedAt };
 };
 
 const setFailedObservation = async ({ observation, monitor, reason, failureCategory = null, httpStatus = null, latency = null, responseSizeBytes = null, node, session }) => {
@@ -1003,10 +1196,11 @@ const setFailedObservation = async ({ observation, monitor, reason, failureCateg
   monitor.failedRuns += 1;
   monitor.lastFailureCategory = failureCategory || null;
   monitor.lastErrorReason = safeMsg;
+  // Preserve lastObservedAt and last valid currentPriceMinorUnits / stockAvailable cleanly (isStale marks them stale on reads).
   if (monitor.status === 'active') monitor.availableCredits += observation.costCredits;
   else {
     monitor.refundedCredits += observation.costCredits;
-    await addCredits({
+    await refundCredits({
       userId: monitor.clientId, taskId: monitor._id, amount: observation.costCredits,
       description: 'Failed e-commerce observation credits returned',
       idempotencyKey: `ecommerce-observation-refund:${observation._id}`, session
@@ -1017,7 +1211,7 @@ const setFailedObservation = async ({ observation, monitor, reason, failureCateg
   return observation;
 };
 
-export const settleEcommerceObservation = async ({ task, node, publicFetch, session }) => {
+export const settleEcommerceObservation = async ({ task, node, publicFetch, session, emitNotifications = true }) => {
   if (!task?.ecommerceObservationId) return null;
   const observation = await EcommerceObservation.findOne({
     _id: task.ecommerceObservationId, taskId: task._id,
@@ -1039,6 +1233,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
     });
   }
 
+  const now = new Date();
   const previousPriceMinorUnits = monitor.currentPriceMinorUnits;
   const priceDirection = previousPriceMinorUnits == null ? 'initial'
     : parsed.priceMinorUnits > previousPriceMinorUnits ? 'increase'
@@ -1077,6 +1272,12 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   observation.model = parsed.model;
   observation.variant = parsed.variant;
   observation.seller = parsed.seller;
+  observation.condition = parsed.condition || 'unknown';
+  observation.identifiers = parsed.identifiers || null;
+  observation.shippingMinorUnits = parsed.shippingMinorUnits;
+  observation.totalDeliveredMinorUnits = parsed.totalDeliveredMinorUnits;
+  observation.deliveryPricingStatus = parsed.deliveryPricingStatus || 'unknown';
+  observation.sourceEvidence = parsed.sourceEvidence || null;
   observation.warrantyInfo = parsed.warrantyInfo;
   observation.deliveryInfo = parsed.deliveryInfo;
   observation.specifications = parsed.specifications;
@@ -1095,7 +1296,10 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
     ? node.egressConnectionClass
     : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : 'unknown'));
   observation.observedExternalVpn = Boolean(node?.externalVpnDetected);
-  observation.completedAt = new Date();
+  observation.completedAt = now;
+
+  const { fired: triggeredAlerts, nextAlertedAt } = evaluateMonitorAlertRules({ monitor, observation, now });
+  observation.triggeredAlerts = triggeredAlerts;
   await observation.save({ session });
 
   monitor.previousPriceMinorUnits = previousPriceMinorUnits;
@@ -1105,6 +1309,13 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   monitor.promotionText = parsed.promotionText;
   monitor.priceDirection = priceDirection;
   monitor.priceChangeBasisPoints = priceChangeBasisPoints;
+  if (monitor.lowestObservedPriceMinorUnits == null || parsed.priceMinorUnits < monitor.lowestObservedPriceMinorUnits) {
+    monitor.lowestObservedPriceMinorUnits = parsed.priceMinorUnits;
+    monitor.lowestObservedAt = now;
+  }
+  if (monitor.highestObservedPriceMinorUnits == null || parsed.priceMinorUnits > monitor.highestObservedPriceMinorUnits) {
+    monitor.highestObservedPriceMinorUnits = parsed.priceMinorUnits;
+  }
   if (typeof monitor.stockAvailable === 'boolean') monitor.previousStockAvailable = monitor.stockAvailable;
   monitor.stockAvailable = parsed.stockAvailable;
   if (parsed.extractedTitle) monitor.extractedTitle = parsed.extractedTitle;
@@ -1113,6 +1324,31 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   if (parsed.model) monitor.model = parsed.model;
   if (parsed.variant) monitor.variant = parsed.variant;
   if (parsed.seller) monitor.seller = parsed.seller;
+  if (parsed.condition && parsed.condition !== 'unknown') monitor.condition = parsed.condition;
+  if (parsed.identifiers) {
+    monitor.identifiers = {
+      ...(monitor.identifiers?.toObject ? monitor.identifiers.toObject() : (monitor.identifiers || {})),
+      ...Object.fromEntries(Object.entries(parsed.identifiers).filter(([, v]) => Boolean(v))),
+    };
+  }
+  if (parsed.shippingMinorUnits != null) {
+    monitor.shippingMinorUnits = parsed.shippingMinorUnits;
+    monitor.totalDeliveredMinorUnits = parsed.totalDeliveredMinorUnits;
+    monitor.deliveryPricingStatus = parsed.deliveryPricingStatus;
+  } else {
+    monitor.shippingMinorUnits = null;
+    monitor.totalDeliveredMinorUnits = null;
+    monitor.deliveryPricingStatus = parsed.deliveryPricingStatus || 'listed_only';
+  }
+  monitor.productKey = buildCanonicalProductKey({
+    productGroupName: monitor.productGroupName,
+    productName: monitor.extractedTitle || monitor.productName,
+    brand: monitor.brand,
+    model: monitor.model,
+    variant: monitor.variant,
+    condition: monitor.condition,
+    identifiers: monitor.identifiers,
+  });
   if (parsed.warrantyInfo) monitor.warrantyInfo = parsed.warrantyInfo;
   if (parsed.deliveryInfo) monitor.deliveryInfo = parsed.deliveryInfo;
   if (parsed.specifications) monitor.specifications = parsed.specifications;
@@ -1127,41 +1363,92 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   monitor.lastFailureCategory = null;
   monitor.lastErrorReason = null;
   monitor.lastObservedAt = observation.completedAt;
+  monitor.lastAlertedAt = nextAlertedAt;
   monitor.inFlightRuns -= 1;
   monitor.inFlightCredits -= observation.costCredits;
   monitor.completedRuns += 1;
   monitor.spentCredits += observation.costCredits;
   monitor.lastRunAt = observation.completedAt;
+
+  // Evaluate canonical match state against earliest reference monitor in same project + group
+  if (monitor.projectId && !monitor.matchReviewedByClient) {
+    const refMonitor = await EcommerceMonitor.findOne({
+      projectId: monitor.projectId,
+      clientId: monitor.clientId,
+      deletedAt: null,
+      productGroupName: monitor.productGroupName || monitor.productName,
+    }).sort({ createdAt: 1 }).session(session);
+    if (refMonitor && String(refMonitor._id) !== String(monitor._id)) {
+      const m = evaluateListingMatch(refMonitor, monitor);
+      monitor.matchStatus = m.matchStatus;
+      monitor.matchConfidence = m.confidence;
+      monitor.matchReason = m.reason;
+      monitor.matchEvidence = m.evidence;
+    } else if (refMonitor) {
+      monitor.matchStatus = 'verified';
+      monitor.matchConfidence = 100;
+      monitor.matchReason = 'Primary reference listing';
+    }
+  }
+
   await maybeFinishMonitor(monitor, session);
 
-  if (priceDirection === 'decrease') {
-    const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
-    const oldPriceStr = `${monitor.currency} ${minorUnitsToDecimal(previousPriceMinorUnits, monitor.currencyFractionDigits)}`;
-    await notifyOnce({
-      userId: monitor.clientId,
-      eventKey: `ecommerce_monitor:${monitor._id}:price_drop:${observation._id}`,
-      type: 'monitor_alert',
-      title: 'Price Drop Detected',
-      relatedType: 'ecommerce_monitor',
-      relatedId: monitor._id,
-      message: `${monitor.extractedTitle || monitor.productName} dropped from ${oldPriceStr} to ${newPriceStr}.`,
-    }, session).catch(() => {});
-  }
-  if (stockChanged) {
-    await notifyOnce({
-      userId: monitor.clientId,
-      eventKey: `ecommerce_monitor:${monitor._id}:stock_change:${observation._id}`,
-      type: 'monitor_alert',
-      title: parsed.stockAvailable ? 'Product Back In Stock' : 'Product Out of Stock',
-      relatedType: 'ecommerce_monitor',
-      relatedId: monitor._id,
-      message: `${monitor.extractedTitle || monitor.productName} is now ${parsed.stockAvailable ? 'in stock' : 'out of stock'}.`,
-    }, session).catch(() => {});
+  if (emitNotifications) {
+    if (triggeredAlerts.includes('price_drop')) {
+      const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
+      const oldPriceStr = `${monitor.currency} ${minorUnitsToDecimal(previousPriceMinorUnits, monitor.currencyFractionDigits)}`;
+      await notifyOnce({
+        userId: monitor.clientId,
+        eventKey: `ecommerce_monitor:${monitor._id}:price:${observation._id}`,
+        type: 'monitor_change',
+        title: 'Price Drop Detected',
+        relatedType: 'ecommerce_monitor',
+        relatedId: monitor._id,
+        message: `${monitor.extractedTitle || monitor.productName} dropped from ${oldPriceStr} to ${newPriceStr}.`,
+      }, session).catch(() => {});
+    }
+    if (triggeredAlerts.includes('price_below')) {
+      const targetStr = `${monitor.currency} ${minorUnitsToDecimal(monitor.alertRules?.priceBelowMinorUnits, monitor.currencyFractionDigits)}`;
+      const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
+      await notifyOnce({
+        userId: monitor.clientId,
+        eventKey: `ecommerce_monitor:${monitor._id}:price_below:${observation._id}`,
+        type: 'monitor_change',
+        title: 'Target Price Threshold Reached',
+        relatedType: 'ecommerce_monitor',
+        relatedId: monitor._id,
+        message: `${monitor.extractedTitle || monitor.productName} hit ${newPriceStr} (target ${targetStr}).`,
+      }, session).catch(() => {});
+    }
+    if (triggeredAlerts.includes('price_increase')) {
+      const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
+      const oldPriceStr = `${monitor.currency} ${minorUnitsToDecimal(previousPriceMinorUnits, monitor.currencyFractionDigits)}`;
+      await notifyOnce({
+        userId: monitor.clientId,
+        eventKey: `ecommerce_monitor:${monitor._id}:price:${observation._id}`,
+        type: 'monitor_change',
+        title: 'Price Increase Detected',
+        relatedType: 'ecommerce_monitor',
+        relatedId: monitor._id,
+        message: `${monitor.extractedTitle || monitor.productName} increased from ${oldPriceStr} to ${newPriceStr}.`,
+      }, session).catch(() => {});
+    }
+    if (triggeredAlerts.includes('restock') || triggeredAlerts.includes('out_of_stock')) {
+      await notifyOnce({
+        userId: monitor.clientId,
+        eventKey: `ecommerce_monitor:${monitor._id}:stock:${observation._id}`,
+        type: 'monitor_change',
+        title: parsed.stockAvailable ? 'Product Back In Stock' : 'Product Out Of Stock',
+        relatedType: 'ecommerce_monitor',
+        relatedId: monitor._id,
+        message: `${monitor.extractedTitle || monitor.productName} is now ${parsed.stockAvailable ? 'in stock' : 'out of stock'}.`,
+      }, session).catch(() => {});
+    }
   }
   return observation;
 };
 
-export const failEcommerceObservation = async ({ task, reason, session }) => {
+export const failEcommerceObservation = async ({ task, reason, session, emitNotifications = true }) => {
   if (!task?.ecommerceObservationId) return false;
   const observation = await EcommerceObservation.findOne({
     _id: task.ecommerceObservationId, taskId: task._id,
@@ -1171,15 +1458,17 @@ export const failEcommerceObservation = async ({ task, reason, session }) => {
   const monitor = await EcommerceMonitor.findById(observation.monitorId).session(session);
   if (!monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < observation.costCredits) return false;
   await setFailedObservation({ observation, monitor, reason, failureCategory: 'network_error', session });
-  await notifyOnce({
-    userId: monitor.clientId,
-    eventKey: `ecommerce_monitor:${monitor._id}:failed:${observation._id}`,
-    type: 'monitor_error',
-    title: 'E-Commerce Check Failed',
-    relatedType: 'ecommerce_monitor',
-    relatedId: monitor._id,
-    message: `${monitor.productName}: ${safeError(reason)}`,
-  }, session).catch(() => { });
+  if (emitNotifications) {
+    await notifyOnce({
+      userId: monitor.clientId,
+      eventKey: `ecommerce_monitor:${monitor._id}:failed:${observation._id}`,
+      type: 'monitor_error',
+      title: 'E-Commerce Check Failed',
+      relatedType: 'ecommerce_monitor',
+      relatedId: monitor._id,
+      message: `${monitor.productName}: ${safeError(reason)}`,
+    }, session).catch(() => { });
+  }
   return true;
 };
 
@@ -1272,29 +1561,40 @@ const observationSummary = observations => {
 };
 
 export const getEcommerceMonitor = async ({ monitorId, clientId, historyLimit = 25 }) => {
-  const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId });
+  const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
   if (!monitor) return null;
   const all = await EcommerceObservation.find({ monitorId }).sort({ sequence: -1 }).limit(ECOMMERCE_MONITOR_LIMITS.maxHistory).lean();
   const limit = Math.min(ECOMMERCE_MONITOR_LIMITS.maxHistory, Math.max(1, Number(historyLimit) || 25));
   const chronological = all.slice(0, limit).reverse().map(item => safeHistoryObservation(item, monitor.currencyFractionDigits));
-  return { monitor: publicMonitor(monitor), summary: observationSummary(all), observations: chronological };
+  let siblingComparisons = [];
+  if (monitor.projectId) {
+    const siblings = await EcommerceMonitor.find({
+      projectId: monitor.projectId,
+      clientId,
+      deletedAt: null,
+      productGroupName: monitor.productGroupName || monitor.productName,
+    }).sort({ createdAt: 1 }).lean();
+    if (siblings.length > 0) {
+      siblingComparisons = buildPriceComparisonGroups(siblings, { excludeStale: true });
+    }
+  }
+  return {
+    monitor: publicMonitor(monitor),
+    summary: observationSummary(all),
+    observations: chronological,
+    comparisons: siblingComparisons,
+  };
 };
 
-export const listEcommerceMonitors = async ({ clientId, limit = 100 }) => {
-  const monitors = await EcommerceMonitor.find({ clientId }).sort({ createdAt: -1 }).limit(Math.min(100, Math.max(1, Number(limit) || 100))).lean();
-  return monitors.map(item => {
-    const { __v, clientId: ownerId, ...safe } = item;
-    safe.websiteDomain = safe.websiteDomain || safeDomain(safe.productUrl);
-    safe.currentPrice = minorUnitsToDecimal(safe.currentPriceMinorUnits, safe.currencyFractionDigits);
-    safe.previousPrice = minorUnitsToDecimal(safe.previousPriceMinorUnits, safe.currencyFractionDigits);
-    safe.originalPrice = minorUnitsToDecimal(safe.originalPriceMinorUnits, safe.currencyFractionDigits);
-    safe.priceChangePercent = percentFromBasisPoints(safe.priceChangeBasisPoints);
-    return safe;
-  });
+export const listEcommerceMonitors = async ({ clientId, projectId = null, limit = 100 }) => {
+  const query = { clientId, deletedAt: null };
+  if (projectId) query.projectId = projectId;
+  const monitors = await EcommerceMonitor.find(query).sort({ createdAt: -1 }).limit(Math.min(100, Math.max(1, Number(limit) || 100))).lean();
+  return monitors.map(publicMonitor);
 };
 
 export const getEcommerceHistory = async ({ monitorId, clientId, limit = 100, beforeSequence }) => {
-  const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId }).select('_id currencyFractionDigits').lean();
+  const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId, deletedAt: null }).select('_id currencyFractionDigits').lean();
   if (!monitor) return null;
   const count = Math.min(ECOMMERCE_MONITOR_LIMITS.maxHistory, Math.max(1, Number(limit) || 100));
   const query = { monitorId };
@@ -1310,10 +1610,408 @@ export const getEcommerceHistory = async ({ monitorId, clientId, limit = 100, be
   };
 };
 
+export const createEcommerceProject = async ({ clientId, input }) => {
+  ensureEcommerceMonitorEnabled();
+  const name = typeof input?.name === 'string' ? input.name.trim() : '';
+  if (!name || name.length > 120) throw failRun('Project name must contain 1 to 120 characters');
+  const description = typeof input?.description === 'string' && input.description.trim()
+    ? input.description.trim().slice(0, 1000)
+    : null;
+  const targetRegion = input?.targetRegion ? (resolveSupportedCountry(input.targetRegion)?.countryName || null) : 'Pakistan';
+  if (!targetRegion) throw failRun('Target region is not supported');
+  const currency = String(input?.currency || 'PKR').trim().toUpperCase();
+  fractionDigitsFor(currency);
+  const intervalMinutes = input?.intervalMinutes != null ? Number(input.intervalMinutes) : 60;
+  if (!Number.isInteger(intervalMinutes) || intervalMinutes < ECOMMERCE_MONITOR_LIMITS.minIntervalMinutes || intervalMinutes > ECOMMERCE_MONITOR_LIMITS.maxIntervalMinutes) {
+    throw failRun(`Default interval must be between ${ECOMMERCE_MONITOR_LIMITS.minIntervalMinutes} and ${ECOMMERCE_MONITOR_LIMITS.maxIntervalMinutes} minutes`);
+  }
+  const maxRunsPerMonitor = input?.maxRunsPerMonitor != null ? Number(input.maxRunsPerMonitor) : 24;
+  if (!Number.isInteger(maxRunsPerMonitor) || maxRunsPerMonitor < 1 || maxRunsPerMonitor > ECOMMERCE_MONITOR_LIMITS.maxRuns) {
+    throw failRun(`Default max runs must be between 1 and ${ECOMMERCE_MONITOR_LIMITS.maxRuns}`);
+  }
+  const maxCreditBudget = input?.maxCreditBudget != null ? Number(input.maxCreditBudget) : 0;
+  if (!Number.isInteger(maxCreditBudget) || maxCreditBudget < 0 || maxCreditBudget > 500000) {
+    throw failRun('Project credit limit must be between 0 and 500000');
+  }
+  const defaultAlertRules = normalizeAlertRules(input?.defaultAlertRules, currency);
+  const [project] = await EcommerceProject.create([{
+    clientId,
+    name,
+    description,
+    targetRegion,
+    currency,
+    intervalMinutes,
+    maxRunsPerMonitor,
+    maxCreditBudget,
+    defaultAlertRules,
+  }]);
+  return project.toObject();
+};
+
+export const listEcommerceProjects = async ({ clientId, includeArchived = false, limit = 50 }) => {
+  const filter = { clientId };
+  if (!includeArchived) filter.deletedAt = null;
+  const projects = await EcommerceProject.find(filter)
+    .sort({ updatedAt: -1 })
+    .limit(Math.min(100, Math.max(1, Number(limit) || 50)))
+    .lean();
+  if (projects.length === 0) return [];
+  const projectIds = projects.map(p => p._id);
+  const monitors = await EcommerceMonitor.find({ clientId, projectId: { $in: projectIds }, deletedAt: null })
+    .select('projectId productGroupName productName status priceDirection currentPriceMinorUnits lastObservedAt updatedAt')
+    .lean();
+
+  const grouped = new Map();
+  for (const m of monitors) {
+    const k = String(m.projectId);
+    if (!grouped.has(k)) grouped.set(k, []);
+    grouped.get(k).push(m);
+  }
+  return projects.map(p => {
+    const list = grouped.get(String(p._id)) || [];
+    const distinctProducts = new Set(list.map(item => String(item.productGroupName || item.productName || '').toLowerCase())).size;
+    const recentChanges = list.filter(item => ['increase', 'decrease'].includes(item.priceDirection)).length;
+    const observedDates = list.map(item => item.lastObservedAt ? new Date(item.lastObservedAt).getTime() : 0).filter(Boolean);
+    return {
+      ...p,
+      summary: {
+        trackedProducts: distinctProducts,
+        monitoredListings: list.length,
+        activeListings: list.filter(item => item.status === 'active').length,
+        recentPriceChanges: recentChanges,
+        lastSuccessfulCheck: observedDates.length > 0 ? new Date(Math.max(...observedDates)) : null,
+      },
+    };
+  });
+};
+
+export const getEcommerceProjectDetails = async ({ projectId, clientId, excludeStale = true }) => {
+  const project = await EcommerceProject.findOne({ _id: projectId, clientId, deletedAt: null }).lean();
+  if (!project) return null;
+  const rawMonitors = await EcommerceMonitor.find({ projectId: project._id, clientId, deletedAt: null })
+    .sort({ productGroupName: 1, createdAt: 1 })
+    .lean();
+  const monitors = rawMonitors.map(publicMonitor);
+  const comparisons = buildPriceComparisonGroups(rawMonitors, { excludeStale });
+  const observedDates = rawMonitors.map(m => m.lastObservedAt ? new Date(m.lastObservedAt).getTime() : 0).filter(Boolean);
+  return {
+    project,
+    monitors,
+    comparisons,
+    summary: {
+      trackedProducts: comparisons.length,
+      monitoredListings: monitors.length,
+      activeListings: monitors.filter(m => m.status === 'active').length,
+      pausedListings: monitors.filter(m => m.status === 'paused').length,
+      recentPriceChanges: monitors.filter(m => ['increase', 'decrease'].includes(m.priceDirection)).length,
+      lastSuccessfulCheck: observedDates.length > 0 ? new Date(Math.max(...observedDates)) : null,
+    },
+  };
+};
+
+export const updateEcommerceProject = async ({ projectId, clientId, patch }) => {
+  ensureEcommerceMonitorEnabled();
+  const project = await EcommerceProject.findOne({ _id: projectId, clientId, deletedAt: null });
+  if (!project) return null;
+  if (typeof patch?.name === 'string' && patch.name.trim()) project.name = patch.name.trim().slice(0, 120);
+  if (patch?.description !== undefined) project.description = patch.description ? String(patch.description).trim().slice(0, 1000) : null;
+  if (patch?.status && ['active', 'paused'].includes(patch.status)) project.status = patch.status;
+  if (patch?.intervalMinutes != null) {
+    const iv = Number(patch.intervalMinutes);
+    if (!Number.isInteger(iv) || iv < ECOMMERCE_MONITOR_LIMITS.minIntervalMinutes || iv > ECOMMERCE_MONITOR_LIMITS.maxIntervalMinutes) {
+      throw failRun('Invalid monitoring interval');
+    }
+    project.intervalMinutes = iv;
+  }
+  await project.save();
+  return project.toObject();
+};
+
+export const archiveEcommerceProject = async ({ projectId, clientId }) => {
+  const project = await EcommerceProject.findOne({ _id: projectId, clientId, deletedAt: null });
+  if (!project) return null;
+  const now = new Date();
+  project.status = 'archived';
+  project.deletedAt = now;
+  await project.save();
+  // Pause any still-active monitors without erasing historical observations.
+  await EcommerceMonitor.updateMany(
+    { projectId: project._id, clientId, status: 'active' },
+    { $set: { status: 'paused', pausedAt: now, nextRunAt: null } }
+  );
+  return { projectId: String(project._id), archived: true };
+};
+
+export const softDeleteEcommerceMonitor = async ({ monitorId, clientId }) => {
+  const cancelRes = await cancelEcommerceMonitor({ monitorId, clientId });
+  if (!cancelRes) return null;
+  await EcommerceMonitor.updateOne({ _id: monitorId, clientId }, { $set: { deletedAt: new Date() } });
+  return { monitorId: String(monitorId), removed: true, historyPreserved: true };
+};
+
+export const updateMonitorAlertRules = async ({ monitorId, clientId, alertRules }) => {
+  ensureEcommerceMonitorEnabled();
+  const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
+  if (!monitor) return null;
+  monitor.alertRules = normalizeAlertRules(alertRules, monitor.currency);
+  await monitor.save();
+  return publicMonitor(monitor);
+};
+
+export const updateMonitorMatchReview = async ({ monitorId, clientId, matchStatus, productGroupName = null, condition = null, variant = null }) => {
+  ensureEcommerceMonitorEnabled();
+  if (!MATCH_STATUS_VALUES.includes(matchStatus)) {
+    throw failRun(`matchStatus must be one of: ${MATCH_STATUS_VALUES.join(', ')}`);
+  }
+  const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
+  if (!monitor) return null;
+  monitor.matchStatus = matchStatus;
+  monitor.matchReviewedByClient = true;
+  monitor.matchReason = `Reviewed by client (${matchStatus})`;
+  if (typeof productGroupName === 'string' && productGroupName.trim()) {
+    monitor.productGroupName = productGroupName.trim().slice(0, 120);
+  }
+  if (condition) {
+    monitor.condition = normalizeCondition(condition);
+  }
+  if (typeof variant === 'string') {
+    monitor.variant = variant.trim().slice(0, 160) || null;
+  }
+  monitor.productKey = buildCanonicalProductKey({
+    productGroupName: monitor.productGroupName,
+    productName: monitor.extractedTitle || monitor.productName,
+    brand: monitor.brand,
+    model: monitor.model,
+    variant: monitor.variant,
+    condition: monitor.condition,
+    identifiers: monitor.identifiers,
+  });
+  await monitor.save();
+  return publicMonitor(monitor);
+};
+
+export const triggerEcommerceMonitorCheckNow = async ({ monitorId, clientId }) => {
+  ensureEcommerceMonitorEnabled();
+  if (!isEcommerceMonitorExecutable()) throw failRun('Distributed e-commerce execution is currently disabled', 503, 'EXECUTION_UNAVAILABLE');
+  const now = new Date();
+  const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
+  if (!monitor) return null;
+  if (monitor.status !== 'active') throw failRun('Only active monitors can execute checks. Resume monitor first.', 409, 'MONITOR_NOT_ACTIVE');
+  if (monitor.inFlightRuns > 0) return { queued: false, alreadyRunning: true, monitor: publicMonitor(monitor) };
+  if (monitor.scheduledRuns >= monitor.maxRuns || monitor.availableCredits < monitor.perRunCredits) {
+    throw failRun('Monitor has insufficient remaining budget or runs', 409, 'MONITOR_EXHAUSTED');
+  }
+  await ensureRegionAvailable(monitor.targetRegion);
+  await EcommerceMonitor.updateOne({ _id: monitor._id, inFlightRuns: 0 }, { $set: { nextRunAt: now } });
+  const scheduled = await scheduleNextEcommerceObservation(monitor._id, now);
+  if (!scheduled?.task) return { queued: false, alreadyRunning: true, monitor: publicMonitor(monitor) };
+  await enqueueTask(scheduled.task).catch(() => {});
+  const updated = await EcommerceMonitor.findById(monitor._id);
+  return { queued: true, taskId: String(scheduled.task._id), observationId: String(scheduled.observation._id), monitor: publicMonitor(updated) };
+};
+
+export const triggerProjectCheckNow = async ({ projectId, clientId }) => {
+  ensureEcommerceMonitorEnabled();
+  const project = await EcommerceProject.findOne({ _id: projectId, clientId, deletedAt: null }).lean();
+  if (!project) return null;
+  const monitors = await EcommerceMonitor.find({ projectId: project._id, clientId, deletedAt: null, status: 'active' })
+    .sort({ websiteDomain: 1, nextRunAt: 1 })
+    .limit(25)
+    .lean();
+  const triggered = [];
+  const skipped = [];
+  for (const m of monitors) {
+    try {
+      const res = await triggerEcommerceMonitorCheckNow({ monitorId: m._id, clientId });
+      if (res?.queued) triggered.push({ monitorId: String(m._id), taskId: res.taskId });
+      else skipped.push({ monitorId: String(m._id), reason: res?.alreadyRunning ? 'in_flight' : 'not_due' });
+    } catch (err) {
+      skipped.push({ monitorId: String(m._id), reason: err.message });
+    }
+  }
+  return { projectId: String(project._id), triggeredCount: triggered.length, triggered, skipped };
+};
+
+export const discoverProductListings = discoverCandidateListingsForClient;
+
+const csvSafe = (value) => {
+  const raw = value == null ? '' : String(value).replace(/\r?\n/g, ' ');
+  const protectedVal = /^[\s\u0000-\u001F]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return `"${protectedVal.replace(/"/g, '""')}"`;
+};
+
+const escHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+
+export const buildEcommerceExport = async ({ clientId, projectId = null, monitorId = null, format = 'json' }) => {
+  const fmt = String(format || 'json').toLowerCase();
+  if (!['json', 'csv', 'html', 'pdf'].includes(fmt)) {
+    throw failRun('Export format must be json, csv, html, or pdf');
+  }
+
+  let title = 'NetShare E-Commerce Intelligence Report';
+  let monitors = [];
+  let comparisons = [];
+  let observations = [];
+  let project = null;
+
+  if (projectId) {
+    const details = await getEcommerceProjectDetails({ projectId, clientId, excludeStale: true });
+    if (!details) return null;
+    project = details.project;
+    title = `${details.project.name} — E-Commerce Comparison Report`;
+    monitors = details.monitors;
+    comparisons = details.comparisons;
+    const monitorIds = monitors.map(m => m._id);
+    if (monitorIds.length > 0) {
+      observations = await EcommerceObservation.find({ monitorId: { $in: monitorIds } })
+        .sort({ completedAt: -1, scheduledAt: -1 })
+        .limit(200)
+        .lean();
+    }
+  } else if (monitorId) {
+    const detail = await getEcommerceMonitor({ monitorId, clientId, historyLimit: 100 });
+    if (!detail) return null;
+    title = `${detail.monitor.extractedTitle || detail.monitor.productName} — Price History Report`;
+    monitors = [detail.monitor];
+    comparisons = detail.comparisons?.length ? detail.comparisons : buildPriceComparisonGroups([detail.monitor], { excludeStale: true });
+    observations = detail.observations;
+  } else {
+    monitors = await listEcommerceMonitors({ clientId, limit: 100 });
+    comparisons = buildPriceComparisonGroups(monitors, { excludeStale: true });
+  }
+
+  const generatedAt = new Date().toISOString();
+  const payload = {
+    schemaVersion: 'netshare.ecommerce.export.v1',
+    generatedAt,
+    title,
+    project,
+    comparisons,
+    monitors,
+    recentObservations: observations.slice(0, 100),
+    scopeDisclaimer: 'Comparisons cover only successfully monitored seller listings on matching currency, variant, and condition.',
+  };
+
+  if (fmt === 'json') {
+    const buf = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
+    return { buffer: buf, contentType: 'application/json; charset=utf-8', filename: 'netshare-ecommerce-report.json' };
+  }
+
+  if (fmt === 'csv') {
+    const headers = [
+      'Product Group', 'Monitor Name', 'Seller', 'Domain', 'URL', 'Match Status', 'Condition', 'Variant',
+      'Currency', 'Listed Price', 'Shipping Price', 'Total Delivered Price', 'Delivery Status',
+      'Stock Available', 'Lowest Historical', 'Stale', 'Last Observed At',
+    ];
+    const lines = [headers.map(csvSafe).join(',')];
+    for (const grp of comparisons) {
+      for (const l of grp.listings) {
+        lines.push([
+          grp.productGroupName,
+          l.productName,
+          l.seller,
+          l.websiteDomain,
+          l.productUrl,
+          l.matchStatus,
+          l.condition,
+          l.variant || '',
+          l.currency,
+          minorUnitsToDecimal(l.listedPriceMinorUnits, l.currencyFractionDigits) ?? '',
+          minorUnitsToDecimal(l.shippingMinorUnits, l.currencyFractionDigits) ?? '',
+          minorUnitsToDecimal(l.deliveredPriceMinorUnits, l.currencyFractionDigits) ?? '',
+          l.deliveryPricingStatus,
+          typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unknown',
+          minorUnitsToDecimal(l.lowestHistoricalPriceMinorUnits, l.currencyFractionDigits) ?? '',
+          l.isStale ? 'Yes' : 'No',
+          l.lastObservedAt ? new Date(l.lastObservedAt).toISOString() : '',
+        ].map(csvSafe).join(','));
+      }
+    }
+    return { buffer: Buffer.from(lines.join('\n'), 'utf8'), contentType: 'text/csv; charset=utf-8', filename: 'netshare-ecommerce-report.csv' };
+  }
+
+  if (fmt === 'html') {
+    const groupsHtml = comparisons.map(grp => {
+      const rows = grp.listings.map(l => {
+        const listed = minorUnitsToDecimal(l.listedPriceMinorUnits, l.currencyFractionDigits);
+        const delivered = minorUnitsToDecimal(l.deliveredPriceMinorUnits, l.currencyFractionDigits);
+        return `<tr>
+          <td>${escHtml(l.seller)}<br/><small>${escHtml(l.websiteDomain || '')}</small></td>
+          <td>${escHtml(l.matchStatus)} (${l.matchConfidence ?? 0}%)</td>
+          <td>${escHtml(l.condition)} / ${escHtml(l.variant || 'default')}</td>
+          <td>${listed != null ? `${escHtml(l.currency)} ${escHtml(listed)}` : 'Not observed'}</td>
+          <td>${delivered != null ? `${escHtml(l.currency)} ${escHtml(delivered)}` : escHtml(l.deliveryInfo || 'Not disclosed')}</td>
+          <td>${typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unknown'}</td>
+          <td>${l.isStale ? 'Stale' : 'Fresh'} (${l.lastObservedAt ? new Date(l.lastObservedAt).toISOString().slice(0, 16) : 'Pending'})</td>
+        </tr>`;
+      }).join('');
+      const best = grp.bestAvailableOffer
+        ? `Lowest comparable: ${grp.bestAvailableOffer.seller} at ${grp.currency} ${minorUnitsToDecimal(grp.bestAvailableOffer.priceMinorUnits, grp.currencyFractionDigits)}`
+        : 'Awaiting verified comparable observations';
+      return `<section style="margin-bottom:24px;">
+        <h2>${escHtml(grp.productGroupName)} (${escHtml(grp.currency)} · ${escHtml(grp.condition)} · ${escHtml(grp.variant)})</h2>
+        <p>${escHtml(grp.comparisonBasisLabel)} — <strong>${escHtml(best)}</strong></p>
+        <table><thead><tr><th>Seller</th><th>Match</th><th>Condition / Variant</th><th>Listed Price</th><th>Delivered / Shipping</th><th>Stock</th><th>Freshness</th></tr></thead><tbody>${rows}</tbody></table>
+      </section>`;
+    }).join('');
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(title)}</title>
+      <style>body{font-family:system-ui,-apple-system,sans-serif;background:#0a0a0c;color:#e4e4e7;margin:32px;line-height:1.5}
+      table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #27272a;padding:8px 10px;text-align:left;font-size:13px}
+      th{background:#18181b;color:#fafafa}small{color:#a1a1aa}</style></head>
+      <body><h1>${escHtml(title)}</h1><p>Generated: ${escHtml(generatedAt)}</p>
+      <p><small>${escHtml(payload.scopeDisclaimer)}</small></p>${groupsHtml || '<p>No monitors found.</p>'}</body></html>`;
+    return { buffer: Buffer.from(html, 'utf8'), contentType: 'text/html; charset=utf-8', filename: 'netshare-ecommerce-report.html' };
+  }
+
+  // PDF generation via pdfkit
+  const pdfBuffer = await new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ margin: 44, size: 'A4' });
+    const chunks = [];
+    doc.on('data', c => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    doc.fontSize(18).text(title);
+    doc.moveDown(0.3).fontSize(9).fillColor('#52525b').text(`Generated ${generatedAt}`);
+    doc.fontSize(9).text(payload.scopeDisclaimer);
+    doc.moveDown(1);
+
+    for (const grp of comparisons) {
+      doc.fillColor('#09090b').fontSize(13).text(`${grp.productGroupName} (${grp.currency} · ${grp.condition})`);
+      doc.fontSize(9).fillColor('#52525b').text(grp.comparisonBasisLabel);
+      if (grp.bestAvailableOffer) {
+        const bestStr = `${grp.currency} ${minorUnitsToDecimal(grp.bestAvailableOffer.priceMinorUnits, grp.currencyFractionDigits)}`;
+        doc.fontSize(10).fillColor('#047857').text(`Lowest observed comparable offer: ${grp.bestAvailableOffer.seller} — ${bestStr}`);
+      }
+      doc.moveDown(0.4);
+      for (const l of grp.listings) {
+        const p = minorUnitsToDecimal(l.listedPriceMinorUnits, l.currencyFractionDigits);
+        const priceLabel = p != null ? `${l.currency} ${p}` : 'Pending';
+        const stockLabel = typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unknown';
+        doc.fontSize(9).fillColor('#18181b').text(
+          `• ${l.seller} | ${priceLabel} | ${stockLabel} | Match: ${l.matchStatus} | ${l.isStale ? 'Stale' : 'Fresh'}`
+        );
+      }
+      doc.moveDown(0.8);
+    }
+    doc.end();
+  });
+  return { buffer: pdfBuffer, contentType: 'application/pdf', filename: 'netshare-ecommerce-report.pdf' };
+};
+
 export default {
   ECOMMERCE_MONITOR, ECOMMERCE_MONITOR_LIMITS, validateEcommerceFieldPath, priceToMinorUnits,
   minorUnitsToDecimal, validateEcommerceMonitorSubmission, validateEcommerceMonitorTarget,
   ensureEcommerceMonitorEnabled, isEcommerceMonitorExecutable, createEcommerceMonitor,
   scheduleNextEcommerceObservation, markEcommerceObservationStarted, settleEcommerceObservation,
-  failEcommerceObservation, pauseEcommerceMonitor, resumeEcommerceMonitor, cancelEcommerceMonitor, getEcommerceMonitor, listEcommerceMonitors, getEcommerceHistory,
+  failEcommerceObservation, pauseEcommerceMonitor, resumeEcommerceMonitor, cancelEcommerceMonitor,
+  getEcommerceMonitor, listEcommerceMonitors, getEcommerceHistory,
+  createEcommerceProject, listEcommerceProjects, getEcommerceProjectDetails, updateEcommerceProject,
+  archiveEcommerceProject, softDeleteEcommerceMonitor, updateMonitorAlertRules,
+  updateMonitorMatchReview, triggerEcommerceMonitorCheckNow, triggerProjectCheckNow,
+  discoverProductListings, buildEcommerceExport,
 };

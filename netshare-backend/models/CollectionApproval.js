@@ -5,7 +5,7 @@ const collectionApprovalSchema = new mongoose.Schema(
     projectId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'ResearchProject',
-      required: true,
+      default: null,
       index: true,
     },
     clientId: {

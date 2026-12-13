@@ -13,7 +13,9 @@ const EMAIL_ELIGIBLE_TYPES = new Set([
   'topup',
   'order',
   'uptime_monitor',
+  'regional_uptime_monitor',
   'content_monitor',
+  'content_change_monitor',
   'ecommerce_monitor',
   'ssl_monitor',
   'intelligence',
@@ -97,8 +99,10 @@ export const buildNotificationLink = (relatedType, relatedId) => {
     case 'wallet':
       return '/client/wallet';
     case 'uptime_monitor':
+    case 'regional_uptime_monitor':
       return id ? `/client/uptime-monitors/${id}` : '/client/uptime-monitors';
     case 'content_monitor':
+    case 'content_change_monitor':
       return id ? `/client/content-monitors/${id}` : '/client/content-monitors';
     case 'ecommerce_monitor':
       return id ? `/client/ecommerce-monitors/${id}` : '/client/ecommerce-monitors';
@@ -164,11 +168,13 @@ export const emitNodeAvailabilityUpdate = (node) => {
 };
 
 export const notifyOnce = async (event, session = null) => {
-  const resolvedLink = event.link || buildNotificationLink(event.relatedType, event.relatedId);
+  const { skipEmail = false, ...restEvent } = event;
+  const resolvedLink = restEvent.link || buildNotificationLink(restEvent.relatedType, restEvent.relatedId);
   const insert = {
-    ...event,
+    ...restEvent,
+    ...(skipEmail ? { emailStatus: 'skipped' } : {}),
     link: resolvedLink,
-    createdAt: event.createdAt || new Date(),
+    createdAt: restEvent.createdAt || new Date(),
     updatedAt: new Date(),
   };
   try {

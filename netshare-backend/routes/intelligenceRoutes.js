@@ -2,6 +2,7 @@ import express from 'express';
 import { protect } from '../middleware/authMiddleware.js';
 import { allowRoles } from '../middleware/roleMiddleware.js';
 import {
+  analyzeProjectHandler,
   approveHandler,
   askAgentHandler,
   askAgentStreamHandler,
@@ -33,16 +34,20 @@ import {
   getUniversalAgentSessionHandler,
   invokeAgentToolHandler,
   invokeUniversalToolHandler,
+  launchWorkflowPlanHandler,
   listExportsHandler,
   listProjects,
   listUniversalAgentSessionsHandler,
+  listWorkflowsHandler,
   planAgentHandler,
   planUniversalAgentHandler,
   rejectHandler,
   resumeAgentHandler,
+  resumeUniversalAgentHandler,
   saveServiceResultToProjectHandler,
   searchCollectionHandler,
   suggestMatchingProjectsHandler,
+  updateAgentPlanHandler,
   updateAutoApprovePolicy,
   updateLinkSelection,
   updateProjectHandler,
@@ -82,19 +87,24 @@ router.post('/approvals/:approvalId/reject', rejectHandler);
 router.post('/approvals/:approvalId/cancel', cancelApprovalHandler);
 
 router.get('/projects/:id/documents/:docId', getDocumentDetail);
+router.post('/projects/:id/analyze', analyzeProjectHandler);
 router.get('/projects/:id/search', searchCollectionHandler);
 router.get('/projects/:id/compare', compareProjectHandler);
 
+router.get('/workflows', listWorkflowsHandler);
+router.post('/workflows/plan', launchWorkflowPlanHandler);
 router.get('/agent/sessions', listUniversalAgentSessionsHandler);
 router.post('/agent/sessions', createUniversalAgentSessionHandler);
 router.post('/agent/plan', planUniversalAgentHandler);
 router.get('/agent/sessions/:sessionId', getUniversalAgentSessionHandler);
 router.patch('/agent/sessions/:sessionId', updateUniversalAgentSessionHandler);
+router.patch('/agent/sessions/:sessionId/plan', updateAgentPlanHandler);
 router.delete('/agent/sessions/:sessionId', deleteUniversalAgentSessionHandler);
 router.post('/agent/sessions/:sessionId/exports', exportUniversalAgentSessionHandler);
 router.post('/agent/ask', askUniversalAgentHandler);
 router.post('/agent/ask/stream', askUniversalAgentStreamHandler);
 router.post('/agent/cancel', cancelUniversalAgentHandler);
+router.post('/agent/resume', resumeUniversalAgentHandler);
 router.post('/agent/suggest-projects', suggestMatchingProjectsHandler);
 router.post('/agent/tools/:toolName', invokeUniversalToolHandler);
 

@@ -136,6 +136,7 @@ class AuthorizedTaskRequest {
   final int authorizedPort;
   final String authorizedMethod;
   final int timeoutMs;
+  final int repeatIntervalMs;
   final int executionLimit;
   final String serviceType;
   final String targetRegion;
@@ -153,6 +154,7 @@ class AuthorizedTaskRequest {
     required this.authorizedPort,
     required this.authorizedMethod,
     required this.timeoutMs,
+    this.repeatIntervalMs = 0,
     this.executionLimit = 1,
     this.serviceType = 'performance_testing',
     this.targetRegion = '',
@@ -175,6 +177,7 @@ class AuthorizedTaskRequest {
     final port = (p['authorizedPort'] as num?)?.toInt();
     final method = p['authorizedMethod']?.toString().toUpperCase() ?? '';
     final timeout = (p['timeoutMs'] as num?)?.toInt() ?? 25000;
+    final repeatIntervalMs = (p['repeatIntervalMs'] as num?)?.toInt() ?? 0;
     final count = p['executionLimit'] ?? 1;
     final serviceType = p['serviceType']?.toString() ?? 'performance_testing';
     final targetRegion = p['targetRegion']?.toString() ?? '';
@@ -251,12 +254,17 @@ class AuthorizedTaskRequest {
           )
         : null;
 
+    final isPerformance = p['serviceType']?.toString() == 'performance_testing';
+    final methodAllowed = isPerformance
+        ? (method == 'GET' || method == 'HEAD')
+        : method == 'GET';
+    final maxAllowedTimeoutMs = isPerformance && count is int && count > 1 ? 120000 : 30000;
     if (taskId.isEmpty ||
         sessionId != message.sessionId ||
         targetUrl.isEmpty ||
         host.isEmpty ||
         port == null ||
-        method != 'GET' ||
+        !methodAllowed ||
         !const {
           'accessibility_testing',
           'performance_testing',
@@ -267,7 +275,9 @@ class AuthorizedTaskRequest {
           'INTELLIGENCE_DOCUMENT_FETCH',
         }.contains(serviceType) ||
         timeout <= 0 ||
-        timeout > 30000 ||
+        timeout > maxAllowedTimeoutMs ||
+        repeatIntervalMs < 0 ||
+        repeatIntervalMs > 10000 ||
         count is! int ||
         count < 1 ||
         count > 100) {
@@ -294,6 +304,7 @@ class AuthorizedTaskRequest {
       authorizedPort: port,
       authorizedMethod: method,
       timeoutMs: timeout,
+      repeatIntervalMs: repeatIntervalMs,
       executionLimit: count,
       serviceType: serviceType,
       targetRegion: targetRegion,

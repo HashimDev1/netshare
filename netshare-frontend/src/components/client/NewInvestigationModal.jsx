@@ -43,12 +43,16 @@ export default function NewInvestigationModal({
     title: "",
     objective: "",
     startUrl: initialStartUrl,
+    researchMode: "objective_research",
+    seedUrlsText: "",
+    requestedInfoText: "",
+    discoverSitemap: false,
     targetRegion: "",
     collectionMode: "controlled",
-    crawlDepth: 1,
-    maxPages: 5,
+    crawlDepth: 2,
+    maxPages: 10,
     maxPageBytes: 1048576,
-    maxCreditBudget: 80,
+    maxCreditBudget: 120,
     allowedDomainsText: "",
   });
 
@@ -94,7 +98,10 @@ export default function NewInvestigationModal({
 
   const launchProjectCreation = async (frequencyOverride = null) => {
     const cleanObjective = form.objective.trim();
-    const cleanUrl = form.startUrl.trim();
+    const parsedSeeds = form.researchMode === "multi_url"
+      ? form.seedUrlsText.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean)
+      : [];
+    const cleanUrl = form.startUrl.trim() || parsedSeeds[0] || "";
     const resolvedTitle = form.title.trim() || (cleanObjective.slice(0, 64) || "Research Project");
     const regionValue = effectiveTargetRegion || "Pakistan";
 
@@ -102,10 +109,14 @@ export default function NewInvestigationModal({
       title: resolvedTitle,
       objective: cleanObjective,
       startUrl: cleanUrl,
+      researchMode: form.researchMode,
+      seedUrls: form.researchMode === "multi_url" ? parsedSeeds : (cleanUrl ? [cleanUrl] : []),
+      requestedInfo: form.requestedInfoText.split(",").map((s) => s.trim()).filter(Boolean),
+      discoverSitemap: form.discoverSitemap === true,
       targetRegion: regionValue,
       collectionMode: form.collectionMode,
-      crawlDepth: Number(form.crawlDepth),
-      maxPages: Number(form.maxPages),
+      crawlDepth: form.researchMode === "single_page" ? 0 : Number(form.crawlDepth),
+      maxPages: form.researchMode === "single_page" ? 1 : Number(form.maxPages),
       maxPageBytes: Number(form.maxPageBytes),
       maxCreditBudget: Number(form.maxCreditBudget),
       allowedDomains: form.allowedDomainsText.split(",").map((s) => s.trim()).filter(Boolean),
@@ -138,10 +149,13 @@ export default function NewInvestigationModal({
     e.preventDefault();
     setError("");
 
+    const parsedSeeds = form.seedUrlsText.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
     const plan = buildInvestigationPlanRoute({
       mode,
+      researchMode: form.researchMode,
       objective: form.objective,
       startUrl: form.startUrl,
+      seedUrls: parsedSeeds,
       compareUrls,
       selectedProjectIds: selectedCompareIds,
       targetRegion: effectiveTargetRegion,
@@ -264,36 +278,108 @@ export default function NewInvestigationModal({
           )}
 
           {mode === "research" && (
-            <div className="ns-mode-grid">
+            <>
               <div className="ns-modal-field">
-                <label htmlFor="ns-research-url">Starting URL (optional)</label>
+                <label>Collection Mode</label>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {[
+                    { id: "single_page", label: "Single Page", maxPages: 1, crawlDepth: 0 },
+                    { id: "multi_url", label: "Multiple URLs", maxPages: 10, crawlDepth: 0 },
+                    { id: "objective_research", label: "Objective Crawl", maxPages: 10, crawlDepth: 2 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`ps-filter-pill-btn ${form.researchMode === opt.id ? "active" : ""}`}
+                      onClick={() => setForm((p) => ({
+                        ...p,
+                        researchMode: opt.id,
+                        maxPages: opt.id === "single_page" ? 1 : Math.max(2, p.maxPages || opt.maxPages),
+                        crawlDepth: opt.crawlDepth,
+                      }))}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {form.researchMode === "multi_url" ? (
+                <div className="ns-modal-field">
+                  <label htmlFor="ns-research-seed-urls">Starting URLs (one per line or comma-separated)</label>
+                  <textarea
+                    id="ns-research-seed-urls"
+                    className="ns-ai-textarea"
+                    rows={3}
+                    placeholder={"https://example.com/pricing\nhttps://example.com/docs"}
+                    value={form.seedUrlsText}
+                    onChange={(e) => setForm((p) => ({ ...p, seedUrlsText: e.target.value }))}
+                  />
+                </div>
+              ) : (
+                <div className="ns-mode-grid">
+                  <div className="ns-modal-field">
+                    <label htmlFor="ns-research-url">Starting URL {form.researchMode === "objective_research" ? "(seed)" : "(page)"}</label>
+                    <input
+                      id="ns-research-url"
+                      type="url"
+                      className="ns-ai-input"
+                      placeholder="https://example.com"
+                      value={form.startUrl}
+                      onChange={(e) => setForm((p) => ({ ...p, startUrl: e.target.value }))}
+                    />
+                  </div>
+                  <div className="ns-modal-field">
+                    <label htmlFor="ns-research-region">Execution Region</label>
+                    <select
+                      id="ns-research-region"
+                      className="ns-ai-select"
+                      value={effectiveTargetRegion}
+                      onChange={(e) => setForm((p) => ({ ...p, targetRegion: e.target.value }))}
+                      disabled={regionsLoading}
+                    >
+                      <option value="">{regionsLoading ? "Checking regions..." : "Auto / Available region"}</option>
+                      {(liveRegions || []).map((c) => (
+                        <option key={c.countryCode || c.countryName} value={c.countryName || c.region}>
+                          {formatRegionOptionLabel(c)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {form.researchMode === "multi_url" && (
+                <div className="ns-modal-field">
+                  <label htmlFor="ns-research-region-multi">Execution Region</label>
+                  <select
+                    id="ns-research-region-multi"
+                    className="ns-ai-select"
+                    value={effectiveTargetRegion}
+                    onChange={(e) => setForm((p) => ({ ...p, targetRegion: e.target.value }))}
+                    disabled={regionsLoading}
+                  >
+                    <option value="">{regionsLoading ? "Checking regions..." : "Auto / Available region"}</option>
+                    {(liveRegions || []).map((c) => (
+                      <option key={c.countryCode || c.countryName} value={c.countryName || c.region}>
+                        {formatRegionOptionLabel(c)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="ns-modal-field">
+                <label htmlFor="ns-research-requested">Requested Information (optional comma tags)</label>
                 <input
-                  id="ns-research-url"
-                  type="url"
+                  id="ns-research-requested"
                   className="ns-ai-input"
-                  placeholder="https://example.com"
-                  value={form.startUrl}
-                  onChange={(e) => setForm((p) => ({ ...p, startUrl: e.target.value }))}
+                  placeholder="pricing, API limits, release notes, contacts"
+                  value={form.requestedInfoText}
+                  onChange={(e) => setForm((p) => ({ ...p, requestedInfoText: e.target.value }))}
                 />
               </div>
-              <div className="ns-modal-field">
-                <label htmlFor="ns-research-region">Execution Region</label>
-                <select
-                  id="ns-research-region"
-                  className="ns-ai-select"
-                  value={effectiveTargetRegion}
-                  onChange={(e) => setForm((p) => ({ ...p, targetRegion: e.target.value }))}
-                  disabled={regionsLoading}
-                >
-                  <option value="">{regionsLoading ? "Checking regions..." : "Auto / Available region"}</option>
-                  {(liveRegions || []).map((c) => (
-                    <option key={c.countryCode || c.countryName} value={c.countryName || c.region}>
-                      {formatRegionOptionLabel(c)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+            </>
           )}
 
           {mode === "compare" && (
@@ -490,7 +576,7 @@ export default function NewInvestigationModal({
             </div>
           )}
 
-          {mode === "research" && Boolean(form.startUrl.trim()) && (
+          {mode === "research" && Boolean(form.startUrl.trim() || form.seedUrlsText.trim()) && (
             <div>
               <button
                 type="button"
@@ -557,6 +643,16 @@ export default function NewInvestigationModal({
                       onChange={(e) => setForm((p) => ({ ...p, allowedDomainsText: e.target.value }))}
                     />
                   </div>
+                  {form.researchMode === "objective_research" && (
+                    <label style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 8, fontSize: "0.82rem", color: "var(--ps-text-secondary)", cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={form.discoverSitemap}
+                        onChange={(e) => setForm((p) => ({ ...p, discoverSitemap: e.target.checked }))}
+                      />
+                      <span>Discover additional URLs from site /sitemap.xml (when depth &ge; 1)</span>
+                    </label>
+                  )}
                 </div>
               )}
             </div>

@@ -1,22 +1,25 @@
 import express from 'express';
 import { protect } from '../middleware/authMiddleware.js';
 import { allowRoles } from '../middleware/roleMiddleware.js';
-import { createMonitor, listMonitors, getMonitor, pauseMonitor, resumeMonitor, cancelMonitor } from '../controllers/contentChangeMonitorController.js';
+import {
+  createMonitor, listMonitors, getMonitor, pauseMonitor, resumeMonitor, cancelMonitor,
+  checkNowMonitor, updateAlertsMonitor, exportReportMonitor,
+  createProject, listProjects, getProject, deleteProject,
+} from '../controllers/contentChangeMonitorController.js';
 
 const router = express.Router();
 router.use(protect, allowRoles('platform_client', 'both'));
 
-/**
- * POST   /api/content-change-monitors          Create a new content change monitor
- * GET    /api/content-change-monitors          List all monitors owned by the authenticated client
- * GET    /api/content-change-monitors/:id      Get monitor details + run history + change summary
- * PUT    /api/content-change-monitors/:id/pause  Pause scheduled runs
- * PUT    /api/content-change-monitors/:id/resume Resume scheduled runs
- * DELETE /api/content-change-monitors/:id      Cancel an active or paused monitor and refund unused credits
- */
+router.post('/projects', createProject);
+router.get('/projects', listProjects);
+router.get('/projects/:projectId', getProject);
+router.delete('/projects/:projectId', deleteProject);
 router.post('/',    createMonitor);
 router.get('/',     listMonitors);
 router.get('/:id',  getMonitor);
+router.post('/:id/check-now', checkNowMonitor);
+router.put('/:id/alerts', updateAlertsMonitor);
+router.get('/:id/report', exportReportMonitor);
 router.put('/:id/pause', pauseMonitor);
 router.put('/:id/resume', resumeMonitor);
 router.delete('/:id', cancelMonitor);

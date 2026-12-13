@@ -1,6 +1,8 @@
 import { percentile } from './resultEvidenceService.js';
 import mongoose from 'mongoose';
 import crypto from 'crypto';
+import PDFDocument from 'pdfkit';
+import UptimeProject from '../models/UptimeProject.js';
 import RegionalUptimeMonitor from '../models/RegionalUptimeMonitor.js';
 import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
 import TestingTask from '../models/TestingTask.js';
@@ -23,7 +25,36 @@ export const UPTIME_MONITOR_LIMITS = Object.freeze({
   maxRuns: 500,
   maxBudgetCredits: 50000,
   maxHistory: 500,
+  maxProjectTargets: 10,
+  maxProjectRegions: 10,
 });
+
+const normalizeAlertPreferences = (prefs) => {
+  if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) {
+    return {
+      notifyOnDown: true,
+      notifyOnDegraded: true,
+      notifyOnRecovery: true,
+      emailEnabled: true,
+      consecutiveFailuresThreshold: 1,
+      cooldownMinutes: 15,
+    };
+  }
+  const threshold = Number.isInteger(prefs.consecutiveFailuresThreshold)
+    ? Math.min(10, Math.max(1, prefs.consecutiveFailuresThreshold))
+    : 1;
+  const cooldown = Number.isInteger(prefs.cooldownMinutes)
+    ? Math.min(1440, Math.max(0, prefs.cooldownMinutes))
+    : 15;
+  return {
+    notifyOnDown: prefs.notifyOnDown !== false,
+    notifyOnDegraded: prefs.notifyOnDegraded !== false,
+    notifyOnRecovery: prefs.notifyOnRecovery !== false,
+    emailEnabled: prefs.emailEnabled !== false,
+    consecutiveFailuresThreshold: threshold,
+    cooldownMinutes: cooldown,
+  };
+};
 
 const fail = (message, status = 400, code = 'INVALID_UPTIME_MONITOR') =>
   Object.assign(new Error(message), { status, code });
@@ -37,9 +68,15 @@ export const ensureRegionalUptimeMonitorEnabled = () => {
 
 export const validateRegionalUptimeMonitorSubmission = input => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('Invalid monitor request');
-  const allowed = new Set(['targetUrl', 'targetRegion', 'expectedStatusCode', 'latencyThresholdMs', 'intervalMinutes', 'maxRuns', 'creditBudget']);
+  const allowed = new Set([
+    'targetUrl', 'targetRegion', 'expectedStatusCode', 'latencyThresholdMs',
+    'intervalMinutes', 'maxRuns', 'creditBudget', 'name', 'expectedContent', 'alertPreferences', 'projectId',
+  ]);
   if (Object.keys(input).some(key => !allowed.has(key))) throw fail('Unknown monitor request fields are not permitted');
-  const { targetUrl, targetRegion, expectedStatusCode, latencyThresholdMs, intervalMinutes, maxRuns, creditBudget } = input;
+  const {
+    targetUrl, targetRegion, expectedStatusCode, latencyThresholdMs,
+    intervalMinutes, maxRuns, creditBudget, name, expectedContent, alertPreferences, projectId,
+  } = input;
   if (typeof targetUrl !== 'string' || !targetUrl.trim() || targetUrl.length > 2048) throw fail('Target URL is required and must not exceed 2048 characters');
   let parsed;
   try { parsed = new URL(targetUrl); } catch { throw fail('Target URL is malformed'); }
@@ -66,11 +103,26 @@ export const validateRegionalUptimeMonitorSubmission = input => {
   if (latencyThresholdMs != null && (!Number.isInteger(latencyThresholdMs) || latencyThresholdMs < 50 || latencyThresholdMs > 120000)) {
     throw fail('Latency alert threshold must be an integer between 50 and 120000 ms');
   }
+  if (expectedContent != null && (typeof expectedContent !== 'string' || expectedContent.trim().length > 200)) {
+    throw fail('Expected content match text must be a string up to 200 characters');
+  }
+  if (name != null && (typeof name !== 'string' || name.trim().length > 120)) {
+    throw fail('Monitor name must be a string up to 120 characters');
+  }
+  if (projectId != null && !mongoose.isValidObjectId(projectId)) {
+    throw fail('Invalid project identifier');
+  }
+  const cleanExpectedContent = typeof expectedContent === 'string' && expectedContent.trim() ? expectedContent.trim() : null;
+  const cleanName = typeof name === 'string' && name.trim() ? name.trim() : null;
   return {
     targetUrl: parsed.toString(),
     targetRegion: region,
     expectedStatusCode,
     ...(latencyThresholdMs != null ? { latencyThresholdMs } : {}),
+    ...(cleanExpectedContent ? { expectedContent: cleanExpectedContent } : {}),
+    ...(cleanName ? { name: cleanName } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(alertPreferences != null ? { alertPreferences: normalizeAlertPreferences(alertPreferences) } : {}),
     intervalMinutes,
     maxRuns,
     creditBudget,
@@ -100,8 +152,15 @@ export const createRegionalUptimeMonitor = async ({ clientId, input, idempotency
   }
   const requestHash = crypto.createHash('sha256').update(JSON.stringify(submission)).digest('hex');
   await validateRegionalUptimeTarget(submission.targetUrl);
+  if (submission.expectedContent && config.publicDataFetchEnabled !== true) {
+    throw fail('Content-matched uptime checks require public data fetch capability to be enabled', 400, 'SERVICE_UNAVAILABLE');
+  }
   await ensureRegionAvailable(submission.targetRegion);
-  const pricing = await estimateTaskPrice({ targetRegion: submission.targetRegion, executionLimit: 1 });
+  const pricing = await estimateTaskPrice({
+    targetRegion: submission.targetRegion,
+    executionLimit: 1,
+    serviceType: submission.expectedContent ? 'PUBLIC_DATA_FETCH' : 'performance_testing',
+  });
   const perRunCredits = pricing.quote.totalCredits;
   if (submission.creditBudget < perRunCredits) throw fail(`Credit budget must cover at least one run (${perRunCredits} credits)`);
   if (submission.creditBudget > perRunCredits * submission.maxRuns) throw fail(`Credit budget cannot exceed the maximum run cost of ${perRunCredits * submission.maxRuns} credits`);
@@ -202,6 +261,7 @@ export const scheduleNextRegionalUptimeRun = async (monitorId, now = new Date())
     const candidate = await RegionalUptimeMonitor.findOne({
       _id: monitorId,
       status: 'active',
+      deletedAt: null,
       nextRunAt: { $lte: now },
       inFlightRuns: 0,
       $expr: {
@@ -251,12 +311,14 @@ export const scheduleNextRegionalUptimeRun = async (monitorId, now = new Date())
     // cannot claim the same occurrence or oversubscribe its reserved budget.
     const sequence = monitor.scheduledRuns;
     const costCredits = candidate.perRunCredits;
+    const usesContentCheck = Boolean(monitor.expectedContent);
     const [task] = await TestingTask.create([{
       _id: taskId,
       clientId: monitor.clientId,
       targetUrl: monitor.targetUrl,
       method: 'GET',
-      serviceType: 'performance_testing',
+      serviceType: usesContentCheck ? 'PUBLIC_DATA_FETCH' : 'performance_testing',
+      ...(usesContentCheck ? { maxPageBytes: 262144 } : {}),
       targetRegion: monitor.targetRegion,
       executionLimit: 1,
       estimatedCost: costCredits,
@@ -290,7 +352,14 @@ export const markRegionalUptimeRunStarted = async (task, now = new Date()) => {
   return result.modifiedCount === 1;
 };
 
-export const settleRegionalUptimeRun = async ({ task, node, payload, session }) => {
+export const settleRegionalUptimeRun = async ({
+  task,
+  node,
+  payload,
+  publicFetch = null,
+  session,
+  emitNotifications = true,
+}) => {
   if (!task.regionalUptimeRunId) return null;
   const run = await RegionalUptimeRun.findOne({
     _id: task.regionalUptimeRunId,
@@ -303,35 +372,99 @@ export const settleRegionalUptimeRun = async ({ task, node, payload, session }) 
   if (!run || !monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < run.costCredits) {
     throw fail('Monitor run binding or reserved budget is invalid', 409, 'MONITOR_RUN_BINDING');
   }
-  const status = payload.statusCode;
-  const hasHttpResponse = Number.isInteger(status) && status >= 100 && status <= 599;
-  const expected = hasHttpResponse && status === run.expectedStatusCode;
+  const pf = publicFetch || payload.publicFetch;
   const rd = payload.resultData || {};
-  const errStr = String(rd.error || (!expected && hasHttpResponse ? `Expected HTTP ${run.expectedStatusCode}; received HTTP ${status}` : ''));
+  const firstExec = Array.isArray(rd.executions) ? rd.executions[0] : null;
+  const status = Number.isInteger(payload.statusCode)
+    ? payload.statusCode
+    : (Number.isInteger(pf?.httpStatus) ? pf.httpStatus : payload.statusCode);
+  const hasHttpResponse = Number.isInteger(status) && status >= 100 && status <= 599;
+  const statusMatched = hasHttpResponse && status === run.expectedStatusCode;
+  let contentMatched = null;
+  if (monitor.expectedContent) {
+    if (!hasHttpResponse) {
+      contentMatched = false;
+    } else {
+      const bodyText = String(pf?.content || pf?.textPreview || rd.content || '');
+      contentMatched = bodyText.toLowerCase().includes(monitor.expectedContent.toLowerCase());
+    }
+  }
+  const expected = Boolean(statusMatched && (contentMatched === null || contentMatched === true));
+
+  const errStr = String(
+    rd.error ||
+    pf?.error ||
+    (!hasHttpResponse ? '' : !statusMatched
+      ? `Expected HTTP ${run.expectedStatusCode}; received HTTP ${status}`
+      : (contentMatched === false ? `Expected content "${monitor.expectedContent}" not found` : ''))
+  );
   let failureCategory = null;
+  let outcomeCategory = 'available';
   if (!hasHttpResponse) {
-    if (/\bunverified|region\b/i.test(errStr)) failureCategory = 'unverified_region';
-    else if (/\b(?:dns|nxdomain|unknownhost|enotfound)\b/i.test(errStr)) failureCategory = 'dns_failure';
-    else if (/\b(?:tls|ssl|cert|handshake|pkix)\b/i.test(errStr)) failureCategory = 'tls_failure';
-    else if (/\b(?:timeout|timed out|etimedout)\b/i.test(errStr)) failureCategory = 'timeout';
-    else if (/\b(?:node|webrtc|ice|offline|route_expired|no\s+eligible)\b/i.test(errStr)) failureCategory = 'node_unavailable';
-    else failureCategory = 'target_unreachable';
-  } else if (!expected) {
+    if (/\bunverified|region\b/i.test(errStr)) {
+      failureCategory = 'unverified_region';
+      outcomeCategory = 'node_unavailable';
+    } else if (/\b(?:dns|nxdomain|unknownhost|enotfound)\b/i.test(errStr)) {
+      failureCategory = 'dns_failure';
+      outcomeCategory = 'target_unavailable';
+    } else if (/\b(?:tls|ssl|cert|handshake|pkix)\b/i.test(errStr)) {
+      failureCategory = 'tls_failure';
+      outcomeCategory = 'target_unavailable';
+    } else if (/\b(?:timeout|timed out|etimedout)\b/i.test(errStr)) {
+      failureCategory = 'timeout';
+      outcomeCategory = 'target_unavailable';
+    } else if (/\b(?:node|webrtc|ice|offline|route_expired|no\s+eligible)\b/i.test(errStr)) {
+      failureCategory = 'node_unavailable';
+      outcomeCategory = 'node_unavailable';
+    } else {
+      failureCategory = 'target_unreachable';
+      outcomeCategory = 'target_unavailable';
+    }
+  } else if (!statusMatched) {
     failureCategory = 'http_error';
+    outcomeCategory = status >= 500 ? 'target_unavailable' : 'unexpected_response';
+  } else if (contentMatched === false) {
+    failureCategory = 'content_mismatch';
+    outcomeCategory = 'unexpected_response';
+  } else if (
+    monitor.latencyThresholdMs &&
+    Number.isFinite(payload.latencyMs) &&
+    payload.latencyMs > monitor.latencyThresholdMs
+  ) {
+    outcomeCategory = 'degraded_performance';
   }
 
   run.status = hasHttpResponse ? 'completed' : 'failed';
   run.httpStatus = hasHttpResponse ? status : null;
-  run.responseLatencyMs = Number.isFinite(payload.latencyMs) ? payload.latencyMs : null;
-  run.dnsLookupMs = Number.isFinite(Number(rd.dnsLookupMs)) ? Number(rd.dnsLookupMs) : null;
-  run.tcpConnectMs = Number.isFinite(Number(rd.tcpConnectMs)) ? Number(rd.tcpConnectMs) : null;
-  run.tlsHandshakeMs = Number.isFinite(Number(rd.tlsHandshakeMs)) ? Number(rd.tlsHandshakeMs) : null;
-  run.ttfbMs = Number.isFinite(Number(rd.ttfbMs)) ? Number(rd.ttfbMs) : null;
+  run.responseLatencyMs = Number.isFinite(payload.latencyMs)
+    ? payload.latencyMs
+    : (Number.isFinite(pf?.totalTimeMs) ? pf.totalTimeMs : null);
+  run.dnsLookupMs = Number.isFinite(Number(rd.dnsLookupMs ?? firstExec?.dnsLookupMs))
+    ? Number(rd.dnsLookupMs ?? firstExec?.dnsLookupMs)
+    : null;
+  run.tcpConnectMs = Number.isFinite(Number(rd.tcpConnectMs ?? firstExec?.tcpConnectMs))
+    ? Number(rd.tcpConnectMs ?? firstExec?.tcpConnectMs)
+    : null;
+  run.tlsHandshakeMs = Number.isFinite(Number(rd.tlsHandshakeMs ?? firstExec?.tlsHandshakeMs))
+    ? Number(rd.tlsHandshakeMs ?? firstExec?.tlsHandshakeMs)
+    : null;
+  run.ttfbMs = Number.isFinite(Number(rd.ttfbMs ?? firstExec?.ttfbMs ?? pf?.ttfbMs))
+    ? Number(rd.ttfbMs ?? firstExec?.ttfbMs ?? pf?.ttfbMs)
+    : null;
+  run.contentDownloadMs = Number.isFinite(Number(rd.contentDownloadMs ?? firstExec?.contentDownloadMs))
+    ? Number(rd.contentDownloadMs ?? firstExec?.contentDownloadMs)
+    : null;
   run.failureCategory = failureCategory;
+  run.outcomeCategory = outcomeCategory;
+  run.contentMatched = contentMatched;
   run.availabilitySuccess = hasHttpResponse ? expected : false;
   run.errorReason = hasHttpResponse
-    ? (expected ? null : `Expected HTTP ${run.expectedStatusCode}; received HTTP ${status}`)
-    : safeError(rd.error || 'No valid HTTP response was received');
+    ? (expected
+      ? null
+      : (!statusMatched
+        ? `Expected HTTP ${run.expectedStatusCode}; received HTTP ${status}`
+        : `Expected content "${monitor.expectedContent}" was not matched`))
+    : safeError(rd.error || pf?.error || 'No valid HTTP response was received');
   run.nodeRegion = (node.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
     ? node.egressCountryName
     : (node.region || null);
@@ -344,6 +477,64 @@ export const settleRegionalUptimeRun = async ({ task, node, payload, session }) 
   run.observedExternalVpn = Boolean(node.externalVpnDetected);
   run.completedAt = new Date();
   await run.save({ session });
+
+  const prefs = normalizeAlertPreferences(monitor.alertPreferences);
+  const prevConsecutive = Number(monitor.consecutiveFailures || 0);
+  const nowTs = run.completedAt;
+  const cooldownMs = (prefs.cooldownMinutes || 0) * 60_000;
+  const inCooldown = monitor.lastAlertedAt && (nowTs.getTime() - new Date(monitor.lastAlertedAt).getTime()) < cooldownMs;
+
+  let alertDecision = null;
+  if (run.availabilitySuccess === false && outcomeCategory !== 'node_unavailable') {
+    monitor.consecutiveFailures = prevConsecutive + 1;
+    if (
+      prefs.notifyOnDown &&
+      monitor.consecutiveFailures >= prefs.consecutiveFailuresThreshold &&
+      (!inCooldown || prevConsecutive < prefs.consecutiveFailuresThreshold)
+    ) {
+      monitor.lastAlertedAt = nowTs;
+      alertDecision = {
+        shouldAlert: true,
+        eventKey: `regional_uptime:${monitor._id}:down:${run._id}`,
+        type: 'monitor_outage',
+        title: `Regional Outage (${run.nodeRegion || monitor.targetRegion})`,
+        relatedType: 'regional_uptime_monitor',
+        relatedId: monitor._id,
+        skipEmail: prefs.emailEnabled === false,
+        message: `${monitor.targetUrl} failed check in ${run.nodeRegion || monitor.targetRegion} (${outcomeCategory}): ${run.errorReason || 'Unavailable'}`,
+      };
+    }
+  } else if (outcomeCategory === 'degraded_performance') {
+    monitor.consecutiveFailures = 0;
+    if (prefs.notifyOnDegraded && !inCooldown) {
+      monitor.lastAlertedAt = nowTs;
+      alertDecision = {
+        shouldAlert: true,
+        eventKey: `regional_uptime:${monitor._id}:slow:${run._id}`,
+        type: 'monitor_alert',
+        title: `Latency Threshold Exceeded (${run.nodeRegion || monitor.targetRegion})`,
+        relatedType: 'regional_uptime_monitor',
+        relatedId: monitor._id,
+        skipEmail: prefs.emailEnabled === false,
+        message: `${monitor.targetUrl} responded in ${run.responseLatencyMs}ms (threshold ${monitor.latencyThresholdMs}ms) from ${run.nodeRegion || monitor.targetRegion}.`,
+      };
+    }
+  } else if (run.availabilitySuccess === true) {
+    monitor.consecutiveFailures = 0;
+    if (prefs.notifyOnRecovery && prevConsecutive >= prefs.consecutiveFailuresThreshold) {
+      monitor.lastAlertedAt = nowTs;
+      alertDecision = {
+        shouldAlert: true,
+        eventKey: `regional_uptime:${monitor._id}:recovered:${run._id}`,
+        type: 'monitor_recovery',
+        title: `Uptime Recovered (${run.nodeRegion || monitor.targetRegion})`,
+        relatedType: 'regional_uptime_monitor',
+        relatedId: monitor._id,
+        skipEmail: prefs.emailEnabled === false,
+        message: `${monitor.targetUrl} recovered in ${run.nodeRegion || monitor.targetRegion} (HTTP ${run.httpStatus}).`,
+      };
+    }
+  }
 
   monitor.inFlightRuns -= 1;
   monitor.inFlightCredits -= run.costCredits;
@@ -365,31 +556,19 @@ export const settleRegionalUptimeRun = async ({ task, node, payload, session }) 
   monitor.lastRunAt = run.completedAt;
   await maybeFinishMonitor(monitor, session);
 
-  if (run.availabilitySuccess === false) {
+  if (emitNotifications && alertDecision?.shouldAlert) {
     await notifyOnce({
       userId: monitor.clientId,
-      eventKey: `regional_uptime:${monitor._id}:down:${run._id}`,
-      type: 'monitor_alert',
-      title: `Regional Outage (${run.nodeRegion || monitor.targetRegion})`,
-      relatedType: 'regional_uptime_monitor',
-      relatedId: monitor._id,
-      message: `${monitor.targetUrl} failed check in ${run.nodeRegion || monitor.targetRegion} (${failureCategory || 'error'}): ${run.errorReason || 'Unavailable'}`,
-    }, session).catch(() => {});
-  } else if (
-    monitor.latencyThresholdMs &&
-    run.responseLatencyMs != null &&
-    run.responseLatencyMs > monitor.latencyThresholdMs
-  ) {
-    await notifyOnce({
-      userId: monitor.clientId,
-      eventKey: `regional_uptime:${monitor._id}:slow:${run._id}`,
-      type: 'monitor_alert',
-      title: `Latency Threshold Exceeded (${run.nodeRegion || monitor.targetRegion})`,
-      relatedType: 'regional_uptime_monitor',
-      relatedId: monitor._id,
-      message: `${monitor.targetUrl} responded in ${run.responseLatencyMs}ms (threshold ${monitor.latencyThresholdMs}ms) from ${run.nodeRegion || monitor.targetRegion}.`,
-    }, session).catch(() => {});
+      eventKey: alertDecision.eventKey,
+      type: alertDecision.type,
+      title: alertDecision.title,
+      relatedType: alertDecision.relatedType,
+      relatedId: alertDecision.relatedId,
+      skipEmail: alertDecision.skipEmail,
+      message: alertDecision.message,
+    }, session).catch(() => { });
   }
+  run._alertDecision = alertDecision;
   return run;
 };
 
@@ -402,8 +581,13 @@ export const failRegionalUptimeRun = async ({ task, reason, session }) => {
   if (!run) return false;
   const monitor = await RegionalUptimeMonitor.findById(run.monitorId).session(session);
   if (!monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < run.costCredits) return false;
+  const reasonStr = String(reason || '');
+  const isNodeSide = /\b(?:node|vpn|webrtc|ice|offline|no\s+eligible|route|stale|timeout_before_dispatch)\b/i.test(reasonStr);
+  const isDnsOrTimeout = /\b(?:dns|timeout|timed out|tls|ssl)\b/i.test(reasonStr);
   run.status = 'failed';
   run.availabilitySuccess = false;
+  run.failureCategory = isNodeSide ? 'node_unavailable' : (isDnsOrTimeout ? 'target_unreachable' : 'measurement_failed');
+  run.outcomeCategory = isNodeSide ? 'node_unavailable' : (isDnsOrTimeout ? 'target_unavailable' : 'measurement_failed');
   run.errorReason = safeError(reason);
   run.completedAt = new Date();
   await run.save({ session });
@@ -423,13 +607,77 @@ export const failRegionalUptimeRun = async ({ task, reason, session }) => {
   return true;
 };
 
-const uptimeSummary = runs => {
-  // A completed HTTP response or a terminal execution failure is an uptime
-  // sample. Cancelled-before-dispatch records are administrative events and
-  // are excluded from the denominator.
+const deriveRunOutcome = (run, monitor) => {
+  if (run.outcomeCategory && run.outcomeCategory !== 'unknown') return run.outcomeCategory;
+  if (run.status === 'queued' || run.status === 'running') return 'unknown';
+  if (run.availabilitySuccess === true) {
+    if (monitor?.latencyThresholdMs && Number.isFinite(run.responseLatencyMs) && run.responseLatencyMs > monitor.latencyThresholdMs) {
+      return 'degraded_performance';
+    }
+    return 'available';
+  }
+  if (run.httpStatus != null && run.httpStatus >= 100 && run.httpStatus < 500) {
+    return 'unexpected_response';
+  }
+  if (['node_unavailable', 'unverified_region'].includes(run.failureCategory)) {
+    return 'node_unavailable';
+  }
+  if (run.status === 'failed' && run.httpStatus == null) {
+    return run.failureCategory === 'target_unreachable' || ['dns_failure', 'tls_failure', 'timeout'].includes(run.failureCategory)
+      ? 'target_unavailable'
+      : 'node_unavailable';
+  }
+  return run.availabilitySuccess === false ? 'target_unavailable' : 'unknown';
+};
+
+export const uptimeSummary = (runs, monitor = null, now = new Date()) => {
   const samples = runs.filter(run => ['completed', 'failed'].includes(run.status));
   const latency = samples.map(run => run.responseLatencyMs).filter(Number.isFinite).sort((a, b) => a - b);
   const passed = samples.filter(run => run.availabilitySuccess === true).length;
+
+  const outcomeBreakdown = {
+    available: 0,
+    degraded_performance: 0,
+    target_unavailable: 0,
+    unexpected_response: 0,
+    node_unavailable: 0,
+    measurement_failed: 0,
+    scheduled_missed: 0,
+    unknown: 0,
+  };
+  let targetMeasuredChecks = 0;
+  let targetHealthyChecks = 0;
+
+  for (const run of samples) {
+    const oc = deriveRunOutcome(run, monitor);
+    outcomeBreakdown[oc] = (outcomeBreakdown[oc] || 0) + 1;
+    if (['available', 'degraded_performance', 'target_unavailable', 'unexpected_response'].includes(oc)) {
+      targetMeasuredChecks += 1;
+      if (oc === 'available' || oc === 'degraded_performance') {
+        targetHealthyChecks += 1;
+      }
+    }
+  }
+
+  let scheduledExpectedChecks = samples.length;
+  if (monitor?.createdAt && monitor?.intervalMinutes) {
+    const endWindowMs = monitor.terminalAt ? new Date(monitor.terminalAt).getTime() : new Date(now).getTime();
+    const startWindowMs = new Date(monitor.createdAt).getTime();
+    if (Number.isFinite(startWindowMs) && Number.isFinite(endWindowMs) && endWindowMs >= startWindowMs) {
+      const intervalMs = monitor.intervalMinutes * 60_000;
+      const elapsedSlots = Math.floor((endWindowMs - startWindowMs) / intervalMs) + 1;
+      scheduledExpectedChecks = Math.min(monitor.maxRuns || elapsedSlots, Math.max(samples.length, elapsedSlots));
+    }
+  }
+  const missedIntervals = Math.max(0, scheduledExpectedChecks - targetMeasuredChecks);
+  outcomeBreakdown.scheduled_missed = missedIntervals;
+  const monitoringCoveragePercent = scheduledExpectedChecks > 0
+    ? Number(Math.min(100, (targetMeasuredChecks / scheduledExpectedChecks) * 100).toFixed(2))
+    : null;
+  const observedAvailabilityPercent = targetMeasuredChecks > 0
+    ? Number(((targetHealthyChecks / targetMeasuredChecks) * 100).toFixed(2))
+    : null;
+
   const bucketMap = new Map();
   for (const run of samples) {
     const date = new Date(run.completedAt || run.scheduledAt);
@@ -449,26 +697,37 @@ const uptimeSummary = runs => {
   const incidents = [];
   let activeIncident = null;
   for (const run of [...samples].sort((a, b) => (a.sequence || 0) - (b.sequence || 0))) {
+    const oc = deriveRunOutcome(run, monitor);
     const at = run.completedAt || run.scheduledAt;
+    const regionLabel = run.nodeRegion || run.region || monitor?.targetRegion || 'Unknown';
     if (run.availabilitySuccess === false) {
       if (!activeIncident) {
         activeIncident = {
           startedAt: at,
+          lastObservedAt: at,
           resolvedAt: null,
           durationMs: null,
           ongoing: true,
           checkCount: 1,
           startSequence: run.sequence,
           endSequence: run.sequence,
+          affectedRegions: [regionLabel],
+          classification: oc,
           lastHttpStatus: run.httpStatus ?? null,
           lastErrorReason: run.errorReason || null,
+          failureEvidence: [{ sequence: run.sequence, region: regionLabel, httpStatus: run.httpStatus ?? null, reason: run.errorReason || oc, at }],
         };
         incidents.push(activeIncident);
       } else {
         activeIncident.checkCount += 1;
         activeIncident.endSequence = run.sequence;
+        activeIncident.lastObservedAt = at;
+        if (!activeIncident.affectedRegions.includes(regionLabel)) activeIncident.affectedRegions.push(regionLabel);
         activeIncident.lastHttpStatus = run.httpStatus ?? activeIncident.lastHttpStatus;
         activeIncident.lastErrorReason = run.errorReason || activeIncident.lastErrorReason;
+        if (activeIncident.failureEvidence.length < 10) {
+          activeIncident.failureEvidence.push({ sequence: run.sequence, region: regionLabel, httpStatus: run.httpStatus ?? null, reason: run.errorReason || oc, at });
+        }
       }
     } else if (run.availabilitySuccess === true && activeIncident) {
       activeIncident.resolvedAt = at;
@@ -479,23 +738,28 @@ const uptimeSummary = runs => {
   }
   return {
     measuredChecks: samples.length,
+    targetMeasuredChecks,
     successfulChecks: passed,
     unavailableChecks: samples.length - passed,
     failedExecutions: runs.filter(run => run.status === 'failed').length,
+    scheduledExpectedChecks,
+    missedIntervals,
+    monitoringCoveragePercent,
+    observedAvailabilityPercent,
     uptimePercent: samples.length ? Number((passed / samples.length * 100).toFixed(2)) : null,
+    outcomeBreakdown,
     averageLatencyMs: latency.length ? Number((latency.reduce((sum, item) => sum + item, 0) / latency.length).toFixed(2)) : null,
-    p50LatencyMs: percentile(latency, 0.5),
-    p95LatencyMs: percentile(latency, 0.95),
+    p50LatencyMs: latency.length >= 2 ? percentile(latency, 0.5) : null,
+    p95LatencyMs: latency.length >= 5 ? percentile(latency, 0.95) : null,
+    percentilesMeaningful: latency.length >= 5,
     trends,
     incidents: incidents.slice().reverse(),
   };
 };
 
 export const getRegionalUptimeMonitor = async ({ monitorId, clientId, historyLimit = 100, status = null, page = 1 }) => {
-  const monitor = await RegionalUptimeMonitor.findOne({ _id: monitorId, clientId });
+  const monitor = await RegionalUptimeMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
   if (!monitor) return null;
-  const runFilter = { monitorId };
-  if (status && status !== 'all') runFilter.status = String(status);
   const allRuns = await RegionalUptimeRun.find({ monitorId }).sort({ sequence: -1 }).limit(UPTIME_MONITOR_LIMITS.maxHistory).lean();
   const filteredRuns = (status && status !== 'all') ? allRuns.filter(r => r.status === String(status)) : allRuns;
   const limit = Math.min(UPTIME_MONITOR_LIMITS.maxHistory, Math.max(1, Number(historyLimit) || 100));
@@ -503,19 +767,20 @@ export const getRegionalUptimeMonitor = async ({ monitorId, clientId, historyLim
   const start = (safePage - 1) * limit;
   return {
     monitor: publicMonitor(monitor),
-    summary: uptimeSummary(allRuns),
+    summary: uptimeSummary(allRuns, monitor),
     runs: filteredRuns.slice(start, start + limit).map(({ __v, taskId, ...run }) => run),
     pagination: { total: filteredRuns.length, page: safePage, limit, pages: Math.max(1, Math.ceil(filteredRuns.length / limit)) },
   };
 };
 
-export const listRegionalUptimeMonitors = async ({ clientId, limit = 100, page = 1, status = null, region = null, q = '' } = {}) => {
-  const query = { clientId };
+export const listRegionalUptimeMonitors = async ({ clientId, limit = 100, page = 1, status = null, region = null, projectId = null, q = '' } = {}) => {
+  const query = { clientId, deletedAt: null };
   if (status && status !== 'all') query.status = String(status);
   if (region && region !== 'all') query.targetRegion = String(region);
+  if (projectId && mongoose.isValidObjectId(projectId)) query.projectId = projectId;
   if (typeof q === 'string' && q.trim()) {
     const escaped = q.trim().slice(0, 200).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    query.targetUrl = { $regex: escaped, $options: 'i' };
+    query.$or = [{ targetUrl: { $regex: escaped, $options: 'i' } }, { name: { $regex: escaped, $options: 'i' } }];
   }
   const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
   const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
@@ -590,10 +855,450 @@ export const cancelRegionalUptimeMonitor = async ({ monitorId, clientId, adminOv
   });
 };
 
+/**
+ * Triggers an immediate out-of-band check on an active monitor if no check is currently in flight
+ * and sufficient runs/budget remain. Sets nextRunAt = now and invokes atomic scheduler claim.
+ */
+export const triggerRegionalUptimeCheckNow = async ({ monitorId, clientId, now = new Date() }) => {
+  ensureRegionalUptimeMonitorEnabled();
+  const monitor = await RegionalUptimeMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
+  if (!monitor) return null;
+  if (monitor.status !== 'active') {
+    throw fail(`Monitor cannot run immediate check while status is ${monitor.status}`, 409, 'MONITOR_NOT_ACTIVE');
+  }
+  if (monitor.inFlightRuns > 0) {
+    throw fail('A check is already running for this monitor; please wait for completion.', 409, 'CHECK_ALREADY_IN_FLIGHT');
+  }
+  if (monitor.scheduledRuns >= monitor.maxRuns || monitor.availableCredits < monitor.perRunCredits) {
+    throw fail('Monitor has reached maximum runs or exhausted credit budget', 409, 'MONITOR_EXHAUSTED');
+  }
+  await RegionalUptimeMonitor.updateOne({ _id: monitor._id, inFlightRuns: 0 }, { $set: { nextRunAt: now } });
+  const scheduled = await scheduleNextRegionalUptimeRun(monitor._id, now);
+  return { triggered: Boolean(scheduled), run: scheduled?.run || null, task: scheduled?.task || null };
+};
+
+export const updateRegionalUptimeAlertPreferences = async ({ monitorId, clientId, alertPreferences }) => {
+  ensureRegionalUptimeMonitorEnabled();
+  const monitor = await RegionalUptimeMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
+  if (!monitor) return null;
+  monitor.alertPreferences = normalizeAlertPreferences(alertPreferences);
+  await monitor.save();
+  return { monitor: publicMonitor(monitor) };
+};
+
+/**
+ * Safely fails orphaned queued/running uptime checks whose tasks or nodes stalled
+ * across a backend restart beyond staleMinutes, releasing inFlightRuns locks.
+ */
+export const recoverStaleRegionalUptimeRuns = async (now = new Date(), staleMinutes = 10) => {
+  const cutoff = new Date(new Date(now).getTime() - Math.max(2, staleMinutes) * 60_000);
+  const staleRuns = await RegionalUptimeRun.find({
+    status: { $in: ['queued', 'running'] },
+    scheduledAt: { $lte: cutoff },
+  }).sort({ scheduledAt: 1 }).limit(50);
+  let recovered = 0;
+  for (const r of staleRuns) {
+    try {
+      const task = await TestingTask.findById(r.taskId);
+      if (!task) continue;
+      if (['settled', 'completed'].includes(task.status)) continue;
+      const reason = 'Scheduled observation timed out or stalled during node allocation / backend restart recovery';
+      await runTransaction(async (session) => {
+        const done = await failRegionalUptimeRun({ task, reason, session });
+        if (done && ['pending', 'assigned', 'running'].includes(task.status)) {
+          task.status = 'failed';
+          await task.save({ session });
+        }
+      });
+      recovered += 1;
+    } catch {
+      // Ignore concurrent resolution race on individual stale run
+    }
+  }
+  return recovered;
+};
+
+/**
+ * Creates an Uptime Project grouping multiple target websites and available regions,
+ * creating one RegionalUptimeMonitor per (url, region) with one atomic credit reservation.
+ */
+export const createUptimeProject = async ({ clientId, input, idempotencyKey = null, now = new Date() }) => {
+  ensureRegionalUptimeMonitorEnabled();
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('Invalid project request');
+  const {
+    name,
+    targetUrls = [],
+    targetRegions = [],
+    intervalMinutes = 60,
+    expectedStatusCode = 200,
+    latencyThresholdMs = 2000,
+    expectedContent = null,
+    alertPreferences = null,
+    maxRunsPerMonitor = 20,
+    creditLimit = null,
+  } = input;
+
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
+    throw fail('Project name is required (max 120 characters)');
+  }
+  const cleanUrls = [...new Set((Array.isArray(targetUrls) ? targetUrls : []).map((u) => String(u || '').trim()).filter(Boolean))];
+  const cleanRegionsInput = [...new Set((Array.isArray(targetRegions) ? targetRegions : []).map((r) => String(r || '').trim()).filter(Boolean))];
+  if (cleanUrls.length === 0 || cleanUrls.length > UPTIME_MONITOR_LIMITS.maxProjectTargets) {
+    throw fail(`Provide between 1 and ${UPTIME_MONITOR_LIMITS.maxProjectTargets} target URLs`);
+  }
+  if (cleanRegionsInput.length === 0 || cleanRegionsInput.length > UPTIME_MONITOR_LIMITS.maxProjectRegions) {
+    throw fail(`Provide between 1 and ${UPTIME_MONITOR_LIMITS.maxProjectRegions} execution regions`);
+  }
+  const cleanExpectedContent = typeof expectedContent === 'string' && expectedContent.trim() ? expectedContent.trim() : null;
+  if (cleanExpectedContent && config.publicDataFetchEnabled !== true) {
+    throw fail('Content-matched uptime checks require public data fetch capability to be enabled', 400, 'SERVICE_UNAVAILABLE');
+  }
+
+  const normalizedRegions = [];
+  for (const rawRegion of cleanRegionsInput) {
+    const country = resolveSupportedCountry(rawRegion);
+    if (!country) throw fail(`Unsupported region: ${rawRegion}`);
+    await ensureRegionAvailable(country.countryName);
+    if (!normalizedRegions.includes(country.countryName)) normalizedRegions.push(country.countryName);
+  }
+  for (const urlStr of cleanUrls) {
+    await validateRegionalUptimeTarget(urlStr);
+  }
+
+  const normalizedAlerts = normalizeAlertPreferences(alertPreferences);
+  const safeInterval = Number.parseInt(intervalMinutes, 10);
+  const safeStatus = Number.parseInt(expectedStatusCode, 10);
+  const safeThreshold = latencyThresholdMs != null ? Number.parseInt(latencyThresholdMs, 10) : null;
+  const safeMaxRuns = Math.min(UPTIME_MONITOR_LIMITS.maxRuns, Math.max(1, Number.parseInt(maxRunsPerMonitor, 10) || 20));
+  if (!Number.isInteger(safeInterval) || safeInterval < UPTIME_MONITOR_LIMITS.minIntervalMinutes || safeInterval > UPTIME_MONITOR_LIMITS.maxIntervalMinutes) {
+    throw fail(`Monitoring interval must be between ${UPTIME_MONITOR_LIMITS.minIntervalMinutes} and ${UPTIME_MONITOR_LIMITS.maxIntervalMinutes} minutes`);
+  }
+  if (!Number.isInteger(safeStatus) || safeStatus < 100 || safeStatus > 599) {
+    throw fail('Expected HTTP status must be between 100 and 599');
+  }
+
+  const regionQuotes = new Map();
+  for (const reg of normalizedRegions) {
+    const p = await estimateTaskPrice({
+      targetRegion: reg,
+      executionLimit: 1,
+      serviceType: cleanExpectedContent ? 'PUBLIC_DATA_FETCH' : 'performance_testing',
+    });
+    regionQuotes.set(reg, p);
+  }
+
+  const monitorSpecs = [];
+  let totalMaxBudget = 0;
+  for (const targetUrl of cleanUrls) {
+    for (const targetRegion of normalizedRegions) {
+      const q = regionQuotes.get(targetRegion);
+      const perRunCredits = q.quote.totalCredits;
+      const monBudget = perRunCredits * safeMaxRuns;
+      totalMaxBudget += monBudget;
+      monitorSpecs.push({ targetUrl, targetRegion, perRunCredits, monBudget, pricingQuote: q.quote });
+    }
+  }
+
+  const requestedLimit = creditLimit != null ? Number.parseInt(creditLimit, 10) : totalMaxBudget;
+  if (!Number.isInteger(requestedLimit) || requestedLimit < monitorSpecs.reduce((s, m) => s + m.perRunCredits, 0)) {
+    throw fail('Credit budget must be enough for at least one check per target/region pair');
+  }
+  const effectiveTotalBudget = Math.min(requestedLimit, totalMaxBudget);
+  if (effectiveTotalBudget > UPTIME_MONITOR_LIMITS.maxBudgetCredits) {
+    throw fail('Total project budget exceeds platform ceiling');
+  }
+
+  const projectId = new mongoose.Types.ObjectId();
+  const ratio = effectiveTotalBudget / totalMaxBudget;
+  let remainingToAssign = effectiveTotalBudget;
+
+  return runTransaction(async (session) => {
+    const owner = await User.findOne({
+      _id: clientId,
+      status: 'active',
+      isVerified: true,
+      role: { $in: ['platform_client', 'both'] },
+    }).session(session);
+    if (!owner) throw fail('Account cannot create uptime projects', 403, 'ACCOUNT_NOT_AUTHORIZED');
+    const wallet = await Wallet.findOne({ userId: clientId }).session(session);
+    if (!wallet || wallet.balance < effectiveTotalBudget) {
+      throw fail(`Insufficient credits (${effectiveTotalBudget} credits required)`, 400, 'INSUFFICIENT_CREDITS');
+    }
+
+    const [project] = await UptimeProject.create([{
+      _id: projectId,
+      clientId,
+      name: name.trim(),
+      targetUrls: cleanUrls,
+      targetRegions: normalizedRegions,
+      intervalMinutes: safeInterval,
+      expectedStatusCode: safeStatus,
+      latencyThresholdMs: safeThreshold ?? 2000,
+      expectedContent: cleanExpectedContent,
+      alertPreferences: normalizedAlerts,
+      creditLimit: effectiveTotalBudget,
+      maxRunsPerMonitor: safeMaxRuns,
+      status: 'active',
+    }], { session });
+
+    const createdMonitors = [];
+    for (let idx = 0; idx < monitorSpecs.length; idx++) {
+      const spec = monitorSpecs[idx];
+      const isLast = idx === monitorSpecs.length - 1;
+      const allocated = isLast
+        ? remainingToAssign
+        : Math.max(spec.perRunCredits, Math.floor(spec.monBudget * ratio));
+      remainingToAssign -= allocated;
+      const monId = new mongoose.Types.ObjectId();
+      const [created] = await RegionalUptimeMonitor.create([{
+        _id: monId,
+        clientId,
+        projectId,
+        name: `${name.trim()} (${spec.targetRegion})`,
+        ...(idx === 0 && idempotencyKey ? { clientRequestKey: `proj:${idempotencyKey}` } : {}),
+        targetUrl: spec.targetUrl,
+        targetRegion: spec.targetRegion,
+        expectedStatusCode: safeStatus,
+        ...(safeThreshold != null ? { latencyThresholdMs: safeThreshold } : {}),
+        ...(cleanExpectedContent ? { expectedContent: cleanExpectedContent } : {}),
+        alertPreferences: normalizedAlerts,
+        intervalMinutes: safeInterval,
+        maxRuns: safeMaxRuns,
+        perRunCredits: spec.perRunCredits,
+        creditBudget: allocated,
+        availableCredits: allocated,
+        pricingSnapshot: spec.pricingQuote,
+        status: 'active',
+        nextRunAt: now,
+      }], { session });
+
+      await deductCredits({
+        userId: clientId,
+        taskId: monId,
+        amount: allocated,
+        description: `Uptime project "${name.trim()}" monitor budget (${spec.targetUrl} @ ${spec.targetRegion})`,
+        idempotencyKey: `regional-uptime-reserve:${monId}`,
+        session,
+      });
+      createdMonitors.push(publicMonitor(created));
+    }
+
+    return { project: project.toObject(), monitors: createdMonitors };
+  });
+};
+
+export const listUptimeProjects = async ({ clientId }) => {
+  const projects = await UptimeProject.find({ clientId, deletedAt: null }).sort({ createdAt: -1 }).lean();
+  if (!projects.length) return [];
+  const monitors = await RegionalUptimeMonitor.find({
+    clientId,
+    projectId: { $in: projects.map((p) => p._id) },
+    deletedAt: null,
+  }).lean();
+  const monIds = monitors.map((m) => m._id);
+  const runs = monIds.length
+    ? await RegionalUptimeRun.find({ monitorId: { $in: monIds } }).sort({ sequence: -1 }).limit(1000).lean()
+    : [];
+
+  return projects.map((project) => {
+    const pMons = monitors.filter((m) => String(m.projectId) === String(project._id));
+    const pMonIdSet = new Set(pMons.map((m) => String(m._id)));
+    const pRuns = runs.filter((r) => pMonIdSet.has(String(r.monitorId)));
+    const summary = uptimeSummary(pRuns, pMons[0] || project);
+    return {
+      ...project,
+      monitorCount: pMons.length,
+      activeMonitorCount: pMons.filter((m) => m.status === 'active').length,
+      observedAvailabilityPercent: summary.observedAvailabilityPercent,
+      monitoringCoveragePercent: summary.monitoringCoveragePercent,
+      ongoingIncidentsCount: summary.incidents.filter((i) => i.ongoing).length,
+      averageLatencyMs: summary.averageLatencyMs,
+    };
+  });
+};
+
+export const getUptimeProjectDetails = async ({ projectId, clientId }) => {
+  const project = await UptimeProject.findOne({ _id: projectId, clientId, deletedAt: null }).lean();
+  if (!project) return null;
+  const monitors = await RegionalUptimeMonitor.find({ projectId: project._id, clientId, deletedAt: null })
+    .sort({ targetUrl: 1, targetRegion: 1 })
+    .lean();
+  const monIds = monitors.map((m) => m._id);
+  const runs = monIds.length
+    ? await RegionalUptimeRun.find({ monitorId: { $in: monIds } }).sort({ scheduledAt: -1 }).limit(500).lean()
+    : [];
+
+  const summary = uptimeSummary(runs, monitors[0] || project);
+  const regionComparison = monitors.map((mon) => {
+    const monRuns = runs.filter((r) => String(r.monitorId) === String(mon._id));
+    const monSummary = uptimeSummary(monRuns, mon);
+    const latest = monRuns[0] || null;
+    return {
+      monitorId: String(mon._id),
+      targetUrl: mon.targetUrl,
+      region: mon.targetRegion,
+      status: mon.status,
+      observedAvailabilityPercent: monSummary.observedAvailabilityPercent,
+      monitoringCoveragePercent: monSummary.monitoringCoveragePercent,
+      averageLatencyMs: monSummary.averageLatencyMs,
+      p95LatencyMs: monSummary.p95LatencyMs,
+      measuredChecks: monSummary.measuredChecks,
+      latestOutcome: latest ? deriveRunOutcome(latest, mon) : 'unknown',
+      latestHttpStatus: latest?.httpStatus ?? null,
+      lastCheckedAt: latest?.completedAt || latest?.scheduledAt || null,
+    };
+  });
+
+  return {
+    project,
+    monitors: monitors.map(publicMonitor),
+    summary,
+    regionComparison,
+    recentRuns: runs.slice(0, 100).map(({ __v, taskId, ...r }) => r),
+  };
+};
+
+export const archiveUptimeProject = async ({ projectId, clientId }) => {
+  const project = await UptimeProject.findOne({ _id: projectId, clientId, deletedAt: null });
+  if (!project) return null;
+  const monitors = await RegionalUptimeMonitor.find({ projectId: project._id, clientId, deletedAt: null });
+  for (const mon of monitors) {
+    if (['active', 'paused'].includes(mon.status)) {
+      await cancelRegionalUptimeMonitor({ monitorId: mon._id, clientId });
+    }
+  }
+  project.status = 'archived';
+  await project.save();
+  return { project: project.toObject(), archived: true };
+};
+
+const escapeHtmlUptime = (value) =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const csvCellUptime = (value) => {
+  let text = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+};
+
+export const buildUptimeReportExport = async ({ monitor, summary, runs = [], format = 'csv' }) => {
+  const fmt = String(format || 'csv').toLowerCase();
+  const baseName = `netshare-uptime-${monitor._id}`;
+
+  if (fmt === 'json') {
+    return {
+      contentType: 'application/json; charset=utf-8',
+      filename: `${baseName}.json`,
+      body: JSON.stringify({
+        schemaVersion: 'netshare.uptime.report.v1',
+        exportedAt: new Date().toISOString(),
+        monitor,
+        summary,
+        runs,
+      }, null, 2),
+    };
+  }
+
+  if (fmt === 'html') {
+    const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>NetShare Regional Uptime Report</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111; margin: 32px; line-height: 1.5; }
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px; }
+  th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+  th { background: #f3f4f6; }
+  .box { border: 1px solid #ddd; border-left: 4px solid #059669; padding: 12px 16px; margin-bottom: 16px; background: #fafafa; }
+</style></head><body>
+  <h1>Regional Uptime Report</h1>
+  <div class="box">
+    <div><strong>Target:</strong> ${escapeHtmlUptime(monitor.targetUrl)} | <strong>Region:</strong> ${escapeHtmlUptime(monitor.targetRegion)}</div>
+    <div><strong>Observed Availability:</strong> ${escapeHtmlUptime(summary.observedAvailabilityPercent != null ? `${summary.observedAvailabilityPercent}%` : 'Insufficient target checks')} | <strong>Monitoring Coverage:</strong> ${escapeHtmlUptime(summary.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}%` : 'N/A')} (${summary.missedIntervals || 0} missed interval(s))</div>
+    <div><strong>Average Latency:</strong> ${escapeHtmlUptime(summary.averageLatencyMs != null ? `${summary.averageLatencyMs} ms` : 'N/A')}</div>
+  </div>
+  <h2>Incidents (${(summary.incidents || []).length})</h2>
+  <table><tr><th>Started</th><th>Resolved</th><th>Duration (s)</th><th>Checks</th><th>Reason</th></tr>
+    ${(summary.incidents || []).map((i) => `<tr><td>${escapeHtmlUptime(i.startedAt)}</td><td>${escapeHtmlUptime(i.ongoing ? 'Ongoing' : i.resolvedAt)}</td><td>${escapeHtmlUptime(i.durationMs != null ? Math.round(i.durationMs / 1000) : 'Ongoing')}</td><td>${escapeHtmlUptime(i.checkCount)}</td><td>${escapeHtmlUptime(i.lastErrorReason || i.classification)}</td></tr>`).join('') || '<tr><td colspan="5">No incidents recorded.</td></tr>'}
+  </table>
+  <h2>Recent Checks</h2>
+  <table><tr><th>#</th><th>Outcome</th><th>HTTP</th><th>Latency</th><th>TTFB</th><th>Region</th><th>Timestamp</th></tr>
+    ${runs.slice(0, 100).map((r) => `<tr><td>${escapeHtmlUptime(r.sequence)}</td><td>${escapeHtmlUptime(r.outcomeCategory || r.status)}</td><td>${escapeHtmlUptime(r.httpStatus ?? 'N/A')}</td><td>${escapeHtmlUptime(r.responseLatencyMs != null ? `${r.responseLatencyMs} ms` : 'N/A')}</td><td>${escapeHtmlUptime(r.ttfbMs != null ? `${r.ttfbMs} ms` : 'N/A')}</td><td>${escapeHtmlUptime(r.nodeRegion || r.region)}</td><td>${escapeHtmlUptime(r.completedAt || r.scheduledAt)}</td></tr>`).join('')}
+  </table>
+</body></html>`;
+    return { contentType: 'text/html; charset=utf-8', filename: `${baseName}.html`, body: html };
+  }
+
+  if (fmt === 'pdf') {
+    const buffer = await new Promise((resolve, reject) => {
+      const doc = new PDFDocument({ margin: 48, size: 'A4' });
+      const chunks = [];
+      doc.on('data', (c) => chunks.push(c));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+      doc.fontSize(18).text('NetShare Regional Uptime Intelligence Report');
+      doc.moveDown(0.4);
+      doc.fontSize(10).fillColor('#555555').text(`Target: ${monitor.targetUrl}`);
+      doc.text(`Region: ${monitor.targetRegion} | Expected HTTP: ${monitor.expectedStatusCode} | Interval: ${monitor.intervalMinutes} min`);
+      doc.moveDown(0.8);
+      doc.fillColor('#111111').fontSize(12).text('Availability & Coverage');
+      doc.fontSize(10);
+      doc.text(`Observed Availability: ${summary.observedAvailabilityPercent != null ? `${summary.observedAvailabilityPercent}%` : 'Insufficient valid checks'}`);
+      doc.text(`Monitoring Coverage: ${summary.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}%` : 'N/A'} (${summary.targetMeasuredChecks || 0}/${summary.scheduledExpectedChecks || 0} intervals)`);
+      doc.text(`Average Latency: ${summary.averageLatencyMs != null ? `${summary.averageLatencyMs} ms` : 'N/A'}`);
+      doc.moveDown(0.6);
+      doc.fontSize(12).text(`Incidents (${(summary.incidents || []).length})`);
+      doc.fontSize(10);
+      if (!summary.incidents?.length) {
+        doc.text('No downtime or unexpected-response incidents recorded.');
+      } else {
+        summary.incidents.slice(0, 15).forEach((inc) => {
+          doc.text(`- ${new Date(inc.startedAt).toISOString()}: ${inc.ongoing ? 'Ongoing' : 'Resolved'} (${inc.checkCount} failed check(s)) — ${inc.lastErrorReason || inc.classification}`);
+        });
+      }
+      doc.end();
+    });
+    return { contentType: 'application/pdf', filename: `${baseName}.pdf`, body: buffer };
+  }
+
+  const headers = [
+    'monitorId', 'targetUrl', 'region', 'sequence', 'status', 'outcomeCategory',
+    'httpStatus', 'responseLatencyMs', 'dnsLookupMs', 'tcpConnectMs', 'tlsHandshakeMs',
+    'ttfbMs', 'contentMatched', 'nodeRegion', 'errorReason', 'scheduledAt', 'completedAt',
+  ];
+  const rows = (runs.length ? runs : [null]).map((r) => [
+    monitor._id,
+    monitor.targetUrl,
+    monitor.targetRegion,
+    r?.sequence ?? '',
+    r?.status ?? '',
+    r?.outcomeCategory ?? '',
+    r?.httpStatus ?? '',
+    r?.responseLatencyMs ?? '',
+    r?.dnsLookupMs ?? '',
+    r?.tcpConnectMs ?? '',
+    r?.tlsHandshakeMs ?? '',
+    r?.ttfbMs ?? '',
+    r?.contentMatched ?? '',
+    r?.nodeRegion ?? '',
+    r?.errorReason ?? '',
+    r?.scheduledAt ? new Date(r.scheduledAt).toISOString() : '',
+    r?.completedAt ? new Date(r.completedAt).toISOString() : '',
+  ]);
+  const csv = `${headers.map(csvCellUptime).join(',')}\r\n${rows.map((r) => r.map(csvCellUptime).join(',')).join('\r\n')}\r\n`;
+  return { contentType: 'text/csv; charset=utf-8', filename: `${baseName}.csv`, body: `\uFEFF${csv}` };
+};
+
 export default {
   REGIONAL_UPTIME_MONITOR, ensureRegionalUptimeMonitorEnabled,
   validateRegionalUptimeMonitorSubmission, validateRegionalUptimeTarget,
   createRegionalUptimeMonitor, scheduleNextRegionalUptimeRun, markRegionalUptimeRunStarted,
   settleRegionalUptimeRun, failRegionalUptimeRun, getRegionalUptimeMonitor,
   listRegionalUptimeMonitors, pauseRegionalUptimeMonitor, resumeRegionalUptimeMonitor, cancelRegionalUptimeMonitor,
+  triggerRegionalUptimeCheckNow, updateRegionalUptimeAlertPreferences, recoverStaleRegionalUptimeRuns,
+  createUptimeProject, listUptimeProjects, getUptimeProjectDetails, archiveUptimeProject,
+  uptimeSummary, buildUptimeReportExport,
 };

@@ -135,3 +135,24 @@ export function getMonitorStatusMeta(status) {
       return { label: status || "Unknown", className: "badge-default", canCancel: false };
   }
 }
+
+export function formatOutcomeMeta(outcome) {
+  switch (outcome) {
+    case "available":
+      return { label: "Available", tone: "completed" };
+    case "degraded_performance":
+      return { label: "Degraded performance", tone: "pending" };
+    case "target_unavailable":
+      return { label: "Target unavailable", tone: "failed" };
+    case "unexpected_response":
+      return { label: "Unexpected response", tone: "failed" };
+    case "node_unavailable":
+      return { label: "Node unavailable", tone: "pending" };
+    case "measurement_failed":
+      return { label: "Measurement failed", tone: "failed" };
+    case "scheduled_missed":
+      return { label: "Scheduled missed", tone: "neutral" };
+    default:
+      return { label: "Unknown", tone: "neutral" };
+  }
+}

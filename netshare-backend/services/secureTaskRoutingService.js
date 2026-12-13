@@ -125,12 +125,12 @@ const terminateAndroidRouteOnce = async (routingSessionId, {
           code: errorCode || reason,
           message: errorMessage || detail || reason,
         });
-      } catch (_) {}
+      } catch (_) { }
     }
 
     await handleTaskFailure(key || null, taskId, reason, detail);
     if (key) {
-      await failRoutingSession(key, reason, detail).catch(() => {});
+      await failRoutingSession(key, reason, detail).catch(() => { });
     }
     return { terminated: true, alreadyCompleted: false };
   })().finally(() => {
@@ -173,9 +173,15 @@ export const prepareAuthorizedTaskSession = async ({ taskId, clientId, nodeId })
   const authorizedHost = parsedUrl.hostname.toLowerCase();
   const defaultPort = parsedUrl.protocol === 'https:' ? 443 : 80;
   const authorizedPort = parsedUrl.port ? parseInt(parsedUrl.port, 10) : defaultPort;
-  const authorizedMethod = task.method || 'GET';
-  if (authorizedMethod !== 'GET') {
-    throw Object.assign(new Error('Only GET requests are supported'), { code: 'UNSUPPORTED_METHOD' });
+  const authorizedMethod = (task.method || 'GET').toUpperCase();
+  const allowedMethod = task.serviceType === 'performance_testing'
+    ? ['GET', 'HEAD'].includes(authorizedMethod)
+    : authorizedMethod === 'GET';
+  if (!allowedMethod) {
+    throw Object.assign(
+      new Error(task.serviceType === 'performance_testing' ? 'Only GET or HEAD requests are supported' : 'Only GET requests are supported'),
+      { code: 'UNSUPPORTED_METHOD' }
+    );
   }
   if (task.serviceType === PUBLIC_DATA_FETCH) {
     if (!config.publicDataFetchEnabled) throw Object.assign(new Error('Service unavailable'), { code: 'FEATURE_DISABLED' });
@@ -210,6 +216,15 @@ export const prepareAuthorizedTaskSession = async ({ taskId, clientId, nodeId })
     clientId,
   });
 
+  const perRequestTimeoutMs = Math.min(30000, Math.max(1000, Number(task.timeoutMs || 25000)));
+  const repeatIntervalMs = task.serviceType === 'performance_testing'
+    ? Math.min(10000, Math.max(0, Number(task.repeatIntervalMs || 0)))
+    : 0;
+  const execCount = Math.max(1, Number(task.executionLimit || 1));
+  const envelopeTimeoutMs = task.serviceType === 'performance_testing' && execCount > 1
+    ? Math.min(120000, Math.max(perRequestTimeoutMs, execCount * perRequestTimeoutMs + (execCount - 1) * repeatIntervalMs))
+    : perRequestTimeoutMs;
+
   // 3. Build immutable task authorization envelope
   const taskEnvelope = {
     trafficPolicy: trafficPolicyFor(await NodeDevice.findById(nodeId)),
@@ -221,8 +236,9 @@ export const prepareAuthorizedTaskSession = async ({ taskId, clientId, nodeId })
     authorizedMethod,
     serviceType: task.serviceType || 'performance_testing',
     targetRegion: task.targetRegion,
-    executionLimit: task.executionLimit || 1,
-    timeoutMs: 25000,
+    executionLimit: execCount,
+    timeoutMs: envelopeTimeoutMs,
+    ...(repeatIntervalMs > 0 ? { repeatIntervalMs } : {}),
     issuedAt: new Date().toISOString(),
     ...(task.serviceType === PUBLIC_DATA_FETCH ? { publicDataFetch: buildPublicDataFetchRequest(task, session) } : {}),
     ...(task.serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: buildBrowserPageInspectRequest(task, session) } : {}),
@@ -273,7 +289,7 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
       detail: 'Task execution exceeded deadline before completion',
       errorCode: 'EXECUTION_TIMEOUT',
       errorMessage: 'Task execution timed out before result delivery',
-    }).catch(() => {});
+    }).catch(() => { });
   }, executionDeadlineMs);
   if (typeof context.executionTimer.unref === 'function') {
     context.executionTimer.unref();
@@ -330,7 +346,7 @@ export const startAndroidSecureRouting = async ({ taskId, clientId, nodeId, emit
             relatedType: 'task',
             relatedId: claimed._id,
             message: `Task execution started over secure node tunnel (${claimed.serviceType}).`,
-          }).catch(() => {});
+          }).catch(() => { });
           emitUserEvent(claimed.clientId, 'task:status', {
             taskId: String(claimed._id),
             status: 'running',
@@ -460,12 +476,12 @@ export const abortAndroidSecureRouting = async (routingSessionId, reason = 'rout
         code: reason,
         message: 'Secure Android route closed before completion',
       });
-    } catch (_) {}
+    } catch (_) { }
   }
   closePeer(key, reason);
   try {
     await failRoutingSession(key, reason, 'Secure Android route closed before completion');
-  } catch (_) {}
+  } catch (_) { }
   return true;
 };
 
@@ -608,8 +624,10 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
         reason: `${reason}. ${detail}`.trim(),
         session: transaction,
       });
-      await TaskSession.updateOne({ taskId }, { $set: { status: 'failed' },
-        $push: { logs: { message: task.resultSummary.message } } }, { session: transaction });
+      await TaskSession.updateOne({ taskId }, {
+        $set: { status: 'failed' },
+        $push: { logs: { message: task.resultSummary.message } }
+      }, { session: transaction });
       if (route && !['completed', 'failed', 'expired'].includes(route.status)) {
         const previous = route.status;
         route.status = 'failed';
@@ -651,7 +669,7 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
           relatedType: 'task',
           relatedId: failedTaskMeta.taskId,
           message: `Task failed (${reason}).${refundNote}`,
-        }).catch(() => {});
+        }).catch(() => { });
         if (!failedTaskMeta.isMonitor && failedTaskMeta.estimatedCost > 0) {
           notifyAndPush({
             userId: failedTaskMeta.clientId,
@@ -661,7 +679,7 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
             relatedType: 'wallet',
             relatedId: failedTaskMeta.taskId,
             message: `Refunded ${failedTaskMeta.estimatedCost} credits for failed task ${failedTaskMeta.taskId}.`,
-          }).catch(() => {});
+          }).catch(() => { });
           emitUserEvent(failedTaskMeta.clientId, 'wallet:updated', { reason: 'task_refund' });
         }
         emitUserEvent(failedTaskMeta.clientId, 'task:status', { taskId: failedTaskMeta.taskId, status: 'failed' });
@@ -677,7 +695,7 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
             relatedType: 'uptime_monitor',
             relatedId: failedTaskMeta.regionalUptimeMonitorId,
             message: `Regional uptime probe failed (${reason}).`,
-          }).catch(() => {});
+          }).catch(() => { });
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'uptime', monitorId: failedTaskMeta.regionalUptimeMonitorId });
         } else if (failedTaskMeta.contentChangeMonitorId) {
           notifyAndPush({
@@ -688,14 +706,14 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
             relatedType: 'content_monitor',
             relatedId: failedTaskMeta.contentChangeMonitorId,
             message: `Scheduled content change check failed (${reason}).`,
-          }).catch(() => {});
+          }).catch(() => { });
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'content_change', monitorId: failedTaskMeta.contentChangeMonitorId });
         } else if (failedTaskMeta.ecommerceMonitorId) {
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'ecommerce', monitorId: failedTaskMeta.ecommerceMonitorId });
         } else if (failedTaskMeta.sslCertificateMonitorId) {
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'ssl', monitorId: failedTaskMeta.sslCertificateMonitorId });
         } else if (failedTaskMeta.intelligenceProjectId) {
-          await handleIntelligenceRouteFailurePostCommit(failedTaskMeta.intelligenceProjectId).catch(() => {});
+          await handleIntelligenceRouteFailurePostCommit(failedTaskMeta.intelligenceProjectId).catch(() => { });
           emitUserEvent(failedTaskMeta.clientId, 'intelligence:updated', { projectId: failedTaskMeta.intelligenceProjectId });
         }
       }

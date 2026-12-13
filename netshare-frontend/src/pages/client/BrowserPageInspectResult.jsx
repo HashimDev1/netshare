@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Copy,
   Download,
   ExternalLink,
@@ -7,14 +8,17 @@ import {
   Globe,
   Image as ImageIcon,
   Layers,
+  Maximize2,
   Printer,
   Search,
   ShieldCheck,
   Terminal,
+  X,
 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import {
   browserScreenshotPath,
+  buildBrowserInspectionSummary,
   buildStructuredInspectionModel,
   prepareBrowserPageInspectResult,
 } from "./browserPageInspectView.js";
@@ -44,16 +48,44 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
   const [showAllLinks, setShowAllLinks] = useState(false);
   const [showAllImages, setShowAllImages] = useState(false);
   const [showAllBlocked, setShowAllBlocked] = useState(false);
+  const [compareTaskId, setCompareTaskId] = useState("");
+  const [comparisonData, setComparisonData] = useState(null);
+  const [comparisonLoading, setComparisonLoading] = useState(false);
 
   const screenshot = view.state === "ready" ? view.screenshot : null;
   const browser = useMemo(() => view.browser || {}, [view.browser]);
   const metrics = view.metrics || {};
   const detailError = detail?.error || browser.error;
+  const peerInspections = Array.isArray(detail?.peerBrowserInspections) ? detail.peerBrowserInspections : [];
 
   const inspection = useMemo(() => {
     if (view.state !== "ready") return null;
     return buildStructuredInspectionModel(browser, view.text, task, detail);
   }, [view.state, view.text, browser, task, detail]);
+
+  const execSummary = useMemo(
+    () => buildBrowserInspectionSummary(view, detail, task),
+    [view, detail, task]
+  );
+
+  const handleSelectCompareTask = async (nextCompareId) => {
+    setCompareTaskId(nextCompareId);
+    if (!nextCompareId) {
+      setComparisonData(null);
+      return;
+    }
+    setComparisonLoading(true);
+    try {
+      const res = await axiosInstance.get(`/tasks/${encodeURIComponent(taskId)}/browser-compare`, {
+        params: { compareTaskId: nextCompareId },
+      });
+      setComparisonData(res.data?.comparison || null);
+    } catch {
+      setComparisonData(null);
+    } finally {
+      setComparisonLoading(false);
+    }
+  };
 
   const show = (sectionId) => activeTab === "all" || activeTab === sectionId;
 
@@ -216,14 +248,77 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
               <a href={browser.finalUrl} target="_blank" rel="noreferrer" className="ps-bpi-final-url">
                 <Globe size={13} /> {browser.finalUrl} <ExternalLink size={12} />
               </a>
+              {execSummary && (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, fontSize: 12, color: "var(--ps-text-secondary)" }}>
+                  <span><strong>Environment:</strong> {execSummary.deviceLabel}</span>
+                  <span>·</span>
+                  <span><strong>Region:</strong> {execSummary.exitRegion}</span>
+                </div>
+              )}
             </div>
             <div className="ps-bpi-kpis">
-              <div className="ps-bpi-kpi"><span>HTTP</span><strong style={{ color: metrics.httpStatus < 400 ? "#34d399" : "#f87171" }}>{value(metrics.httpStatus)}</strong></div>
-              <div className="ps-bpi-kpi"><span>TTFB</span><strong>{value(metrics.ttfbMs, " ms")}</strong></div>
-              <div className="ps-bpi-kpi"><span>Load</span><strong>{value(metrics.pageLoadTimeMs, " ms")}</strong></div>
-              <div className="ps-bpi-kpi"><span>Words</span><strong>{ov.wordCount ?? 0}</strong></div>
+              <div className="ps-bpi-kpi"><span>HTTP</span><strong style={{ color: metrics.httpStatus < 400 ? "var(--ps-emerald)" : "var(--ps-accent-rose)" }}>{value(metrics.httpStatus)}</strong></div>
+              <div className="ps-bpi-kpi"><span>Load Time</span><strong>{value(metrics.pageLoadTimeMs, " ms")}</strong></div>
+              <div className="ps-bpi-kpi"><span>Overflow</span><strong style={{ color: execSummary?.overflowDetected ? "var(--ps-amber)" : "var(--ps-emerald)" }}>{execSummary?.overflowDetected ? `${execSummary.overflowPx}px` : "None"}</strong></div>
+              <div className="ps-bpi-kpi"><span>Resources</span><strong>{value(metrics.resourceCount)} ({metrics.blockedResourceCount ?? 0} blocked)</strong></div>
             </div>
           </div>
+
+          {execSummary && (
+            <div style={{ border: "1px solid var(--ps-border-subtle)", background: "var(--ps-card-bg-elevated)", borderRadius: 10, padding: "12px 14px", marginBottom: 14 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ps-text-primary)", marginBottom: execSummary.findings.length ? 8 : 4 }}>
+                {execSummary.conclusion}
+              </div>
+              {execSummary.findings.length > 0 && (
+                <ul className="ps-bpi-ul" style={{ margin: "6px 0", fontSize: 12.5, color: "var(--ps-text-secondary)" }}>
+                  {execSummary.findings.map((f, idx) => (
+                    <li key={idx}>
+                      <AlertTriangle size={12} style={{ marginRight: 5, verticalAlign: "middle", color: f.severity === "error" ? "var(--ps-accent-rose)" : "var(--ps-amber)" }} />
+                      {f.message || String(f)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {execSummary.recommendations.length > 0 && (
+                <div style={{ fontSize: 12.5, color: "var(--ps-text-secondary)", marginTop: 6 }}>
+                  <strong style={{ color: "var(--ps-text-primary)" }}>Recommended Actions:</strong> {execSummary.recommendations.slice(0, 3).join(" · ")}
+                </div>
+              )}
+              <div style={{ fontSize: 11.5, color: "var(--ps-text-muted)", marginTop: 6 }}>
+                Limitations: {execSummary.limitations.join(" ")}
+              </div>
+            </div>
+          )}
+
+          {peerInspections.length > 0 && (
+            <div className="ps-no-print" style={{ border: "1px solid var(--ps-border-subtle)", borderRadius: 10, padding: "10px 14px", marginBottom: 14 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ps-text-primary)" }}>Compare against another capture</span>
+                <select
+                  className="ps-select"
+                  style={{ maxWidth: 360 }}
+                  value={compareTaskId}
+                  onChange={(e) => handleSelectCompareTask(e.target.value)}
+                >
+                  <option value="">Select another capture for {browser.finalUrl || "this site"}…</option>
+                  {peerInspections.map((peer) => (
+                    <option key={peer.taskId} value={peer.taskId}>
+                      {peer.viewport ? `${peer.viewport.width}×${peer.viewport.height}` : "Viewport"} · {peer.targetRegion || "Node"} · {peer.executedAt ? new Date(peer.executedAt).toLocaleDateString() : peer.taskId.slice(-6)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {comparisonLoading && <div style={{ fontSize: 12, color: "var(--ps-text-muted)", marginTop: 8 }}>Comparing captures…</div>}
+              {comparisonData && !comparisonLoading && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 8, marginTop: 10, fontSize: 12.5 }}>
+                  <div><span style={{ color: "var(--ps-text-muted)" }}>HTTP Status:</span> <strong>{comparisonData.baseline?.httpStatus ?? "—"}</strong> → <strong>{comparisonData.comparison?.httpStatus ?? "—"}</strong></div>
+                  <div><span style={{ color: "var(--ps-text-muted)" }}>Load delta:</span> <strong>{comparisonData.deltas?.pageLoadTimeDiffMs != null ? `${comparisonData.deltas.pageLoadTimeDiffMs > 0 ? "+" : ""}${comparisonData.deltas.pageLoadTimeDiffMs} ms` : "—"}</strong></div>
+                  <div><span style={{ color: "var(--ps-text-muted)" }}>Viewport changed:</span> <strong>{comparisonData.deltas?.viewportChanged ? "Yes" : "No"}</strong></div>
+                  <div><span style={{ color: "var(--ps-text-muted)" }}>Resource delta:</span> <strong>{comparisonData.deltas?.resourceCountDiff != null ? `${comparisonData.deltas.resourceCountDiff > 0 ? "+" : ""}${comparisonData.deltas.resourceCountDiff}` : "—"}</strong></div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 7-Section Pill Navigation */}
           <div className="ps-bpi-tabs ps-no-print" role="tablist" aria-label="Inspection sections">
@@ -620,6 +715,38 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                   </ul>
                 </div>
               )}
+
+              {(Array.isArray(browser.browserErrors) && browser.browserErrors.length > 0 || browser.timingBreakdown) && (
+                <details className="ps-pf-links-box" style={{ marginTop: 12 }}>
+                  <summary>
+                    Browser Errors &amp; Network Timing Breakdown ({Array.isArray(browser.browserErrors) ? browser.browserErrors.length : 0} recorded error(s))
+                  </summary>
+                  {browser.timingBreakdown && (
+                    <div className="ps-public-fetch-metadata" style={{ marginTop: 10 }}>
+                      <div><span>TCP Connect</span><strong>{value(browser.timingBreakdown.tcpConnectMs, " ms")}</strong></div>
+                      <div><span>TLS Handshake</span><strong>{value(browser.timingBreakdown.tlsHandshakeMs, " ms")}</strong></div>
+                      <div><span>TTFB</span><strong>{value(browser.timingBreakdown.ttfbMs ?? metrics.ttfbMs, " ms")}</strong></div>
+                      <div><span>Page Load</span><strong>{value(browser.timingBreakdown.pageLoadTimeMs ?? metrics.pageLoadTimeMs, " ms")}</strong></div>
+                    </div>
+                  )}
+                  {Array.isArray(browser.browserErrors) && browser.browserErrors.length > 0 && (
+                    <div className="ev-table-scroll" style={{ marginTop: 10 }}>
+                      <table className="ev-table">
+                        <thead><tr><th>Category</th><th>Message</th><th>URL</th></tr></thead>
+                        <tbody>
+                          {browser.browserErrors.slice(0, 25).map((errItem, idx) => (
+                            <tr key={idx}>
+                              <td><code>{errItem.category || "error"}</code></td>
+                              <td>{errItem.message || "Recorded error"}</td>
+                              <td style={{ wordBreak: "break-all" }}>{errItem.url || "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </details>
+              )}
             </div>
           )}
 
@@ -659,6 +786,7 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
 
 function PrivateScreenshot({ taskId, screenshot, title }) {
   const [state, setState] = useState({ loading: true, url: "", error: "" });
+  const [fullscreenOpen, setFullscreenOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -707,7 +835,53 @@ function PrivateScreenshot({ taskId, screenshot, title }) {
   if (state.loading) return <div className="ps-public-fetch-state" role="status">Loading private screenshot…</div>;
   if (state.error) return <div className="ps-public-fetch-state is-invalid" role="status">{state.error}</div>;
   return <>
-    <button type="button" className="ps-btn-dark ps-no-print" onClick={download}><Download size={14} /> Download PNG</button>
-    <img className="ps-browser-screenshot-image" src={state.url} alt={`Screenshot of ${title || "inspected page"}`} />
+    <div className="ps-no-print" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+      <button type="button" className="ps-btn-dark" onClick={download}><Download size={14} /> Download PNG</button>
+      <button type="button" className="ps-btn-dark" onClick={() => setFullscreenOpen(true)}><Maximize2 size={14} /> Fullscreen Inspect</button>
+    </div>
+    <img
+      className="ps-browser-screenshot-image"
+      style={{ cursor: "zoom-in", maxHeight: 540, objectFit: "contain", width: "100%" }}
+      onClick={() => setFullscreenOpen(true)}
+      src={state.url}
+      alt={`Screenshot of ${title || "inspected page"}`}
+    />
+    {fullscreenOpen && (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Fullscreen browser screenshot inspection"
+        onClick={() => setFullscreenOpen(false)}
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 1000,
+          background: "rgba(0, 0, 0, 0.88)",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 20,
+        }}
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{ maxWidth: "95vw", maxHeight: "90vh", display: "flex", flexDirection: "column", gap: 10 }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+            <span style={{ color: "var(--ps-text-primary)", fontSize: 13 }}>{title || "Rendered Screenshot"}</span>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button type="button" className="ps-btn-dark" onClick={download}><Download size={14} /> Download PNG</button>
+              <button type="button" className="ps-btn-white" onClick={() => setFullscreenOpen(false)}><X size={14} /> Close</button>
+            </div>
+          </div>
+          <img
+            src={state.url}
+            alt={`Fullscreen screenshot of ${title || "inspected page"}`}
+            style={{ maxWidth: "95vw", maxHeight: "82vh", objectFit: "contain", borderRadius: 8, border: "1px solid var(--ps-border-subtle)" }}
+          />
+        </div>
+      </div>
+    )}
   </>;
 }

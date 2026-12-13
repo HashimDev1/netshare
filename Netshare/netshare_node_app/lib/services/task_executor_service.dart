@@ -63,6 +63,11 @@ class TaskExecutorService {
     required List<int> bodyBytes,
     required int latencyMs,
     int? ttfbMs,
+    int? dnsLookupMs,
+    int? tcpConnectMs,
+    int? tlsHandshakeMs,
+    int? contentDownloadMs,
+    int? redirectCount,
   }) {
     if (serviceType == 'accessibility_testing') {
       final result = <String, dynamic>{
@@ -158,7 +163,12 @@ class TaskExecutorService {
         'responseSizeBytes': bodyBytes.length,
         'durationMs': latencyMs,
         'ttfbMs': ?ttfbMs,
-        if (ttfbMs != null && latencyMs > 0)
+        'dnsLookupMs': ?dnsLookupMs,
+        'tcpConnectMs': ?tcpConnectMs,
+        'tlsHandshakeMs': ?tlsHandshakeMs,
+        'contentDownloadMs': ?contentDownloadMs,
+        'redirectCount': ?redirectCount,
+        if (ttfbMs != null && latencyMs > 0 && bodyBytes.isNotEmpty)
           'throughputBytesPerSec': ((bodyBytes.length * 1000) / latencyMs).round(),
       };
     }
@@ -297,8 +307,8 @@ class TaskExecutorService {
     }
 
     final method = (authorizedMethod ?? 'GET').toUpperCase();
-    if (method != 'GET') {
-      return 'Unauthorized HTTP method $method. Only GET permitted.';
+    if (method != 'GET' && method != 'HEAD') {
+      return 'Unauthorized HTTP method $method. Only GET/HEAD permitted.';
     }
 
     const allowLocalhostTesting = bool.fromEnvironment(
@@ -500,6 +510,10 @@ class TaskExecutorService {
     final client = (httpClientFactory ?? HttpClient.new)()
       ..findProxy = ((_) => 'DIRECT')
       ..connectionTimeout = Duration(milliseconds: timeoutMs);
+    int? dnsLookupMs;
+    int? tcpConnectMs;
+    int? tlsHandshakeMs;
+    int? contentDownloadMs;
 
     try {
       var uri = Uri.parse(targetUrl);
@@ -515,9 +529,12 @@ class TaskExecutorService {
       late List<int> bodyBytes;
 
       while (true) {
+        final dnsSw = Stopwatch()..start();
         final resolved = await lookupFn(uri.host).timeout(
           Duration(milliseconds: timeoutMs),
         );
+        dnsSw.stop();
+        dnsLookupMs = (dnsLookupMs ?? 0) + dnsSw.elapsedMilliseconds;
         if (resolved.isEmpty ||
             resolved.any((ip) => isPrivateOrBlockedIp(ip.address))) {
           return TaskExecutionResult(
@@ -529,8 +546,10 @@ class TaskExecutorService {
             uploadBandwidthMB: 0,
             packetLoss: null,
             successRate: 0,
-            resultData: const {
+            resultData: {
               'error': 'DNS resolved to an unsafe or empty destination',
+              'failureCategory': 'dns_failure',
+              'dnsLookupMs': dnsLookupMs,
             },
             startedAt: startedAt,
             completedAt: DateTime.now().toUtc(),
@@ -549,8 +568,10 @@ class TaskExecutorService {
             uploadBandwidthMB: 0,
             packetLoss: null,
             successRate: 0,
-            resultData: const {
+            resultData: {
               'error': 'Authorized host has no routed public IPv4 address',
+              'failureCategory': 'dns_failure',
+              'dnsLookupMs': dnsLookupMs,
             },
             startedAt: startedAt,
             completedAt: DateTime.now().toUtc(),
@@ -568,8 +589,10 @@ class TaskExecutorService {
             uploadBandwidthMB: 0,
             packetLoss: null,
             successRate: 0,
-            resultData: const {
+            resultData: {
               'error': 'DNS changed outside installed TUN routes',
+              'failureCategory': 'dns_failure',
+              'dnsLookupMs': dnsLookupMs,
             },
             startedAt: startedAt,
             completedAt: DateTime.now().toUtc(),
@@ -593,21 +616,30 @@ class TaskExecutorService {
                   url.scheme.toLowerCase() != 'https')) {
             throw const HttpException('Unauthorized socket destination');
           }
+          final tcpSw = Stopwatch()..start();
           final rawTask = await Socket.startConnect(pinnedIp, expectedPort);
-          if (url.scheme.toLowerCase() == 'https') {
-            return ConnectionTask.fromSocket(
-              rawTask.socket.then((socket) async {
-                try {
-                  return await SecureSocket.secure(socket, host: url.host);
-                } catch (_) {
-                  socket.destroy();
-                  rethrow;
-                }
-              }),
-              rawTask.cancel,
-            );
-          }
-          return rawTask;
+          final isHttps = url.scheme.toLowerCase() == 'https';
+          return ConnectionTask.fromSocket(
+            rawTask.socket.then((socket) async {
+              tcpSw.stop();
+              tcpConnectMs = (tcpConnectMs ?? 0) + tcpSw.elapsedMilliseconds;
+              if (!isHttps) {
+                return socket;
+              }
+              final tlsSw = Stopwatch()..start();
+              try {
+                final secured = await SecureSocket.secure(socket, host: url.host);
+                tlsSw.stop();
+                tlsHandshakeMs = (tlsHandshakeMs ?? 0) + tlsSw.elapsedMilliseconds;
+                return secured;
+              } catch (_) {
+                tlsSw.stop();
+                socket.destroy();
+                rethrow;
+              }
+            }),
+            rawTask.cancel,
+          );
         };
 
         final request = await client
@@ -642,12 +674,15 @@ class TaskExecutorService {
               headersMap[name.toLowerCase()] = values.join(', ');
             }
           });
+          final downloadSw = Stopwatch()..start();
           final collected = BytesBuilder(copy: false);
           await for (final chunk in ioResponse.timeout(
             Duration(milliseconds: timeoutMs),
           )) {
             collected.add(chunk);
           }
+          downloadSw.stop();
+          contentDownloadMs = downloadSw.elapsedMilliseconds;
           finalStatusCode = ioResponse.statusCode;
           responseHeaders = headersMap;
           bodyBytes = collected.takeBytes();
@@ -751,6 +786,11 @@ class TaskExecutorService {
           'contentLengthBytes': bodySizeBytes,
           'latencyMs': latencyMs,
           'ttfbMs': responseHeadersMs,
+          'dnsLookupMs': dnsLookupMs,
+          'tcpConnectMs': ?tcpConnectMs,
+          'tlsHandshakeMs': ?tlsHandshakeMs,
+          'contentDownloadMs': contentDownloadMs,
+          'redirectCount': redirectCount,
           'packetLossMeasured': false,
           'serviceEvidence': serviceEvidence(
             serviceType: serviceType,
@@ -759,7 +799,16 @@ class TaskExecutorService {
             bodyBytes: bodyBytes,
             latencyMs: latencyMs,
             ttfbMs: responseHeadersMs,
+            dnsLookupMs: dnsLookupMs,
+            tcpConnectMs: tcpConnectMs,
+            tlsHandshakeMs: tlsHandshakeMs,
+            contentDownloadMs: contentDownloadMs,
+            redirectCount: redirectCount,
           ),
+          if (!isSuccess)
+            'failureCategory': !tunConfirmed && requireTunForwarding
+                ? 'node_network_error'
+                : 'http_error',
           if (!isSuccess)
             'error': !tunConfirmed && requireTunForwarding
                 ? 'Authorized TUN forwarding was not confirmed'
@@ -783,6 +832,15 @@ class TaskExecutorService {
       );
     } catch (e) {
       stopwatch.stop();
+      final msg = e.toString();
+      final lower = msg.toLowerCase();
+      final failureCategory = e is TimeoutException || lower.contains('timed out')
+          ? 'timeout'
+          : e is HandshakeException || e is TlsException || lower.contains('tls') || lower.contains('certificate')
+          ? 'tls_failure'
+          : lower.contains('dns') || lower.contains('failed host lookup')
+          ? 'dns_failure'
+          : 'network_error';
       return TaskExecutionResult(
         success: false,
         statusCode: 0,
@@ -792,7 +850,13 @@ class TaskExecutorService {
         uploadBandwidthMB: 0,
         packetLoss: null,
         successRate: 0,
-        resultData: {'error': e.toString()},
+        resultData: {
+          'error': msg,
+          'failureCategory': failureCategory,
+          'dnsLookupMs': ?dnsLookupMs,
+          'tcpConnectMs': ?tcpConnectMs,
+          'tlsHandshakeMs': ?tlsHandshakeMs,
+        },
         startedAt: startedAt,
         completedAt: DateTime.now().toUtc(),
       );
@@ -806,9 +870,11 @@ class TaskExecutorService {
   static Future<TaskExecutionResult> executeRequestBatch({
     required int executionLimit,
     required int timeoutMs,
+    int repeatIntervalMs = 0,
+    bool stopOnFailure = true,
     required Future<TaskExecutionResult> Function(int remainingMs) execute,
   }) async {
-    if (executionLimit < 1 || executionLimit > 100 || timeoutMs <= 0) {
+    if (executionLimit < 1 || executionLimit > 100 || timeoutMs <= 0 || repeatIntervalMs < 0) {
       throw const FormatException('Invalid execution count or deadline');
     }
     final elapsed = Stopwatch()..start();
@@ -818,7 +884,7 @@ class TaskExecutorService {
     for (var index = 0; index < executionLimit; index++) {
       final remaining = timeoutMs - elapsed.elapsedMilliseconds;
       if (remaining <= 0) {
-        error = 'Task deadline exceeded';
+        error ??= 'Task deadline exceeded';
         break;
       }
       final attemptStarted = DateTime.now().toUtc();
@@ -842,26 +908,52 @@ class TaskExecutorService {
           'uploadBandwidthMB': result.uploadBandwidthMB,
           'serviceEvidence': result.resultData['serviceEvidence'],
           'ttfbMs': result.resultData['ttfbMs'],
+          if (result.resultData['dnsLookupMs'] != null)
+            'dnsLookupMs': result.resultData['dnsLookupMs'],
+          if (result.resultData['tcpConnectMs'] != null)
+            'tcpConnectMs': result.resultData['tcpConnectMs'],
+          if (result.resultData['tlsHandshakeMs'] != null)
+            'tlsHandshakeMs': result.resultData['tlsHandshakeMs'],
+          if (result.resultData['contentDownloadMs'] != null)
+            'contentDownloadMs': result.resultData['contentDownloadMs'],
+          if (result.resultData['redirectCount'] != null)
+            'redirectCount': result.resultData['redirectCount'],
+          if (result.resultData['failureCategory'] != null)
+            'failureCategory': result.resultData['failureCategory'],
           'tunForwarding': result.resultData['tunForwarding'],
           'error': result.resultData['error'],
         });
         if (!result.success) {
-          error =
+          error ??=
               result.resultData['error']?.toString() ??
               'Authorized request failed';
-          break;
+          final errLower = error.toLowerCase();
+          if (stopOnFailure || errLower.contains('security rejected')) {
+            break;
+          }
+        }
+        if (repeatIntervalMs > 0 && index < executionLimit - 1) {
+          final remainingAfter = timeoutMs - elapsed.elapsedMilliseconds;
+          if (remainingAfter <= repeatIntervalMs) {
+            error ??= 'Task deadline exceeded during test interval';
+            break;
+          }
+          await Future.delayed(Duration(milliseconds: repeatIntervalMs));
         }
       } catch (failure) {
-        error = failure.toString();
+        error ??= failure.toString();
         executionRecords.add({
           'execution': index + 1,
           'startedAt': attemptStarted.toIso8601String(),
           'completedAt': DateTime.now().toUtc().toIso8601String(),
           'success': false,
           'statusCode': 0,
-          'error': error,
+          'failureCategory': failure is TimeoutException ? 'timeout' : 'network_error',
+          'error': failure.toString(),
         });
-        break;
+        if (stopOnFailure) {
+          break;
+        }
       }
     }
     elapsed.stop();

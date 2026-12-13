@@ -10,6 +10,29 @@ export const CONTENT_CHANGE_MONITOR_LIMITS = Object.freeze({
   maxPayloadBytes: 16384,
 });
 
+export const CONTENT_OBJECTIVE_CATEGORIES = Object.freeze([
+  { value: "general", label: "General Content Changes" },
+  { value: "competitor_pricing", label: "Competitor Pricing" },
+  { value: "product_launches", label: "Product Launches" },
+  { value: "product_availability", label: "Product Availability" },
+  { value: "new_articles", label: "New Articles & Blog Posts" },
+  { value: "documentation_updates", label: "Documentation Updates" },
+  { value: "policy_changes", label: "Policy & Legal Changes" },
+  { value: "public_announcements", label: "Public Announcements" },
+  { value: "section_monitoring", label: "Selected Section Only" },
+]);
+
+export const CONTENT_CHANGE_SENSITIVITIES = Object.freeze([
+  { value: "low", label: "Low — Major changes & price shifts" },
+  { value: "medium", label: "Medium — Meaningful text updates" },
+  { value: "high", label: "High — Include minor wording edits" },
+]);
+
+export function formatObjectiveLabel(category) {
+  const found = CONTENT_OBJECTIVE_CATEGORIES.find((c) => c.value === category);
+  return found ? found.label : "General Content Changes";
+}
+
 export function isContentChangeMonitorCreationEnabled(capabilities) {
   return (
     capabilities?.contentChangeMonitorEnabled === true &&
@@ -220,5 +243,65 @@ export function getChangeStatusMeta(changeStatus, totalChanges = 0, { completedR
     label: changeStatus || "Awaiting Baseline",
     className: "change-default",
     detail: "",
+  };
+}
+
+export function buildContentFindingSummary(monitor, runs = []) {
+  if (!monitor) return null;
+  const isBaselineOnly =
+    Boolean(monitor.baselineContentHash) &&
+    (monitor.completedRuns || 0) <= 1 &&
+    (monitor.totalChanges || 0) === 0;
+  const latestChanged = runs.find((r) => r.status === "changed") || null;
+  const latestDiff = monitor.lastDiffSummary || latestChanged || null;
+  const latestRun = runs[0] || null;
+
+  if (!monitor.baselineContentHash) {
+    return {
+      tone: "neutral",
+      headline: "Awaiting first baseline snapshot",
+      relevance: "No valid snapshot has been collected yet.",
+      action: "Wait for the first check or click Check Now to establish the baseline.",
+      observedAt: monitor.lastRunAt || null,
+      diffHunks: [],
+      priceDelta: null,
+      matchedKeywords: [],
+    };
+  }
+  if (isBaselineOnly) {
+    return {
+      tone: "good",
+      headline: "Baseline created — ready for change detection",
+      relevance: "The first successful check captures a clean normalized baseline without flagging an initial change.",
+      action: "Subsequent checks will report meaningful additions, removals, or price updates against this baseline.",
+      observedAt: monitor.baselineObservedAt || monitor.lastRunAt || null,
+      diffHunks: [],
+      priceDelta: null,
+      matchedKeywords: [],
+    };
+  }
+  if (monitor.changeStatus === "changed" || latestDiff?.headline) {
+    return {
+      tone: "warn",
+      headline: latestDiff?.headline || monitor.lastMeaningfulSummary || `${monitor.lastChangeCategory || "Content"} update detected`,
+      relevance: latestDiff?.relevanceReason || `Matches ${formatObjectiveLabel(monitor.objectiveCategory)} monitoring criteria.`,
+      action: latestDiff?.recommendedAction || "Inspect the Before vs After comparison below to review exact text changes.",
+      observedAt: latestDiff?.observedAt || latestRun?.completedAt || monitor.lastRunAt || null,
+      diffHunks: Array.isArray(latestDiff?.diffHunks) ? latestDiff.diffHunks : [],
+      priceDelta: latestDiff?.priceDelta || null,
+      matchedKeywords: Array.isArray(latestDiff?.matchedKeywords) ? latestDiff.matchedKeywords : [],
+    };
+  }
+  return {
+    tone: "good",
+    headline: "No meaningful change detected",
+    relevance: latestRun?.visualOrNoiseOnly
+      ? "Page layout or dynamic tracking attributes changed slightly, but normalized content matches baseline."
+      : "Monitored content matches the stored baseline.",
+    action: "No action needed; monitoring continues automatically on schedule.",
+    observedAt: monitor.lastRunAt || null,
+    diffHunks: [],
+    priceDelta: null,
+    matchedKeywords: [],
   };
 }

@@ -4,7 +4,10 @@ import TestingTask from '../models/TestingTask.js';
 import config from '../config/env.js';
 import logger from '../lib/logger.js';
 import { enqueueTask } from './taskQueueService.js';
-import { scheduleNextRegionalUptimeRun } from './regionalUptimeMonitorService.js';
+import {
+  scheduleNextRegionalUptimeRun,
+  recoverStaleRegionalUptimeRuns,
+} from './regionalUptimeMonitorService.js';
 
 const BATCH_SIZE = 25;
 const RECONCILE_LIMIT = 100;
@@ -14,8 +17,14 @@ export const runRegionalUptimeSchedulerTick = async (now = new Date()) => {
   if (config.regionalUptimeMonitorEnabled !== true) return { scheduled: 0, enqueued: 0 };
   let scheduled = 0;
   let enqueued = 0;
+  let recovered = 0;
+  try {
+    recovered = await recoverStaleRegionalUptimeRuns(now, 10);
+  } catch (error) {
+    logger.warn({ err: error }, 'Stale regional uptime recovery check failed');
+  }
   const enqueuedTaskIds = new Set();
-  const due = await RegionalUptimeMonitor.find({ status: 'active', nextRunAt: { $lte: now }, inFlightRuns: 0 })
+  const due = await RegionalUptimeMonitor.find({ status: 'active', deletedAt: null, nextRunAt: { $lte: now }, inFlightRuns: 0 })
     .sort({ nextRunAt: 1 }).limit(BATCH_SIZE).select('_id').lean();
   for (const candidate of due) {
     try {
@@ -42,7 +51,7 @@ export const runRegionalUptimeSchedulerTick = async (now = new Date()) => {
     try { await enqueueTask(task); enqueued += 1; }
     catch (error) { logger.warn({ err: error, taskId: String(task._id) }, 'Queued regional uptime run remains pending'); }
   }
-  return { scheduled, enqueued };
+  return { scheduled, enqueued, recovered };
 };
 
 export const startRegionalUptimeScheduler = () => {

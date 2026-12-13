@@ -128,6 +128,12 @@ const validatedResultData = (task, node, data) => {
       uploadBandwidthMB: record.uploadBandwidthMB ?? null,
       tunForwarding: storedTunEvidence(record.tunForwarding),
       ttfbMs: finiteMetric(record.ttfbMs, 300000) ? record.ttfbMs : null,
+      ...(finiteMetric(record.dnsLookupMs, 300000) ? { dnsLookupMs: record.dnsLookupMs } : {}),
+      ...(finiteMetric(record.tcpConnectMs, 300000) ? { tcpConnectMs: record.tcpConnectMs } : {}),
+      ...(finiteMetric(record.tlsHandshakeMs, 300000) ? { tlsHandshakeMs: record.tlsHandshakeMs } : {}),
+      ...(finiteMetric(record.contentDownloadMs, 300000) ? { contentDownloadMs: record.contentDownloadMs } : {}),
+      ...(Number.isInteger(record.redirectCount) && finiteMetric(record.redirectCount, 20) ? { redirectCount: record.redirectCount } : {}),
+      ...(record.failureCategory != null ? { failureCategory: shortText(record.failureCategory, 40) } : {}),
       serviceEvidence: evidence && typeof evidence === 'object' ? {
         contentLanguage: shortText(evidence.contentLanguage, 100),
         htmlLanguage: shortText(evidence.htmlLanguage, 100),
@@ -180,6 +186,11 @@ const validatedResultData = (task, node, data) => {
           ? { positiveTabIndexCount: evidence.positiveTabIndexCount }
           : {}),
         ...(finiteMetric(evidence.ttfbMs, 300000) ? { ttfbMs: evidence.ttfbMs } : {}),
+        ...(finiteMetric(evidence.dnsLookupMs, 300000) ? { dnsLookupMs: evidence.dnsLookupMs } : {}),
+        ...(finiteMetric(evidence.tcpConnectMs, 300000) ? { tcpConnectMs: evidence.tcpConnectMs } : {}),
+        ...(finiteMetric(evidence.tlsHandshakeMs, 300000) ? { tlsHandshakeMs: evidence.tlsHandshakeMs } : {}),
+        ...(finiteMetric(evidence.contentDownloadMs, 300000) ? { contentDownloadMs: evidence.contentDownloadMs } : {}),
+        ...(Number.isInteger(evidence.redirectCount) && finiteMetric(evidence.redirectCount, 20) ? { redirectCount: evidence.redirectCount } : {}),
         ...(finiteMetric(evidence.throughputBytesPerSec, 1024 * 1024 * 1024)
           ? { throughputBytesPerSec: evidence.throughputBytesPerSec }
           : {}),
@@ -494,6 +505,11 @@ export const settleTaskResult = async (routingSessionId, payload) => {
             trustError: sslCheck.trustError,
             subject: sslCheck.subject,
             issuer: sslCheck.issuer,
+            subjectAltNames: Array.isArray(sslCheck.subjectAltNames) ? sslCheck.subjectAltNames : [],
+            hostnameMatch: sslCheck.hostnameMatch ?? null,
+            chainTrusted: sslCheck.chainTrusted ?? null,
+            isSelfSigned: Boolean(sslCheck.isSelfSigned),
+            failureCategory: sslCheck.failureCategory || null,
             fingerprintSha256: sslCheck.fingerprintSha256,
             validFrom: sslCheck.validFrom,
             validTo: sslCheck.validTo,
@@ -528,7 +544,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         });
       }
       const regionalUptimeRun = task.regionalUptimeRunId
-        ? await settleRegionalUptimeRun({ task, node, payload, session: transaction })
+        ? await settleRegionalUptimeRun({ task, node, payload, publicFetch, session: transaction, emitNotifications: false })
         : null;
       const contentChangeRun = task.contentChangeRunId
         ? await settleContentChangeRun({
@@ -547,13 +563,14 @@ export const settleTaskResult = async (routingSessionId, payload) => {
             },
           } : payload,
           session: transaction,
+          emitNotifications: false,
         })
         : null;
       const ecommerceObservation = task.ecommerceObservationId
-        ? await settleEcommerceObservation({ task, node, publicFetch, session: transaction })
+        ? await settleEcommerceObservation({ task, node, publicFetch, session: transaction, emitNotifications: false })
         : null;
       const sslCertificateRun = task.sslCertificateRunId
-        ? await settleSslCertificateRun({ task, node, sslCheck, session: transaction })
+        ? await settleSslCertificateRun({ task, node, sslCheck, session: transaction, emitNotifications: false })
         : null;
       const intelligenceCollection = task.intelligenceProjectId
         ? await settleIntelligenceTaskTransaction({
@@ -570,11 +587,20 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         sslCheck.validFrom &&
         sslCheck.validTo
       );
+      const ecommerceSucceeded = !ecommerceObservation || ecommerceObservation.status === 'observed';
+      const partialPerfBatchCompleted = Boolean(
+        task.serviceType === 'performance_testing' &&
+        resultData?.schemaVersion === 2 &&
+        Number(resultData.completedExecutions || 0) > 0
+      );
       const taskWorkCompleted = Boolean(
-        payload.success ||
-        (regionalUptimeRun && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599) ||
-        (sslCertificateRun && sslCertificateObserved) ||
-        (task.serviceType === SSL_CERTIFICATE_CHECK && sslCertificateObserved)
+        ecommerceSucceeded && (
+          payload.success ||
+          partialPerfBatchCompleted ||
+          (regionalUptimeRun && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599) ||
+          (sslCertificateRun && sslCertificateObserved) ||
+          (task.serviceType === SSL_CERTIFICATE_CHECK && sslCertificateObserved)
+        )
       );
       let reward = 0;
       let platformAllocation = 0;
@@ -763,6 +789,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           availabilitySuccess: regionalUptimeRun.availabilitySuccess,
           httpStatus: regionalUptimeRun.httpStatus,
           errorReason: regionalUptimeRun.errorReason,
+          _alertDecision: regionalUptimeRun._alertDecision || null,
         } : null,
         contentChangeRun: contentChangeRun ? {
           _id: String(contentChangeRun._id),
@@ -770,12 +797,14 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           sequence: contentChangeRun.sequence,
           status: contentChangeRun.status,
           errorReason: contentChangeRun.errorReason || null,
+          _alertDecision: contentChangeRun._alertDecision || null,
         } : null,
         ecommerceObservation: ecommerceObservation ? {
           _id: String(ecommerceObservation._id),
           monitorId: String(ecommerceObservation.monitorId),
           status: ecommerceObservation.status,
           currency: ecommerceObservation.currency,
+          extractedTitle: ecommerceObservation.extractedTitle || null,
           priceDirection: ecommerceObservation.priceDirection,
           priceChangeBasisPoints: ecommerceObservation.priceChangeBasisPoints ?? null,
           stockAvailable: ecommerceObservation.stockAvailable,
@@ -784,6 +813,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           promotionChanged: Boolean(ecommerceObservation.promotionChanged),
           discountPercent: ecommerceObservation.discountPercent ?? null,
           promotionText: ecommerceObservation.promotionText || null,
+          triggeredAlerts: Array.isArray(ecommerceObservation.triggeredAlerts) ? ecommerceObservation.triggeredAlerts : [],
           errorReason: ecommerceObservation.errorReason || null,
         } : null,
         sslCertificateRun: sslCertificateRun ? {
@@ -791,9 +821,12 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           monitorId: String(sslCertificateRun.monitorId),
           status: sslCertificateRun.status,
           certificateStatus: sslCertificateRun.certificateStatus,
+          analysisStatus: sslCertificateRun.analysisStatus || null,
           daysRemaining: sslCertificateRun.daysRemaining,
           fingerprintChanged: sslCertificateRun.fingerprintChanged,
+          renewalDetected: Boolean(sslCertificateRun.renewalDetected),
           errorReason: sslCertificateRun.errorReason,
+          _alertDecision: sslCertificateRun._alertDecision || null,
         } : null,
         intelligenceCollection,
       };
@@ -861,42 +894,38 @@ export const settleTaskResult = async (routingSessionId, payload) => {
 
     if (outcome.regionalUptimeRun) {
       const r = outcome.regionalUptimeRun;
-      if (r.availabilitySuccess === false) {
+      const decision = r._alertDecision;
+      if (decision?.shouldAlert) {
         postHooks.push(notifyAndPush({
           userId: outcome.clientId,
-          eventKey: `uptime_monitor:${r.monitorId}:outage:${r._id}`,
-          type: 'monitor_outage',
-          title: 'Uptime Outage Detected',
-          relatedType: 'uptime_monitor',
-          relatedId: r.monitorId,
-          message: r.errorReason || `Endpoint unavailable (HTTP ${r.httpStatus ?? 'none'}).`,
+          eventKey: decision.eventKey,
+          type: decision.type,
+          title: decision.title,
+          relatedType: decision.relatedType,
+          relatedId: decision.relatedId,
+          skipEmail: decision.skipEmail,
+          message: decision.message,
         }));
-      } else if (r.availabilitySuccess === true && r.sequence > 1) {
-        postHooks.push(
-          RegionalUptimeRun.findOne({ monitorId: r.monitorId, sequence: r.sequence - 1 })
-            .select('availabilitySuccess')
-            .lean()
-            .then((prev) => {
-              if (prev && prev.availabilitySuccess === false) {
-                return notifyAndPush({
-                  userId: outcome.clientId,
-                  eventKey: `uptime_monitor:${r.monitorId}:recovered:${r._id}`,
-                  type: 'monitor_recovery',
-                  title: 'Uptime Recovered',
-                  relatedType: 'uptime_monitor',
-                  relatedId: r.monitorId,
-                  message: `Endpoint recovered (HTTP ${r.httpStatus}).`,
-                });
-              }
-            })
-        );
       }
       emitUserEvent(outcome.clientId, 'monitor:updated', { kind: 'uptime', monitorId: r.monitorId });
     }
 
     if (outcome.contentChangeRun) {
       const c = outcome.contentChangeRun;
-      if (c.status === 'changed') {
+      if (c._alertDecision) {
+        if (c._alertDecision.shouldAlert) {
+          postHooks.push(notifyAndPush({
+            userId: outcome.clientId,
+            eventKey: c._alertDecision.eventKey,
+            type: c._alertDecision.type,
+            title: c._alertDecision.title,
+            relatedType: c._alertDecision.relatedType,
+            relatedId: c._alertDecision.relatedId,
+            skipEmail: c._alertDecision.skipEmail,
+            message: c._alertDecision.message,
+          }));
+        }
+      } else if (c.status === 'changed') {
         postHooks.push(notifyAndPush({
           userId: outcome.clientId,
           eventKey: `content_monitor:${c.monitorId}:changed:${c._id}`,
@@ -922,20 +951,35 @@ export const settleTaskResult = async (routingSessionId, payload) => {
 
     if (outcome.ecommerceObservation) {
       const e = outcome.ecommerceObservation;
-      if (['increase', 'decrease'].includes(e.priceDirection)) {
-        const absPct = e.priceChangeBasisPoints != null ? Math.abs(e.priceChangeBasisPoints / 100).toFixed(2) : null;
-        const pct = absPct ? ` (${absPct}%)` : '';
+      const triggered = new Set(e.triggeredAlerts || []);
+      const absPct = e.priceChangeBasisPoints != null ? Math.abs(e.priceChangeBasisPoints / 100).toFixed(2) : null;
+      const pct = absPct ? ` (${absPct}%)` : '';
+      const label = e.extractedTitle || 'monitored product';
+
+      if (triggered.has('price_drop') || triggered.has('price_increase')) {
+        const isDrop = triggered.has('price_drop');
         postHooks.push(notifyAndPush({
           userId: outcome.clientId,
           eventKey: `ecommerce_monitor:${e.monitorId}:price:${e._id}`,
           type: 'monitor_change',
-          title: e.priceDirection === 'decrease' ? 'Price Drop Detected' : 'Price Increase Detected',
+          title: isDrop ? 'Price Drop Detected' : 'Price Increase Detected',
           relatedType: 'ecommerce_monitor',
           relatedId: e.monitorId,
-          message: `Observed ${e.currency || ''} price ${e.priceDirection}${pct} on monitored product.`.replace(/\s+/g, ' ').trim(),
+          message: `Observed ${e.currency || ''} price ${isDrop ? 'decrease' : 'increase'}${pct} on ${label}.`.replace(/\s+/g, ' ').trim(),
         }));
       }
-      if (e.stockChanged) {
+      if (triggered.has('price_below')) {
+        postHooks.push(notifyAndPush({
+          userId: outcome.clientId,
+          eventKey: `ecommerce_monitor:${e.monitorId}:price_below:${e._id}`,
+          type: 'monitor_change',
+          title: 'Target Price Threshold Reached',
+          relatedType: 'ecommerce_monitor',
+          relatedId: e.monitorId,
+          message: `${label} reached your configured target price threshold.`,
+        }));
+      }
+      if (triggered.has('restock') || triggered.has('out_of_stock')) {
         postHooks.push(notifyAndPush({
           userId: outcome.clientId,
           eventKey: `ecommerce_monitor:${e.monitorId}:stock:${e._id}`,
@@ -943,7 +987,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           title: e.stockAvailable ? 'Product Back In Stock' : 'Product Out Of Stock',
           relatedType: 'ecommerce_monitor',
           relatedId: e.monitorId,
-          message: e.stockAvailable ? 'Product availability changed to In Stock.' : 'Product availability changed to Out of Stock.',
+          message: e.stockAvailable ? `${label} availability changed to In Stock.` : `${label} availability changed to Out of Stock.`,
         }));
       }
       if (e.descriptionChanged) {
@@ -987,7 +1031,20 @@ export const settleTaskResult = async (routingSessionId, payload) => {
 
     if (outcome.sslCertificateRun) {
       const s = outcome.sslCertificateRun;
-      if (['expired', 'untrusted', 'expiring_soon', 'changed', 'failed'].includes(s.certificateStatus)) {
+      if (s._alertDecision) {
+        if (s._alertDecision.shouldAlert) {
+          postHooks.push(notifyAndPush({
+            userId: outcome.clientId,
+            eventKey: s._alertDecision.eventKey,
+            type: s._alertDecision.type,
+            title: s._alertDecision.title,
+            relatedType: s._alertDecision.relatedType,
+            relatedId: s._alertDecision.relatedId,
+            skipEmail: s._alertDecision.skipEmail,
+            message: s._alertDecision.message,
+          }));
+        }
+      } else if (['expired', 'untrusted', 'expiring_soon', 'changed', 'failed'].includes(s.certificateStatus)) {
         const titleMap = {
           expired: 'SSL Certificate Expired',
           untrusted: 'SSL Trust Verification Failed',

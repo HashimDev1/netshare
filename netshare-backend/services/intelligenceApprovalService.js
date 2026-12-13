@@ -151,7 +151,7 @@ export const requestCollectionApproval = async ({
     if (!isBrowserPageInspectAvailable(config.browserPageInspectEnabled)) {
       throw fail('Browser Page Inspection service is unavailable on this deployment.', 404, 'SERVICE_UNAVAILABLE');
     }
-    validatedServiceTarget = await validatePublicCollectionUrl(monitorConfig?.targetUrl || project.startUrl, { allowHttp: true });
+    validatedServiceTarget = await validatePublicCollectionUrl(monitorConfig?.targetUrl || project.startUrl, { allowHttp: false });
     if (!validatedServiceTarget.valid) throw fail(validatedServiceTarget.reason, 400, 'SECURITY_REJECTED');
   } else if (actionType === 'ssl_check') {
     if (config.sslCertificateMonitorEnabled !== true) {
@@ -349,11 +349,16 @@ export const approveCollectionRequest = async ({
     throw fail('Approval request expired after the 3-minute timeout.', 409, 'APPROVAL_EXPIRED');
   }
 
-  const project = await ResearchProject.findOne({ _id: existing.projectId, clientId, deletedAt: null });
-  if (!project) throw fail('Associated project not found.', 404, 'PROJECT_NOT_FOUND');
+  const project = existing.projectId
+    ? await ResearchProject.findOne({ _id: existing.projectId, clientId, deletedAt: null })
+    : null;
+  if (existing.projectId && !project) throw fail('Associated project not found.', 404, 'PROJECT_NOT_FOUND');
+  if (!project && !['create_monitor', 'page_inspect', 'ssl_check', 'service_audit'].includes(existing.actionType)) {
+    throw fail('Associated project not found.', 404, 'PROJECT_NOT_FOUND');
+  }
 
   if (isAutoTimeout) {
-    if (!project.autoApprovePolicy?.enabled || !existing.autoApproveEligible || existing.largeSpendRequired) {
+    if (!project || !project.autoApprovePolicy?.enabled || !existing.autoApproveEligible || existing.largeSpendRequired) {
       await CollectionApproval.updateOne(
         { _id: existing._id, status: 'pending' },
         { $set: { status: 'expired', decidedBy: 'system', decidedAt: now } }
@@ -370,9 +375,11 @@ export const approveCollectionRequest = async ({
   }
 
   // Revalidate budget and wallet balance immediately before atomic claim
-  const remainingBudget = Math.max(0, project.maxCreditBudget - project.spentCredits - project.reservedCredits);
-  if (existing.actionType !== 'create_monitor' && existing.estimatedCredits > remainingBudget) {
-    throw fail('Project budget is exhausted or insufficient for this approval.', 400, 'BUDGET_EXCEEDED');
+  if (project && existing.actionType !== 'create_monitor') {
+    const remainingBudget = Math.max(0, project.maxCreditBudget - project.spentCredits - project.reservedCredits);
+    if (existing.estimatedCredits > remainingBudget) {
+      throw fail('Project budget is exhausted or insufficient for this approval.', 400, 'BUDGET_EXCEEDED');
+    }
   }
   const wallet = await Wallet.findOne({ userId: clientId });
   if (!wallet || wallet.balance < existing.estimatedCredits) {
@@ -399,10 +406,14 @@ export const approveCollectionRequest = async ({
     let summary;
     if (claimed.actionType === 'create_monitor') {
       const cfg = claimed.monitorConfig || {};
-      const monRegion = String(cfg.targetRegion || project.targetRegion || 'Pakistan').trim();
+      const monRegion = String(cfg.targetRegion || project?.targetRegion || 'Pakistan').trim();
       const monPrice = await estimateTaskPrice({ targetRegion: monRegion, executionLimit: 1 }).catch(() => null);
       const perRunCredits = Math.max(1, Number(monPrice?.quote?.totalCredits ?? 10));
-      const normalized = normalizeMonitorPayloadFromConfig(cfg, project, perRunCredits);
+      const normalized = normalizeMonitorPayloadFromConfig(
+        cfg,
+        project || { targetUrl: cfg.targetUrl, targetRegion: monRegion, objective: claimed.summary },
+        perRunCredits
+      );
       const idempotencyKey = `intel_${claimed._id}`;
       let monitorRes;
       if (normalized.kind === 'uptime') monitorRes = await createRegionalUptimeMonitor({ clientId, input: normalized.payload, idempotencyKey });
@@ -419,12 +430,15 @@ export const approveCollectionRequest = async ({
           ? SSL_CERTIFICATE_CHECK
           : cfg.serviceType;
       summary = await queueAndDispatchProjectServiceTask({
-        projectId: project._id,
+        projectId: project?._id || null,
         clientId,
         serviceType: dispatchType,
-        targetUrl: cfg.targetUrl || project.startUrl,
-        targetRegion: cfg.targetRegion || project.targetRegion,
-        browserPageInspect: cfg.captureScreenshot !== undefined ? { captureScreenshot: Boolean(cfg.captureScreenshot) } : null,
+        targetUrl: cfg.targetUrl || project?.startUrl,
+        targetRegion: cfg.targetRegion || project?.targetRegion || 'Pakistan',
+        browserPageInspect: {
+          ...(cfg.captureScreenshot !== undefined ? { captureScreenshot: Boolean(cfg.captureScreenshot) } : {}),
+          ...(cfg.viewport ? { viewport: cfg.viewport } : {}),
+        },
       });
     } else {
       if (claimed.actionType === 'automatic_crawl' && project.collectionMode !== 'automatic') {
@@ -453,11 +467,11 @@ export const approveCollectionRequest = async ({
 
     if (claimed.actionType === 'create_monitor') {
       const remainingPending = await CollectionApproval.countDocuments({
-        projectId: project._id,
+        ...(project?._id ? { projectId: project._id } : { agentSessionId: claimed.agentSessionId }),
         status: 'pending',
         _id: { $ne: claimed._id },
       });
-      if (remainingPending === 0) {
+      if (remainingPending === 0 && project?._id) {
         await ResearchProject.updateOne(
           { _id: project._id, status: 'awaiting_approval' },
           { $set: { status: (project.stats?.collectedPages || 0) > 0 ? 'completed' : 'awaiting_selection' } }
@@ -482,7 +496,7 @@ export const approveCollectionRequest = async ({
           }
         ).catch(() => {});
         emitUserEvent(String(clientId), 'intelligence:agent_activity', {
-          projectId: String(project._id),
+          projectId: project?._id ? String(project._id) : null,
           sessionId: String(claimed.agentSessionId),
           phase: 'completed',
           label: `Monitor created (${summary?.kind || 'monitor'})`,
@@ -575,7 +589,7 @@ export const rejectCollectionRequest = async ({ approvalId, clientId, reason = '
     );
     await AgentSession.updateMany(
       {
-        projectId: updated.projectId,
+        clientId,
         $or: [
           { 'pendingResume.approvalId': updated._id },
           { 'pendingResume.approvalIds': updated._id },
@@ -616,7 +630,7 @@ export const cancelCollectionRequest = async ({ approvalId, clientId }) => {
     );
     await AgentSession.updateMany(
       {
-        projectId: updated.projectId,
+        clientId,
         $or: [
           { 'pendingResume.approvalId': updated._id },
           { 'pendingResume.approvalIds': updated._id },
@@ -679,7 +693,7 @@ export const processDueCollectionApprovals = async (now = new Date()) => {
           );
           await AgentSession.updateMany(
             {
-              projectId: app.projectId,
+              clientId: app.clientId,
               $or: [
                 { 'pendingResume.approvalId': app._id },
                 { 'pendingResume.approvalIds': app._id },

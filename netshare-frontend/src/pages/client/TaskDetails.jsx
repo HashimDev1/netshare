@@ -115,16 +115,16 @@ export default function TaskDetails() {
     }
   };
 
-  const downloadReport = async () => {
+  const downloadReport = async (format = "csv") => {
     try {
       const response = await axiosInstance.get(
-        `/tasks/${encodeURIComponent(id)}/report.csv`,
+        `/tasks/${encodeURIComponent(id)}/report?format=${encodeURIComponent(format)}`,
         { responseType: "blob" }
       );
       const url = URL.createObjectURL(response.data);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `netshare-task-${id}.csv`;
+      link.download = `netshare-task-${id}.${format}`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (failure) {
@@ -205,13 +205,25 @@ export default function TaskDetails() {
                   <RefreshCcw size={14} /> Refresh
                 </button>
                 {["completed", "settled", "failed"].includes(task?.status) && (
-                  <button
-                    type="button"
-                    onClick={downloadReport}
-                    className="ps-btn-dark ps-no-print"
-                  >
-                    <Download size={14} /> CSV
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => downloadReport("csv")}
+                      className="ps-btn-dark ps-no-print"
+                    >
+                      <Download size={14} /> CSV
+                    </button>
+                    {task?.serviceType === "performance_testing" && (
+                      <>
+                        <button type="button" onClick={() => downloadReport("pdf")} className="ps-btn-dark ps-no-print">
+                          <Download size={14} /> PDF
+                        </button>
+                        <button type="button" onClick={() => downloadReport("html")} className="ps-btn-dark ps-no-print">
+                          <Download size={14} /> HTML
+                        </button>
+                      </>
+                    )}
+                  </>
                 )}
               </>
             }
@@ -298,6 +310,84 @@ export default function TaskDetails() {
                     </div>
                   )}
                 </div>
+
+                {task.serviceType === "performance_testing" && data?.performanceAnalysis?.conclusion && (
+                  <div className="ps-card" style={{ padding: "14px 18px", borderLeft: "3px solid var(--ps-emerald)" }}>
+                    <div className="ps-meta-label" style={{ marginBottom: 4 }}>PERFORMANCE CONCLUSION</div>
+                    <p style={{ margin: 0, fontSize: 14, color: "var(--ps-text-primary)", fontWeight: 500 }}>
+                      {data.performanceAnalysis.conclusion}
+                    </p>
+                    {(data.performanceAnalysis.findings?.length > 0 || data.performanceAnalysis.recommendations?.length > 0) && (
+                      <div style={{ display: "grid", gap: 6, marginTop: 10, fontSize: 13, color: "var(--ps-text-secondary)" }}>
+                        {data.performanceAnalysis.findings?.map((f, i) => <div key={`f-${i}`}>• {f}</div>)}
+                        {data.performanceAnalysis.recommendations?.map((r, i) => <div key={`r-${i}`} style={{ color: "var(--ps-emerald)" }}>→ {r}</div>)}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+                      <Link
+                        className="ps-btn-white"
+                        to={`/client/submit-task?targetUrl=${encodeURIComponent(task.targetUrl)}&serviceType=performance_testing&targetRegion=${encodeURIComponent(requestedRegion || "")}`}
+                      >
+                        Repeat test
+                      </Link>
+                      <Link
+                        className="ps-btn-dark"
+                        to={`/client/submit-task?targetUrl=${encodeURIComponent(task.targetUrl)}&serviceType=performance_testing&multiRegion=1`}
+                      >
+                        Compare regions
+                      </Link>
+                      <Link
+                        className="ps-btn-dark"
+                        to={`/client/uptime-monitors/new?targetUrl=${encodeURIComponent(task.targetUrl)}&targetRegion=${encodeURIComponent(requestedRegion || "")}`}
+                      >
+                        Create uptime monitor
+                      </Link>
+                    </div>
+                  </div>
+                )}
+
+                {task.serviceType === "performance_testing" && data?.groupComparison?.regions?.length > 1 && (
+                  <div className="ps-card" style={{ padding: 18 }}>
+                    <div className="ps-card-header-clean" style={{ marginBottom: 10 }}>
+                      <h2 className="ps-card-title">Regional Latency Comparison</h2>
+                      <span className="ps-meta-label">{data.groupComparison.completedRegions}/{data.groupComparison.totalRegions} completed</span>
+                    </div>
+                    <p style={{ margin: "0 0 10px", fontSize: 13.5, color: "var(--ps-text-primary)" }}>{data.groupComparison.conclusion}</p>
+                    <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--ps-text-muted)" }}>{data.groupComparison.conditionDisclosure}</p>
+                    <div style={{ overflowX: "auto" }}>
+                      <table className="ev-table">
+                        <thead>
+                          <tr>
+                            <th>Region</th>
+                            <th>Status</th>
+                            <th>HTTP</th>
+                            <th>Avg Latency</th>
+                            <th>Success</th>
+                            <th>TTFB</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.groupComparison.regions.map((r) => (
+                            <tr key={r.taskId}>
+                              <td>
+                                {r.taskId === id ? (
+                                  <strong>{r.displayRegion} (Current)</strong>
+                                ) : (
+                                  <Link to={`/client/tasks/${r.taskId}`} style={{ color: "var(--ps-cyan)" }}>{r.displayRegion}</Link>
+                                )}
+                              </td>
+                              <td>{r.status}</td>
+                              <td>{r.httpStatus ?? "—"}</td>
+                              <td>{r.averageLatencyMs != null ? `${r.averageLatencyMs} ms` : "—"}</td>
+                              <td>{r.successRatePercent != null ? `${r.successRatePercent}%` : "—"}</td>
+                              <td>{r.averageTtfbMs != null ? `${r.averageTtfbMs} ms` : "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
 
                 <ServiceAiInsightCard
                   serviceType={String(task.serviceType || "").toUpperCase()}

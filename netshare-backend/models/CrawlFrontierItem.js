@@ -77,6 +77,25 @@ const crawlFrontierItemSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    isSitemapFile: {
+      type: Boolean,
+      default: false,
+    },
+    relevanceScore: {
+      type: Number,
+      default: 0,
+      index: true,
+    },
+    linkPurpose: {
+      type: String,
+      default: 'page',
+      maxlength: 64,
+    },
+    relevanceReason: {
+      type: String,
+      default: null,
+      maxlength: 240,
+    },
     skipReason: {
       type: String,
       default: null,
@@ -151,6 +170,7 @@ const crawlFrontierItemSchema = new mongoose.Schema(
 
 crawlFrontierItemSchema.index({ projectId: 1, canonicalUrl: 1 }, { unique: true });
 crawlFrontierItemSchema.index({ projectId: 1, status: 1, depth: 1 });
+crawlFrontierItemSchema.index({ projectId: 1, status: 1, relevanceScore: -1, depth: 1, createdAt: 1 });
 
 const CrawlFrontierItem = mongoose.model('CrawlFrontierItem', crawlFrontierItemSchema);
 export default CrawlFrontierItem;

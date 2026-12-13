@@ -101,6 +101,16 @@ export const buildClientResearchDataset = async ({
   const ownerIdStr = String(project.clientId);
   const projIdStr = String(project._id);
 
+  const normalizeHost = (d) => String(d || '').toLowerCase().replace(/^www\./, '').trim();
+  const scopedHosts = [...new Set([
+    project.seedDomain,
+    ...(Array.isArray(project.allowedDomains) ? project.allowedDomains : []),
+  ].map(normalizeHost).filter(Boolean))];
+  const domainHostVariants = [...new Set(scopedHosts.flatMap(h => [h, `www.${h}`]))];
+  const urlDomainRegex = domainHostVariants.length > 0
+    ? new RegExp(`^https?:\\/\\/(?:${domainHostVariants.map(h => h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?:[:\\/]|$)`, 'i')
+    : null;
+
   const [
     docs,
     projectTasks,
@@ -117,17 +127,44 @@ export const buildClientResearchDataset = async ({
       .select('targetUrl serviceType status assignedNodeId targetRegion estimatedCost createdAt updatedAt resultSummary browserPageInspect')
       .sort({ createdAt: -1 })
       .lean(),
-    includeClientMonitors
-      ? EcommerceMonitor.find({ clientId }).sort({ updatedAt: -1 }).limit(30).lean()
+    includeClientMonitors && urlDomainRegex
+      ? EcommerceMonitor.find({
+          clientId,
+          deletedAt: null,
+          $or: [
+            { websiteDomain: { $in: domainHostVariants } },
+            { productUrl: urlDomainRegex },
+          ],
+        }).sort({ updatedAt: -1 }).limit(30).lean()
       : Promise.resolve([]),
-    includeClientMonitors
-      ? ContentChangeMonitor.find({ clientId }).sort({ updatedAt: -1 }).limit(30).lean()
+    includeClientMonitors && urlDomainRegex
+      ? ContentChangeMonitor.find({
+          clientId,
+          $or: [
+            { domain: { $in: domainHostVariants } },
+            { targetUrl: urlDomainRegex },
+            { url: urlDomainRegex },
+          ],
+        }).sort({ updatedAt: -1 }).limit(30).lean()
       : Promise.resolve([]),
-    includeClientMonitors
-      ? RegionalUptimeMonitor.find({ clientId }).sort({ updatedAt: -1 }).limit(30).lean()
+    includeClientMonitors && urlDomainRegex
+      ? RegionalUptimeMonitor.find({
+          clientId,
+          $or: [
+            { domain: { $in: domainHostVariants } },
+            { targetUrl: urlDomainRegex },
+            { url: urlDomainRegex },
+          ],
+        }).sort({ updatedAt: -1 }).limit(30).lean()
       : Promise.resolve([]),
-    includeClientMonitors
-      ? SslCertificateMonitor.find({ clientId }).sort({ updatedAt: -1 }).limit(30).lean()
+    includeClientMonitors && domainHostVariants.length > 0
+      ? SslCertificateMonitor.find({
+          clientId,
+          $or: [
+            { hostname: { $in: domainHostVariants } },
+            ...(urlDomainRegex ? [{ targetUrl: urlDomainRegex }] : []),
+          ],
+        }).sort({ updatedAt: -1 }).limit(30).lean()
       : Promise.resolve([]),
   ]);
 

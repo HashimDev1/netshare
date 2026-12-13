@@ -13,21 +13,32 @@ class SslProbeCertificate {
   final DateTime endValidity;
   final Uint8List derBytes;
 
+  final List<String> subjectAltNames;
+  final bool? isSelfSigned;
+
   const SslProbeCertificate({
     required this.subject,
     required this.issuer,
     required this.startValidity,
     required this.endValidity,
     required this.derBytes,
+    this.subjectAltNames = const [],
+    this.isSelfSigned,
   });
 
-  factory SslProbeCertificate.fromX509(X509Certificate cert) => SslProbeCertificate(
-    subject: cert.subject.isEmpty ? 'Unknown' : cert.subject,
-    issuer: cert.issuer.isEmpty ? 'Unknown' : cert.issuer,
-    startValidity: cert.startValidity.toUtc(),
-    endValidity: cert.endValidity.toUtc(),
-    derBytes: cert.der,
-  );
+  factory SslProbeCertificate.fromX509(X509Certificate cert) {
+    final subj = cert.subject.isEmpty ? 'Unknown' : cert.subject;
+    final iss = cert.issuer.isEmpty ? 'Unknown' : cert.issuer;
+    return SslProbeCertificate(
+      subject: subj,
+      issuer: iss,
+      startValidity: cert.startValidity.toUtc(),
+      endValidity: cert.endValidity.toUtc(),
+      derBytes: cert.der,
+      subjectAltNames: extractSanDnsNames(cert.der),
+      isSelfSigned: subj != 'Unknown' && subj == iss,
+    );
+  }
 }
 
 class SslProbeOutcome {
@@ -159,6 +170,11 @@ class SslCheckResult {
   final int? daysRemaining;
   final String? tlsProtocol;
   final int? tlsHandshakeMs;
+  final List<String> subjectAltNames;
+  final bool? hostnameMatch;
+  final bool? chainTrusted;
+  final bool? isSelfSigned;
+  final String? failureCategory;
   final int totalTimeMs;
   final double downloadMB;
   final double uploadMB;
@@ -181,6 +197,11 @@ class SslCheckResult {
     required this.daysRemaining,
     required this.tlsProtocol,
     required this.tlsHandshakeMs,
+    this.subjectAltNames = const [],
+    this.hostnameMatch,
+    this.chainTrusted,
+    this.isSelfSigned,
+    this.failureCategory,
     required this.totalTimeMs,
     required this.downloadMB,
     required this.uploadMB,
@@ -224,6 +245,11 @@ class SslCheckResult {
       'daysRemaining': daysRemaining,
       'tlsProtocol': tlsProtocol,
       'tlsHandshakeMs': tlsHandshakeMs,
+      if (subjectAltNames.isNotEmpty) 'subjectAltNames': subjectAltNames,
+      'hostnameMatch': ?hostnameMatch,
+      'chainTrusted': ?chainTrusted,
+      'isSelfSigned': ?isSelfSigned,
+      'failureCategory': ?failureCategory,
       'totalTimeMs': totalTimeMs,
       if (tunForwarding != null) 'tunForwarding': tunForwarding,
       'error': error,
@@ -265,8 +291,16 @@ class SslCheckExecutor {
     }
 
     StreamSubscription<VpnState>? vpnEvents;
-    SslCheckResult failure(String message) {
+    SslCheckResult failure(String message, {String category = 'unreachable'}) {
       final elapsed = timer.elapsedMilliseconds.clamp(0, 300000);
+      final lower = message.toLowerCase();
+      final resolvedCat = lower.contains('tls') || lower.contains('handshake')
+          ? 'tls_handshake_failure'
+          : lower.contains('dns')
+          ? 'dns_failure'
+          : lower.contains('timed out') || lower.contains('timeout')
+          ? 'timeout'
+          : category;
       return SslCheckResult(
         success: false,
         finalUrl: uri.toString(),
@@ -282,6 +316,7 @@ class SslCheckExecutor {
         daysRemaining: null,
         tlsProtocol: null,
         tlsHandshakeMs: null,
+        failureCategory: resolvedCat,
         totalTimeMs: elapsed,
         downloadMB: 0,
         uploadMB: 0,
@@ -400,6 +435,32 @@ class SslCheckExecutor {
               (packetsInDelta ?? 0) > 0 ||
               (packetsOutDelta ?? 0) > 0);
 
+      final sans = List<String>.from(outcome.certificate.subjectAltNames ?? const []);
+      final trustErrStr = (outcome.trustError ?? '').toLowerCase();
+      final hostnameMismatchErr = RegExp(
+        r'hostname|mismatch|subject.*name|peer.*name',
+        caseSensitive: false,
+      ).hasMatch(trustErrStr);
+      final hostnameMatch = outcome.trusted
+          ? true
+          : (hostnameMismatchErr
+                ? false
+                : (sans.isNotEmpty
+                      ? sans.any((s) => _matchesSan(task.authorizedHost, s))
+                      : null));
+      final chainTrusted = outcome.trusted
+          ? true
+          : !RegExp(
+              r'untrusted|self.?signed|unable to get local issuer|unknown.?ca|authority',
+              caseSensitive: false,
+            ).hasMatch(trustErrStr)
+          ? (hostnameMismatchErr ? true : false)
+          : false;
+      final isSelfSigned =
+          outcome.certificate.isSelfSigned == true ||
+          trustErrStr.contains('self-signed') ||
+          trustErrStr.contains('self signed');
+
       return SslCheckResult(
         success: true,
         finalUrl: uri.toString(),
@@ -415,6 +476,10 @@ class SslCheckExecutor {
         daysRemaining: daysRemaining,
         tlsProtocol: outcome.tlsProtocol,
         tlsHandshakeMs: handshakeMs,
+        subjectAltNames: sans,
+        hostnameMatch: hostnameMatch,
+        chainTrusted: chainTrusted,
+        isSelfSigned: isSelfSigned,
         totalTimeMs: totalMs,
         downloadMB: downloadMB,
         uploadMB: uploadMB,
@@ -496,6 +561,86 @@ String _sanitize(String value) {
         'Bearer [redacted]',
       );
   return stripped.length > 500 ? stripped.substring(0, 500) : stripped;
+}
+
+/// Extract Subject Alternative Name (SAN) DNS entries from an X.509 DER byte buffer
+/// (OID 2.5.29.17 = [0x55, 0x1D, 0x11], tag [2] dNSName = 0x82) without external packages.
+List<String> extractSanDnsNames(Uint8List derBytes) {
+  if (derBytes.length < 16) return const [];
+  const sanOid = [0x06, 0x03, 0x55, 0x1d, 0x11];
+  for (var i = 0; i <= derBytes.length - sanOid.length - 4; i++) {
+    var matched = true;
+    for (var j = 0; j < sanOid.length; j++) {
+      if (derBytes[i + j] != sanOid[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (!matched) continue;
+    var cursor = i + sanOid.length;
+    // Skip optional BOOLEAN critical flag (0x01 0x01 0xFF/0x00)
+    if (cursor + 3 <= derBytes.length && derBytes[cursor] == 0x01 && derBytes[cursor + 1] == 0x01) {
+      cursor += 3;
+    }
+    if (cursor >= derBytes.length || derBytes[cursor] != 0x04) continue; // OCTET STRING wrapper
+    cursor += 1;
+    final outerLen = _readDerLength(derBytes, cursor);
+    if (outerLen == null) continue;
+    cursor = outerLen.$2;
+    final outerEnd = (cursor + outerLen.$1).clamp(0, derBytes.length);
+    if (cursor >= outerEnd || derBytes[cursor] != 0x30) continue; // GeneralNames SEQUENCE
+    cursor += 1;
+    final seqLen = _readDerLength(derBytes, cursor);
+    if (seqLen == null) continue;
+    cursor = seqLen.$2;
+    final seqEnd = (cursor + seqLen.$1).clamp(0, outerEnd);
+    final results = <String>[];
+    while (cursor + 2 <= seqEnd) {
+      final tag = derBytes[cursor];
+      final itemLen = _readDerLength(derBytes, cursor + 1);
+      if (itemLen == null) break;
+      final valStart = itemLen.$2;
+      final valEnd = valStart + itemLen.$1;
+      if (valEnd > seqEnd) break;
+      if (tag == 0x82 && itemLen.$1 > 0 && itemLen.$1 <= 253) {
+        final dnsName = String.fromCharCodes(derBytes.sublist(valStart, valEnd)).trim().toLowerCase();
+        if (RegExp(r'^[a-z0-9*._-]+$').hasMatch(dnsName) && !results.contains(dnsName)) {
+          results.add(dnsName);
+          if (results.length >= 50) break;
+        }
+      }
+      cursor = valEnd;
+    }
+    if (results.isNotEmpty) return results;
+  }
+  return const [];
+}
+
+(int, int)? _readDerLength(Uint8List bytes, int offset) {
+  if (offset >= bytes.length) return null;
+  final first = bytes[offset];
+  if ((first & 0x80) == 0) return (first, offset + 1);
+  final numBytes = first & 0x7f;
+  if (numBytes < 1 || numBytes > 4 || offset + 1 + numBytes > bytes.length) return null;
+  var len = 0;
+  for (var i = 0; i < numBytes; i++) {
+    len = (len << 8) | bytes[offset + 1 + i];
+  }
+  return (len, offset + 1 + numBytes);
+}
+
+bool _matchesSan(String host, String pattern) {
+  final h = host.toLowerCase();
+  final p = pattern.toLowerCase();
+  if (h == p) return true;
+  if (p.startsWith('*.')) {
+    final suffix = p.substring(1); // '.example.com'
+    if (h.endsWith(suffix)) {
+      final prefix = h.substring(0, h.length - suffix.length);
+      return prefix.isNotEmpty && !prefix.contains('.');
+    }
+  }
+  return false;
 }
 
 /// Pure FIPS 180-4 SHA-256 digest in lowercase hex so certificate fingerprints

@@ -4,21 +4,32 @@ import TestingTask from '../models/TestingTask.js';
 import config from '../config/env.js';
 import logger from '../lib/logger.js';
 import { enqueueTask } from './taskQueueService.js';
-import { scheduleNextSslCertificateRun } from './sslCertificateMonitorService.js';
+import {
+  scheduleNextSslCertificateRun,
+  recoverStaleSslCertificateRuns,
+} from './sslCertificateMonitorService.js';
 
 const BATCH_SIZE = 25;
 const RECONCILE_LIMIT = 100;
+const MAX_PER_HOST_PER_TICK = 2;
 let schedulerTimer = null;
 
 export const runSslCertificateSchedulerTick = async (now = new Date()) => {
   if (config.sslCertificateMonitorEnabled !== true) return { scheduled: 0, enqueued: 0 };
+  await recoverStaleSslCertificateRuns(now).catch(() => {});
+
   let scheduled = 0;
   let enqueued = 0;
   const enqueuedTaskIds = new Set();
-  const due = await SslCertificateMonitor.find({ status: 'active', nextRunAt: { $lte: now }, inFlightRuns: 0 })
-    .sort({ nextRunAt: 1 }).limit(BATCH_SIZE).select('_id').lean();
+  const hostCounts = new Map();
+  const due = await SslCertificateMonitor.find({ status: 'active', deletedAt: null, nextRunAt: { $lte: now }, inFlightRuns: 0 })
+    .sort({ nextRunAt: 1 }).limit(BATCH_SIZE).select('_id hostname targetUrl').lean();
 
   for (const candidate of due) {
+    const hostKey = String(candidate.hostname || '').toLowerCase() || String(candidate._id);
+    const seen = hostCounts.get(hostKey) || 0;
+    if (seen >= MAX_PER_HOST_PER_TICK) continue;
+    hostCounts.set(hostKey, seen + 1);
     try {
       const claimed = await scheduleNextSslCertificateRun(candidate._id, now);
       if (!claimed) continue;

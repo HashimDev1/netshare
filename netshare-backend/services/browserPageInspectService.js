@@ -19,6 +19,21 @@ export const BROWSER_PAGE_INSPECT_DEFAULTS = Object.freeze({
   maxTextBytes: BROWSER_PAGE_INSPECT_MAX_TEXT_BYTES,
   captureScreenshot: true,
 });
+export const SUPPORTED_BROWSER_VIEWPORTS = Object.freeze([
+  Object.freeze({ id: 'mobile_compact', label: 'Compact Mobile (Android WebView)', width: 360, height: 800, deviceScaleFactor: 2 }),
+  Object.freeze({ id: 'mobile_standard', label: 'Mobile Phone (Android WebView)', width: 390, height: 844, deviceScaleFactor: 2 }),
+  Object.freeze({ id: 'tablet_portrait', label: 'Tablet Portrait (Android WebView)', width: 768, height: 1024, deviceScaleFactor: 2 }),
+  Object.freeze({ id: 'laptop_hd', label: 'Laptop (1365x768)', width: 1365, height: 768, deviceScaleFactor: 1 }),
+  Object.freeze({ id: 'desktop_fhd', label: 'Desktop Full HD (1920x1080)', width: 1920, height: 1080, deviceScaleFactor: 1 }),
+]);
+export const getBrowserInspectCapabilities = () => ({
+  engine: 'Android WebView (TUN-pinned, JS disabled)',
+  scriptPolicy: 'disabled-no-client-script',
+  supportedViewports: SUPPORTED_BROWSER_VIEWPORTS,
+  bounds: { minWidth: 320, maxWidth: 1920, minHeight: 320, maxHeight: 2160, allowedDprs: [1, 1.5, 2] },
+  lighthouseSupported: false,
+  coreWebVitalsSupported: false,
+});
 
 const reject = (message, code = 'INVALID_BROWSER_PAGE_INSPECT') =>
   Object.assign(new Error(message), { code });
@@ -61,6 +76,7 @@ export const extractStructuredPageInspection = ({
   httpStatus = 0,
   pageTitle = '',
   textContent = '',
+  viewport = null,
   resourceCount = 0,
   blockedResourceCount = 0,
   transferredBytes = 0,
@@ -86,6 +102,50 @@ export const extractStructuredPageInspection = ({
     : {};
   const redirectHistory = Array.isArray(src.redirectHistory) ? src.redirectHistory.slice(0, 6) : [];
   const blockedResources = Array.isArray(src.blockedResources) ? src.blockedResources.slice(0, 32).map(x => safeTrim(x, 220)) : [];
+  const resources = Array.isArray(src.resources)
+    ? src.resources.slice(0, 32).map(r => ({
+        url: safeTrim(r?.url, 220),
+        contentType: safeTrim(r?.contentType, 80),
+        statusCode: Number.isInteger(r?.statusCode) ? r.statusCode : null,
+        sizeBytes: Number.isFinite(Number(r?.sizeBytes)) ? Number(r.sizeBytes) : null,
+        blocked: Boolean(r?.blocked),
+        failed: Boolean(r?.failed),
+        reason: safeTrim(r?.reason, 180) || null,
+      })).filter(r => r.url)
+    : [];
+  const browserErrors = Array.isArray(src.browserErrors)
+    ? src.browserErrors.slice(0, 24).map(e => ({
+        source: safeTrim(e?.source || 'browser', 40),
+        message: safeTrim(e?.message, 280),
+        url: safeTrim(e?.url, 220),
+      })).filter(e => e.message)
+    : [];
+  const layoutMetrics = (src.layoutMetrics && typeof src.layoutMetrics === 'object' && !Array.isArray(src.layoutMetrics))
+    ? {
+        viewportWidth: Number(src.layoutMetrics.viewportWidth) || viewport?.width || null,
+        viewportHeight: Number(src.layoutMetrics.viewportHeight) || viewport?.height || null,
+        deviceScaleFactor: Number(src.layoutMetrics.deviceScaleFactor) || viewport?.deviceScaleFactor || 1,
+        contentWidthPx: Number(src.layoutMetrics.contentWidthPx) || null,
+        contentHeightPx: Number(src.layoutMetrics.contentHeightPx) || null,
+        horizontalOverflowDetected: typeof src.layoutMetrics.horizontalOverflowDetected === 'boolean'
+          ? src.layoutMetrics.horizontalOverflowDetected
+          : null,
+        horizontalOverflowPx: Number.isFinite(Number(src.layoutMetrics.horizontalOverflowPx))
+          ? Math.max(0, Number(src.layoutMetrics.horizontalOverflowPx))
+          : null,
+        brokenImagesCount: Number.isFinite(Number(src.layoutMetrics.brokenImagesCount))
+          ? Math.max(0, Number(src.layoutMetrics.brokenImagesCount))
+          : 0,
+      }
+    : null;
+  const timingBreakdown = (src.timingBreakdown && typeof src.timingBreakdown === 'object' && !Array.isArray(src.timingBreakdown))
+    ? {
+        tcpConnectMs: Number.isFinite(Number(src.timingBreakdown.tcpConnectMs)) ? Number(src.timingBreakdown.tcpConnectMs) : null,
+        tlsHandshakeMs: Number.isFinite(Number(src.timingBreakdown.tlsHandshakeMs)) ? Number(src.timingBreakdown.tlsHandshakeMs) : null,
+        ttfbMs: Number.isFinite(Number(src.timingBreakdown.ttfbMs)) ? Number(src.timingBreakdown.ttfbMs) : ttfbMs,
+        pageLoadTimeMs: Number.isFinite(Number(src.timingBreakdown.pageLoadTimeMs)) ? Number(src.timingBreakdown.pageLoadTimeMs) : pageLoadTimeMs,
+      }
+    : null;
 
   const headings = [];
   const paragraphs = [];
@@ -105,9 +165,11 @@ export const extractStructuredPageInspection = ({
   let language = '';
   let hasScriptsInHtml = false;
 
+  let metaViewport = '';
   if (html && html.includes('<')) {
     const $ = cheerio.load(html);
     language = safeTrim($('html').attr('lang'), 32);
+    metaViewport = safeTrim($('meta[name="viewport"]').attr('content'), 160);
     hasScriptsInHtml = $('script[src], script').length > 0;
     metaDescription = safeTrim($('meta[name="description"]').attr('content'), 500);
     canonicalUrl = safeHttpResolve($('link[rel="canonical"]').attr('href'), finalUrl) || '';
@@ -276,6 +338,111 @@ export const extractStructuredPageInspection = ({
     technicalWarnings.push('Low static word count with embedded scripts suggests client-side SPA hydration; visible screenshot/text only reflects initial static HTML.');
   }
 
+  // Deterministic Visual & Layout Diagnostics grounded in observed telemetry only
+  const visualFindings = [];
+  const failedResources = resources.filter(r => r.failed);
+  const brokenImages = failedResources.filter(r =>
+    String(r.contentType || '').startsWith('image/') || /\.(?:png|jpe?g|webp|gif|svg)(?:$|\?)/i.test(r.url)
+  );
+  const brokenImagesCount = Math.max(brokenImages.length, Number(layoutMetrics?.brokenImagesCount || 0));
+  if (layoutMetrics?.horizontalOverflowDetected) {
+    visualFindings.push({
+      id: 'horizontal_overflow',
+      category: 'layout',
+      severity: 'warning',
+      title: `Horizontal overflow detected (+${layoutMetrics.horizontalOverflowPx}px wider than ${layoutMetrics.viewportWidth}px viewport)`,
+      detail: `Rendered content width measured ${layoutMetrics.contentWidthPx}px inside a ${layoutMetrics.viewportWidth}px viewport.`,
+      recommendation: 'Add responsive wrapping (max-width: 100%, overflow-x controls, or flexible grids) for narrow screens.',
+    });
+  }
+  if (viewport?.width && viewport.width <= 600 && html && !metaViewport) {
+    visualFindings.push({
+      id: 'missing_viewport_meta',
+      category: 'mobile_readability',
+      severity: 'warning',
+      title: 'Missing mobile <meta name="viewport"> tag',
+      detail: 'Inspected mobile viewport without a declared responsive viewport meta tag; text and layouts may shrink or require horizontal scrolling.',
+      recommendation: 'Include <meta name="viewport" content="width=device-width, initial-scale=1"> in the document <head>.',
+    });
+  }
+  if (brokenImagesCount > 0) {
+    visualFindings.push({
+      id: 'broken_images',
+      category: 'media',
+      severity: 'warning',
+      title: `${brokenImagesCount} same-origin image resource(s) failed to load`,
+      detail: brokenImages.length > 0
+        ? brokenImages.slice(0, 3).map(i => `${i.url} (HTTP ${i.statusCode || 'err'})`).join('; ')
+        : 'Rendered WebView reported image elements with naturalWidth = 0.',
+      recommendation: 'Verify image asset paths, HTTP status codes, and CDN origin configuration.',
+    });
+  } else if (failedResources.length > 0) {
+    visualFindings.push({
+      id: 'failed_resources',
+      category: 'resources',
+      severity: 'warning',
+      title: `${failedResources.length} same-origin resource request(s) failed`,
+      detail: failedResources.slice(0, 3).map(r => `${r.url} (${r.statusCode || r.reason || 'failed'})`).join('; '),
+      recommendation: 'Fix failing asset responses to ensure styles and content render reliably.',
+    });
+  }
+  if (blockedResourceCount > 0) {
+    visualFindings.push({
+      id: 'blocked_cross_origin',
+      category: 'sandbox_scope',
+      severity: 'info',
+      title: `${blockedResourceCount} cross-origin resource(s) blocked by inspection sandbox`,
+      detail: 'External CDNs or third-party scripts/styles are blocked for safety; visual layout may appear unstyled compared to unrestricted browsers.',
+      recommendation: 'Account for blocked third-party stylesheets or fonts when interpreting screenshots.',
+    });
+  }
+  if (browserErrors.length > 0) {
+    visualFindings.push({
+      id: 'browser_errors',
+      category: 'runtime_errors',
+      severity: browserErrors.some(e => e.source === 'http' || e.source === 'webview_error') ? 'critical' : 'warning',
+      title: `${browserErrors.length} browser or network error(s) observed during page load`,
+      detail: browserErrors.slice(0, 3).map(e => `${e.source}: ${e.message}`).join(' | '),
+      recommendation: 'Inspect reported console/HTTP errors in the Technical Diagnostics panel.',
+    });
+  }
+  if (hasScriptsInHtml && plainWords < 40) {
+    visualFindings.push({
+      id: 'js_required_content',
+      category: 'rendering',
+      severity: 'info',
+      title: 'Minimal static content (likely client-side JavaScript app)',
+      detail: 'With client JavaScript disabled for safe inspection, dynamically hydrated sections do not populate.',
+      recommendation: 'Serve critical landing copy via SSR/static HTML for faster first paint and crawler visibility.',
+    });
+  }
+  if (missingAltImagesCount > 0) {
+    visualFindings.push({
+      id: 'missing_alt_attributes',
+      category: 'accessibility',
+      severity: 'info',
+      title: `${missingAltImagesCount} image(s) missing alt text`,
+      detail: 'Static <img> elements without descriptive alt attributes reduce screen-reader accessibility.',
+      recommendation: 'Provide descriptive alt text on informative images.',
+    });
+  }
+
+  const hasCriticalVisual = visualFindings.some(f => f.severity === 'critical');
+  const hasWarnVisual = visualFindings.some(f => f.severity === 'warning');
+  const visualDiagnostics = {
+    status: hasCriticalVisual ? 'degraded' : (hasWarnVisual ? 'issues_detected' : 'healthy'),
+    horizontalOverflowDetected: layoutMetrics ? layoutMetrics.horizontalOverflowDetected : null,
+    horizontalOverflowPx: layoutMetrics ? layoutMetrics.horizontalOverflowPx : null,
+    contentWidthPx: layoutMetrics ? layoutMetrics.contentWidthPx : null,
+    contentHeightPx: layoutMetrics ? layoutMetrics.contentHeightPx : null,
+    failedResourceCount: failedResources.length,
+    brokenImagesCount,
+    browserErrorCount: browserErrors.length,
+    hasViewportMeta: Boolean(metaViewport),
+    findings: visualFindings,
+    visualAiUsed: false,
+  };
+
   return {
     overview: {
       pageTitle: pageTitle || 'Untitled page',
@@ -288,6 +455,7 @@ export const extractStructuredPageInspection = ({
       readingMinutes: plainWords > 0 ? Math.max(1, Math.ceil(plainWords / 200)) : 0,
       scriptExecuted: false,
       collectionMethod: 'Android WebView (TUN-pinned, JS disabled)',
+      viewport: viewport || null,
       executedAt: executedAt instanceof Date ? executedAt.toISOString() : executedAt,
       targetRegion: targetRegion || '',
       nodeId: nodeId ? String(nodeId) : null,
@@ -325,6 +493,10 @@ export const extractStructuredPageInspection = ({
       responseHeaders,
       redirectHistory,
       blockedResources,
+      resources,
+      browserErrors,
+      layoutMetrics,
+      timingBreakdown,
       resourceCount,
       blockedResourceCount,
       transferredBytes,
@@ -332,6 +504,44 @@ export const extractStructuredPageInspection = ({
       pageLoadTimeMs,
       totalTimeMs,
       warnings: technicalWarnings,
+    },
+    visualDiagnostics,
+  };
+};
+
+export const compareBrowserInspections = (baselineTaskResult, targetTaskResult) => {
+  const a = baselineTaskResult?.browserPageInspect;
+  const b = targetTaskResult?.browserPageInspect;
+  if (!a || !b) return null;
+  return {
+    baseline: {
+      finalUrl: a.finalUrl,
+      viewport: a.viewport,
+      httpStatus: a.httpStatus,
+      pageLoadTimeMs: a.pageLoadTimeMs,
+      resourceCount: a.resourceCount,
+      blockedResourceCount: a.blockedResourceCount,
+      horizontalOverflowDetected: a.pageInspection?.visualDiagnostics?.horizontalOverflowDetected ?? null,
+      findingsCount: a.pageInspection?.visualDiagnostics?.findings?.length ?? 0,
+    },
+    comparison: {
+      finalUrl: b.finalUrl,
+      viewport: b.viewport,
+      httpStatus: b.httpStatus,
+      pageLoadTimeMs: b.pageLoadTimeMs,
+      resourceCount: b.resourceCount,
+      blockedResourceCount: b.blockedResourceCount,
+      horizontalOverflowDetected: b.pageInspection?.visualDiagnostics?.horizontalOverflowDetected ?? null,
+      findingsCount: b.pageInspection?.visualDiagnostics?.findings?.length ?? 0,
+    },
+    deltas: {
+      pageLoadTimeDiffMs: (Number.isFinite(a.pageLoadTimeMs) && Number.isFinite(b.pageLoadTimeMs))
+        ? b.pageLoadTimeMs - a.pageLoadTimeMs
+        : null,
+      resourceCountDiff: (Number.isFinite(a.resourceCount) && Number.isFinite(b.resourceCount))
+        ? b.resourceCount - a.resourceCount
+        : null,
+      viewportChanged: `${a.viewport?.width}x${a.viewport?.height}@${a.viewport?.deviceScaleFactor}` !== `${b.viewport?.width}x${b.viewport?.height}@${b.viewport?.deviceScaleFactor}`,
     },
   };
 };
@@ -518,6 +728,7 @@ export const validateBrowserPageInspectResult = async (
           httpStatus: data.httpStatus,
           pageTitle: data.pageTitle,
           textContent: data.textContent,
+          viewport: options.viewport,
           resourceCount: data.resourceCount,
           blockedResourceCount: data.blockedResourceCount,
           transferredBytes: data.transferredBytes,
@@ -528,7 +739,22 @@ export const validateBrowserPageInspectResult = async (
           targetRegion: task.targetRegion,
           nodeId: route.nodeId,
         })
-      : null;
+      : extractStructuredPageInspection({
+          finalUrl: finalUrl.toString(),
+          httpStatus: data.httpStatus,
+          pageTitle: data.pageTitle,
+          textContent: data.textContent,
+          viewport: options.viewport,
+          resourceCount: data.resourceCount,
+          blockedResourceCount: data.blockedResourceCount,
+          transferredBytes: data.transferredBytes,
+          ttfbMs: data.ttfbMs,
+          pageLoadTimeMs: data.pageLoadTimeMs,
+          totalTimeMs: data.totalTimeMs,
+          executedAt,
+          targetRegion: task.targetRegion,
+          nodeId: route.nodeId,
+        });
 
     return {
       schemaVersion: BROWSER_PAGE_INSPECT_VERSION,
@@ -539,7 +765,7 @@ export const validateBrowserPageInspectResult = async (
       blockedResourceCount: data.blockedResourceCount, transferredBytes: data.transferredBytes,
       ttfbMs: data.ttfbMs, pageLoadTimeMs: data.pageLoadTimeMs,
       totalTimeMs: data.totalTimeMs,
-      ...(pageInspection ? { pageInspection } : {}),
+      pageInspection,
       error: null, executedAt,
     };
   }

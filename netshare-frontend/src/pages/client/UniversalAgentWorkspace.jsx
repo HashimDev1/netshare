@@ -39,9 +39,13 @@ import {
   exportUniversalAgentSession,
   generateProjectExport,
   getUniversalAgentSession,
+  launchWorkflowPlan,
   listIntelligenceProjects,
   listUniversalAgentSessions,
+  listWorkflowTemplates,
   rejectIntelligenceRequest,
+  resumeUniversalAgent,
+  updateAgentSessionPlan,
   updateUniversalAgentSession,
 } from "../../api/intelligenceApi";
 import { useSocket } from "../../context/socketState";
@@ -280,6 +284,21 @@ export default function UniversalAgentWorkspace() {
   const [aiHealth, setAiHealth] = useState(null);
   const [selectedModelChoice, setSelectedModelChoice] = useState("auto");
   const [visibleMessagesCap, setVisibleMessagesCap] = useState(DEFAULT_VISIBLE_MESSAGES);
+  const [workflowTemplates, setWorkflowTemplates] = useState([]);
+  const [workflowModalOpen, setWorkflowModalOpen] = useState(false);
+  const [workflowSubmitting, setWorkflowSubmitting] = useState(false);
+  const [workflowDraft, setWorkflowDraft] = useState({
+    templateId: "website_health",
+    objective: "",
+    targetUrl: "",
+    targetRegion: "Pakistan",
+    maxEstimatedCredits: "",
+  });
+  const [editingPlan, setEditingPlan] = useState(false);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planDraft, setPlanDraft] = useState({ targetUrlsText: "", regionsText: "", maxEstimatedCredits: "" });
+  const [resumingAgent, setResumingAgent] = useState(false);
+  const [liveActivityText, setLiveActivityText] = useState("");
 
   const abortRef = useRef(null);
   const sendingLockRef = useRef(false);
@@ -345,14 +364,16 @@ export default function UniversalAgentWorkspace() {
 
   const loadSessionsAndProjects = useCallback(async () => {
     try {
-      const [sessRes, projRes] = await Promise.all([
+      const [sessRes, projRes, wfRes] = await Promise.all([
         listUniversalAgentSessions(),
         listIntelligenceProjects({ status: "all", sort: "activity" }).catch(() => ({ projects: [] })),
+        listWorkflowTemplates().catch(() => ({ workflows: [] })),
       ]);
       const list = Array.isArray(sessRes?.sessions) ? sessRes.sessions : [];
       setSessions(list);
       if (sessRes?.aiHealth) setAiHealth(sessRes.aiHealth);
       setAllProjects(Array.isArray(projRes?.projects) ? projRes.projects : []);
+      if (Array.isArray(wfRes?.workflows)) setWorkflowTemplates(wfRes.workflows);
       return list;
     } catch (err) {
       setError(extractIntelligenceApiError(err, "Failed to load AI Agent workspace."));
@@ -518,13 +539,21 @@ export default function UniversalAgentWorkspace() {
       const now = Date.now();
       if (sendingLockRef.current || now - lastSocketRefreshRef.current < 1200) return;
       lastSocketRefreshRef.current = now;
+      setLiveActivityText("");
       if (activeSessionId) void loadSessionDetail(activeSessionId);
+    };
+    const onActivity = (evt) => {
+      if (!evt || (evt.sessionId && activeSessionId && String(evt.sessionId) !== String(activeSessionId))) return;
+      const msg = evt.message || (evt.phase ? `Agent phase: ${String(evt.phase).replace(/_/g, " ")}` : "");
+      if (msg) setLiveActivityText(msg);
     };
     socket.on("intelligence:updated", onRefresh);
     socket.on("intelligence:agent_resumed", onRefresh);
+    socket.on("intelligence:agent_activity", onActivity);
     return () => {
       socket.off("intelligence:updated", onRefresh);
       socket.off("intelligence:agent_resumed", onRefresh);
+      socket.off("intelligence:agent_activity", onActivity);
     };
   }, [socket, activeSessionId, loadSessionDetail]);
 
@@ -798,6 +827,118 @@ export default function UniversalAgentWorkspace() {
     }
   };
 
+  const openWorkflowModal = (templateId = "website_health") => {
+    setOptionsMenuOpen(false);
+    setWorkflowDraft((prev) => ({ ...prev, templateId }));
+    setWorkflowModalOpen(true);
+  };
+
+  const handleLaunchWorkflowPlan = async (e) => {
+    e.preventDefault();
+    if (workflowSubmitting) return;
+    setWorkflowSubmitting(true);
+    setError("");
+    try {
+      const targetUrls = workflowDraft.targetUrl
+        .split(/[\n,]+/)
+        .map((u) => u.trim())
+        .filter(Boolean);
+      const targetRegions = workflowDraft.targetRegion
+        .split(/,+/)
+        .map((r) => r.trim())
+        .filter(Boolean);
+      const res = await launchWorkflowPlan({
+        templateId: workflowDraft.templateId,
+        objective: workflowDraft.objective,
+        targetUrls,
+        targetRegions,
+        maxEstimatedCredits: workflowDraft.maxEstimatedCredits !== "" ? Number(workflowDraft.maxEstimatedCredits) : null,
+        importedProjectIds: selectedImportIds,
+        createNew: !activeSessionId,
+        sessionId: activeSessionId || null,
+      });
+      if (res?.session?._id) {
+        setWorkflowModalOpen(false);
+        upsertSidebarSession(res.session);
+        setActiveSessionId(res.session._id);
+        setSessionDetail(res.session);
+        setNotice(`Planned "${res.template?.label || "Workflow"}" (est. ${res.workflow?.estimatedCredits ?? 0} credits, approval required before dispatch).`);
+        navigate(`/client/agent/${res.session._id}`);
+      }
+    } catch (err) {
+      setError(extractIntelligenceApiError(err, "Could not create cross-service workflow plan."));
+    } finally {
+      setWorkflowSubmitting(false);
+    }
+  };
+
+  const handleStartEditPlan = () => {
+    const wf = sessionDetail?.workflowConfig || {};
+    setPlanDraft({
+      targetUrlsText: Array.isArray(wf.targetUrls) ? wf.targetUrls.join(", ") : "",
+      regionsText: Array.isArray(wf.targetRegions) ? wf.targetRegions.join(", ") : "Pakistan",
+      maxEstimatedCredits: wf.maxEstimatedCredits != null ? String(wf.maxEstimatedCredits) : "",
+    });
+    setEditingPlan(true);
+  };
+
+  const handleSavePlanEdit = async () => {
+    if (!activeSessionId || planBusy) return;
+    setPlanBusy(true);
+    setError("");
+    try {
+      const targetUrls = planDraft.targetUrlsText.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+      const targetRegions = planDraft.regionsText.split(/,+/).map((s) => s.trim()).filter(Boolean);
+      const res = await updateAgentSessionPlan(activeSessionId, {
+        ...(targetUrls.length > 0 ? { targetUrls } : {}),
+        ...(targetRegions.length > 0 ? { targetRegions } : {}),
+        ...(planDraft.maxEstimatedCredits !== "" ? { maxEstimatedCredits: Number(planDraft.maxEstimatedCredits) } : {}),
+      });
+      if (res?.session) setSessionDetail(res.session);
+      setEditingPlan(false);
+      setNotice("Execution plan updated. Spending still requires explicit approval.");
+    } catch (err) {
+      setError(extractIntelligenceApiError(err, "Failed to update execution plan."));
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const handleCancelPlan = async () => {
+    if (!activeSessionId || planBusy) return;
+    setPlanBusy(true);
+    setError("");
+    try {
+      const res = await updateAgentSessionPlan(activeSessionId, { cancelPlan: true });
+      if (res?.session) setSessionDetail(res.session);
+      setEditingPlan(false);
+      setNotice("Execution plan cancelled without spending credits.");
+    } catch (err) {
+      setError(extractIntelligenceApiError(err, "Failed to cancel execution plan."));
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const handleResumeAfterCollection = async () => {
+    if (!activeSessionId || resumingAgent) return;
+    setResumingAgent(true);
+    setError("");
+    try {
+      const res = await resumeUniversalAgent({ sessionId: activeSessionId });
+      if (res?.session) setSessionDetail(res.session);
+      if (res?.reason && !res?.resumed) {
+        setNotice(res.reason);
+      } else {
+        await loadSessionDetail(activeSessionId);
+      }
+    } catch (err) {
+      setError(extractIntelligenceApiError(err, "Could not resume analysis yet."));
+    } finally {
+      setResumingAgent(false);
+    }
+  };
+
   const filteredSessions = useMemo(() => {
     const q = threadSearch.trim().toLowerCase();
     if (!q) return sessions;
@@ -1041,6 +1182,13 @@ export default function UniversalAgentWorkspace() {
                   <button
                     type="button"
                     className="ns-agent-options-item"
+                    onClick={() => openWorkflowModal()}
+                  >
+                    <Sparkles size={14} /> Cross-Service Workflows
+                  </button>
+                  <button
+                    type="button"
+                    className="ns-agent-options-item"
                     onClick={() => {
                       setOptionsMenuOpen(false);
                       setImportModalOpen(true);
@@ -1096,6 +1244,14 @@ export default function UniversalAgentWorkspace() {
                   >
                     <FileText size={14} /> Export HTML
                   </button>
+                  <button
+                    type="button"
+                    className="ns-agent-options-item"
+                    disabled={!hasExportableContext || Boolean(exportingFormat)}
+                    onClick={() => handleExportReport("txt")}
+                  >
+                    <FileText size={14} /> Export Plain Text (.txt)
+                  </button>
                 </div>
               )}
             </div>
@@ -1119,6 +1275,101 @@ export default function UniversalAgentWorkspace() {
                 >
                   <RotateCcw size={13} /> Retry
                 </button>
+              )}
+            </div>
+          )}
+
+          {liveActivityText && !asking && (
+            <div style={{ maxWidth: 820, width: "calc(100% - 48px)", margin: "10px auto 0", padding: "7px 12px", borderRadius: 8, border: "1px solid var(--ps-border-subtle)", background: "var(--ps-card-bg)", color: "var(--ps-text-secondary)", fontSize: "0.8rem" }}>
+              {liveActivityText}
+            </div>
+          )}
+
+          {sessionDetail?.workflowConfig && sessionDetail.workflowConfig.status !== "cancelled" && sessionDetail.runStatus !== "cancelled" && (
+            <div style={{ maxWidth: 820, width: "calc(100% - 48px)", margin: "10px auto 0", padding: "12px 14px", borderRadius: 10, border: "1px solid var(--ps-border-subtle)", background: "var(--ps-card-bg-elevated)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
+                <div>
+                  <strong style={{ fontSize: "0.86rem", color: "var(--ps-text-primary)" }}>
+                    Workflow Plan: {sessionDetail.workflowConfig.templateLabel || "Cross-Service Plan"}
+                  </strong>
+                  <div style={{ fontSize: "0.78rem", color: "var(--ps-text-secondary)", marginTop: 2 }}>
+                    Services: {(sessionDetail.workflowConfig.services || []).join(", ") || "Custom"} · Regions: {(sessionDetail.workflowConfig.targetRegions || []).join(", ") || "Pakistan"} · Max Budget: {sessionDetail.workflowConfig.maxEstimatedCredits ?? sessionDetail.workflowConfig.estimatedCredits ?? 0} credits
+                  </div>
+                </div>
+                <div className="ns-ai-pill-row">
+                  <button type="button" className="ns-ai-btn secondary sm" disabled={planBusy} onClick={handleStartEditPlan}>
+                    Edit Plan / Budget
+                  </button>
+                  <button type="button" className="ns-ai-btn danger sm" disabled={planBusy} onClick={handleCancelPlan}>
+                    Cancel Plan
+                  </button>
+                  {sessionDetail?.pendingResume?.status === "waiting_collection" && (
+                    <button type="button" className="ns-ai-btn primary sm" disabled={resumingAgent} onClick={handleResumeAfterCollection}>
+                      {resumingAgent ? "Resuming..." : "Resume Analysis"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ns-ai-btn primary sm"
+                    disabled={asking}
+                    onClick={() => handleSend(`Execute and guide my approved "${sessionDetail.workflowConfig.templateLabel || "workflow"}" plan within ${sessionDetail.workflowConfig.maxEstimatedCredits ?? 0} credits for ${(sessionDetail.workflowConfig.targetUrls || []).join(", ") || "the configured target"}.`)}
+                  >
+                    Start Guided Step
+                  </button>
+                </div>
+              </div>
+              {Array.isArray(sessionDetail.researchPlan) && sessionDetail.researchPlan.length > 0 && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                  {sessionDetail.researchPlan.map((step) => (
+                    <span
+                      key={step.stepNumber}
+                      style={{
+                        fontSize: "0.74rem",
+                        padding: "3px 8px",
+                        borderRadius: 999,
+                        border: "1px solid var(--ps-border-subtle)",
+                        color: step.status === "completed" ? "var(--ps-emerald)" : "var(--ps-text-secondary)",
+                      }}
+                    >
+                      {step.stepNumber}. {step.title} ({step.status})
+                    </span>
+                  ))}
+                </div>
+              )}
+              {editingPlan && (
+                <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--ps-border-subtle)", display: "grid", gap: 8 }}>
+                  <input
+                    className="ps-input"
+                    value={planDraft.targetUrlsText}
+                    onChange={(e) => setPlanDraft((p) => ({ ...p, targetUrlsText: e.target.value }))}
+                    placeholder="Comma-separated HTTPS URLs"
+                  />
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <input
+                      className="ps-input"
+                      style={{ flex: 1, minWidth: 160 }}
+                      value={planDraft.regionsText}
+                      onChange={(e) => setPlanDraft((p) => ({ ...p, regionsText: e.target.value }))}
+                      placeholder="Regions (e.g. Pakistan)"
+                    />
+                    <input
+                      className="ps-input"
+                      type="number"
+                      min={0}
+                      max={10000}
+                      style={{ width: 140 }}
+                      value={planDraft.maxEstimatedCredits}
+                      onChange={(e) => setPlanDraft((p) => ({ ...p, maxEstimatedCredits: e.target.value }))}
+                      placeholder="Max credits"
+                    />
+                    <button type="button" className="ns-ai-btn primary sm" disabled={planBusy} onClick={handleSavePlanEdit}>
+                      Save Plan
+                    </button>
+                    <button type="button" className="ns-ai-btn secondary sm" onClick={() => setEditingPlan(false)}>
+                      Close
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -1175,6 +1426,25 @@ export default function UniversalAgentWorkspace() {
                     );
                   })}
                 </div>
+                {workflowTemplates.length > 0 && (
+                  <div style={{ marginTop: 18, width: "100%", maxWidth: 680 }}>
+                    <div style={{ fontSize: "0.78rem", color: "var(--ps-text-muted)", marginBottom: 8, textAlign: "center" }}>
+                      Or start a structured Cross-Service Workflow (plan &amp; approve budget before dispatch):
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
+                      {workflowTemplates.map((wf) => (
+                        <button
+                          key={wf.id}
+                          type="button"
+                          className="ns-hub-template-btn"
+                          onClick={() => openWorkflowModal(wf.id)}
+                        >
+                          {wf.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="ns-llm-thread-inner">
@@ -1285,6 +1555,15 @@ export default function UniversalAgentWorkspace() {
                 <button
                   type="button"
                   className="ns-llm-copy-btn"
+                  onClick={() => openWorkflowModal()}
+                  title="Launch a cross-service intelligence workflow plan"
+                >
+                  <Sparkles size={13} />
+                  <span>Workflows</span>
+                </button>
+                <button
+                  type="button"
+                  className="ns-llm-copy-btn"
                   onClick={() => setImportModalOpen(true)}
                   title="Attach saved research projects to this chat"
                 >
@@ -1386,6 +1665,98 @@ export default function UniversalAgentWorkspace() {
                 </button>
               </div>
             </div>
+          </div>
+        )}
+        {/* Cross-Service Workflow Launcher Modal */}
+        {workflowModalOpen && (
+          <div className="ns-import-modal-backdrop" onClick={() => setWorkflowModalOpen(false)}>
+            <form className="ns-import-modal" onClick={(e) => e.stopPropagation()} onSubmit={handleLaunchWorkflowPlan}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: "1rem" }}>Cross-Service Workflow Planner</h2>
+                  <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "var(--ns-muted)" }}>
+                    Builds a step-by-step execution plan and credit ceiling. No credits are spent without your explicit approval.
+                  </p>
+                </div>
+                <button type="button" className="ns-llm-icon-btn" onClick={() => setWorkflowModalOpen(false)} aria-label="Close">
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div style={{ display: "grid", gap: 10 }}>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+                  <span>Workflow Template</span>
+                  <select
+                    className="ps-select"
+                    value={workflowDraft.templateId}
+                    onChange={(e) => setWorkflowDraft((p) => ({ ...p, templateId: e.target.value }))}
+                  >
+                    {(workflowTemplates.length > 0 ? workflowTemplates : [
+                      { id: "website_health", label: "Website Health Report", summary: "Performance + Regional Uptime + SSL + Browser Inspection" },
+                      { id: "competitor_intelligence", label: "Competitor Intelligence", summary: "Public Data + E-commerce + Content Change" },
+                      { id: "market_research", label: "Market Research", summary: "Multi-page Research + Seller Comparison + Export" },
+                      { id: "regional_experience", label: "Regional Experience Report", summary: "Performance + Regional Uptime + Browser Inspection" },
+                      { id: "business_monitoring", label: "Business Monitoring", summary: "Recurring Change, E-commerce, Uptime & SSL alerts" },
+                    ]).map((wf) => (
+                      <option key={wf.id} value={wf.id}>{wf.label}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+                  <span>Target HTTPS URL(s) (comma-separated)</span>
+                  <input
+                    className="ps-input"
+                    required
+                    placeholder="https://example.com"
+                    value={workflowDraft.targetUrl}
+                    onChange={(e) => setWorkflowDraft((p) => ({ ...p, targetUrl: e.target.value }))}
+                  />
+                </label>
+
+                <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+                  <span>Objective</span>
+                  <input
+                    className="ps-input"
+                    placeholder="e.g., Check website health, rendering issues, and TLS posture from Pakistan"
+                    value={workflowDraft.objective}
+                    onChange={(e) => setWorkflowDraft((p) => ({ ...p, objective: e.target.value }))}
+                  />
+                </label>
+
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <label style={{ display: "grid", gap: 4, fontSize: "0.8rem", flex: 1, minWidth: 150 }}>
+                    <span>Target Region(s)</span>
+                    <input
+                      className="ps-input"
+                      value={workflowDraft.targetRegion}
+                      onChange={(e) => setWorkflowDraft((p) => ({ ...p, targetRegion: e.target.value }))}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 4, fontSize: "0.8rem", width: 150 }}>
+                    <span>Max Credits (optional)</span>
+                    <input
+                      className="ps-input"
+                      type="number"
+                      min={0}
+                      max={10000}
+                      placeholder="Auto"
+                      value={workflowDraft.maxEstimatedCredits}
+                      onChange={(e) => setWorkflowDraft((p) => ({ ...p, maxEstimatedCredits: e.target.value }))}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+                <button type="button" className="ns-ai-btn secondary sm" onClick={() => setWorkflowModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="ns-ai-btn primary sm" disabled={workflowSubmitting || !workflowDraft.targetUrl.trim()}>
+                  {workflowSubmitting ? "Planning..." : "Create Execution Plan"}
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </div>

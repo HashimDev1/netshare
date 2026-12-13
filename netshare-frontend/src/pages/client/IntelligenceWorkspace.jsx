@@ -33,6 +33,7 @@ import {
   Wrench,
 } from "lucide-react";
 import {
+  analyzeIntelligenceProject,
   approveIntelligenceRequest,
   askIntelligenceAgent,
   askIntelligenceAgentStream,
@@ -98,18 +99,28 @@ const escapeDocHtml = (s) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+const parseHeadingLevelNum = (lvl) => {
+  const m = /(\d)/.exec(String(lvl || '2'));
+  const n = m ? Number(m[1]) : 2;
+  return Number.isFinite(n) ? Math.min(6, Math.max(1, n)) : 2;
+};
+
 const buildPublicFetchFromDocument = (doc) => {
   if (!doc) return null;
   const isHtml = doc.documentType === "html" || String(doc.contentType || "").toLowerCase().includes("html");
   const isJson = doc.documentType === "json" || String(doc.contentType || "").toLowerCase().includes("json");
-  const raw = doc.plainText || (doc.paragraphs || []).map((p) => p.text).join("\n\n") || "";
+  const rawHtml = typeof doc.rawHtmlSnapshot === "string" && doc.rawHtmlSnapshot.trim() ? doc.rawHtmlSnapshot : null;
+  const raw = rawHtml || doc.plainText || (doc.paragraphs || []).map((p) => p.text).join("\n\n") || "";
   const mediaType = isHtml ? "text/html" : isJson ? "application/json" : "text/plain";
-  const hasHtmlMarkup = /<(?:html|body|article|main|p|h1|table)\b/i.test(raw);
+  const hasHtmlMarkup = Boolean(rawHtml) || /<(?:html|body|article|main|p|h1|table)\b/i.test(raw);
   let content = raw;
   if (isHtml && !hasHtmlMarkup) {
     const headingsHtml = (doc.headings || [])
       .slice(0, 20)
-      .map((h) => `<h${Math.min(6, Math.max(1, Number(h.level || 2)))}>${escapeDocHtml(h.text)}</h${Math.min(6, Math.max(1, Number(h.level || 2)))}>`)
+      .map((h) => {
+        const level = parseHeadingLevelNum(h?.level);
+        return `<h${level}>${escapeDocHtml(h?.text || "")}</h${level}>`;
+      })
       .join("");
     const paraHtml = (doc.paragraphs || []).length > 0
       ? doc.paragraphs.map((p) => `<p>${escapeDocHtml(p.text)}</p>`).join("")
@@ -202,6 +213,23 @@ export default function IntelligenceWorkspace() {
   const [busyAction, setBusyAction] = useState("");
   const [exportBusyFormat, setExportBusyFormat] = useState("");
   const [autoApproveForm, setAutoApproveForm] = useState({ enabled: false, spendingLimitCredits: 15, largeSpendThresholdCredits: 100 });
+  const [aiSynthesis, setAiSynthesis] = useState(null);
+  const [aiSynthesisBusy, setAiSynthesisBusy] = useState(false);
+
+  const handleRunProjectSynthesis = async (force = false) => {
+    if (!id || id === "new") return;
+    setAiSynthesisBusy(true);
+    setError("");
+    try {
+      const res = await analyzeIntelligenceProject(id, force);
+      setAiSynthesis(res);
+      setNotice(res.cached ? "Loaded cached project synthesis matching current evidence revision." : "Generated fresh project synthesis.");
+    } catch (err) {
+      setError(extractIntelligenceApiError(err, "Project synthesis could not be generated."));
+    } finally {
+      setAiSynthesisBusy(false);
+    }
+  };
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chatBottomRef = useRef(null);
@@ -1949,6 +1977,14 @@ export default function IntelligenceWorkspace() {
                 <div className="ns-ai-pill-row">
                   <button
                     type="button"
+                    className="ns-ai-btn primary sm"
+                    disabled={aiSynthesisBusy || documents.length === 0}
+                    onClick={() => handleRunProjectSynthesis(Boolean(aiSynthesis))}
+                  >
+                    <Sparkles size={12} /> {aiSynthesisBusy ? "Synthesizing..." : (aiSynthesis ? "Refresh Synthesis" : "Synthesize Findings")}
+                  </button>
+                  <button
+                    type="button"
                     className="ns-ai-btn secondary sm"
                     disabled={compareBusy}
                     onClick={() => loadComparison(compareProjectId)}
@@ -1978,6 +2014,32 @@ export default function IntelligenceWorkspace() {
                   <strong>Source Comparison Snapshot:</strong> {docComparison.summary || `${docComparison.comparableCount || docComparison.items?.length || 0} comparable items indexed across sources.`}
                 </div>
               )}
+              {(aiSynthesis?.analysis || project.aiAnalysisCache?.summary) && (() => {
+                const synth = aiSynthesis?.analysis || project.aiAnalysisCache?.summary;
+                return (
+                  <div style={{ marginTop: 12, padding: 12, borderRadius: 10, background: "rgba(15,23,42,0.55)", border: "1px solid var(--ns-border)", display: "grid", gap: 8 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                      <strong style={{ fontSize: "0.88rem" }}>Project-Wide Objective Synthesis</strong>
+                      <span className="ns-ai-chip cyan">
+                        {aiSynthesis?.cached ? "Cached revision" : (synth.mode || "grounded")} · {(synth.citations || []).length} sources
+                      </span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: "0.84rem", color: "#e2e8f0" }}>{synth.executiveSummary}</p>
+                    {Array.isArray(synth.keyFindings) && synth.keyFindings.length > 0 && (
+                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: "0.82rem", color: "#cbd5e1", display: "grid", gap: 4 }}>
+                        {synth.keyFindings.slice(0, 6).map((kf, idx) => (
+                          <li key={idx}>
+                            {kf.finding || String(kf)}
+                            {kf.sourceUrl && (
+                              <> — <a href={kf.sourceUrl} target="_blank" rel="noopener noreferrer" style={{ color: "#7dd3fc" }}>{kf.sourceTitle || kf.sourceUrl}</a></>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {(latestAssistantMsg || documents.length > 0 || datasetProducts.length > 0) && (
@@ -2236,6 +2298,11 @@ export default function IntelligenceWorkspace() {
                       <td>
                         <div style={{ fontWeight: 600 }}>{item.title || item.url}</div>
                         <div style={{ fontSize: "0.76rem", color: "#7dd3fc", wordBreak: "break-all" }}>{item.url}</div>
+                        {(item.relevanceReason || item.linkPurpose) && (
+                          <div style={{ fontSize: "0.72rem", color: "var(--ns-muted)", marginTop: 2 }}>
+                            {item.linkPurpose ? `${item.linkPurpose}` : ""}{item.relevanceScore ? ` · score ${item.relevanceScore}` : ""}{item.relevanceReason ? ` · ${item.relevanceReason}` : ""}
+                          </div>
+                        )}
                       </td>
                       <td>{item.category}</td>
                       <td>{item.depth}</td>

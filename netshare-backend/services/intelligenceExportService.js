@@ -1244,7 +1244,8 @@ export const generateUniversalAgentSessionExport = async ({
   format = 'pdf',
   includeAiAnalysis = true,
 }) => {
-  if (!['pdf', 'html', 'json', 'csv', 'markdown', 'txt'].includes(format)) {
+  const normalizedFormat = format === 'md' ? 'markdown' : String(format || 'pdf').toLowerCase();
+  if (!['pdf', 'html', 'json', 'csv', 'markdown', 'txt'].includes(normalizedFormat)) {
     throw fail('Unsupported export format. Allowed: pdf, html, json, csv, markdown, txt.');
   }
   const session = await AgentSession.findOne({ _id: sessionId, clientId }).lean();
@@ -1272,18 +1273,22 @@ export const generateUniversalAgentSessionExport = async ({
     }).catch(() => null),
   ]);
 
+  const wf = session.workflowConfig && typeof session.workflowConfig === 'object' ? session.workflowConfig : {};
   const syntheticProject = {
     _id: projects[0]?._id || session._id,
     title: session.title || (projects.length ? projects.map((p) => p.title).join(' vs ') : 'Universal AI Agent Intelligence Brief'),
     objective: session.objective || (projects.map((p) => p.objective).filter(Boolean).join(' | ')) || 'Cross-service distributed research synthesis.',
-    startUrl: projects[0]?.startUrl || 'https://netshare.local/agent',
+    startUrl: projects[0]?.startUrl || wf.targetUrls?.[0] || 'https://netshare.local/agent',
     seedDomain: projects[0]?.seedDomain || '',
     allowedDomains: projects.flatMap((p) => p.allowedDomains || []),
-    collectionMode: projects[0]?.collectionMode || 'controlled',
+    collectionMode: projects[0]?.collectionMode || (wf.templateId || 'controlled'),
     maxPages: projects.reduce((sum, p) => sum + (p.maxPages || 0), 0),
     crawlDepth: projects[0]?.crawlDepth ?? 1,
-    targetRegion: [...new Set(projects.map((p) => p.targetRegion).filter(Boolean))].join(', ') || 'Multi-Region',
-    maxCreditBudget: projects.reduce((sum, p) => sum + (p.maxCreditBudget || 0), 0),
+    targetRegion: [...new Set([
+      ...projects.map((p) => p.targetRegion).filter(Boolean),
+      ...(Array.isArray(wf.targetRegions) ? wf.targetRegions : []),
+    ])].join(', ') || 'Multi-Region',
+    maxCreditBudget: wf.maxEstimatedCredits ?? projects.reduce((sum, p) => sum + (p.maxCreditBudget || 0), 0),
     spentCredits: projects.reduce((sum, p) => sum + (p.spentCredits || 0), 0),
     createdAt: session.createdAt,
     lastCollectionAt: projects.map((p) => p.lastCollectionAt).filter(Boolean).sort().pop() || session.updatedAt,
@@ -1298,13 +1303,50 @@ export const generateUniversalAgentSessionExport = async ({
     dataset,
   });
 
+  const planSteps = Array.isArray(session.researchPlan) ? session.researchPlan : [];
+  const invokedTools = [...new Set((session.toolInvocations || []).filter((t) => t.allowed !== false).map((t) => t.toolName))];
+  const servicesUsed = [...new Set([
+    ...(Array.isArray(wf.services) ? wf.services : []),
+    ...invokedTools,
+  ])];
+  const lastAssistantMsg = [...(session.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content);
+  const unifiedSummary = {
+    customerObjective: report.researchObjective,
+    executiveConclusion: lastAssistantMsg?.content
+      ? String(lastAssistantMsg.content).slice(0, 1200)
+      : report.executiveSummary,
+    servicesUsed,
+    keyFindings: Array.isArray(report.keyFindings) ? report.keyFindings : [],
+    comparisons: Array.isArray(report.comparisons) ? report.comparisons : [],
+    evidence: Array.isArray(report.evidenceReferences) ? report.evidenceReferences : [],
+    recommendedActions: Array.isArray(report.recommendations) ? report.recommendations : [],
+    collectionConditions: {
+      workflowTemplate: wf.templateLabel || wf.templateId || 'Custom / Conversational',
+      regions: syntheticProject.targetRegion,
+      targetUrls: wf.targetUrls || projects.map((p) => p.startUrl).filter(Boolean),
+      runStatus: session.runStatus,
+    },
+    limitations: [
+      ...(Array.isArray(report.risksAndLimitations) ? report.risksAndLimitations : []),
+      ...(Array.isArray(wf.executionConstraints) ? wf.executionConstraints : []),
+    ],
+    actualExecutionCoverage: {
+      plannedStepsTotal: planSteps.length,
+      completedSteps: planSteps.filter((s) => s.status === 'completed').length,
+      documentsCollected: docs.length,
+      invokedToolsCount: invokedTools.length,
+      maxEstimatedCredits: syntheticProject.maxCreditBudget || 0,
+      spentCredits: syntheticProject.spentCredits || 0,
+    },
+  };
+
   const baseName = safeFilenameBase(syntheticProject.title);
   let bytes;
   let contentType;
   let ext;
   const resolvedVariant = 'session-report';
 
-  if (format === 'json') {
+  if (normalizedFormat === 'json') {
     ext = 'json';
     contentType = 'application/json; charset=utf-8';
     bytes = Buffer.from(JSON.stringify({
@@ -1312,6 +1354,7 @@ export const generateUniversalAgentSessionExport = async ({
       generatedAt: report.generatedAt,
       sessionId: String(session._id),
       importedProjects: projects.map((p) => ({ id: String(p._id), title: p.title, startUrl: p.startUrl, objective: p.objective })),
+      unifiedSummary,
       report,
       conversationMessages: (session.messages || []).map((m) => ({
         role: m.role,
@@ -1321,7 +1364,7 @@ export const generateUniversalAgentSessionExport = async ({
         createdAt: m.createdAt || null,
       })),
     }, null, 2), 'utf8');
-  } else if (format === 'csv') {
+  } else if (normalizedFormat === 'csv') {
     ext = 'csv';
     contentType = 'text/csv; charset=utf-8';
     const res = buildDocumentCsv({
@@ -1332,38 +1375,58 @@ export const generateUniversalAgentSessionExport = async ({
       variant: 'auto',
     });
     bytes = Buffer.from(`\uFEFF${res.csv}`, 'utf8');
-  } else if (format === 'pdf') {
+  } else if (normalizedFormat === 'pdf') {
     ext = 'pdf';
     contentType = 'application/pdf';
     bytes = await renderPdfBuffer({ project: syntheticProject, docs, frontier, latestAiSummary, report });
-  } else if (format === 'html') {
+  } else if (normalizedFormat === 'html') {
     ext = 'html';
     contentType = 'text/html; charset=utf-8';
     const msgsHtml = (session.messages || [])
       .map((m) => `<div style="margin:12px 0;padding:12px;border:1px solid #cbd5e1;border-radius:8px;"><strong>${escapeHtml(m.role.toUpperCase())}</strong><pre style="white-space:pre-wrap;font-family:inherit;">${escapeHtml(m.content || '')}</pre></div>`)
       .join('');
-    const fullHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(syntheticProject.title)}</title><style>body{font-family:system-ui,sans-serif;max-width:980px;margin:32px auto;padding:0 20px;color:#0f172a}section{margin-bottom:24px}</style></head><body><h1>${escapeHtml(syntheticProject.title)}</h1><p>${escapeHtml(report.researchObjective)}</p><section><h2>Executive Summary</h2><p>${escapeHtml(report.executiveSummary)}</p></section><section><h2>Recommendations</h2><ul>${report.recommendations.map((r) => `<li>${escapeHtml(r)}</li>`).join('')}</ul></section><section><h2>Conversation Transcript</h2>${msgsHtml}</section></body></html>`;
+    const findingsHtml = unifiedSummary.keyFindings.length
+      ? `<ul>${unifiedSummary.keyFindings.slice(0, 15).map((f) => `<li><strong>${escapeHtml(f.title || f.topic || 'Finding')}:</strong> ${escapeHtml(f.summary || f.detail || JSON.stringify(f))}</li>`).join('')}</ul>`
+      : '<p>No structured findings extracted yet.</p>';
+    const fullHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(syntheticProject.title)}</title><style>body{font-family:system-ui,sans-serif;max-width:980px;margin:32px auto;padding:0 20px;color:#0f172a}section{margin-bottom:24px}.meta{color:#475569;font-size:13px}</style></head><body><h1>${escapeHtml(syntheticProject.title)}</h1><p class="meta">Regions: ${escapeHtml(unifiedSummary.collectionConditions.regions)} | Services: ${escapeHtml(servicesUsed.join(', ') || 'Conversation')} | Steps Completed: ${unifiedSummary.actualExecutionCoverage.completedSteps}/${unifiedSummary.actualExecutionCoverage.plannedStepsTotal}</p><section><h2>1. Customer Objective</h2><p>${escapeHtml(unifiedSummary.customerObjective)}</p></section><section><h2>2. Executive Conclusion</h2><pre style="white-space:pre-wrap;font-family:inherit;">${escapeHtml(unifiedSummary.executiveConclusion)}</pre></section><section><h2>3. Key Findings</h2>${findingsHtml}</section><section><h2>4. Recommended Actions</h2><ul>${unifiedSummary.recommendedActions.map((r) => `<li>${escapeHtml(r)}</li>`).join('')}</ul></section><section><h2>5. Limitations & Conditions</h2><ul>${unifiedSummary.limitations.map((l) => `<li>${escapeHtml(l)}</li>`).join('') || '<li>None recorded.</li>'}</ul></section><section><h2>6. Conversation Transcript</h2>${msgsHtml}</section></body></html>`;
     bytes = Buffer.from(fullHtml, 'utf8');
   } else {
-    ext = format === 'markdown' ? 'md' : 'txt';
-    contentType = format === 'markdown' ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8';
+    ext = normalizedFormat === 'markdown' ? 'md' : 'txt';
+    contentType = normalizedFormat === 'markdown' ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8';
     const md = [
       `# ${syntheticProject.title}`,
       ``,
-      `## Executive Summary`,
-      report.executiveSummary,
+      `## 1. Customer Objective`,
+      unifiedSummary.customerObjective,
       ``,
-      `## Research Objective`,
-      report.researchObjective,
+      `## 2. Executive Conclusion`,
+      unifiedSummary.executiveConclusion,
       ``,
-      `## Conversation Findings`,
+      `## 3. Services Used`,
+      servicesUsed.length ? servicesUsed.map((s) => `- ${s}`).join('\n') : '- AI Conversational Synthesis',
+      ``,
+      `## 4. Collection Conditions & Coverage`,
+      `- Workflow: ${unifiedSummary.collectionConditions.workflowTemplate}`,
+      `- Regions: ${unifiedSummary.collectionConditions.regions}`,
+      `- Documents Collected: ${unifiedSummary.actualExecutionCoverage.documentsCollected}`,
+      `- Steps Completed: ${unifiedSummary.actualExecutionCoverage.completedSteps}/${unifiedSummary.actualExecutionCoverage.plannedStepsTotal}`,
+      ``,
+      `## 5. Key Findings`,
+      ...(unifiedSummary.keyFindings.length
+        ? unifiedSummary.keyFindings.slice(0, 15).map((f) => `- **${f.title || f.topic || 'Finding'}:** ${f.summary || f.detail || ''}`)
+        : ['- See conversation findings below.']),
+      ``,
+      `## 6. Recommended Actions`,
+      ...(unifiedSummary.recommendedActions.length ? unifiedSummary.recommendedActions.map((r) => `- ${r}`) : ['- None recorded.']),
+      ``,
+      `## 7. Conversation Findings`,
       ...(session.messages || []).map((m) => `### ${m.role.toUpperCase()}\n${m.content || ''}\n`),
       ``,
-      `## Sources (${report.evidenceReferences.length})`,
-      ...report.evidenceReferences.slice(0, 30).map((e) => `- ${e.title} (${e.url})`),
+      `## 8. Evidence Sources (${unifiedSummary.evidence.length})`,
+      ...unifiedSummary.evidence.slice(0, 30).map((e) => `- ${e.title} (${e.url})`),
       ``,
-      `## Limitations`,
-      ...(report.risksAndLimitations.length ? report.risksAndLimitations : ['None recorded.']),
+      `## 9. Limitations`,
+      ...(unifiedSummary.limitations.length ? unifiedSummary.limitations.map((l) => `- ${l}`) : ['- None recorded.']),
     ].join('\n');
     bytes = Buffer.from(md, 'utf8');
   }
@@ -1377,7 +1440,7 @@ export const generateUniversalAgentSessionExport = async ({
   const storageKey = `exports/sessions/${session._id}/${exportId}.${ext}`;
   const stored = await getIntelligenceObjectStore().put(storageKey, bytes, {
     sessionId: String(session._id),
-    format,
+    format: normalizedFormat,
     variant: resolvedVariant,
   });
 
@@ -1386,7 +1449,7 @@ export const generateUniversalAgentSessionExport = async ({
     projectId: projects[0]?._id || null,
     sessionId: session._id,
     clientId,
-    format,
+    format: normalizedFormat,
     variant: resolvedVariant,
     filename,
     contentType,

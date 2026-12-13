@@ -97,17 +97,24 @@ export const certStatusLabel = status => ({
   expiring_soon: 'Expiring soon',
   expired: 'Expired',
   untrusted: 'Untrusted / Mismatch',
+  hostname_mismatch: 'Hostname mismatch',
+  untrusted_chain: 'Untrusted chain',
+  self_signed: 'Self-signed certificate',
+  renewed: 'Certificate renewed',
   changed: 'Fingerprint changed',
   failed: 'Probe failed',
+  tls_handshake_failure: 'TLS handshake failed',
+  unreachable: 'Host unreachable',
 }[status] || status || 'Unknown');
 
 export const summarizeSslMonitors = monitors => {
   const list = Array.isArray(monitors) ? monitors : [];
+  const attentionSet = new Set(['expiring_soon', 'expired', 'untrusted', 'changed', 'hostname_mismatch', 'untrusted_chain', 'self_signed']);
   return {
     total: list.length,
     active: list.filter(m => m.status === 'active').length,
     healthy: list.filter(m => m.lastCertificateStatus === 'valid').length,
-    alerts: list.filter(m => ['expiring_soon', 'expired', 'untrusted', 'changed'].includes(m.lastCertificateStatus)).length,
+    alerts: list.filter(m => attentionSet.has(m.lastAnalysisStatus || m.lastCertificateStatus)).length,
     checks: list.reduce((sum, m) => sum + Number(m.completedRuns || 0), 0),
     credits: list.reduce((sum, m) => sum + Number(m.spentCredits || 0), 0),
   };
@@ -117,7 +124,7 @@ export const actualRefundCredits = payload =>
   Number.isFinite(Number(payload?.monitor?.refundedCredits)) ? Number(payload.monitor.refundedCredits) : null;
 
 export const classifySslHealth = monitor => {
-  const status = monitor?.lastCertificateStatus || 'pending';
+  const status = monitor?.lastAnalysisStatus || monitor?.lastCertificateStatus || 'pending';
   const err = String(monitor?.lastErrorReason || '').toLowerCase();
   const days = monitor?.lastDaysRemaining;
 
@@ -147,44 +154,61 @@ export const classifySslHealth = monitor => {
       action: 'Issue and deploy a renewed TLS certificate on the origin server or CDN immediately, then run or wait for the next verification check.',
     };
   }
-  if (status === 'untrusted') {
-    const isMismatch = /mismatch|hostname|subject.*name/i.test(err);
+  if (status === 'hostname_mismatch' || (status === 'untrusted' && /mismatch|hostname|subject.*name|san/i.test(err))) {
+    return {
+      severity: 'critical',
+      headline: 'Domain name does not match certificate SANs',
+      summary: monitor?.lastErrorReason || 'The certificate Subject Alternative Names do not authorize the requested hostname.',
+      action: `Ensure the certificate includes "${monitor?.hostname || 'this domain'}" in its Subject Alternative Names (SANs) or check virtual-host SNI routing.`,
+    };
+  }
+  if (status === 'self_signed') {
+    return {
+      severity: 'critical',
+      headline: 'Self-signed certificate detected',
+      summary: monitor?.lastErrorReason || 'The server presented a self-signed certificate not issued by a trusted public CA.',
+      action: 'Replace the self-signed certificate with a valid certificate from a publicly trusted Certificate Authority (e.g., Let’s Encrypt, DigiCert).',
+    };
+  }
+  if (status === 'untrusted' || status === 'untrusted_chain') {
     const isNotYet = /not yet valid|notyetvalid/i.test(err);
     return {
       severity: 'critical',
-      headline: isMismatch
-        ? 'Domain name does not match certificate'
-        : isNotYet
-          ? 'Certificate start date is in the future'
-          : 'Certificate chain is not trusted by mobile devices',
+      headline: isNotYet ? 'Certificate start date is in the future' : 'Certificate chain is not trusted by mobile devices',
       summary: monitor?.lastErrorReason || 'The TLS handshake rejected the certificate chain presented on port 443.',
-      action: isMismatch
-        ? `Ensure the certificate includes "${monitor?.hostname || 'this domain'}" in its Subject Alternative Names (SANs) or check virtual-host SNI routing.`
-        : isNotYet
-          ? 'Check the certificate valid-from timestamp and origin server clock synchronization (NTP).'
-          : 'Replace self-signed certificates with a public CA certificate (e.g., Let’s Encrypt, DigiCert) and install any missing intermediate CA certificates.',
+      action: isNotYet
+        ? 'Check the certificate valid-from timestamp and origin server clock synchronization (NTP).'
+        : 'Install any missing intermediate CA certificates or replace untrusted certificates with a public CA certificate.',
+    };
+  }
+  if (status === 'renewed') {
+    return {
+      severity: 'healthy',
+      headline: 'Certificate renewed with extended validity',
+      summary: `A new trusted certificate fingerprint was deployed and expiration is now ${days ?? 'extended'} day(s) away.`,
+      action: 'Verify expected deployment notes; no remediation required if this renewal was scheduled.',
     };
   }
   if (status === 'changed') {
     return {
       severity: 'warning',
-      headline: 'SHA-256 certificate fingerprint changed',
-      summary: 'A new certificate was served compared to the previous check (often a renewal or proxy swap).',
-      action: 'Confirm this change matches an expected certificate renewal or CDN switch. If unexpected, inspect your DNS and server TLS configuration.',
+      headline: 'SHA-256 certificate fingerprint changed unexpectedly',
+      summary: 'A different certificate fingerprint was served compared to the prior check without an extended validity renewal.',
+      action: 'Confirm this change matches an authorized certificate replacement or CDN switch. If unexpected, inspect DNS and origin TLS configuration.',
     };
   }
-  if (status === 'failed') {
+  if (status === 'failed' || status === 'tls_handshake_failure' || status === 'unreachable') {
     return {
       severity: 'critical',
-      headline: 'TLS probe could not reach port 443',
+      headline: status === 'unreachable' ? 'Target host unreachable on port 443' : 'TLS handshake could not complete',
       summary: monitor?.lastErrorReason || 'The regional node could not finish the TLS handshake.',
-      action: 'Check that the domain resolves publicly via DNS, accepts connections on TCP port 443, and is not blocking mobile residential connections.',
+      action: 'Check that the domain resolves publicly via DNS, accepts connections on TCP port 443, and is not blocking residential mobile nodes.',
     };
   }
   return {
     severity: 'neutral',
     headline: 'Awaiting first TLS certificate inspection',
     summary: 'The monitor is queued for execution on an available residential node in the target region.',
-    action: 'Wait for the first scheduled check to record full issuer, validity dates, and fingerprint details.',
+    action: 'Wait for the first scheduled check or click Check Now to record issuer, SANs, validity dates, and fingerprint details.',
   };
 };

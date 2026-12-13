@@ -11,6 +11,8 @@ import {
   failTask,
   estimateTaskCost,
   downloadTaskReport,
+  getTaskGroupComparison,
+  compareBrowserInspectionTasks,
   rateTaskNode,
 } from "../controllers/taskController.js";
 import { protect } from "../middleware/authMiddleware.js";
@@ -77,6 +79,9 @@ router.get(
 );
 
 router.get('/results', protect, allowRoles('platform_client', 'both'), getClientResults);
+router.get("/:id/group-comparison", protect, getTaskGroupComparison);
+router.get("/:id/browser-compare", protect, compareBrowserInspectionTasks);
+router.get("/:id/report", protect, downloadTaskReport);
 router.get("/:id/report.csv", protect, downloadTaskReport);
 
 router.post(

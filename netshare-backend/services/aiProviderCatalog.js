@@ -34,10 +34,11 @@ export const AI_PROVIDER_MODELS = Object.freeze({
       label: 'Gemini 3.5 Flash-Lite',
       family: 'Gemini 3.5',
       provider: 'gemini',
-      capabilities: ['general', 'fast', 'documents', 'structured', 'reasoning', 'reports', 'tools'],
+      capabilities: ['general', 'fast', 'documents', 'structured', 'reasoning', 'reports', 'tools', 'vision'],
       supportsTools: true,
       supportsJson: true,
       supportsStreaming: true,
+      supportsVision: true,
       contextWindow: 1000000,
       freeTier: true,
     },
@@ -46,10 +47,11 @@ export const AI_PROVIDER_MODELS = Object.freeze({
       label: 'Gemini 3.1 Flash-Lite',
       family: 'Gemini 3.1',
       provider: 'gemini',
-      capabilities: ['general', 'fast', 'structured', 'tools'],
+      capabilities: ['general', 'fast', 'structured', 'tools', 'vision'],
       supportsTools: true,
       supportsJson: true,
       supportsStreaming: true,
+      supportsVision: true,
       contextWindow: 1000000,
       freeTier: true,
     },
@@ -58,10 +60,11 @@ export const AI_PROVIDER_MODELS = Object.freeze({
       label: 'Gemini 3.1 Pro',
       family: 'Gemini 3.1',
       provider: 'gemini',
-      capabilities: ['reasoning', 'documents', 'comparison', 'reports', 'tools'],
+      capabilities: ['reasoning', 'documents', 'comparison', 'reports', 'tools', 'vision'],
       supportsTools: true,
       supportsJson: true,
       supportsStreaming: true,
+      supportsVision: true,
       contextWindow: 1000000,
       freeTier: true,
     },
@@ -70,10 +73,11 @@ export const AI_PROVIDER_MODELS = Object.freeze({
       label: 'Gemini Flash Latest',
       family: 'Gemini Flash',
       provider: 'gemini',
-      capabilities: ['general', 'documents', 'tools'],
+      capabilities: ['general', 'documents', 'tools', 'vision'],
       supportsTools: true,
       supportsJson: true,
       supportsStreaming: true,
+      supportsVision: true,
       contextWindow: 1000000,
       freeTier: true,
     },
@@ -477,6 +481,10 @@ const TASK_ROUTING_PRIORITIES = {
     ['cloudflare', '@cf/openai/gpt-oss-120b'],
     ['cloudflare', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'],
   ],
+  vision_analysis: [
+    ['gemini', 'primary'],
+    ['gemini', 'fast'],
+  ],
 };
 
 const resolveSlotModel = (provider, slot, aiConfig) => {
@@ -513,6 +521,7 @@ export const buildRoutingCandidates = ({
   taskType = 'general_conversation',
   requiresTools = false,
   requiresJson = false,
+  requiresVision = false,
   aiConfig = config.aiProvider,
   isCandidateEligible = () => true,
 }) => {
@@ -532,6 +541,7 @@ export const buildRoutingCandidates = ({
     const spec = findModelSpec(provider, model);
     if (requiresTools && spec && spec.supportsTools === false) return;
     if (requiresJson && spec && spec.supportsJson === false) return;
+    if (requiresVision && (!spec || spec.supportsVision !== true)) return;
     if (!isCandidateEligible(provider, model, creds)) return;
     seen.add(key);
     list.push({

@@ -25,7 +25,10 @@ const testingTaskSchema = new mongoose.Schema(
       trim: true,
     },
 
-    method: { type: String, enum: ["GET"], default: "GET" },
+    method: { type: String, enum: ["GET", "HEAD"], default: "GET" },
+
+    timeoutMs: { type: Number, min: 1000, max: 30000, default: 25000 },
+    repeatIntervalMs: { type: Number, min: 0, max: 10000, default: 0 },
 
     serviceType: {
       type: String,

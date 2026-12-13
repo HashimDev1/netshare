@@ -705,6 +705,8 @@ class _AndroidRoutePeer {
       final result = await TaskExecutorService.executeRequestBatch(
         executionLimit: task.executionLimit,
         timeoutMs: task.timeoutMs,
+        repeatIntervalMs: task.repeatIntervalMs,
+        stopOnFailure: task.serviceType != 'performance_testing',
         execute: (remainingMs) =>
             TaskExecutorService.executeHttpPerformanceTest(
               task.targetUrl,

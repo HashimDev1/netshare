@@ -1043,7 +1043,27 @@ const parseJsonResponseOrThrow = async (res, providerLabel) => {
   }
 };
 
-const sleepWithMs = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const sleepWithMs = (ms, abortSignal = null) => new Promise((resolve, reject) => {
+  if (abortSignal?.aborted) {
+    const err = new Error('Agent generation cancelled by client.');
+    err.name = 'AbortError';
+    err.code = 'AGENT_CANCELLED';
+    return reject(err);
+  }
+  let timer = null;
+  const onAbort = () => {
+    if (timer) clearTimeout(timer);
+    const err = new Error('Agent generation cancelled by client.');
+    err.name = 'AbortError';
+    err.code = 'AGENT_CANCELLED';
+    reject(err);
+  };
+  timer = setTimeout(() => {
+    abortSignal?.removeEventListener?.('abort', onAbort);
+    resolve();
+  }, ms);
+  abortSignal?.addEventListener?.('abort', onAbort, { once: true });
+});
 
 const parseSseChatStream = async (res, fallbackModel, onTokenDelta) => {
   const reader = res.body?.getReader?.();
@@ -1569,7 +1589,20 @@ const invokeGeminiTurn = async ({
     if (!m) continue;
     if (m.role === 'user') {
       activeGeminiCallNames = new Set();
-      contents.push({ role: 'user', parts: [{ text: String(m.content || '') }] });
+      const parts = [{ text: String(m.content || '') }];
+      if (Array.isArray(m.images)) {
+        for (const img of m.images.slice(0, 2)) {
+          if (img?.base64Data) {
+            parts.push({
+              inlineData: {
+                mimeType: String(img.mimeType || 'image/png'),
+                data: String(img.base64Data),
+              },
+            });
+          }
+        }
+      }
+      contents.push({ role: 'user', parts });
     } else if (m.role === 'assistant') {
       let parts = [];
       if (Array.isArray(m.geminiParts) && m.geminiParts.length > 0) {
@@ -1872,12 +1905,16 @@ export const runExternalLlmToolTurn = async ({
   abortSignal = null,
   onTokenDelta = null,
   taskType = 'general_conversation',
+  requiresVision = false,
   overrideConfig = null,
 }) => {
   const baseAi = config.aiProvider || {};
   const mergedAi = overrideConfig
     ? { ...baseAi, apiKey: undefined, baseUrl: undefined, model: undefined, ...overrideConfig }
     : baseAi;
+  const needsVision = Boolean(
+    requiresVision || messages.some((m) => Array.isArray(m?.images) && m.images.length > 0)
+  );
 
   // Enforce free-only / deprecated validation cleanly when selecting explicit NetShare models
   const selCheck = validateRequestedModelSelection({
@@ -2068,9 +2105,10 @@ export const runExternalLlmToolTurn = async ({
   const candidates = buildRoutingCandidates({
     requestedProvider: requestedProv,
     requestedModel,
-    taskType,
+    taskType: needsVision ? 'vision_analysis' : taskType,
     requiresTools,
     requiresJson,
+    requiresVision: needsVision,
     aiConfig: mergedAi,
     isCandidateEligible: (prov, model) => {
       if (providerAuthFailures.has(prov)) return false;
@@ -2082,6 +2120,11 @@ export const runExternalLlmToolTurn = async ({
   });
 
   if (candidates.length === 0) {
+    if (needsVision) {
+      const err = new Error('No vision-capable external AI provider (e.g. Gemini) is configured or eligible.');
+      err.code = 'VISION_UNSUPPORTED';
+      throw err;
+    }
     const anyConfigured = ['gemini', 'groq', 'cloudflare', 'cohere']
       .some((p) => getProviderCredentials(p, mergedAi)?.configured);
     if (!anyConfigured) {
@@ -2197,7 +2240,7 @@ export const runExternalLlmToolTurn = async ({
           break;
         }
         const delayMs = Math.min(2000, err?.retryAfterMs ?? ((mergedAi.retryBaseDelayMs ?? 350) * (2 ** attempt)));
-        if (delayMs > 0) await sleepWithMs(delayMs);
+        if (delayMs > 0) await sleepWithMs(delayMs, abortSignal);
       } finally {
         runtimeDiagnostics.activeLlmCalls = Math.max(0, runtimeDiagnostics.activeLlmCalls - 1);
       }

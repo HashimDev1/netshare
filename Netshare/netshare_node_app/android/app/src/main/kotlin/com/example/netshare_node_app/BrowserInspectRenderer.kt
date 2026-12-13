@@ -9,9 +9,12 @@ import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.ServiceWorkerClient
 import android.webkit.ServiceWorkerController
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -119,6 +122,9 @@ object BrowserInspectRenderer {
             ?: emptyList()
         val width = ((args["width"] as? Number)?.toInt() ?: 1365).coerceIn(320, 1920)
         val height = ((args["height"] as? Number)?.toInt() ?: 768).coerceIn(320, 2160)
+        val deviceScaleFactor = (args["deviceScaleFactor"] as? Number)?.toDouble()?.let {
+            if (it == 1.5 || it == 2.0) it else 1.0
+        } ?: 1.0
         val timeoutMs = ((args["pageLoadTimeoutMs"] as? Number)?.toInt() ?: 15000).coerceIn(1000, 20000)
         val maxTextBytes = ((args["maxTextBytes"] as? Number)?.toInt() ?: 32768).coerceIn(0, 32768)
         val captureScreenshot = args["captureScreenshot"] as? Boolean ?: true
@@ -187,6 +193,8 @@ object BrowserInspectRenderer {
         val transferredBytes = AtomicLong(0)
         val mainHttpStatus = AtomicInteger(0)
         val mainTtfbMs = AtomicInteger(0)
+        val mainTcpMs = AtomicInteger(0)
+        val mainTlsMs = AtomicInteger(0)
         val mainDocFailed = AtomicBoolean(false)
         val mainDocError = AtomicReference<String?>(null)
         val resolvedFinalUrl = AtomicReference(stripFragment(targetUrl))
@@ -195,6 +203,9 @@ object BrowserInspectRenderer {
         val mainResponseHeaders = AtomicReference<Map<String, String>>(emptyMap())
         val mainRedirects = AtomicReference<List<Map<String, Any>>>(emptyList())
         val blockedUrls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val capturedResources = java.util.concurrent.CopyOnWriteArrayList<Map<String, Any>>()
+        val browserErrors = java.util.concurrent.CopyOnWriteArrayList<Map<String, Any>>()
+        val layoutMetricsRef = AtomicReference<Map<String, Any>?>(null)
         val finishedLatch = CountDownLatch(1)
         val cancelled = AtomicBoolean(false)
 
@@ -218,13 +229,17 @@ object BrowserInspectRenderer {
             }
             if (!method.equals("GET", ignoreCase = true)) {
                 blockedCount.incrementAndGet()
-                if (blockedUrls.size < 32) blockedUrls.add("Method $method blocked: ${stripFragment(rawUrl).take(180)}")
+                val stripped = stripFragment(rawUrl).take(180)
+                if (blockedUrls.size < 32) blockedUrls.add("Method $method blocked: $stripped")
+                if (capturedResources.size < 32) capturedResources.add(mapOf("url" to stripped, "statusCode" to 403, "blocked" to true, "failed" to false, "reason" to "Method $method blocked"))
                 return blockResponse("Method not allowed")
             }
             val parsed = try { URI(rawUrl) } catch (_: Exception) { null }
             if (!isAuthorizedPublicHttpsUri(parsed, authorizedHost, authorizedPort)) {
                 blockedCount.incrementAndGet()
-                if (blockedUrls.size < 32) blockedUrls.add("Cross-origin/blocked: ${stripFragment(rawUrl).take(180)}")
+                val stripped = stripFragment(rawUrl).take(180)
+                if (blockedUrls.size < 32) blockedUrls.add("Cross-origin/blocked: $stripped")
+                if (capturedResources.size < 32) capturedResources.add(mapOf("url" to stripped, "statusCode" to 403, "blocked" to true, "failed" to false, "reason" to "Cross-origin or disallowed URL"))
                 return blockResponse("Cross-origin or disallowed URL blocked")
             }
             val nextRes = resourceCount.incrementAndGet()
@@ -255,10 +270,15 @@ object BrowserInspectRenderer {
                 if (isMainFrame) {
                     mainHttpStatus.set(resp.statusCode)
                     mainTtfbMs.set(resp.ttfbMs.coerceAtLeast(0))
+                    mainTcpMs.set(resp.tcpConnectMs.coerceAtLeast(0))
+                    mainTlsMs.set(resp.tlsHandshakeMs.coerceAtLeast(0))
                     resolvedFinalUrl.set(stripFragment(resp.finalUrl))
                     mainContentType.set(resp.rawContentType)
                     mainRedirects.set(resp.redirectHistory)
                     mainResponseHeaders.set(selectPublicHeaders(resp.headers))
+                    if (resp.statusCode >= 400 && browserErrors.size < 24) {
+                        browserErrors.add(mapOf("source" to "http", "message" to "Main document returned HTTP ${resp.statusCode}", "url" to stripFragment(resp.finalUrl).take(220)))
+                    }
                     if (resp.statusCode in 200..299 && resp.mimeType.contains("html")) {
                         htmlDocumentText.set(String(
                             resp.body.copyOf(minOf(resp.body.size, 512 * 1024)),
@@ -273,6 +293,19 @@ object BrowserInspectRenderer {
                         ))
                     }
                 }
+                if (capturedResources.size < 32) {
+                    capturedResources.add(mapOf(
+                        "url" to stripFragment(resp.finalUrl).take(220),
+                        "contentType" to resp.mimeType,
+                        "statusCode" to resp.statusCode,
+                        "sizeBytes" to resp.body.size,
+                        "blocked" to false,
+                        "failed" to (resp.statusCode >= 400)
+                    ))
+                }
+                if (!isMainFrame && resp.statusCode >= 400 && browserErrors.size < 24) {
+                    browserErrors.add(mapOf("source" to "subresource", "message" to "Subresource returned HTTP ${resp.statusCode}", "url" to stripFragment(resp.finalUrl).take(220)))
+                }
                 WebResourceResponse(
                     resp.mimeType,
                     resp.encoding,
@@ -283,6 +316,12 @@ object BrowserInspectRenderer {
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "Pinned fetch failed for $rawUrl: ${e.message}")
+                if (browserErrors.size < 24) {
+                    browserErrors.add(mapOf("source" to "network", "message" to sanitizeError(e.message ?: "Pinned fetch failed"), "url" to stripFragment(rawUrl).take(220)))
+                }
+                if (capturedResources.size < 32) {
+                    capturedResources.add(mapOf("url" to stripFragment(rawUrl).take(220), "statusCode" to 502, "blocked" to false, "failed" to true, "reason" to sanitizeError(e.message ?: "Upstream fetch failed")))
+                }
                 if (isMainFrame) {
                     mainDocFailed.set(true)
                     mainDocError.set(e.message ?: "Main document fetch failed")
@@ -379,7 +418,43 @@ object BrowserInspectRenderer {
                 wv.measure(wSpec, hSpec)
                 wv.layout(0, 0, width, height)
 
+                wv.webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                        if (consoleMessage != null && browserErrors.size < 24) {
+                            val level = consoleMessage.messageLevel()
+                            if (level == ConsoleMessage.MessageLevel.ERROR || level == ConsoleMessage.MessageLevel.WARNING) {
+                                browserErrors.add(mapOf(
+                                    "source" to "console_${level.name.lowercase()}",
+                                    "message" to cleanControlChars(consoleMessage.message() ?: "").take(280),
+                                    "url" to stripFragment(consoleMessage.sourceId() ?: "").take(220)
+                                ))
+                            }
+                        }
+                        return true
+                    }
+                }
+
                 wv.webViewClient = object : WebViewClient() {
+                    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                        if (browserErrors.size < 24) {
+                            browserErrors.add(mapOf(
+                                "source" to "webview_error",
+                                "message" to cleanControlChars(error?.description?.toString() ?: "WebView load error").take(280),
+                                "url" to stripFragment(request?.url?.toString() ?: "").take(220)
+                            ))
+                        }
+                    }
+
+                    override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                        if (browserErrors.size < 24) {
+                            browserErrors.add(mapOf(
+                                "source" to "http_error",
+                                "message" to "HTTP ${errorResponse?.statusCode ?: 0}",
+                                "url" to stripFragment(request?.url?.toString() ?: "").take(220)
+                            ))
+                        }
+                    }
+
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val nextUri = try { URI(request?.url?.toString() ?: "") } catch (_: Exception) { null }
                         if (!isAuthorizedPublicHttpsUri(nextUri, authorizedHost, authorizedPort)) {
@@ -473,6 +548,24 @@ object BrowserInspectRenderer {
                         wv.measure(wSpec, hSpec)
                         wv.layout(0, 0, width, height)
 
+                        val scaleFactor = wv.scale.let { if (it > 0f) it else 1f }
+                        val contentHeightPx = (wv.contentHeight * scaleFactor).toInt().coerceAtLeast(height)
+                        val horizRange = runCatching {
+                            val method = View::class.java.getDeclaredMethod("computeHorizontalScrollRange")
+                            method.isAccessible = true
+                            (method.invoke(wv) as? Int) ?: width
+                        }.getOrDefault(width)
+                        val overflowPx = (horizRange - width).coerceAtLeast(0)
+                        layoutMetricsRef.set(mapOf(
+                            "viewportWidth" to width,
+                            "viewportHeight" to height,
+                            "deviceScaleFactor" to deviceScaleFactor,
+                            "contentWidthPx" to horizRange,
+                            "contentHeightPx" to contentHeightPx,
+                            "horizontalOverflowDetected" to (overflowPx > 8),
+                            "horizontalOverflowPx" to overflowPx
+                        ))
+
                         var targetW = width
                         var targetH = height
                         for (attempt in 0..2) {
@@ -554,6 +647,15 @@ object BrowserInspectRenderer {
                 "responseHeaders" to mainResponseHeaders.get(),
                 "redirectHistory" to mainRedirects.get(),
                 "blockedResources" to blockedUrls.toList().take(32),
+                "resources" to capturedResources.toList().take(32),
+                "browserErrors" to browserErrors.toList().take(24),
+                "layoutMetrics" to layoutMetricsRef.get(),
+                "timingBreakdown" to mapOf(
+                    "tcpConnectMs" to mainTcpMs.get(),
+                    "tlsHandshakeMs" to mainTlsMs.get(),
+                    "ttfbMs" to mainTtfbMs.get().coerceIn(0, totalMs),
+                    "pageLoadTimeMs" to pageLoadMs.coerceIn(0, timeoutMs)
+                ),
                 "htmlContent" to truncateUtf8(rawHtml, 262144),
                 "error" to null
             )
@@ -611,6 +713,8 @@ object BrowserInspectRenderer {
         val headers: Map<String, String>,
         val redirectHistory: List<Map<String, Any>>,
         val body: ByteArray,
+        val tcpConnectMs: Int,
+        val tlsHandshakeMs: Int,
         val ttfbMs: Int
     )
 
@@ -630,6 +734,7 @@ object BrowserInspectRenderer {
             val socketTimeout = remainingMs.coerceIn(1000, 20000)
             var connectedSocket: Socket? = null
             var lastConnectErr: Exception? = null
+            val tcpStartNs = System.nanoTime()
             for (pinnedBytes in pinnedIpBytesList) {
                 val candidateIp = InetAddress.getByAddress(authorizedHost, pinnedBytes)
                 val attemptSocket = Socket()
@@ -643,6 +748,7 @@ object BrowserInspectRenderer {
                     runCatching { attemptSocket.close() }
                 }
             }
+            val tcpConnectMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - tcpStartNs).toInt().coerceAtLeast(0)
             val rawSocket = connectedSocket ?: throw (lastConnectErr ?: SecurityException("Unable to connect to pinned IP"))
             val pathWithQuery = buildString {
                 append(if (currentUri.rawPath.isNullOrEmpty()) "/" else currentUri.rawPath)
@@ -656,7 +762,9 @@ object BrowserInspectRenderer {
                 val params = sslSocket.sslParameters
                 params.serverNames = listOf(SNIHostName(authorizedHost))
                 sslSocket.sslParameters = params
+                val tlsStartNs = System.nanoTime()
                 sslSocket.startHandshake()
+                val tlsHandshakeMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - tlsStartNs).toInt().coerceAtLeast(0)
 
                 val verifier = HttpsURLConnection.getDefaultHostnameVerifier()
                 if (!verifier.verify(authorizedHost, sslSocket.session)) {
@@ -738,6 +846,8 @@ object BrowserInspectRenderer {
                     headers = headers,
                     redirectHistory = redirectHistory,
                     body = bodyBytes,
+                    tcpConnectMs = tcpConnectMs,
+                    tlsHandshakeMs = tlsHandshakeMs,
                     ttfbMs = ttfb
                 )
             } finally {

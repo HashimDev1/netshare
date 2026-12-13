@@ -35,7 +35,11 @@ const contentChangeRunSchema = new mongoose.Schema({
 
   // Content snapshot (present only when status is first_observation, no_change, or changed)
   contentHash:      { type: String, match: /^[a-f0-9]{64}$/, default: null },
+  normalizedContentHash: { type: String, match: /^[a-f0-9]{64}$/, default: null },
   contentPreview:   { type: String, maxlength: 2048, default: null },
+  normalizedPreview:{ type: String, maxlength: 8192, default: null },
+  sectionExtracted: { type: Boolean, default: false },
+  visualOrNoiseOnly:{ type: Boolean, default: false },
   contentType:      { type: String, maxlength: 100, default: null },
   responseSizeBytes:{ type: Number, min: 0, default: null },
   httpStatus:       { type: Number, min: 0, max: 599, default: null },
@@ -46,6 +50,12 @@ const contentChangeRunSchema = new mongoose.Schema({
   changeCategory:      { type: String, maxlength: 64, default: null },
   changeImportance:    { type: String, enum: ['low', 'medium', 'high', 'critical', null], default: null },
   meaningfulSummary:   { type: String, maxlength: 500, default: null },
+  headline:            { type: String, maxlength: 300, default: null },
+  relevanceReason:     { type: String, maxlength: 500, default: null },
+  recommendedAction:   { type: String, maxlength: 500, default: null },
+  matchedKeywords:     { type: [String], default: [] },
+  priceDelta:          { type: mongoose.Schema.Types.Mixed, default: null },
+  diffHunks:           { type: [mongoose.Schema.Types.Mixed], default: [] },
   addedLinesCount:     { type: Number, min: 0, default: null },
   removedLinesCount:   { type: Number, min: 0, default: null },
 

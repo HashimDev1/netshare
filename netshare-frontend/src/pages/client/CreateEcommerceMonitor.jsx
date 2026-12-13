@@ -11,6 +11,7 @@ import {
   pickLiveTargetRegion,
 } from "../../utils/regionOptions";
 import {
+  CONDITION_OPTIONS,
   ECOMMERCE_INTERVALS,
   isEcommerceCreationEnabled,
   validateEcommerceInput,
@@ -29,12 +30,25 @@ const HELP_SECTIONS = [
 ];
 
 const initialForm = {
+  projectId: "",
   productName: "",
+  productGroupName: "",
   productUrl: "",
   targetRegion: "",
   priceFieldPath: "auto",
   currency: "PKR",
   stockFieldPath: "",
+  condition: "unknown",
+  variant: "",
+  seller: "",
+  brand: "",
+  sku: "",
+  gtin: "",
+  priceBelow: "",
+  priceDropPercent: "",
+  priceIncreaseEnabled: false,
+  restockAlert: true,
+  outOfStockAlert: true,
   intervalMinutes: 60,
   maxRuns: 24,
   creditBudget: 24,
@@ -46,12 +60,18 @@ export default function CreateEcommerceMonitor() {
   const availability = useRegionAvailability();
   const [form, setForm] = useState(() => ({
     ...initialForm,
+    projectId: searchParams.get("projectId") || "",
+    productGroupName: searchParams.get("productGroupName") || "",
     productUrl: searchParams.get("targetUrl") || searchParams.get("productUrl") || "",
     targetRegion: searchParams.get("targetRegion") || "",
     intervalMinutes: Number(searchParams.get("intervalMinutes")) || initialForm.intervalMinutes,
     maxRuns: Number(searchParams.get("maxRuns")) || initialForm.maxRuns,
     creditBudget: Number(searchParams.get("creditBudget")) || initialForm.creditBudget,
   }));
+  const [projects, setProjects] = useState([]);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [discoverBusy, setDiscoverBusy] = useState(false);
+  const [discoveryResult, setDiscoveryResult] = useState(null);
   const [enabled, setEnabled] = useState(false);
   const [capabilityLoading, setCapabilityLoading] = useState(true);
   const [capabilityError, setCapabilityError] = useState("");
@@ -71,12 +91,17 @@ export default function CreateEcommerceMonitor() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([axiosInstance.get("/tasks/capabilities"), axiosInstance.get("/wallet")])
-      .then(([cap, walletResponse]) => {
+    Promise.all([
+      axiosInstance.get("/tasks/capabilities"),
+      axiosInstance.get("/wallet"),
+      axiosInstance.get("/ecommerce-monitors/projects?limit=50").catch(() => ({ data: { projects: [] } })),
+    ])
+      .then(([cap, walletResponse, projResponse]) => {
         if (!active) return;
         setEnabled(isEcommerceCreationEnabled(cap.data));
         const balance = walletResponse.data?.wallet?.balance;
         setWallet(Number.isFinite(balance) ? balance : null);
+        setProjects(Array.isArray(projResponse.data?.projects) ? projResponse.data.projects : []);
       })
       .catch((err) => {
         if (active) setCapabilityError(err.response?.data?.message || "Could not verify service availability.");
@@ -145,19 +170,50 @@ export default function CreateEcommerceMonitor() {
     }
     setSubmitting(true);
     try {
+      let resolvedProjectId = form.projectId || null;
+      if (!resolvedProjectId && newProjectName.trim()) {
+        const projRes = await axiosInstance.post("/ecommerce-monitors/projects", {
+          name: newProjectName.trim(),
+          targetRegion: activeRegion,
+          currency: form.currency.trim().toUpperCase(),
+          intervalMinutes: Number(form.intervalMinutes),
+          maxRunsPerMonitor: Number(form.maxRuns),
+        });
+        resolvedProjectId = projRes.data?.project?._id || null;
+      }
+
       const idempotencyKey =
         globalThis.crypto?.randomUUID?.() ||
         `ecom-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const identifiers = {};
+      if (form.sku.trim()) identifiers.sku = form.sku.trim();
+      if (form.gtin.trim()) identifiers.gtin = form.gtin.trim();
+
       const response = await axiosInstance.post(
         "/ecommerce-monitors",
         {
-          ...form,
+          ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+          productName: form.productName.trim(),
+          ...(form.productGroupName.trim() ? { productGroupName: form.productGroupName.trim() } : {}),
+          productUrl: form.productUrl.trim(),
+          priceFieldPath: form.priceFieldPath.trim(),
           targetRegion: activeRegion,
           currency: form.currency.trim().toUpperCase(),
           intervalMinutes: Number(form.intervalMinutes),
           maxRuns: Number(form.maxRuns),
           creditBudget: Number(form.creditBudget),
           stockFieldPath: form.stockFieldPath.trim() || null,
+          condition: form.condition || "unknown",
+          ...(form.variant.trim() ? { variant: form.variant.trim() } : {}),
+          ...(form.seller.trim() ? { seller: form.seller.trim() } : {}),
+          ...(Object.keys(identifiers).length ? { identifiers } : {}),
+          alertRules: {
+            ...(form.priceBelow.trim() ? { priceBelow: form.priceBelow.trim() } : {}),
+            ...(form.priceDropPercent.trim() ? { priceDropPercent: Number(form.priceDropPercent) } : {}),
+            priceIncreaseEnabled: Boolean(form.priceIncreaseEnabled),
+            restockAlert: Boolean(form.restockAlert),
+            outOfStockAlert: Boolean(form.outOfStockAlert),
+          },
         },
         { headers: { "Idempotency-Key": idempotencyKey } }
       );
@@ -168,6 +224,26 @@ export default function CreateEcommerceMonitor() {
       setError(err.response?.data?.message || err.message || "Could not create the monitor.");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleDiscoverCandidates = async () => {
+    if (!form.productName.trim()) {
+      setError("Enter a product name first to search previously collected research & monitors.");
+      return;
+    }
+    setDiscoverBusy(true);
+    setError("");
+    try {
+      const res = await axiosInstance.post("/ecommerce-monitors/discover", {
+        productName: form.productName.trim(),
+        brand: form.brand.trim() || null,
+      });
+      setDiscoveryResult(res.data || { candidates: [] });
+    } catch (err) {
+      setError(err.response?.data?.message || "Candidate discovery failed.");
+    } finally {
+      setDiscoverBusy(false);
     }
   };
 
@@ -210,6 +286,30 @@ export default function CreateEcommerceMonitor() {
           <section className="ec-panel ec-form">
             <div className="ec-form-grid">
               <label className="ec-field">
+                <span>Monitoring Project (optional)</span>
+                <select value={form.projectId} onChange={change("projectId")}>
+                  <option value="">Standalone monitor (or create new below)</option>
+                  {projects.map((proj) => (
+                    <option key={proj._id} value={proj._id}>
+                      {proj.name} ({proj.summary?.monitoredListings || 0} listings)
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {!form.projectId && (
+                <label className="ec-field">
+                  <span>Or create new project name</span>
+                  <input
+                    type="text"
+                    value={newProjectName}
+                    placeholder="e.g. Electronics Price Watch"
+                    onChange={(e) => setNewProjectName(e.target.value)}
+                  />
+                </label>
+              )}
+
+              <label className="ec-field">
                 <span>Product name</span>
                 <input
                   type="text"
@@ -231,6 +331,18 @@ export default function CreateEcommerceMonitor() {
                   aria-invalid={Boolean(fieldErrors.productUrl)}
                 />
                 {fieldErrors.productUrl && <small className="ec-field-error">{fieldErrors.productUrl}</small>}
+                <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="ps-btn-dark"
+                    style={{ height: 30, fontSize: 12, padding: "0 10px" }}
+                    disabled={discoverBusy}
+                    onClick={handleDiscoverCandidates}
+                  >
+                    {discoverBusy ? "Searching evidence..." : "Discover Candidate URLs"}
+                  </button>
+                  <small>Searches your collected research and monitors (never invents URLs)</small>
+                </div>
               </label>
 
               <label className="ec-field">
@@ -333,8 +445,97 @@ export default function CreateEcommerceMonitor() {
                   />
                   {fieldErrors.maxRuns && <small className="ec-field-error">{fieldErrors.maxRuns}</small>}
                 </label>
+
+                <label className="ec-field">
+                  <span>Comparison group name</span>
+                  <input
+                    type="text"
+                    value={form.productGroupName}
+                    placeholder="Defaults to product name"
+                    onChange={change("productGroupName")}
+                  />
+                </label>
+
+                <label className="ec-field">
+                  <span>Condition</span>
+                  <select value={form.condition} onChange={change("condition")}>
+                    {CONDITION_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="ec-field">
+                  <span>Variant / capacity (optional)</span>
+                  <input type="text" value={form.variant} placeholder="e.g. Black / 256GB" onChange={change("variant")} />
+                </label>
+
+                <label className="ec-field">
+                  <span>Seller name (optional)</span>
+                  <input type="text" value={form.seller} placeholder="Auto-extracted if available" onChange={change("seller")} />
+                </label>
+
+                <label className="ec-field">
+                  <span>SKU / MPN (optional)</span>
+                  <input type="text" value={form.sku} placeholder="Model or SKU code" onChange={change("sku")} />
+                </label>
+
+                <label className="ec-field">
+                  <span>GTIN / UPC / EAN (optional)</span>
+                  <input type="text" value={form.gtin} placeholder="Barcode identifier" onChange={change("gtin")} />
+                </label>
+
+                <label className="ec-field">
+                  <span>Alert if price at or below</span>
+                  <input type="text" value={form.priceBelow} placeholder="e.g. 249.00" onChange={change("priceBelow")} />
+                </label>
+
+                <label className="ec-field">
+                  <span>Min drop % for price-drop alerts</span>
+                  <input type="number" min="0.1" max="99" step="0.5" value={form.priceDropPercent} placeholder="Any drop" onChange={change("priceDropPercent")} />
+                </label>
               </div>
             </details>
+
+            {discoveryResult && (
+              <div style={{ marginTop: 14, padding: 12, borderRadius: 10, border: "1px solid var(--ps-card-border)", background: "var(--ps-canvas)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <strong style={{ fontSize: 13 }}>Discovered Candidate Seller Listings ({discoveryResult.candidates?.length || 0})</strong>
+                  <button type="button" className="ps-btn-dark" style={{ height: 26, fontSize: 11, padding: "0 8px" }} onClick={() => setDiscoveryResult(null)}>Close</button>
+                </div>
+                <p style={{ margin: "0 0 8px", fontSize: 12, color: "var(--ps-text-secondary)" }}>{discoveryResult.note}</p>
+                {Array.isArray(discoveryResult.candidates) && discoveryResult.candidates.length > 0 && (
+                  <div style={{ display: "grid", gap: 6 }}>
+                    {discoveryResult.candidates.map((cand, idx) => (
+                      <div key={idx} style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", padding: "8px 10px", borderRadius: 8, border: "1px solid var(--ps-border-subtle)" }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ps-text-primary)" }}>{cand.title || cand.candidateUrl}</div>
+                          <div style={{ fontSize: 11.5, color: "var(--ps-text-muted)", wordBreak: "break-all" }}>
+                            {cand.seller || cand.domain} · {cand.candidateUrl}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="ps-btn-white"
+                          style={{ height: 30, fontSize: 12, padding: "0 10px", flexShrink: 0 }}
+                          onClick={() => {
+                            setForm((prev) => ({
+                              ...prev,
+                              productUrl: cand.candidateUrl,
+                              seller: cand.seller || prev.seller,
+                              currency: cand.currency || prev.currency,
+                            }));
+                            setDiscoveryResult(null);
+                          }}
+                        >
+                          Use URL
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           <aside className="ec-panel ec-budget">

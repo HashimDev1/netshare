@@ -803,6 +803,19 @@
   object-fit: contain;
 }
 
+.ps-pf-figure.is-avatar {
+  justify-items: start;
+}
+
+.ps-pf-figure.is-avatar img {
+  width: 52px;
+  height: 52px;
+  max-width: 52px;
+  max-height: 52px;
+  border-radius: 999px;
+  object-fit: cover;
+}
+
 .ps-pf-figure figcaption {
   font-size: 12px;
   color: #94a3b8;

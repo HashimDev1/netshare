@@ -6,7 +6,11 @@ import ClientLayout from "../../layouts/ClientLayout";
 import { MonitorPageHeader } from "../../components/client/MonitorPagePrimitives";
 import { useRegionAvailability } from "../../hooks/useRegionAvailability";
 import { isPublicDataFetchEnabled } from "./publicDataFetchView.js";
-import { isBrowserPageInspectEnabled } from "./browserPageInspectView.js";
+import {
+  BROWSER_VIEWPORT_PRESETS,
+  isBrowserPageInspectEnabled,
+  parseViewportPreset,
+} from "./browserPageInspectView.js";
 import { isAllowedDevLocalhostUrl } from "../../utils/devUrlValidation";
 import "./EcommerceMonitors.css";
 
@@ -41,6 +45,7 @@ function SubmitTask() {
   const prefillService =
     searchParams.get("serviceType") || searchParams.get("service") || "accessibility_testing";
   const prefillRegion = searchParams.get("targetRegion") || "";
+  const prefillMultiRegion = searchParams.get("multiRegion") === "1";
 
   const [form, setForm] = useState({
     targetUrl: prefillUrl,
@@ -50,7 +55,12 @@ function SubmitTask() {
     executionLimit: ["PUBLIC_DATA_FETCH", "BROWSER_PAGE_INSPECT", "SSL_CERTIFICATE_CHECK"].includes(prefillService)
       ? 1
       : 5,
+    timeoutMs: 25000,
+    repeatIntervalMs: 0,
+    maxCreditBudget: "",
   });
+  const [multiRegionMode, setMultiRegionMode] = useState(prefillMultiRegion && prefillService === "performance_testing");
+  const [selectedRegions, setSelectedRegions] = useState([]);
 
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
@@ -64,7 +74,7 @@ function SubmitTask() {
   const [browserInspectEnabled, setBrowserInspectEnabled] = useState(false);
   const [sslCheckEnabled, setSslCheckEnabled] = useState(false);
   const [walletBalance, setWalletBalance] = useState(null);
-  const [viewport, setViewport] = useState("1365x768");
+  const [viewport, setViewport] = useState("1365x768@1");
   const [pageLoadTimeoutMs, setPageLoadTimeoutMs] = useState(15000);
   const [captureScreenshot, setCaptureScreenshot] = useState(true);
   const idempotencyKeyRef = useRef("");
@@ -113,13 +123,24 @@ function SubmitTask() {
     Number(form.executionLimit) >= 1 &&
     Number(form.executionLimit) <= 100;
 
-  const effectivePricing = activeRegion && hasValidExecutionLimit ? pricing : null;
-  const effectiveQuoteLoading = activeRegion && hasValidExecutionLimit ? quoteLoading : false;
-  const effectiveQuoteError = activeRegion ? quoteError : "";
+  const isPerformance = form.serviceType === "performance_testing";
+  const effectiveRegionsList = useMemo(() => {
+    if (!isPerformance || !multiRegionMode) {
+      return activeRegion ? [activeRegion] : [];
+    }
+    const availableSet = new Set(availableCountries.map((c) => c.countryName || c.region));
+    const filtered = selectedRegions.filter((r) => availableSet.has(r));
+    if (filtered.length > 0) return filtered;
+    return activeRegion ? [activeRegion] : [];
+  }, [isPerformance, multiRegionMode, selectedRegions, availableCountries, activeRegion]);
+
+  const effectivePricing = effectiveRegionsList.length > 0 && hasValidExecutionLimit ? pricing : null;
+  const effectiveQuoteLoading = effectiveRegionsList.length > 0 && hasValidExecutionLimit ? quoteLoading : false;
+  const effectiveQuoteError = effectiveRegionsList.length > 0 ? quoteError : "";
 
   useEffect(() => {
     const limit = Number(form.executionLimit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !activeRegion) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || effectiveRegionsList.length === 0) {
       return undefined;
     }
 
@@ -127,18 +148,24 @@ function SubmitTask() {
     const timer = setTimeout(async () => {
       try {
         setQuoteLoading(true);
-        const res = await axiosInstance.post(
-          "/tasks/estimate",
-          { targetRegion: activeRegion, executionLimit: limit, serviceType: form.serviceType },
-          { signal: controller.signal }
+        const quotes = await Promise.all(
+          effectiveRegionsList.map((reg) =>
+            axiosInstance.post(
+              "/tasks/estimate",
+              { targetRegion: reg, executionLimit: limit, serviceType: form.serviceType },
+              { signal: controller.signal }
+            )
+          )
         );
-        if (
-          !Number.isFinite(res.data?.quote?.totalCredits) ||
-          res.data.quote.totalCredits < 1
-        ) {
+        const totalCredits = quotes.reduce((sum, r) => sum + Number(r.data?.quote?.totalCredits || 0), 0);
+        if (!Number.isFinite(totalCredits) || totalCredits < 1) {
           throw new Error("Invalid price estimate");
         }
-        setPricing(res.data.quote);
+        setPricing({
+          ...(quotes[0]?.data?.quote || {}),
+          totalCredits,
+          regionCount: effectiveRegionsList.length,
+        });
         setQuoteError("");
       } catch (requestError) {
         if (requestError.code !== "ERR_CANCELED") {
@@ -156,7 +183,7 @@ function SubmitTask() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [form.executionLimit, form.serviceType, activeRegion, quoteRetry]);
+  }, [form.executionLimit, form.serviceType, effectiveRegionsList, quoteRetry]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -225,32 +252,39 @@ function SubmitTask() {
 
     setLoading(true);
     try {
-      const browserOption = viewport.split("x").map(Number);
+      const parsedViewport = parseViewportPreset(viewport);
       const isRestrictedService = [
         "PUBLIC_DATA_FETCH",
         "BROWSER_PAGE_INSPECT",
         "SSL_CERTIFICATE_CHECK",
       ].includes(form.serviceType);
+      const parsedBudget =
+        isPerformance && form.maxCreditBudget !== "" ? Number(form.maxCreditBudget) : null;
+      if (parsedBudget !== null && (!Number.isFinite(parsedBudget) || parsedBudget < effectivePricing.totalCredits)) {
+        throw new Error(`Maximum budget (${parsedBudget} credits) is below estimated cost (${effectivePricing.totalCredits} credits).`);
+      }
       const payload = {
         targetUrl: targetUrl.toString(),
         serviceType: form.serviceType,
-        targetRegion: activeRegion,
+        targetRegion: effectiveRegionsList[0] || activeRegion,
+        ...(isPerformance && effectiveRegionsList.length > 1 ? { targetRegions: effectiveRegionsList } : {}),
         executionLimit: Number(form.executionLimit),
-        ...(!isRestrictedService ? { method: form.method } : {}),
+        ...(!isRestrictedService ? { method: isPerformance ? form.method : "GET" } : {}),
+        ...(isPerformance ? {
+          timeoutMs: Number(form.timeoutMs),
+          repeatIntervalMs: Number(form.executionLimit) > 1 ? Number(form.repeatIntervalMs) : 0,
+          ...(parsedBudget !== null ? { maxCreditBudget: parsedBudget } : {}),
+        } : {}),
         ...(form.serviceType === "BROWSER_PAGE_INSPECT"
           ? {
-              browserPageInspect: {
-                contractVersion: 1,
-                viewport: {
-                  width: browserOption[0],
-                  height: browserOption[1],
-                  deviceScaleFactor: 1,
-                },
-                pageLoadTimeoutMs: Number(pageLoadTimeoutMs),
-                maxTextBytes: 32768,
-                captureScreenshot,
-              },
-            }
+            browserPageInspect: {
+              contractVersion: 1,
+              viewport: parsedViewport,
+              pageLoadTimeoutMs: Number(pageLoadTimeoutMs),
+              maxTextBytes: 32768,
+              captureScreenshot,
+            },
+          }
           : {}),
       };
 
@@ -276,7 +310,7 @@ function SubmitTask() {
     } catch (err) {
       setError(
         err.response?.data?.message ||
-          (err.response ? "Task submission failed. Please retry." : "Cannot reach the backend.")
+        (err.response ? "Task submission failed. Please retry." : "Cannot reach the backend.")
       );
     } finally {
       setLoading(false);
@@ -434,14 +468,114 @@ function SubmitTask() {
                 {isSingleRunService && <small>Single run per submission for this service.</small>}
               </label>
 
+              {isPerformance && (
+                <>
+                  <label className="ec-field">
+                    <span>HTTP method</span>
+                    <select id="task-method" name="method" value={form.method} onChange={handleChange}>
+                      <option value="GET">GET (Full response + timing)</option>
+                      <option value="HEAD">HEAD (Headers + timing only)</option>
+                    </select>
+                  </label>
+                  <label className="ec-field">
+                    <span>Request timeout</span>
+                    <select id="task-timeout" name="timeoutMs" value={form.timeoutMs} onChange={handleChange}>
+                      {[5000, 10000, 15000, 25000, 30000].map((v) => (
+                        <option key={v} value={v}>{v / 1000} seconds</option>
+                      ))}
+                    </select>
+                  </label>
+                  {Number(form.executionLimit) > 1 && (
+                    <label className="ec-field">
+                      <span>Repeat interval</span>
+                      <select id="task-repeat-interval" name="repeatIntervalMs" value={form.repeatIntervalMs} onChange={handleChange}>
+                        <option value={0}>Back-to-back (0 ms)</option>
+                        <option value={500}>500 ms</option>
+                        <option value={1000}>1 second</option>
+                        <option value={2000}>2 seconds</option>
+                        <option value={5000}>5 seconds</option>
+                      </select>
+                    </label>
+                  )}
+                  <label className="ec-field">
+                    <span>Maximum credit budget (optional)</span>
+                    <input
+                      id="task-max-budget"
+                      type="number"
+                      name="maxCreditBudget"
+                      min={1}
+                      placeholder="Leave blank for quote limit"
+                      value={form.maxCreditBudget}
+                      onChange={handleChange}
+                    />
+                  </label>
+                  {availableCountries.length > 1 && (
+                    <div className="ec-field" style={{ gridColumn: "1 / -1" }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={multiRegionMode}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setMultiRegionMode(checked);
+                            if (checked && selectedRegions.length === 0 && activeRegion) {
+                              setSelectedRegions([activeRegion]);
+                            }
+                          }}
+                        />
+                        <span>Compare multiple execution regions in parallel batch</span>
+                      </label>
+                      {multiRegionMode && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 8 }}>
+                          {availableCountries.map((c) => {
+                            const regName = c.countryName || c.region;
+                            const isChecked = effectiveRegionsList.includes(regName);
+                            return (
+                              <label
+                                key={regName}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                  padding: "6px 10px",
+                                  borderRadius: 6,
+                                  border: `1px solid ${isChecked ? "var(--ps-emerald)" : "var(--ps-border-subtle)"}`,
+                                  fontSize: 12.5,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => {
+                                    setSelectedRegions((prev) =>
+                                      prev.includes(regName)
+                                        ? prev.filter((item) => item !== regName)
+                                        : [...prev, regName]
+                                    );
+                                  }}
+                                />
+                                <span>{regName} ({c.eligibleNodes} ready)</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+
               {form.serviceType === "BROWSER_PAGE_INSPECT" && browserInspectEnabled && (
                 <>
                   <label className="ec-field">
-                    <span>Viewport size</span>
+                    <span>Device &amp; Viewport Preset (Android WebView)</span>
                     <select value={viewport} onChange={(e) => setViewport(e.target.value)}>
-                      <option value="1280x720">1280 × 720</option>
-                      <option value="1365x768">1365 × 768</option>
-                      <option value="1920x1080">1920 × 1080</option>
+                      {BROWSER_VIEWPORT_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.label}
+                        </option>
+                      ))}
                     </select>
                   </label>
                   <label className="ec-field">
@@ -457,6 +591,9 @@ function SubmitTask() {
                       ))}
                     </select>
                   </label>
+                  <p style={{ gridColumn: "1 / -1", margin: 0, fontSize: 12, color: "var(--ps-text-secondary)" }}>
+                    Executed on Android WebView using the selected viewport dimensions (not Chrome Desktop, and does not compute Lighthouse or Core Web Vitals scores).
+                  </p>
                   <label
                     style={{
                       gridColumn: "1 / -1",
@@ -512,8 +649,8 @@ function SubmitTask() {
                 <dd>{form.executionLimit}</dd>
               </div>
               <div>
-                <dt>Selected region</dt>
-                <dd>{activeRegion || "None online"}</dd>
+                <dt>Selected region{effectiveRegionsList.length > 1 ? "s" : ""}</dt>
+                <dd>{effectiveRegionsList.length ? effectiveRegionsList.join(", ") : "None online"}</dd>
               </div>
               <div>
                 <dt>Eligible nodes</dt>

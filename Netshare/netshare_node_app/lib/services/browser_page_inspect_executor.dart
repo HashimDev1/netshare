@@ -166,6 +166,10 @@ class BrowserRenderedCapture {
   final Map<String, String>? responseHeaders;
   final List<Map<String, dynamic>>? redirectHistory;
   final List<String>? blockedResources;
+  final List<Map<String, dynamic>>? resources;
+  final List<Map<String, dynamic>>? browserErrors;
+  final Map<String, dynamic>? layoutMetrics;
+  final Map<String, dynamic>? timingBreakdown;
   final String? htmlSnapshot;
 
   const BrowserRenderedCapture({
@@ -187,6 +191,10 @@ class BrowserRenderedCapture {
     this.responseHeaders,
     this.redirectHistory,
     this.blockedResources,
+    this.resources,
+    this.browserErrors,
+    this.layoutMetrics,
+    this.timingBreakdown,
     this.htmlSnapshot,
   });
 }
@@ -279,6 +287,24 @@ class NativeAndroidBrowserRenderer implements BrowserRenderer {
           : null,
       blockedResources: raw['blockedResources'] is List
           ? (raw['blockedResources'] as List).map((e) => e.toString()).toList()
+          : null,
+      resources: raw['resources'] is List
+          ? (raw['resources'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList()
+          : null,
+      browserErrors: raw['browserErrors'] is List
+          ? (raw['browserErrors'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList()
+          : null,
+      layoutMetrics: raw['layoutMetrics'] is Map
+          ? Map<String, dynamic>.from(raw['layoutMetrics'] as Map)
+          : null,
+      timingBreakdown: raw['timingBreakdown'] is Map
+          ? Map<String, dynamic>.from(raw['timingBreakdown'] as Map)
           : null,
       htmlSnapshot: raw['htmlContent']?.toString(),
     );
@@ -677,7 +703,11 @@ class BrowserPageInspectExecutor {
           rendered.contentType != null ||
           (rendered.responseHeaders?.isNotEmpty ?? false) ||
           (rendered.redirectHistory?.isNotEmpty ?? false) ||
-          (rendered.blockedResources?.isNotEmpty ?? false)) {
+          (rendered.blockedResources?.isNotEmpty ?? false) ||
+          (rendered.resources?.isNotEmpty ?? false) ||
+          (rendered.browserErrors?.isNotEmpty ?? false) ||
+          rendered.layoutMetrics != null ||
+          rendered.timingBreakdown != null) {
         final safeHtml = rendered.htmlSnapshot != null
             ? _truncateUtf8(_cleanControl(rendered.htmlSnapshot!), 196608)
             : null;
@@ -689,6 +719,14 @@ class BrowserPageInspectExecutor {
             'redirectHistory': rendered.redirectHistory,
           if (rendered.blockedResources != null)
             'blockedResources': rendered.blockedResources!.take(32).toList(),
+          if (rendered.resources != null)
+            'resources': rendered.resources!.take(32).toList(),
+          if (rendered.browserErrors != null)
+            'browserErrors': rendered.browserErrors!.take(24).toList(),
+          if (rendered.layoutMetrics != null)
+            'layoutMetrics': rendered.layoutMetrics,
+          if (rendered.timingBreakdown != null)
+            'timingBreakdown': rendered.timingBreakdown,
           if (safeHtml != null && safeHtml.isNotEmpty) 'htmlSnapshot': safeHtml,
         };
       }

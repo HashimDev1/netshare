@@ -13,6 +13,7 @@ import {
 } from "../../components/client/MonitorPagePrimitives";
 import { downloadJson } from "./monitorExport";
 import {
+  formatObjectiveLabel,
   getMonitorStatusMeta,
   isContentChangeMonitorCreationEnabled,
 } from "./contentChangeMonitorView";
@@ -36,9 +37,12 @@ const formatLatestFinding = (m) => {
   if (!m.baselineContentHash && (m.completedRuns || 0) === 0) {
     return "Waiting for first check";
   }
-  if (m.lastChangeStatus === "changed" || Number(m.totalChanges || 0) > 0) {
-    if (m.lastChangeSummary && typeof m.lastChangeSummary === "string") {
-      return m.lastChangeSummary;
+  if (m.changeStatus === "changed" || Number(m.totalChanges || 0) > 0) {
+    if (m.lastDiffSummary?.headline) {
+      return m.lastDiffSummary.headline;
+    }
+    if (m.lastMeaningfulSummary && typeof m.lastMeaningfulSummary === "string") {
+      return m.lastMeaningfulSummary;
     }
     const count = Number(m.totalChanges || 0);
     return count > 1 ? `New content detected (${count} updates)` : "New content detected";
@@ -50,6 +54,8 @@ function ContentChangeMonitors() {
   const navigate = useNavigate();
   const { socket } = useSocket();
   const [monitors, setMonitors] = useState([]);
+  const [projects, setProjects] = useState([]);
+  const [selectedProjectId, setSelectedProjectId] = useState("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -66,12 +72,14 @@ function ContentChangeMonitors() {
     try {
       setLoading(true);
       setError("");
-      const [capRes, res] = await Promise.all([
+      const [capRes, res, projRes] = await Promise.all([
         axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} })),
         axiosInstance.get("/content-change-monitors?limit=100"),
+        axiosInstance.get("/content-change-monitors/projects").catch(() => ({ data: { projects: [] } })),
       ]);
       setCreationEnabled(isContentChangeMonitorCreationEnabled(capRes.data));
       setMonitors(res.data?.monitors || []);
+      setProjects(projRes.data?.projects || []);
     } catch (err) {
       setError(
         err.response?.data?.message ||
@@ -112,10 +120,11 @@ function ContentChangeMonitors() {
   const filteredMonitors = useMemo(() => {
     const q = search.trim().toLowerCase();
     const rows = monitors.filter((m) => {
+      if (selectedProjectId !== "all" && String(m.projectId || "") !== selectedProjectId) return false;
       if (statusFilter !== "all" && m.status !== statusFilter) return false;
       if (regionFilter !== "all" && m.targetRegion !== regionFilter) return false;
       if (q) {
-        const hay = `${m.targetUrl || ""} ${m.targetRegion || ""}`.toLowerCase();
+        const hay = `${m.targetUrl || ""} ${m.name || ""} ${m.targetRegion || ""} ${m.lastMeaningfulSummary || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -130,7 +139,20 @@ function ContentChangeMonitors() {
       );
     }
     return rows;
-  }, [monitors, search, statusFilter, regionFilter, sortBy]);
+  }, [monitors, selectedProjectId, search, statusFilter, regionFilter, sortBy]);
+
+  const handleCheckNow = async (monitor) => {
+    try {
+      setBusyId(monitor._id);
+      setActionError("");
+      await axiosInstance.post(`/content-change-monitors/${encodeURIComponent(monitor._id)}/check-now`);
+      await loadData();
+    } catch (err) {
+      setActionError(err.response?.data?.message || "Could not schedule immediate check.");
+    } finally {
+      setBusyId("");
+    }
+  };
 
   const stats = useMemo(() => {
     return {
@@ -218,6 +240,45 @@ function ContentChangeMonitors() {
           ]}
         />
 
+        {projects.length > 0 && (
+          <section className="ps-card" style={{ padding: 14, marginBottom: 14 }} aria-label="Monitoring projects">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+              <strong style={{ fontSize: 13.5, color: "#fff" }}>Monitoring Projects ({projects.length})</strong>
+              {selectedProjectId !== "all" && (
+                <button type="button" className="ps-btn-dark" style={{ height: 28, fontSize: 12 }} onClick={() => setSelectedProjectId("all")}>
+                  Show All Monitors
+                </button>
+              )}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
+              {projects.map((p) => {
+                const isSelected = selectedProjectId === String(p._id);
+                return (
+                  <button
+                    key={p._id}
+                    type="button"
+                    onClick={() => setSelectedProjectId(isSelected ? "all" : String(p._id))}
+                    style={{
+                      textAlign: "left",
+                      padding: "10px 12px",
+                      borderRadius: 8,
+                      border: `1px solid ${isSelected ? "var(--ps-emerald)" : "var(--ps-border-subtle)"}`,
+                      background: "var(--ps-surface-card)",
+                      color: "var(--ps-text-primary)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>{p.name}</div>
+                    <div style={{ fontSize: 12, color: "var(--ps-text-muted)", marginTop: 2 }}>
+                      {p.monitorCount} page(s) · {formatObjectiveLabel(p.objectiveCategory)} · {p.totalChanges || 0} changes
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         <section className="ps-monitor-panel" aria-label="Content change monitor list">
           <MonitorToolbar
             search={search}
@@ -286,7 +347,7 @@ function ContentChangeMonitors() {
                   {filteredMonitors.map((m) => {
                     const statusMeta = getMonitorStatusMeta(m.status);
                     const finding = formatLatestFinding(m);
-                    const hasChange = m.lastChangeStatus === "changed" || Number(m.totalChanges || 0) > 0;
+                    const hasChange = m.changeStatus === "changed" || Number(m.totalChanges || 0) > 0;
                     const isPaused = m.status === "paused";
 
                     const rowActions = [
@@ -295,16 +356,16 @@ function ContentChangeMonitors() {
                         icon: <Eye size={14} />,
                         onClick: () => navigate(`/client/content-monitors/${m._id}`),
                       },
-                      {
-                        label: "Check again",
-                        icon: <RefreshCw size={14} />,
-                        onClick: () =>
-                          navigate(
-                            `/client/submit-task?serviceType=PUBLIC_DATA_FETCH&targetUrl=${encodeURIComponent(
-                              m.targetUrl || ""
-                            )}&targetRegion=${encodeURIComponent(m.targetRegion || "")}`
-                          ),
-                      },
+                      ...(m.status === "active" && m.inFlightRuns === 0
+                        ? [
+                            {
+                              label: "Run check now",
+                              icon: <RefreshCw size={14} />,
+                              disabled: busyId === m._id,
+                              onClick: () => handleCheckNow(m),
+                            },
+                          ]
+                        : []),
                       ...(["active", "paused"].includes(m.status)
                         ? [
                             {
@@ -354,10 +415,10 @@ function ContentChangeMonitors() {
                       >
                         <td>
                           <span className="ps-cell-primary" title={m.targetUrl}>
-                            {m.targetUrl}
+                            {m.name || m.targetUrl}
                           </span>
                           <span className="ps-cell-secondary">
-                            {m.targetRegion || "Global"} · Every {m.intervalMinutes}m
+                            {formatObjectiveLabel(m.objectiveCategory)} · {m.targetRegion || "Global"} · Every {m.intervalMinutes}m
                           </span>
                         </td>
                         <td>

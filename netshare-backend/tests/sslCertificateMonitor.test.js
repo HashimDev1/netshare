@@ -448,7 +448,7 @@ describe('SSL Certificate & TLS Health Monitoring', () => {
           targetRegion: 'Pakistan',
           executionLimit: 1,
         });
-      expect(taskRes.status).toBe(201);
+      expect(taskRes.status, JSON.stringify(taskRes.body)).toBe(201);
       expect(taskRes.body.task.serviceType).toBe('SSL_CERTIFICATE_CHECK');
 
       const standaloneId = taskRes.body.task._id;

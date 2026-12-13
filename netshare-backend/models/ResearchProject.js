@@ -58,15 +58,33 @@ const researchProjectSchema = new mongoose.Schema(
       enum: ['controlled', 'automatic'],
       default: 'controlled',
     },
+    researchMode: {
+      type: String,
+      enum: ['single_page', 'multi_url', 'objective_research'],
+      default: 'objective_research',
+    },
+    objectiveType: {
+      type: String,
+      enum: ['general', 'ecommerce', 'documentation', 'company', 'news_article', 'custom'],
+      default: 'general',
+    },
+    seedUrls: {
+      type: [String],
+      default: [],
+    },
+    requestedInfo: {
+      type: [String],
+      default: [],
+    },
     maxPages: {
       type: Number,
-      default: 15,
+      default: 10,
       min: 1,
       max: 100,
     },
     crawlDepth: {
       type: Number,
-      default: 1,
+      default: 2,
       min: 0,
       max: 3,
     },
@@ -180,6 +198,10 @@ const researchProjectSchema = new mongoose.Schema(
     },
     lastCollectionAt: {
       type: Date,
+      default: null,
+    },
+    aiAnalysisCache: {
+      type: mongoose.Schema.Types.Mixed,
       default: null,
     },
     deletedAt: {

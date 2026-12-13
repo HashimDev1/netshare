@@ -73,4 +73,13 @@ test('classifySslHealth provides clear diagnosis and recommended actions for exp
 
   const valid = classifySslHealth({ lastCertificateStatus: 'valid', lastDaysRemaining: 45, warningDays: 30, targetRegion: 'Pakistan' });
   assert.equal(valid.severity, 'healthy');
+
+  const selfSigned = classifySslHealth({ lastCertificateStatus: 'untrusted', lastAnalysisStatus: 'self_signed' });
+  assert.equal(selfSigned.severity, 'critical');
+  assert.match(selfSigned.headline, /Self-signed/i);
+
+  const renewed = classifySslHealth({ lastCertificateStatus: 'changed', lastAnalysisStatus: 'renewed', lastDaysRemaining: 88 });
+  assert.equal(renewed.severity, 'healthy');
+  assert.equal(certStatusLabel('hostname_mismatch'), 'Hostname mismatch');
+  assert.equal(certStatusLabel('tls_handshake_failure'), 'TLS handshake failed');
 });

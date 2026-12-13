@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import mongoose from "mongoose";
 import TestingTask from "../models/TestingTask.js";
 import TaskSession from "../models/TaskSession.js";
 import RoutingSession from "../models/RoutingSession.js";
@@ -40,10 +41,15 @@ import { notifyAndPush, emitUserEvent } from '../services/notificationService.js
 import { PUBLIC_DATA_FETCH, validatePublicDataFetchSubmission, validatePublicDataFetchTarget } from '../services/publicDataFetchService.js';
 import {
   BROWSER_PAGE_INSPECT, isBrowserPageInspectAvailable, validateBrowserPageInspectSubmission,
-  validateBrowserPageInspectTarget,
+  validateBrowserPageInspectTarget, getBrowserInspectCapabilities, compareBrowserInspections,
 } from '../services/browserPageInspectService.js';
 import SslCertificateMonitor from "../models/SslCertificateMonitor.js";
 import { SSL_CERTIFICATE_CHECK, validateSslCheckSubmission, validateSslCheckTarget } from "../services/sslCheckService.js";
+import {
+  analyzeSinglePerformanceTask,
+  summarizePerformanceGroup,
+  buildPerformanceReportExport,
+} from "../services/performanceAnalysisService.js";
 
 const TRANSACTIONS_UNAVAILABLE_MESSAGE =
   'Task submission is unavailable until MongoDB is configured as a replica set.';
@@ -60,6 +66,7 @@ const isValidUrl = (url) => {
 const buildBasicCapabilitiesPayload = () => ({
   publicDataFetchEnabled: config.publicDataFetchEnabled === true,
   browserPageInspectEnabled: isBrowserPageInspectAvailable(config.browserPageInspectEnabled),
+  browserInspectCapabilities: getBrowserInspectCapabilities(),
   regionalUptimeMonitorEnabled: config.regionalUptimeMonitorEnabled === true,
   contentChangeMonitorEnabled: config.contentChangeMonitorEnabled === true && config.publicDataFetchEnabled === true,
   ecommerceMonitorEnabled: config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true,
@@ -70,6 +77,7 @@ const buildBasicCapabilitiesPayload = () => ({
 const buildCapabilitiesPayload = () => ({
   publicDataFetchEnabled: config.publicDataFetchEnabled === true,
   browserPageInspectEnabled: isBrowserPageInspectAvailable(config.browserPageInspectEnabled),
+  browserInspectCapabilities: getBrowserInspectCapabilities(),
   regionalUptimeMonitorEnabled: config.regionalUptimeMonitorEnabled === true,
   contentChangeMonitorEnabled: config.contentChangeMonitorEnabled === true && config.publicDataFetchEnabled === true,
   ecommerceMonitorEnabled: config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true,
@@ -260,25 +268,25 @@ export const getServiceStatus = async (req, res) => {
     const hasAiProvider = getAiProviderHealth().externalConfigured;
     const aiState = config.intelligenceEnabled !== true
       ? {
-          status: "configuration_required",
-          statusLabel: "Configuration required",
-          detail: "AI Research workspace is currently disabled.",
-        }
+        status: "configuration_required",
+        statusLabel: "Configuration required",
+        detail: "AI Research workspace is currently disabled.",
+      }
       : hasEligibleNode
         ? {
-            status: "available",
-            statusLabel: "Available now",
-            detail: hasAiProvider
-              ? "Live regional collection, AI research assistant, and stored project analysis are active."
-              : "Live regional collection and stored project analysis are active.",
-          }
+          status: "available",
+          statusLabel: "Available now",
+          detail: hasAiProvider
+            ? "Live regional collection, AI research assistant, and stored project analysis are active."
+            : "Live regional collection and stored project analysis are active.",
+        }
         : {
-            status: "stored_analysis",
-            statusLabel: "Available for stored analysis",
-            detail: hasAiProvider
-              ? "AI research assistant and saved project analysis are ready; new live web collection awaits an eligible node."
-              : "Saved project analysis and structured AI workspace are ready; new live web collection awaits an eligible node.",
-          };
+          status: "stored_analysis",
+          statusLabel: "Available for stored analysis",
+          detail: hasAiProvider
+            ? "AI research assistant and saved project analysis are ready; new live web collection awaits an eligible node."
+            : "Saved project analysis and structured AI workspace are ready; new live web collection awaits an eligible node.",
+        };
 
     const services = [
       { id: "performance_testing", name: "Performance Testing", actionRoute: "/client/submit-task?serviceType=performance_testing", ...perfState },
@@ -323,7 +331,21 @@ export const getServiceStatus = async (req, res) => {
 
 export const createTask = async (req, res) => {
   try {
-    const { targetUrl, serviceType, targetRegion, executionLimit } = req.body;
+    const {
+      targetUrl,
+      serviceType,
+      targetRegion,
+      targetRegions,
+      executionLimit,
+      method = 'GET',
+      timeoutMs = 25000,
+      repeatIntervalMs = 0,
+      maxCreditBudget = null,
+    } = req.body;
+    const normalizedRegions = Array.isArray(targetRegions) && targetRegions.length > 0 && serviceType === 'performance_testing'
+      ? [...new Set(targetRegions.map((r) => String(r).trim()).filter(Boolean))]
+      : (targetRegion ? [String(targetRegion).trim()] : []);
+    const primaryRegion = normalizedRegions[0] || targetRegion;
     const rawIdemKey = req.get?.("Idempotency-Key") || req.headers?.["idempotency-key"];
     let clientRequestKey;
     let requestHash;
@@ -337,14 +359,18 @@ export const createTask = async (req, res) => {
         .update(JSON.stringify({
           targetUrl,
           serviceType,
-          targetRegion,
+          targetRegion: primaryRegion,
+          targetRegions: normalizedRegions,
+          method,
+          timeoutMs: Number(timeoutMs),
+          repeatIntervalMs: Number(repeatIntervalMs),
           executionLimit: Number(executionLimit),
           browserPageInspect: serviceType === BROWSER_PAGE_INSPECT ? (req.body?.browserPageInspect || null) : null,
         }))
         .digest("hex");
     }
 
-    if (!targetUrl || !serviceType || !targetRegion || !executionLimit) {
+    if (!targetUrl || !serviceType || !primaryRegion || !executionLimit) {
       return res.status(400).json({
         message:
           "targetUrl, serviceType, targetRegion and executionLimit are required",
@@ -400,18 +426,32 @@ export const createTask = async (req, res) => {
       }
     }
 
-    const pricing = await estimateTaskPrice({
-      targetRegion,
-      executionLimit: Number(executionLimit),
-      serviceType,
-      estimatedBandwidthMB: Number(req.body?.estimatedBandwidthMB || 0),
-    });
-    const estimatedCost = pricing.quote.totalCredits;
+    const regionQuotes = await Promise.all(
+      normalizedRegions.map((reg) =>
+        estimateTaskPrice({
+          targetRegion: reg,
+          executionLimit: Number(executionLimit),
+          serviceType,
+          estimatedBandwidthMB: Number(req.body?.estimatedBandwidthMB || 0),
+        })
+      )
+    );
+    const pricing = regionQuotes[0];
+    const isMultiRegionBatch = serviceType === 'performance_testing' && normalizedRegions.length > 1;
+    const estimatedCost = isMultiRegionBatch
+      ? regionQuotes.reduce((sum, q) => sum + q.quote.totalCredits, 0)
+      : pricing.quote.totalCredits;
+    if (maxCreditBudget !== null && maxCreditBudget !== undefined && Number(maxCreditBudget) < estimatedCost) {
+      return res.status(400).json({
+        message: `Estimated cost (${estimatedCost} credits) exceeds your maximum budget (${maxCreditBudget} credits).`,
+      });
+    }
     const isMultiNodePool =
+      !isMultiRegionBatch &&
       req.body?.distributionMode === "multi_node" &&
       Number(executionLimit) > 1 &&
       ["performance_testing", "accessibility_testing", "localization_testing"].includes(serviceType);
-    const executionGroupId = isMultiNodePool ? new mongoose.Types.ObjectId() : null;
+    const executionGroupId = (isMultiNodePool || isMultiRegionBatch) ? new mongoose.Types.ObjectId() : null;
 
     const wallet = await Wallet.findOne({ userId: req.user._id });
 
@@ -421,10 +461,62 @@ export const createTask = async (req, res) => {
       });
     }
 
+    const normalizedMethod = serviceType === 'performance_testing'
+      ? String(method || 'GET').toUpperCase()
+      : 'GET';
+    const safeTimeoutMs = serviceType === 'performance_testing'
+      ? Math.min(30000, Math.max(1000, Number(timeoutMs || 25000)))
+      : 25000;
+    const safeRepeatIntervalMs = serviceType === 'performance_testing'
+      ? Math.min(10000, Math.max(0, Number(repeatIntervalMs || 0)))
+      : 0;
+
     const createdTasks = await runTransaction(async session => {
-      const owner = await User.findOneAndUpdate({ _id: req.user._id, status: 'active', isVerified: true,
-        role: { $in: ['platform_client', 'both'] } }, { $set: { updatedAt: new Date() } }, { session });
+      const owner = await User.findOneAndUpdate({
+        _id: req.user._id, status: 'active', isVerified: true,
+        role: { $in: ['platform_client', 'both'] }
+      }, { $set: { updatedAt: new Date() } }, { session });
       if (!owner) throw Object.assign(new Error('Account cannot submit tasks'), { status: 403 });
+
+      if (isMultiRegionBatch) {
+        const children = [];
+        for (let idx = 0; idx < normalizedRegions.length; idx++) {
+          const regionName = normalizedRegions[idx];
+          const regionPricing = regionQuotes[idx];
+          const regionCost = regionPricing.quote.totalCredits;
+          const [child] = await TestingTask.create([{
+            clientId: req.user._id,
+            ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
+            targetUrl,
+            method: normalizedMethod,
+            timeoutMs: safeTimeoutMs,
+            repeatIntervalMs: safeRepeatIntervalMs,
+            serviceType,
+            targetRegion: regionName,
+            executionLimit: Number(executionLimit),
+            executionGroupId,
+            estimatedCost: regionCost,
+            pricingSnapshot: {
+              ...regionPricing.quote,
+              groupTotalCredits: estimatedCost,
+              groupRegionCount: normalizedRegions.length,
+              regionIndex: idx + 1,
+            },
+            status: "pending",
+          }], { session });
+          await deductCredits({
+            userId: req.user._id,
+            taskId: child._id,
+            category: "task_charge",
+            amount: regionCost,
+            description: `Performance test cost deducted for ${regionName} (${idx + 1}/${normalizedRegions.length})`,
+            idempotencyKey: `task-submission:${child._id}`,
+            session,
+          });
+          children.push(child);
+        }
+        return children;
+      }
 
       if (isMultiNodePool) {
         const limit = Number(executionLimit);
@@ -443,9 +535,11 @@ export const createTask = async (req, res) => {
             clientId: req.user._id,
             ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
             targetUrl,
-            method: 'GET',
+            method: normalizedMethod,
+            timeoutMs: safeTimeoutMs,
+            repeatIntervalMs: safeRepeatIntervalMs,
             serviceType,
-            targetRegion,
+            targetRegion: primaryRegion,
             executionLimit: 1,
             executionGroupId,
             estimatedCost: perExecCost,
@@ -470,10 +564,12 @@ export const createTask = async (req, res) => {
         clientId: req.user._id,
         ...(clientRequestKey ? { clientRequestKey, requestHash } : {}),
         targetUrl,
-        method: 'GET',
+        method: normalizedMethod,
+        timeoutMs: safeTimeoutMs,
+        repeatIntervalMs: safeRepeatIntervalMs,
         serviceType,
         ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
-        targetRegion,
+        targetRegion: primaryRegion,
         executionLimit,
         estimatedCost,
         pricingSnapshot: pricing.quote,
@@ -519,16 +615,28 @@ export const createTask = async (req, res) => {
       relatedType: "task",
       relatedId: task._id,
       message: `Task queued (${task.serviceType}) for ${task.targetRegion}. Reserved ${estimatedCost} credits.`,
-    }).catch(() => {});
+    }).catch(() => { });
     emitUserEvent(req.user._id, "task:status", { taskId: String(task._id), status: "pending", serviceType: task.serviceType, targetRegion: task.targetRegion });
     emitUserEvent(req.user._id, "wallet:updated", { reason: "task_reserved" });
 
     return res.status(201).json({
-      message: "Task submitted and queued for real-time edge node execution",
+      message: isMultiRegionBatch
+        ? `Submitted ${createdTasks.length} regional performance tasks in parallel batch`
+        : "Task submitted and queued for real-time edge node execution",
       task,
-      ...(isMultiNodePool ? { tasks: createdTasks, executionGroupId } : {}),
+      ...(isMultiNodePool || isMultiRegionBatch ? { tasks: createdTasks, executionGroupId } : {}),
       queue: queueResult,
-      pricing,
+      pricing: isMultiRegionBatch
+        ? {
+          ...pricing,
+          quote: {
+            ...pricing.quote,
+            totalCredits: estimatedCost,
+            regionCount: normalizedRegions.length,
+            regions: normalizedRegions,
+          },
+        }
+        : pricing,
     });
   } catch (error) {
     if (error.code === 11000 && req.user?._id) {
@@ -688,10 +796,65 @@ export const getTaskById = async (req, res) => {
       ? result.observedExitCountry
       : null;
 
+    const evidence = summarizeResult(task, result, { includeObservedNodeIp });
+    let performanceAnalysis = null;
+    let groupComparison = null;
+    if (task.serviceType === 'performance_testing') {
+      performanceAnalysis = analyzeSinglePerformanceTask(task, result, evidence);
+      if (task.executionGroupId) {
+        const siblingTasks = await TestingTask.find({
+          executionGroupId: task.executionGroupId,
+          clientId: task.clientId._id,
+        }).sort({ createdAt: 1 }).lean();
+        if (siblingTasks.length > 1) {
+          const siblingResults = await TaskResult.find({
+            taskId: { $in: siblingTasks.map((t) => t._id) },
+          }).lean();
+          const resMap = new Map(siblingResults.map((r) => [String(r.taskId), r]));
+          groupComparison = summarizePerformanceGroup(siblingTasks, resMap);
+        }
+      }
+    }
+
+    let peerBrowserInspections = null;
+    if (task.serviceType === BROWSER_PAGE_INSPECT && result?.browserPageInspect) {
+      const peerTasks = await TestingTask.find({
+        _id: { $ne: task._id },
+        clientId: task.clientId._id,
+        serviceType: BROWSER_PAGE_INSPECT,
+        status: { $in: ['completed', 'settled'] },
+      }).sort({ createdAt: -1 }).limit(12).select('targetUrl targetRegion browserPageInspect createdAt').lean();
+      if (peerTasks.length > 0) {
+        const peerResults = await TaskResult.find({ taskId: { $in: peerTasks.map((t) => t._id) } })
+          .select('taskId browserPageInspect.finalUrl browserPageInspect.viewport browserPageInspect.httpStatus browserPageInspect.pageLoadTimeMs browserPageInspect.screenshotArtifact')
+          .lean();
+        const pMap = new Map(peerResults.map((r) => [String(r.taskId), r]));
+        peerBrowserInspections = peerTasks
+          .map((pt) => {
+            const pr = pMap.get(String(pt._id))?.browserPageInspect;
+            if (!pr) return null;
+            return {
+              taskId: String(pt._id),
+              targetUrl: pr.finalUrl || pt.targetUrl,
+              targetRegion: pt.targetRegion,
+              viewport: pr.viewport || pt.browserPageInspect?.viewport || null,
+              httpStatus: pr.httpStatus,
+              pageLoadTimeMs: pr.pageLoadTimeMs,
+              hasScreenshot: Boolean(pr.screenshotArtifact?.artifactId),
+              createdAt: pt.createdAt,
+            };
+          })
+          .filter(Boolean);
+      }
+    }
+
     return res.json({
       task,
       result,
-      evidence: summarizeResult(task, result, { includeObservedNodeIp }),
+      evidence,
+      ...(performanceAnalysis ? { performanceAnalysis } : {}),
+      ...(groupComparison ? { groupComparison } : {}),
+      ...(peerBrowserInspections ? { peerBrowserInspections } : {}),
       regionAttribution: {
         requestedRegion: task.targetRegion || null,
         assignedNodeRegion,
@@ -713,11 +876,11 @@ export const getTaskById = async (req, res) => {
       },
       billing: (isOwner || isAdmin)
         ? {
-            estimatedCost: task.estimatedCost,
-            pricingSnapshot: task.pricingSnapshot || null,
-            transactions: billingTransactions,
-            settlements,
-          }
+          estimatedCost: task.estimatedCost,
+          pricingSnapshot: task.pricingSnapshot || null,
+          transactions: billingTransactions,
+          settlements,
+        }
         : null,
     });
   } catch (error) {
@@ -725,6 +888,57 @@ export const getTaskById = async (req, res) => {
       message: "Failed to fetch task",
       error: error.message,
     });
+  }
+};
+
+export const getTaskGroupComparison = async (req, res) => {
+  try {
+    const task = await TestingTask.findById(req.params.id).lean();
+    if (!task) return res.status(404).json({ message: "Task not found" });
+
+    const isOwner = String(task.clientId) === String(req.user._id);
+    if (!isOwner && req.user.role !== "admin") {
+      return res.status(403).json({ message: "Access denied" });
+    }
+
+    const groupTasks = task.executionGroupId
+      ? await TestingTask.find({ executionGroupId: task.executionGroupId, clientId: task.clientId }).sort({ createdAt: 1 }).lean()
+      : [task];
+    const results = await TaskResult.find({ taskId: { $in: groupTasks.map((t) => t._id) } }).lean();
+    const resMap = new Map(results.map((r) => [String(r.taskId), r]));
+    const comparison = summarizePerformanceGroup(groupTasks, resMap);
+    return res.json({ groupComparison: comparison });
+  } catch (error) {
+    return res.status(500).json({ message: "Failed to compute group comparison", error: error.message });
+  }
+};
+
+export const compareBrowserInspectionTasks = async (req, res) => {
+  try {
+    const compareWithId = req.query?.compareWith;
+    if (!compareWithId || !mongoose.isValidObjectId(compareWithId)) {
+      return res.status(400).json({ message: "Valid compareWith taskId query parameter is required" });
+    }
+    const [baseTask, targetTask] = await Promise.all([
+      TestingTask.findById(req.params.id).lean(),
+      TestingTask.findById(compareWithId).lean(),
+    ]);
+    if (!baseTask || !targetTask) return res.status(404).json({ message: "Inspection task not found" });
+    const isAdmin = req.user.role === "admin";
+    const ownsBoth = String(baseTask.clientId) === String(req.user._id) && String(targetTask.clientId) === String(req.user._id);
+    if (!isAdmin && !ownsBoth) return res.status(403).json({ message: "Access denied" });
+    if (baseTask.serviceType !== BROWSER_PAGE_INSPECT || targetTask.serviceType !== BROWSER_PAGE_INSPECT) {
+      return res.status(400).json({ message: "Both tasks must be BROWSER_PAGE_INSPECT tasks" });
+    }
+    const [baseRes, targetRes] = await Promise.all([
+      TaskResult.findOne({ taskId: baseTask._id }).lean(),
+      TaskResult.findOne({ taskId: targetTask._id }).lean(),
+    ]);
+    const comparison = compareBrowserInspections(baseRes, targetRes);
+    if (!comparison) return res.status(409).json({ message: "Both inspection tasks must have completed results to compare" });
+    return res.json({ comparison, baselineTaskId: String(baseTask._id), targetTaskId: String(targetTask._id) });
+  } catch (error) {
+    return res.status(500).json({ message: "Failed to compare browser inspections", error: error.message });
   }
 };
 
@@ -756,6 +970,31 @@ export const downloadTaskReport = async (req, res) => {
     const result = await TaskResult.findOne({ taskId: task._id });
     if (!result) {
       return res.status(409).json({ message: "Task result is not report-ready" });
+    }
+
+    const requestedFormat = String(req.query?.format || 'csv').toLowerCase();
+    if (task.serviceType === 'performance_testing' && ['pdf', 'html', 'json'].includes(requestedFormat)) {
+      const evidence = summarizeResult(task, result, { includeObservedNodeIp: isOwner || req.user.role === 'admin' });
+      const analysis = analyzeSinglePerformanceTask(task, result, evidence);
+      let groupComparison = null;
+      if (task.executionGroupId) {
+        const siblingTasks = await TestingTask.find({ executionGroupId: task.executionGroupId, clientId }).sort({ createdAt: 1 }).lean();
+        if (siblingTasks.length > 1) {
+          const siblingResults = await TaskResult.find({ taskId: { $in: siblingTasks.map((t) => t._id) } }).lean();
+          groupComparison = summarizePerformanceGroup(siblingTasks, new Map(siblingResults.map((r) => [String(r.taskId), r])));
+        }
+      }
+      const exported = await buildPerformanceReportExport({
+        task,
+        result,
+        evidence,
+        analysis,
+        groupComparison,
+        format: requestedFormat,
+      });
+      res.setHeader("Content-Type", exported.contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
+      return res.status(200).send(exported.body);
     }
 
     const headers = [
@@ -1032,7 +1271,7 @@ export const rateTaskNode = async (req, res) => {
       await TestingTask.updateOne(
         { _id: ratedTask._id, "clientRating.ratedAt": ratedTask.clientRating.ratedAt },
         { $unset: { clientRating: 1 } }
-      ).catch(() => {});
+      ).catch(() => { });
     }
     return res.status(500).json({
       message: "Failed to record node rating",
@@ -1252,7 +1491,7 @@ export const completeTask = async (req, res) => {
     // Safe Error & Rollback Handling
     if (task && task.status !== "settled") {
       task.status = initialTaskStatus;
-      await task.save().catch(() => {});
+      await task.save().catch(() => { });
     }
 
     try {
@@ -1311,7 +1550,7 @@ export const failTask = async (req, res) => {
           if (task.contentChangeRunId) await failContentChangeRun({ task, reason, session: tx });
           if (task.ecommerceObservationId) await failEcommerceObservation({ task, reason, session: tx });
           if (task.sslCertificateRunId) await failSslCertificateRun({ task, reason, session: tx });
-        }).catch(() => {});
+        }).catch(() => { });
       } else {
         await refundFailedTaskCredits(task, { reason });
       }

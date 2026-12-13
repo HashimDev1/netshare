@@ -1,10 +1,32 @@
 import mongoose from 'mongoose';
 
+const identifiersSchema = new mongoose.Schema({
+  sku: { type: String, default: null, maxlength: 80 },
+  mpn: { type: String, default: null, maxlength: 80 },
+  gtin: { type: String, default: null, maxlength: 32 },
+  upc: { type: String, default: null, maxlength: 32 },
+  ean: { type: String, default: null, maxlength: 32 },
+  asin: { type: String, default: null, maxlength: 32 },
+  isbn: { type: String, default: null, maxlength: 32 },
+}, { _id: false });
+
+const monitorAlertRulesSchema = new mongoose.Schema({
+  priceBelowMinorUnits: { type: Number, min: 0, max: Number.MAX_SAFE_INTEGER, default: null },
+  priceDropPercent: { type: Number, min: 0.1, max: 99, default: null },
+  priceIncreaseEnabled: { type: Boolean, default: false },
+  restockAlert: { type: Boolean, default: true },
+  outOfStockAlert: { type: Boolean, default: true },
+  cooldownMinutes: { type: Number, min: 0, max: 10080, default: 60 },
+}, { _id: false });
+
 const ecommerceMonitorSchema = new mongoose.Schema({
   clientId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'EcommerceProject', default: null, index: true },
   clientRequestKey: { type: String, maxlength: 100, default: undefined },
   requestHash: { type: String, match: /^[a-f0-9]{64}$/, default: undefined },
   productName: { type: String, required: true, trim: true, maxlength: 120 },
+  productGroupName: { type: String, trim: true, maxlength: 120, default: null },
+  productKey: { type: String, trim: true, maxlength: 180, default: null },
   productUrl: { type: String, required: true, maxlength: 2048 },
   targetRegion: { type: String, required: true, trim: true, maxlength: 80 },
   priceFieldPath: { type: String, required: true, maxlength: 256 },
@@ -45,6 +67,21 @@ const ecommerceMonitorSchema = new mongoose.Schema({
   model: { type: String, default: null, maxlength: 120 },
   variant: { type: String, default: null, maxlength: 160 },
   seller: { type: String, default: null, maxlength: 160 },
+  condition: { type: String, enum: ['new', 'used', 'refurbished', 'open_box', 'unknown'], default: 'unknown' },
+  identifiers: { type: identifiersSchema, default: () => ({}) },
+  shippingMinorUnits: { type: Number, default: null, min: 0, max: Number.MAX_SAFE_INTEGER },
+  totalDeliveredMinorUnits: { type: Number, default: null, min: 0, max: Number.MAX_SAFE_INTEGER },
+  deliveryPricingStatus: { type: String, enum: ['included', 'free', 'unknown', 'listed_only'], default: 'unknown' },
+  matchStatus: { type: String, enum: ['verified', 'probable', 'unconfirmed', 'different'], default: 'unconfirmed' },
+  matchConfidence: { type: Number, default: null, min: 0, max: 100 },
+  matchReason: { type: String, default: null, maxlength: 300 },
+  matchReviewedByClient: { type: Boolean, default: false },
+  matchEvidence: { type: mongoose.Schema.Types.Mixed, default: null },
+  alertRules: { type: monitorAlertRulesSchema, default: () => ({}) },
+  lastAlertedAt: { type: mongoose.Schema.Types.Mixed, default: null },
+  lowestObservedPriceMinorUnits: { type: Number, default: null, min: 0, max: Number.MAX_SAFE_INTEGER },
+  lowestObservedAt: { type: Date, default: null },
+  highestObservedPriceMinorUnits: { type: Number, default: null, min: 0, max: Number.MAX_SAFE_INTEGER },
   warrantyInfo: { type: String, default: null, maxlength: 240 },
   deliveryInfo: { type: String, default: null, maxlength: 240 },
   specifications: { type: mongoose.Schema.Types.Mixed, default: null },
@@ -59,10 +96,13 @@ const ecommerceMonitorSchema = new mongoose.Schema({
   pausedAt: { type: Date, default: null },
   nextRunAt: { type: Date, default: null, index: true },
   terminalAt: { type: Date, default: null },
+  deletedAt: { type: Date, default: null },
 }, { timestamps: true });
 
 ecommerceMonitorSchema.index({ status: 1, nextRunAt: 1 });
 ecommerceMonitorSchema.index({ clientId: 1, createdAt: -1 });
+ecommerceMonitorSchema.index({ clientId: 1, projectId: 1, deletedAt: 1, createdAt: -1 });
+ecommerceMonitorSchema.index({ websiteDomain: 1, lastRunAt: -1 });
 ecommerceMonitorSchema.index({ clientId: 1, clientRequestKey: 1 }, {
   unique: true,
   partialFilterExpression: { clientRequestKey: { $type: 'string' } },

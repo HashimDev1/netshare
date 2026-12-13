@@ -27,7 +27,7 @@ import { INTELLIGENCE_DOCUMENT_FETCH } from './intelligenceDocumentFetchService.
 import config from '../config/env.js';
 import { readDocumentArtifact } from './documentArtifactService.js';
 import { getIntelligenceObjectStore } from './storageAdapterService.js';
-import { extractCollectedDocument, prioritizeLinksForObjective } from './intelligenceExtractionService.js';
+import { extractCollectedDocument, inferObjectiveType, prioritizeLinksForObjective } from './intelligenceExtractionService.js';
 import {
   canonicalizeUrl,
   categorizeDiscoveredLink,
@@ -36,6 +36,7 @@ import {
   matchesExcludedPattern,
   normalizeDomainRule,
   parseRobotsTxt,
+  parseSitemapUrls,
   validatePublicCollectionUrl,
 } from './intelligenceUrlService.js';
 import { notifyAndPush, emitUserEvent } from './notificationService.js';
@@ -46,12 +47,15 @@ export const COLLECTION_LIMITS = Object.freeze({
   maxPages: 100,
   minDepth: 0,
   maxDepth: 3,
+  defaultMaxPages: 10,
+  defaultCrawlDepth: 2,
   minBytes: 1024,
   maxBytes: 4 * 1024 * 1024,
   maxBudgetCredits: 100000,
   maxFrontierItemsPerProject: 400,
   maxExcludedPatterns: 30,
   maxAllowedDomains: 15,
+  maxSeedUrls: 25,
   freshnessWindowMs: 24 * 60 * 60 * 1000,
 });
 
@@ -72,7 +76,7 @@ export const pickCollectionServiceType = ({ url, category, maxPageBytes = 104857
 
 export const recomputeProjectStats = async (projectId, session = null) => {
   const q = CrawlFrontierItem.aggregate([
-    { $match: { projectId: new mongoose.Types.ObjectId(projectId), isRobotsFile: { $ne: true } } },
+    { $match: { projectId: new mongoose.Types.ObjectId(projectId), isRobotsFile: { $ne: true }, isSitemapFile: { $ne: true } } },
     { $group: { _id: '$status', count: { $sum: 1 }, bytes: { $sum: { $ifNull: ['$responseSizeBytes', 0] } } } },
   ]);
   if (session) q.session(session);
@@ -83,6 +87,7 @@ export const recomputeProjectStats = async (projectId, session = null) => {
   const selectedLinks = await CrawlFrontierItem.countDocuments({
     projectId,
     isRobotsFile: { $ne: true },
+    isSitemapFile: { $ne: true },
     selected: true,
   }).session(session);
   const reusedPages = await CollectedDocument.countDocuments({
@@ -132,18 +137,61 @@ export const createResearchProject = async ({ clientId, body }) => {
     throw fail('Research objective must be between 10 and 2500 characters.');
   }
 
-  const urlCheck = await validatePublicCollectionUrl(body?.startUrl, { allowHttp: true });
-  if (!urlCheck.valid) {
-    throw fail(urlCheck.reason || 'Invalid or unsafe start URL.', 400, 'SECURITY_REJECTED');
+  const rawSeedsInput = [
+    ...(Array.isArray(body?.seedUrls)
+      ? body.seedUrls
+      : (typeof body?.seedUrls === 'string' ? body.seedUrls.split(/[\r\n,]+/) : [])),
+    ...(body?.startUrl ? [body.startUrl] : []),
+  ]
+    .map(u => String(u || '').trim())
+    .filter(Boolean);
+
+  if (rawSeedsInput.length === 0) {
+    throw fail('At least one valid public starting URL is required.', 400, 'SECURITY_REJECTED');
   }
+  if (rawSeedsInput.length > COLLECTION_LIMITS.maxSeedUrls) {
+    throw fail(`No more than ${COLLECTION_LIMITS.maxSeedUrls} starting URLs may be supplied per project.`);
+  }
+
+  const validatedSeeds = [];
+  const seenSeedCanon = new Set();
+  for (const rawSeed of rawSeedsInput) {
+    const check = await validatePublicCollectionUrl(rawSeed, { allowHttp: true });
+    if (!check.valid) {
+      throw fail(check.reason || `Invalid or unsafe starting URL: ${rawSeed}`, 400, 'SECURITY_REJECTED');
+    }
+    if (!seenSeedCanon.has(check.canonicalUrl)) {
+      seenSeedCanon.add(check.canonicalUrl);
+      validatedSeeds.push(check);
+    }
+  }
+  const urlCheck = validatedSeeds[0];
 
   const country = resolveSupportedCountry(body?.targetRegion || 'Pakistan');
   if (!country) throw fail('A supported execution region is required.');
   const regionName = country.countryName;
 
+  const researchMode = ['single_page', 'multi_url', 'objective_research'].includes(body?.researchMode)
+    ? body.researchMode
+    : (validatedSeeds.length > 1 ? 'multi_url' : 'objective_research');
+
   const collectionMode = body?.collectionMode === 'automatic' ? 'automatic' : 'controlled';
-  const maxPages = Number.isInteger(body?.maxPages) ? body.maxPages : Number.parseInt(body?.maxPages ?? 15, 10);
-  const crawlDepth = Number.isInteger(body?.crawlDepth) ? body.crawlDepth : Number.parseInt(body?.crawlDepth ?? 1, 10);
+  const defaultMaxPages = researchMode === 'single_page'
+    ? 1
+    : (researchMode === 'multi_url' ? validatedSeeds.length : COLLECTION_LIMITS.defaultMaxPages);
+  const defaultCrawlDepth = researchMode === 'objective_research' ? COLLECTION_LIMITS.defaultCrawlDepth : 0;
+
+  let maxPages = body?.maxPages != null && body.maxPages !== ''
+    ? Number.parseInt(body.maxPages, 10)
+    : defaultMaxPages;
+  let crawlDepth = body?.crawlDepth != null && body.crawlDepth !== ''
+    ? Number.parseInt(body.crawlDepth, 10)
+    : defaultCrawlDepth;
+  if (researchMode === 'single_page') {
+    crawlDepth = 0;
+    if (body?.maxPages == null) maxPages = 1;
+  }
+
   const maxPageBytes = Number.isInteger(body?.maxPageBytes) ? body.maxPageBytes : Number.parseInt(body?.maxPageBytes ?? (1024 * 1024), 10);
   const maxCreditBudget = Number(body?.maxCreditBudget ?? 200);
   const freqRaw = body?.collectionFrequencyMinutes;
@@ -169,7 +217,7 @@ export const createResearchProject = async ({ clientId, body }) => {
 
   const allowedDomains = [...new Set(
     [
-      urlCheck.domain,
+      ...validatedSeeds.map(s => s.domain),
       ...(Array.isArray(body?.allowedDomains) ? body.allowedDomains : String(body?.allowedDomains || '').split(','))
         .map(normalizeDomainRule)
         .filter(Boolean),
@@ -183,6 +231,22 @@ export const createResearchProject = async ({ clientId, body }) => {
     .filter(Boolean)
     .slice(0, COLLECTION_LIMITS.maxExcludedPatterns);
 
+  const requestedInfo = (Array.isArray(body?.requestedInfo)
+    ? body.requestedInfo
+    : String(body?.requestedInfo || '').split(','))
+    .map(x => String(x || '').trim().slice(0, 60))
+    .filter(Boolean)
+    .slice(0, 12);
+
+  const objectiveType = ['general', 'ecommerce', 'documentation', 'company', 'news_article', 'custom'].includes(body?.objectiveType)
+    ? body.objectiveType
+    : inferObjectiveType({
+        objective,
+        projectCategory: body?.category || 'general',
+        finalUrl: urlCheck.url,
+        title,
+      });
+
   const perPageQuote = await estimateTaskPrice({ targetRegion: regionName, executionLimit: 1 });
   const perPageCredits = Math.max(1, Number(perPageQuote?.quote?.totalCredits ?? 8));
 
@@ -194,10 +258,17 @@ export const createResearchProject = async ({ clientId, body }) => {
       startUrl: urlCheck.url,
       canonicalStartUrl: urlCheck.canonicalUrl,
       seedDomain: urlCheck.domain,
+      seedUrls: validatedSeeds.map(s => s.canonicalUrl),
       allowedDomains,
       excludedPatterns,
       targetRegion: regionName,
       collectionMode,
+      researchMode,
+      objectiveType,
+      requestedInfo,
+      category: ['general', 'competitor_intelligence', 'market_pricing', 'security_audit', 'technical_diagnostics', 'content_monitoring'].includes(body?.category)
+        ? body.category
+        : 'general',
       maxPages,
       crawlDepth,
       maxPageBytes,
@@ -216,6 +287,48 @@ export const createResearchProject = async ({ clientId, body }) => {
     }], { session });
 
     const robotsUrl = `${urlCheck.protocol}//${urlCheck.domain}/robots.txt`;
+    const seedItems = validatedSeeds.map((seed, idx) => ({
+      projectId: created._id,
+      clientId,
+      url: seed.url,
+      canonicalUrl: seed.canonicalUrl,
+      domain: seed.domain,
+      title: validatedSeeds.length > 1 ? `${title} (${idx + 1})` : title,
+      category: categorizeDiscoveredLink(seed.url, title, {
+        seedDomain: urlCheck.domain,
+        allowedDomains,
+      }),
+      depth: 0,
+      selected: true,
+      isRobotsFile: false,
+      relevanceScore: 100 - idx,
+      linkPurpose: 'seed_target',
+      relevanceReason: 'Client starting URL',
+      status: 'selected',
+      estimatedCredits: perPageCredits,
+    }));
+
+    const optionalSitemap = (researchMode === 'objective_research' && body?.discoverSitemap === true && crawlDepth >= 1)
+      ? [{
+          projectId: created._id,
+          clientId,
+          url: `${urlCheck.protocol}//${urlCheck.domain}/sitemap.xml`,
+          canonicalUrl: `${urlCheck.protocol}//${urlCheck.domain}/sitemap.xml`,
+          domain: urlCheck.domain,
+          title: `sitemap.xml (${urlCheck.domain})`,
+          category: 'document',
+          depth: 0,
+          selected: true,
+          isRobotsFile: false,
+          isSitemapFile: true,
+          relevanceScore: 95,
+          linkPurpose: 'sitemap',
+          relevanceReason: 'XML sitemap link discovery',
+          status: 'selected',
+          estimatedCredits: perPageCredits,
+        }]
+      : [];
+
     await CrawlFrontierItem.create([
       {
         projectId: created._id,
@@ -231,23 +344,8 @@ export const createResearchProject = async ({ clientId, body }) => {
         status: 'selected',
         estimatedCredits: perPageCredits,
       },
-      {
-        projectId: created._id,
-        clientId,
-        url: urlCheck.url,
-        canonicalUrl: urlCheck.canonicalUrl,
-        domain: urlCheck.domain,
-        title,
-        category: categorizeDiscoveredLink(urlCheck.url, title, {
-          seedDomain: urlCheck.domain,
-          allowedDomains,
-        }),
-        depth: 0,
-        selected: true,
-        isRobotsFile: false,
-        status: 'selected',
-        estimatedCredits: perPageCredits,
-      },
+      ...optionalSitemap,
+      ...seedItems,
     ], { session, ordered: true });
 
     await recomputeProjectStats(created._id, session);
@@ -290,7 +388,7 @@ export const queueAndDispatchFrontierItems = async ({
     query.selected = true;
   }
 
-  let candidates = await CrawlFrontierItem.find(query).sort({ isRobotsFile: -1, depth: 1, createdAt: 1 });
+  let candidates = await CrawlFrontierItem.find(query).sort({ isRobotsFile: -1, isSitemapFile: -1, relevanceScore: -1, depth: 1, createdAt: 1 });
   if (candidates.length === 0) {
     return { dispatchedTasks: [], reusedCount: 0, skippedCount: 0, unitCost };
   }
@@ -299,7 +397,7 @@ export const queueAndDispatchFrontierItems = async ({
   const nonRobotCandidates = [];
   const robotCandidates = [];
   for (const item of candidates) {
-    if (item.isRobotsFile) robotCandidates.push(item);
+    if (item.isRobotsFile || item.isSitemapFile) robotCandidates.push(item);
     else nonRobotCandidates.push(item);
   }
   candidates = [...robotCandidates, ...nonRobotCandidates.slice(0, remainingPageCap)];
@@ -638,7 +736,7 @@ export const dispatchPendingIntelligenceTasks = async (
     status: 'queued',
     dispatchedToQueueAt: null,
     taskId: { $ne: null },
-  }).sort({ isRobotsFile: -1, depth: 1, createdAt: 1 }).limit(availableSlots * 2);
+  }).sort({ isRobotsFile: -1, isSitemapFile: -1, relevanceScore: -1, depth: 1, createdAt: 1 }).limit(availableSlots * 2);
 
   let dispatchedCount = 0;
   for (const item of waitingItems) {
@@ -730,22 +828,25 @@ export const queueAndDispatchProjectServiceTask = async ({
     throw err;
   }
 
-  const project = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
-  if (!project) {
-    const err = new Error('Research project not found.');
-    err.status = 404;
-    err.code = 'PROJECT_NOT_FOUND';
-    throw err;
-  }
-  if (['cancelled', 'failed', 'paused'].includes(project.status)) {
-    const err = new Error(`Cannot dispatch task on ${project.status} project.`);
-    err.status = 409;
-    err.code = 'PROJECT_INACTIVE';
-    throw err;
+  let project = null;
+  if (projectId) {
+    project = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
+    if (!project) {
+      const err = new Error('Research project not found.');
+      err.status = 404;
+      err.code = 'PROJECT_NOT_FOUND';
+      throw err;
+    }
+    if (['cancelled', 'failed', 'paused'].includes(project.status)) {
+      const err = new Error(`Cannot dispatch task on ${project.status} project.`);
+      err.status = 409;
+      err.code = 'PROJECT_INACTIVE';
+      throw err;
+    }
   }
 
-  const urlCheck = await validatePublicCollectionUrl(targetUrl || project.startUrl, {
-    allowHttp: serviceType === BROWSER_PAGE_INSPECT || ALLOWED_SERVICE_AUDIT_TYPES.includes(serviceType),
+  const urlCheck = await validatePublicCollectionUrl(targetUrl || project?.startUrl, {
+    allowHttp: ALLOWED_SERVICE_AUDIT_TYPES.includes(serviceType),
   });
   if (!urlCheck.valid) {
     const err = new Error(urlCheck.reason || 'Target URL rejected.');
@@ -772,17 +873,25 @@ export const queueAndDispatchProjectServiceTask = async ({
     await validateSslCheckTarget(urlCheck.url);
   }
 
-  const effectiveRegion = resolveSupportedCountry(targetRegion || project.targetRegion)?.countryName || project.targetRegion;
+  const effectiveRegion = resolveSupportedCountry(targetRegion || project?.targetRegion || 'Pakistan')?.countryName
+    || targetRegion
+    || project?.targetRegion
+    || 'Pakistan';
   await ensureRegionAvailable(effectiveRegion);
 
   const pricingRes = await estimateTaskPrice({ targetRegion: effectiveRegion, executionLimit: 1 });
   const unitCost = Math.max(1, Number(pricingRes?.quote?.totalCredits ?? 8));
   const pricingVersion = pricingRes?.quote?.pricingVersion || 'pricing-v1';
 
+  const rawVp = browserPageInspect?.viewport;
+  const safeWidth = Number.isInteger(rawVp?.width) ? Math.min(1920, Math.max(320, rawVp.width)) : BROWSER_PAGE_INSPECT_DEFAULTS.viewport.width;
+  const safeHeight = Number.isInteger(rawVp?.height) ? Math.min(2160, Math.max(320, rawVp.height)) : BROWSER_PAGE_INSPECT_DEFAULTS.viewport.height;
+  const safeDpr = [1, 1.5, 2].includes(Number(rawVp?.deviceScaleFactor)) ? Number(rawVp.deviceScaleFactor) : BROWSER_PAGE_INSPECT_DEFAULTS.viewport.deviceScaleFactor;
+
   const normalizedInspectOptions = serviceType === BROWSER_PAGE_INSPECT
     ? {
         contractVersion: 1,
-        viewport: { ...BROWSER_PAGE_INSPECT_DEFAULTS.viewport },
+        viewport: { width: safeWidth, height: safeHeight, deviceScaleFactor: safeDpr },
         pageLoadTimeoutMs: BROWSER_PAGE_INSPECT_DEFAULTS.pageLoadTimeoutMs,
         maxTextBytes: BROWSER_PAGE_INSPECT_DEFAULTS.maxTextBytes,
         captureScreenshot: browserPageInspect?.captureScreenshot !== false,
@@ -791,15 +900,18 @@ export const queueAndDispatchProjectServiceTask = async ({
 
   let dispatchedTask = null;
   await runTransaction(async (session) => {
-    const lockedProject = await ResearchProject.findOne({ _id: project._id, clientId, deletedAt: null }).session(session);
-    const wallet = await Wallet.findOne({ userId: clientId }).session(session);
-    const remainingBudget = Math.max(0, lockedProject.maxCreditBudget - lockedProject.spentCredits - lockedProject.reservedCredits);
-    if (remainingBudget < unitCost) {
-      const err = new Error(`Remaining project budget (${remainingBudget} credits) is below required cost (${unitCost} credits).`);
-      err.status = 400;
-      err.code = 'BUDGET_EXCEEDED';
-      throw err;
+    let lockedProject = null;
+    if (project) {
+      lockedProject = await ResearchProject.findOne({ _id: project._id, clientId, deletedAt: null }).session(session);
+      const remainingBudget = Math.max(0, lockedProject.maxCreditBudget - lockedProject.spentCredits - lockedProject.reservedCredits);
+      if (remainingBudget < unitCost) {
+        const err = new Error(`Remaining project budget (${remainingBudget} credits) is below required cost (${unitCost} credits).`);
+        err.status = 400;
+        err.code = 'BUDGET_EXCEEDED';
+        throw err;
+      }
     }
+    const wallet = await Wallet.findOne({ userId: clientId }).session(session);
     if (!wallet || wallet.balance < unitCost) {
       const err = new Error('Insufficient wallet credits for execution.');
       err.status = 400;
@@ -828,16 +940,18 @@ export const queueAndDispatchProjectServiceTask = async ({
       targetRegion: effectiveRegion,
       executionLimit: 1,
       estimatedCost: unitCost,
-      pricingSnapshot: { version: pricingVersion, unitCost, projectId: String(lockedProject._id) },
-      intelligenceProjectId: lockedProject._id,
+      pricingSnapshot: { version: pricingVersion, unitCost, ...(lockedProject ? { projectId: String(lockedProject._id) } : {}) },
+      intelligenceProjectId: lockedProject ? lockedProject._id : null,
       intelligenceRunCost: unitCost,
       status: 'pending',
     }], { session });
 
-    lockedProject.reservedCredits += unitCost;
-    lockedProject.status = 'collecting';
-    lockedProject.lastCollectionAt = new Date();
-    await lockedProject.save({ session });
+    if (lockedProject) {
+      lockedProject.reservedCredits += unitCost;
+      lockedProject.status = 'collecting';
+      lockedProject.lastCollectionAt = new Date();
+      await lockedProject.save({ session });
+    }
     dispatchedTask = createdTask;
   });
 
@@ -845,7 +959,7 @@ export const queueAndDispatchProjectServiceTask = async ({
     enqueueTask(dispatchedTask).catch(err =>
       logger.error({ err: err.message, taskId: dispatchedTask._id }, 'Failed enqueueing project service task')
     );
-    emitUserEvent(String(clientId), 'intelligence:updated', { projectId: String(project._id) });
+    emitUserEvent(String(clientId), 'intelligence:updated', { projectId: project ? String(project._id) : null });
   }
 
   return {
@@ -1064,6 +1178,20 @@ export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, f
     if (!project || !item || !task) return;
 
     if (!taskWorkCompleted || !taskResult) {
+      // Missing optional /sitemap.xml should not fail a project
+      if (item.isSitemapFile) {
+        item.status = 'skipped';
+        item.httpStatus = taskResult?.statusCode || null;
+        item.skipReason = `Sitemap unavailable (${taskResult?.statusCode || 'fetch skipped'})`;
+        item.collectedAt = new Date();
+        await item.save();
+        await recomputeProjectStats(project._id);
+        await dispatchPendingIntelligenceTasks(project._id, { delayMs: 2000 });
+        await advanceAutomaticCollectionIfReady(project._id);
+        await checkProjectCompletionStatus(project._id);
+        emitUserEvent(String(project.clientId), 'intelligence:updated', { projectId: String(project._id) });
+        return;
+      }
       // Per RFC 9309, missing /robots.txt (4xx except 429) means allow all rather than failing crawl
       if (item.isRobotsFile && taskResult?.statusCode >= 400 && taskResult?.statusCode < 500 && taskResult?.statusCode !== 429) {
         project.robotsPolicy = {
@@ -1159,6 +1287,74 @@ export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, f
       return;
     }
 
+    // Special path for XML sitemap discovery file
+    if (item.isSitemapFile) {
+      const xmlText = rawBuffer.toString('utf8');
+      const sitemapLinks = parseSitemapUrls(xmlText, {
+        baseUrl: fetchData.finalUrl || item.url,
+        seedDomain: project.seedDomain,
+        allowedDomains: project.allowedDomains,
+        maxUrls: 60,
+      });
+      const prioritized = prioritizeLinksForObjective(
+        sitemapLinks,
+        project.objective || project.title || '',
+        project.category || 'general',
+        project.objectiveType || 'general'
+      );
+      const existingCount = await CrawlFrontierItem.countDocuments({
+        projectId: project._id,
+        isRobotsFile: { $ne: true },
+        isSitemapFile: { $ne: true },
+      });
+      let room = Math.max(0, COLLECTION_LIMITS.maxFrontierItemsPerProject - existingCount);
+      const quoteRes = await estimateTaskPrice({ targetRegion: project.targetRegion, executionLimit: 1 }).catch(() => ({ quote: { totalCredits: 8 } }));
+      const unitCost = Math.max(1, Number(quoteRes?.quote?.totalCredits ?? 8));
+
+      for (const link of prioritized) {
+        if (room <= 0) break;
+        const excl = matchesExcludedPattern(link.canonicalUrl, project.excludedPatterns);
+        if (excl) continue;
+        const robotsAllowed = isUrlAllowedByRobots(project.robotsPolicy, link.canonicalUrl);
+        try {
+          await CrawlFrontierItem.create({
+            projectId: project._id,
+            clientId: project.clientId,
+            url: link.canonicalUrl,
+            canonicalUrl: link.canonicalUrl,
+            domain: new URL(link.canonicalUrl).hostname.toLowerCase(),
+            title: String(link.label || '').slice(0, 300),
+            category: link.category,
+            depth: 1,
+            parentUrl: item.url,
+            selected: project.collectionMode === 'automatic' && robotsAllowed,
+            robotsAllowed,
+            relevanceScore: link.relevanceScore ?? 0,
+            linkPurpose: link.linkPurpose || link.category || 'page',
+            relevanceReason: link.relevanceReason || 'Sitemap entry',
+            status: robotsAllowed ? (project.collectionMode === 'automatic' ? 'selected' : 'discovered') : 'blocked',
+            skipReason: robotsAllowed ? null : 'Disallowed by site robots.txt',
+            estimatedCredits: unitCost,
+          });
+          room -= 1;
+        } catch (dupErr) {
+          if (dupErr?.code !== 11000) logger.warn({ err: dupErr.message }, 'Sitemap frontier insert error');
+        }
+      }
+      item.status = 'collected';
+      item.httpStatus = fetchData.httpStatus;
+      item.contentType = fetchData.contentType;
+      item.responseSizeBytes = rawBuffer.length;
+      item.collectedAt = new Date();
+      await item.save();
+      await recomputeProjectStats(project._id);
+      await dispatchPendingIntelligenceTasks(project._id, { delayMs: 2500 });
+      await advanceAutomaticCollectionIfReady(project._id);
+      await checkProjectCompletionStatus(project._id);
+      emitUserEvent(String(project.clientId), 'intelligence:updated', { projectId: String(project._id) });
+      return;
+    }
+
     // Store raw original bytes separately via StorageAdapter before cleaned extraction
     let rawStorageKey = null;
     try {
@@ -1175,27 +1371,48 @@ export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, f
       logger.warn({ err: storageErr.message, projectId: project._id }, 'Raw storage persistence warning; continuing extraction');
     }
 
+    const effectiveFinalUrl = fetchData.finalUrl || item.url;
+    const resolvedCanonicalUrl = canonicalizeUrl(effectiveFinalUrl) || item.canonicalUrl;
+
     const extracted = await extractCollectedDocument({
       rawBuffer,
       rawText,
       contentType: fetchData.contentType,
-      finalUrl: fetchData.finalUrl || item.url,
+      finalUrl: effectiveFinalUrl,
       domain: item.domain,
       allowedDomains: project.allowedDomains,
       excludedPatterns: project.excludedPatterns,
       allowExternalLinks: true,
     });
 
-    const prevDoc = await CollectedDocument.findOne({ projectId: project._id, canonicalUrl: item.canonicalUrl });
+    // Deduplicate across canonicalized redirect targets and identical project content hashes
+    const duplicateFilter = extracted.contentSha256
+      ? {
+          projectId: project._id,
+          $or: [
+            { canonicalUrl: resolvedCanonicalUrl },
+            { canonicalUrl: item.canonicalUrl },
+            { contentSha256: extracted.contentSha256 },
+          ],
+        }
+      : {
+          projectId: project._id,
+          $or: [{ canonicalUrl: resolvedCanonicalUrl }, { canonicalUrl: item.canonicalUrl }],
+        };
+    const prevDoc = await CollectedDocument.findOne(duplicateFilter);
+    const targetCanonicalKey = prevDoc?.canonicalUrl || resolvedCanonicalUrl;
+
     const docUpdate = {
       projectId: project._id,
       clientId: project.clientId,
       frontierItemId: item._id,
       taskId: task._id,
       sourceUrl: item.url,
-      finalUrl: fetchData.finalUrl || item.url,
-      canonicalUrl: item.canonicalUrl,
-      domain: item.domain,
+      finalUrl: effectiveFinalUrl,
+      canonicalUrl: targetCanonicalKey,
+      domain: (() => {
+        try { return new URL(effectiveFinalUrl).hostname.toLowerCase(); } catch { return item.domain; }
+      })(),
       ...extracted,
       contentType: fetchData.contentType || 'text/html',
       httpStatus: fetchData.httpStatus || 200,
@@ -1216,7 +1433,7 @@ export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, f
     };
 
     const collectedDoc = await CollectedDocument.findOneAndUpdate(
-      { projectId: project._id, canonicalUrl: item.canonicalUrl },
+      { projectId: project._id, canonicalUrl: targetCanonicalKey },
       { $set: docUpdate },
       { upsert: true, new: true }
     );
@@ -1231,9 +1448,27 @@ export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, f
     item.collectedAt = new Date();
     await item.save();
 
+    if (project.objectiveType === 'general') {
+      const inferredType = inferObjectiveType({
+        objective: project.objective,
+        projectCategory: project.category,
+        finalUrl: effectiveFinalUrl,
+        title: extracted.title,
+        extractedRecords: extracted.extractedRecords,
+      });
+      if (inferredType && inferredType !== project.objectiveType) {
+        await ResearchProject.updateOne({ _id: project._id }, { $set: { objectiveType: inferredType } });
+        project.objectiveType = inferredType;
+      }
+    }
+
     // Link Discovery Engine — enqueue new unique links within configured depth
     if (item.depth < project.crawlDepth && extracted.links?.length > 0) {
-      const existingCount = await CrawlFrontierItem.countDocuments({ projectId: project._id, isRobotsFile: { $ne: true } });
+      const existingCount = await CrawlFrontierItem.countDocuments({
+        projectId: project._id,
+        isRobotsFile: { $ne: true },
+        isSitemapFile: { $ne: true },
+      });
       let room = Math.max(0, COLLECTION_LIMITS.maxFrontierItemsPerProject - existingCount);
       const quoteRes = await estimateTaskPrice({ targetRegion: project.targetRegion, executionLimit: 1 }).catch(() => ({ quote: { totalCredits: 8 } }));
       const discoveredUnitCost = Math.max(1, Number(quoteRes?.quote?.totalCredits ?? 8));
@@ -1241,12 +1476,13 @@ export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, f
       const prioritizedLinks = prioritizeLinksForObjective(
         extracted.links,
         project.objective || project.title || '',
-        project.category || 'general'
+        project.category || 'general',
+        project.objectiveType || 'general'
       );
 
       for (const link of prioritizedLinks) {
         if (room <= 0) break;
-        const canon = canonicalizeUrl(link.url, fetchData.finalUrl || item.url);
+        const canon = canonicalizeUrl(link.url, effectiveFinalUrl);
         if (!canon) continue;
         let domain;
         try { domain = new URL(canon).hostname.toLowerCase(); } catch { continue; }
@@ -1274,6 +1510,9 @@ export const finalizeSettledIntelligenceDocument = async ({ taskId, projectId, f
             parentUrl: item.url,
             selected: project.collectionMode === 'automatic' && robotsAllowed,
             robotsAllowed,
+            relevanceScore: link.relevanceScore ?? 0,
+            linkPurpose: link.linkPurpose || category || 'page',
+            relevanceReason: link.relevanceReason || null,
             status: robotsAllowed ? (project.collectionMode === 'automatic' ? 'selected' : 'discovered') : 'blocked',
             skipReason: robotsAllowed ? null : 'Disallowed by site robots.txt',
             estimatedCredits: discoveredUnitCost,

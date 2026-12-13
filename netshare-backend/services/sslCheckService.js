@@ -18,7 +18,8 @@ const allowedPayloadFields = new Set([
 const allowedResultFields = new Set([
   'schemaVersion', 'finalUrl', 'hostname', 'port', 'trusted', 'trustError',
   'subject', 'issuer', 'fingerprintSha256', 'validFrom', 'validTo', 'daysRemaining',
-  'tlsProtocol', 'tlsHandshakeMs', 'totalTimeMs', 'tunForwarding', 'error',
+  'tlsProtocol', 'tlsHandshakeMs', 'subjectAltNames', 'hostnameMatch', 'chainTrusted',
+  'isSelfSigned', 'failureCategory', 'totalTimeMs', 'tunForwarding', 'error',
 ]);
 
 const shortText = (value, max = 500) => {
@@ -48,7 +49,7 @@ export const validateSslCheckTarget = async targetUrl => {
 
 export const validateSslCheckSubmission = body => {
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
-      Object.keys(body).some(key => !allowedSubmissionFields.has(key))) {
+      Object.keys(body).some(key => !allowedSubmissionFields.has(key) && !(key === 'method' && body.method === 'GET'))) {
     throw reject('Only targetUrl, serviceType, targetRegion and executionLimit are accepted');
   }
   if (body.serviceType !== SSL_CERTIFICATE_CHECK || body.executionLimit !== 1) {
@@ -165,6 +166,9 @@ export const validateSslCheckResult = async (task, route, payload) => {
         trustError = 'TLS certificate trust verification failed';
       }
     }
+    const sans = Array.isArray(data.subjectAltNames)
+      ? [...new Set(data.subjectAltNames.map((s) => shortText(s, 253)?.toLowerCase()).filter(Boolean))].slice(0, 50)
+      : [];
     return {
       schemaVersion: SSL_CERTIFICATE_CHECK_VERSION,
       finalUrl: finalParsed.toString(),
@@ -180,6 +184,10 @@ export const validateSslCheckResult = async (task, route, payload) => {
       daysRemaining: Number.isInteger(data.daysRemaining) ? data.daysRemaining : computedDaysRemaining,
       tlsProtocol: shortText(data.tlsProtocol || 'TLS', 64),
       tlsHandshakeMs: data.tlsHandshakeMs,
+      subjectAltNames: sans,
+      ...(typeof data.hostnameMatch === 'boolean' ? { hostnameMatch: data.hostnameMatch } : {}),
+      ...(typeof data.chainTrusted === 'boolean' ? { chainTrusted: data.chainTrusted } : {}),
+      ...(typeof data.isSelfSigned === 'boolean' ? { isSelfSigned: data.isSelfSigned } : {}),
       totalTimeMs: data.totalTimeMs,
       tunForwarding: sanitizeTunForwarding(data.tunForwarding),
       error: data.error != null ? shortText(data.error, 500) : null,
@@ -205,6 +213,7 @@ export const validateSslCheckResult = async (task, route, payload) => {
     daysRemaining: null,
     tlsProtocol: null,
     tlsHandshakeMs: null,
+    failureCategory: data.failureCategory ? shortText(data.failureCategory, 64) : null,
     totalTimeMs: data.totalTimeMs,
     tunForwarding: sanitizeTunForwarding(data.tunForwarding),
     error: shortText(data.error, 500),

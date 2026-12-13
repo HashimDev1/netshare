@@ -111,6 +111,9 @@ function ReaderList({ block, query }) {
 
 function ReaderImage({ block }) {
   const [broken, setBroken] = useState(false);
+  const isAvatar = /(?:avatar|gravatar|profile[-_]?pic|author[-_]?photo|headshot)/i.test(
+    `${block.alt || ""} ${block.caption || ""} ${block.src || ""}`
+  );
   if (broken || !block.src) {
     return (
       <figure className="ps-pf-figure is-broken">
@@ -125,7 +128,7 @@ function ReaderImage({ block }) {
     );
   }
   return (
-    <figure className="ps-pf-figure">
+    <figure className={`ps-pf-figure ${isAvatar ? "is-avatar" : ""}`}>
       <img
         src={block.src}
         alt={block.alt || "Article illustration"}
