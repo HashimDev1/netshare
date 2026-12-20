@@ -13,7 +13,7 @@ export default function SslEvidence({ evidence, hideSummaryStrip = false }) {
   return (
     <section className="rp-ssl-card" aria-label="SSL / TLS certificate evidence">
       <div className="rp-ssl-card-head">
-        <h3 className="rp-ssl-card-title">SSL / TLS certificate evidence</h3>
+        <h3 className="rp-ssl-card-title">SSL / TLS Certificate Evidence</h3>
         <span className="rp-ssl-card-meta">
           {ssl.tlsProtocol || 'Protocol not measured'} · {ssl.hostname}:{ssl.port || 443}
         </span>
@@ -54,7 +54,7 @@ export default function SslEvidence({ evidence, hideSummaryStrip = false }) {
       </dl>
 
       <details className="rp-ssl-raw-details">
-        <summary>Raw certificate JSON</summary>
+        <summary>Advanced Details (Certificate Technical Data)</summary>
         <div style={{ marginTop: 10 }}>
           <JsonStructuredViewer
             title="X.509 Certificate Metadata"

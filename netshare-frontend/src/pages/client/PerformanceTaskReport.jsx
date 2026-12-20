@@ -11,7 +11,7 @@
  */
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, CheckCircle2, Copy, Info } from "lucide-react";
+import { Check, Copy, Info } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ResultVerdict from "../../components/client/results/ResultVerdict";
 import ModeSwitch from "../../components/client/results/ModeSwitch";
@@ -128,18 +128,18 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
   const recorded = Number.isInteger(metrics.recordedExecutions) ? metrics.recordedExecutions : 0;
 
   // Verdict
-  let verdictTone = "neutral";
-  let verdictHeadline = "";
-  let verdictExplanation = "";
-  let scoreProps = null;
-  let chips = [];
+  let verdictTone;
+  let verdictHeadline;
+  let verdictExplanation;
+  let scoreProps;
+  let chips;
 
   if (isBrowserMode) {
     const bv = buildBrowserVerdict({ mode, pageLoad, cloudPerformance, pageLoadAnalysis, exitCountry });
     verdictTone = bv.tone;
     verdictHeadline = bv.headline;
     verdictExplanation = bv.explanation;
-    scoreProps = { value: bv.grade, label: bv.scoreLabel, tone: bv.tone };
+    scoreProps = { value: bv.grade, label: bv.score != null ? `${Math.round(bv.score)}%` : "Grade", tone: bv.tone };
     chips = [
       (mode === "both" || mode === "dev") ? buildDeviceChip(pageLoad, exitCountry) : null,
       (mode === "both" || mode === "lab") ? buildLabChip(cloudPerformance) : null,
@@ -323,7 +323,7 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
             </section>
           )}
 
-          {networkBars.length >= 2 && (
+          {networkBars && networkBars.length >= 2 && (
             <section className="rp-perf-card" aria-label="From real networks">
               <HBarList rows={networkBars} title="From real networks" />
               <div style={{ marginTop: 10 }}>
@@ -375,7 +375,7 @@ function DetailsTab({ ctx, mode }) {
                   const widthPct = row.durationMs !== null ? Math.max(0.8, Math.min(100 - leftPct, (row.durationMs / waterfall.maxEndMs) * 100)) : 0;
                   return (
                     <div key={row.id} className="rp-perf-wf-row" title={row.url}>
-                      <span className="rp-perf-wf-name">{row.shortName}</span>
+                      <span className="rp-perf-wf-name">{row.shortName || row.name}</span>
                       <span className="rp-perf-wf-track">
                         {row.durationMs !== null && (
                           <i
@@ -414,7 +414,7 @@ function DetailsTab({ ctx, mode }) {
                 <tbody>
                   {waterfall.rows.map((row) => (
                     <tr key={row.id} className={row.failed ? "is-failed" : undefined}>
-                      <td style={{ maxWidth: 320, overflowWrap: "anywhere" }} title={row.url}>{row.shortName}</td>
+                      <td style={{ maxWidth: 320, overflowWrap: "anywhere" }} title={row.url}>{row.shortName || row.name}</td>
                       <td>{row.resourceType}</td>
                       <td>{row.blocked ? "Blocked" : (row.statusCode ?? "Not measured")}</td>
                       <td>{row.bytes !== null ? formatBytes(row.bytes) : "Not measured"}</td>
@@ -581,7 +581,7 @@ function HistoryTab({ data, ctx }) {
 
       <section className="rp-perf-card" aria-label="Region comparison">
         <h3 className="rp-perf-h3">Region comparison</h3>
-        {regions && networkBars.length >= 2 ? (
+        {regions && networkBars && networkBars.length >= 2 ? (
           <HBarList rows={networkBars} />
         ) : (
           <div className="rp-perf-placeholder">

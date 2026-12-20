@@ -987,6 +987,10 @@ export function derivePerformanceContext(data) {
     executionSource,
     locationLabel,
     testedFrom: isNode ? `${locationLabel || 'an unverified location'} · ${device}` : device,
+    pageLoad: data?.result?.pageLoad || null,
+    cloudPerformance: data?.result?.cloudPerformance || null,
+    pageLoadAnalysis: data?.pageLoadAnalysis || null,
+    performanceHistory: Array.isArray(data?.performanceHistory) ? data.performanceHistory : [],
   };
 }
 

@@ -61,13 +61,14 @@ export default function PublicFetchReport({
   );
 
   const isReady = publicFetch.state === "ready";
+  const taskTargetUrl = task?.targetUrl || "";
   const doc = useMemo(
-    () => (isReady ? extractPublicDocument(publicFetch.content, publicFetch.contentType, publicFetch.finalUrl || task?.targetUrl || "") : null),
-    [isReady, publicFetch.content, publicFetch.contentType, publicFetch.finalUrl, task?.targetUrl]
+    () => (isReady ? extractPublicDocument(publicFetch.content, publicFetch.contentType, publicFetch.finalUrl || taskTargetUrl) : null),
+    [isReady, publicFetch.content, publicFetch.contentType, publicFetch.finalUrl, taskTargetUrl]
   );
   const { datasets, pageFacts } = useMemo(
-    () => (isReady && doc ? buildFetchDatasets({ doc, rawContent: publicFetch.content, mediaType: publicFetch.mediaType, finalUrl: publicFetch.finalUrl, targetUrl: task?.targetUrl }) : { datasets: [], pageFacts: null }),
-    [isReady, doc, publicFetch.content, publicFetch.mediaType, publicFetch.finalUrl, task?.targetUrl]
+    () => (isReady && doc ? buildFetchDatasets({ doc, rawContent: publicFetch.content, mediaType: publicFetch.mediaType, finalUrl: publicFetch.finalUrl, targetUrl: taskTargetUrl }) : { datasets: [], pageFacts: null }),
+    [isReady, doc, publicFetch.content, publicFetch.mediaType, publicFetch.finalUrl, taskTargetUrl]
   );
 
   const [selectedDsId, setSelectedDsId] = useState(null);

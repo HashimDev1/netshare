@@ -41,7 +41,7 @@ export default function BrowserPageInspectResult({
 
   const screenshot = view.state === "ready" ? view.screenshot : null;
   const browser = useMemo(() => view.browser || {}, [view.browser]);
-  const metrics = view.metrics || {};
+  const metrics = useMemo(() => view.metrics || {}, [view.metrics]);
   const detailError = detail?.error || browser.error;
   const peerInspections = Array.isArray(detail?.peerBrowserInspections) ? detail.peerBrowserInspections : [];
 

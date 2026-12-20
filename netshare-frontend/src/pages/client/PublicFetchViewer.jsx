@@ -355,22 +355,9 @@ function ReaderBlock({ block, query }) {
   return <p className="ps-pf-p"><InlineRuns runs={block.runs} fallbackText={block.text} query={query} /></p>;
 }
 
-const val = (item) =>
-  item === null || item === undefined || item === ""
-    ? "Not measured"
-    : String(item);
-
-const formatBytesHuman = (bytes) => {
-  if (bytes == null) return "Not measured";
-  if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB (${bytes.toLocaleString()} bytes)`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB (${bytes.toLocaleString()} bytes)`;
-};
-
 export default function PublicFetchViewer({
   task,
   taskId,
-  detail,
   publicFetch,
   onError,
 }) {

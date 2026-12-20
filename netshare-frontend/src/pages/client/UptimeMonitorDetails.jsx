@@ -192,11 +192,12 @@ function UptimeMonitorDetails() {
   const incidentTimeline = useMemo(() => buildIncidentTimelineItems(summary?.incidents || [], runs), [summary, runs]);
   const latestPhases = useMemo(() => buildUptimeLatestPhases(latestRun), [latestRun]);
 
+  const [mountNow] = useState(() => Date.now());
   const nowRef = useMemo(() => {
-    if (!latestRun) return Date.now();
+    if (!latestRun) return mountNow;
     const ts = new Date(latestRun.completedAt || latestRun.scheduledAt).getTime();
-    return Number.isFinite(ts) ? Math.max(ts, Date.now()) : Date.now();
-  }, [latestRun]);
+    return Number.isFinite(ts) ? Math.max(ts, mountNow) : mountNow;
+  }, [latestRun, mountNow]);
 
   const verdict = useMemo(
     () => (monitor ? computeUptimeVerdict(monitor, summary, runs, nowRef) : null),
