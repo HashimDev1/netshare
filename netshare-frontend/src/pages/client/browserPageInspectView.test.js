@@ -54,4 +54,34 @@ describe("Browser Page Inspect View Helpers", () => {
     assert.ok(summary.limitations.some((l) => /Android WebView/i.test(l)));
     assert.ok(summary.limitations.some((l) => /Lighthouse/i.test(l)));
   });
+
+  it("builds SEO & page-health checks, grades them, and formats comparison deltas", async () => {
+    const {
+      BROWSER_INSPECT_TABS,
+      buildBrowserHealthChecks,
+      gradeBrowserHealth,
+      formatComparisonDelta,
+    } = await import("./browserPageInspectView.js");
+    assert.deepEqual(BROWSER_INSPECT_TABS.map((t) => t.id), ["overview", "content", "network", "evidence"]);
+
+    const checks = buildBrowserHealthChecks({
+      browser: { pageTitle: "Example News · Today", layoutMetrics: { horizontalOverflowDetected: false, horizontalOverflowPx: 0 } },
+      metrics: { httpStatus: 200 },
+      pageInspection: {
+        seo: { title: "Example News · Today", metaDescription: "", canonicalUrl: "https://example-news.com/home", robotsMeta: "", h1Count: 1 },
+        content: { images: [{ alt: "Hero" }, { alt: "" }] },
+      },
+    });
+    assert.equal(checks.find((c) => c.id === "meta-description").status, "fail");
+    assert.equal(checks.find((c) => c.id === "image-alt").status, "warn");
+    assert.equal(checks.find((c) => c.id === "canonical").status, "pass");
+    assert.equal(checks.find((c) => c.id === "indexable").status, "pass");
+
+    const grade = gradeBrowserHealth(checks);
+    assert.ok(grade.grade && grade.evaluated === 8);
+
+    assert.deepEqual(formatComparisonDelta(-700, { lowerIsBetter: true, unit: "ms" }), { text: "▼ 700 ms better", tone: "good" });
+    assert.deepEqual(formatComparisonDelta(7, { lowerIsBetter: true }), { text: "▲ 7 worse", tone: "bad" });
+    assert.deepEqual(formatComparisonDelta(0), { text: "Unchanged", tone: "neutral" });
+  });
 });

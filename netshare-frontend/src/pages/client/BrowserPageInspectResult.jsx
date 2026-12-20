@@ -1,52 +1,39 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  AlertTriangle,
-  Copy,
-  Download,
-  ExternalLink,
-  FileText,
-  Globe,
-  Image as ImageIcon,
-  Layers,
-  Maximize2,
-  Printer,
-  Search,
-  ShieldCheck,
-  Terminal,
-  X,
-} from "lucide-react";
+import { Copy, Download, Maximize2, Search, X } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
+import ResultVerdict from "../../components/client/results/ResultVerdict";
+import KpiRow from "../../components/client/results/KpiRow";
+import CheckList from "../../components/client/results/CheckList";
+import EvidenceDetails from "../../components/client/results/EvidenceDetails";
+import { clientBillingRows, formatBytes, formatDuration } from "../../components/client/results/helpers";
 import {
   browserScreenshotPath,
+  buildBrowserHealthChecks,
   buildBrowserInspectionSummary,
   buildStructuredInspectionModel,
+  formatComparisonDelta,
+  gradeBrowserHealth,
   prepareBrowserPageInspectResult,
 } from "./browserPageInspectView.js";
-import { downloadCsv, downloadJson, triggerBlobDownload } from "./monitorExport.js";
 import { resolveSafeHttpUrl } from "./readerHtmlParser.js";
-import { SeverityPillStrip } from "../../components/client/ResultVisuals";
+import "./reports/BrowserInspectReport.css";
 
 const value = (item, suffix = "") => (item == null || item === "" ? "Not measured" : `${item}${suffix}`);
 
-const SECTIONS = [
-  { id: "all", label: "All Sections" },
-  { id: "overview", label: "Overview" },
-  { id: "preview", label: "Page Preview" },
-  { id: "content", label: "Content" },
-  { id: "structure", label: "Page Structure" },
-  { id: "seo", label: "SEO & Metadata" },
-  { id: "technical", label: "Technical Info" },
-  { id: "evidence", label: "Evidence & Export" },
-];
-
-export default function BrowserPageInspectResult({ taskId, result, success, detail, task, accessibilityReport = null }) {
+export default function BrowserPageInspectResult({
+  taskId,
+  result,
+  success,
+  detail,
+  task,
+  billing = null,
+  activeTab = "overview",
+  accessibilityReport = null,
+}) {
   const view = prepareBrowserPageInspectResult(result, success);
-  const [activeTab, setActiveTab] = useState("overview");
   const [contentQuery, setContentQuery] = useState("");
   const [copiedNotice, setCopiedNotice] = useState("");
-  const [showAllHeadings, setShowAllHeadings] = useState(false);
   const [showAllLinks, setShowAllLinks] = useState(false);
-  const [showAllImages, setShowAllImages] = useState(false);
   const [showAllBlocked, setShowAllBlocked] = useState(false);
   const [compareTaskId, setCompareTaskId] = useState("");
   const [comparisonData, setComparisonData] = useState(null);
@@ -68,6 +55,12 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
     [view, detail, task]
   );
 
+  const healthChecks = useMemo(
+    () => buildBrowserHealthChecks({ browser, metrics, pageInspection: inspection }),
+    [browser, metrics, inspection]
+  );
+  const healthGrade = useMemo(() => gradeBrowserHealth(healthChecks), [healthChecks]);
+
   const handleSelectCompareTask = async (nextCompareId) => {
     setCompareTaskId(nextCompareId);
     if (!nextCompareId) {
@@ -87,10 +80,10 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
     }
   };
 
-  const show = (sectionId) => activeTab === "all" || activeTab === sectionId;
-
   const handleCopyText = async () => {
-    const fallbackParagraphs = (inspection?.content?.paragraphs || []).map((p) => (typeof p === "string" ? p : p?.text || "")).join("\n\n");
+    const fallbackParagraphs = (inspection?.content?.paragraphs || [])
+      .map((p) => (typeof p === "string" ? p : p?.text || ""))
+      .join("\n\n");
     const plain = inspection?.content?.plainText || view.text || fallbackParagraphs || "";
     if (!plain || !navigator?.clipboard?.writeText) return;
     try {
@@ -102,209 +95,125 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
     }
   };
 
-  const handleExportJson = () => {
-    downloadJson(`page-inspection-${taskId}.json`, {
-      taskId,
-      targetUrl: task?.targetUrl || browser.finalUrl,
-      targetRegion: task?.targetRegion || "",
-      executedAt: browser.executedAt || null,
-      metrics,
-      inspection,
-    });
-  };
-
-  const handleExportCsv = () => {
-    const ov = inspection?.overview || {};
-    const seo = inspection?.seo || {};
-    const tech = inspection?.technical || {};
-    const st = inspection?.structure || {};
-    const ct = inspection?.content || {};
-    const headingsCount = ct.headings?.length || 0;
-    const paragraphsCount = ct.paragraphs?.length || 0;
-    const linksCount = st.totalLinks ?? ((st.internalLinks?.length || 0) + (st.externalLinks?.length || 0) || st.navLinks?.length || 0);
-    const imagesCount = ct.images?.length || st.images?.length || 0;
-    const tablesCount = ct.tables?.length || st.tables?.length || 0;
-    downloadCsv(
-      `page-inspection-${taskId}.csv`,
-      ["Metric", "Value"],
-      [
-        ["Task ID", taskId],
-        ["Title", ov.pageTitle || ov.title || browser.pageTitle || ""],
-        ["Final URL", ov.finalUrl || browser.finalUrl || ""],
-        ["HTTP Status", metrics.httpStatus ?? ""],
-        ["Content-Type", tech.contentType || ov.contentType || ""],
-        ["Word Count", ov.wordCount ?? ""],
-        ["Headings", headingsCount],
-        ["Paragraphs", paragraphsCount],
-        ["Links", linksCount],
-        ["Images", imagesCount],
-        ["Tables", tablesCount],
-        ["TTFB (ms)", metrics.ttfbMs ?? ""],
-        ["Page Load (ms)", metrics.pageLoadTimeMs ?? ""],
-        ["Total Time (ms)", metrics.totalTimeMs ?? ""],
-        ["Transferred Bytes", metrics.transferredBytes ?? ""],
-        ["Resources Loaded", metrics.resourceCount ?? ""],
-        ["Resources Blocked", metrics.blockedResourceCount ?? ""],
-        ["Canonical URL", seo.canonicalUrl || ""],
-        ["Meta Description", seo.metaDescription || ""],
-        ["Robots Meta", seo.robotsMeta || ""],
-        ["Language", seo.language || ""],
-      ]
+  if (view.state !== "ready") {
+    return (
+      <section className="rp-bpi-card" role="status" style={{ marginTop: 16 }}>
+        <strong>
+          {view.state === "failed" ? "Page inspection failed" : view.state === "missing" ? "No stored inspection" : "Result could not be displayed"}
+        </strong>
+        <p className="rp-bpi-muted" style={{ marginTop: 6 }}>{view.error}</p>
+        {detailError && <p className="rp-bpi-muted" style={{ marginTop: 4 }}>{String(detailError)}</p>}
+      </section>
     );
-  };
-
-  const handleExportMarkdown = () => {
-    const ov = inspection?.overview || {};
-    const seo = inspection?.seo || {};
-    const st = inspection?.structure || {};
-    const ct = inspection?.content || {};
-    const linksCount = st.totalLinks ?? ((st.internalLinks?.length || 0) + (st.externalLinks?.length || 0) || st.navLinks?.length || 0);
-    const lines = [
-      `# Page Inspection Report — ${ov.pageTitle || ov.title || browser.pageTitle || "Untitled Page"}`,
-      "",
-      `- **Final URL:** ${ov.finalUrl || browser.finalUrl}`,
-      `- **HTTP Status:** ${metrics.httpStatus ?? "Not measured"}`,
-      `- **Target Region:** ${task?.targetRegion || ov.targetRegion || "Unspecified"}`,
-      `- **Node Region:** ${detail?.nodeRegion || ov.nodeRegion || task?.assignedNodeId?.region || "Unspecified"}`,
-      `- **TTFB / Load / Total:** ${metrics.ttfbMs ?? "n/a"}ms / ${metrics.pageLoadTimeMs ?? "n/a"}ms / ${metrics.totalTimeMs ?? "n/a"}ms`,
-      `- **Word Count:** ${ov.wordCount ?? 0} | **Headings:** ${ct.headings?.length ?? 0} | **Links:** ${linksCount}`,
-      "",
-      "## SEO & Metadata",
-      `- **Meta Description:** ${seo.metaDescription || "None"}`,
-      `- **Canonical URL:** ${seo.canonicalUrl || "None"}`,
-      `- **Robots:** ${seo.robotsMeta || "Unspecified"} | **Language:** ${seo.language || "Unspecified"}`,
-      "",
-      "## Headings",
-      ...(ct.headings || []).map((h) => `- **${String(h.level || h.tag || "H").toUpperCase()}:** ${h.text}`),
-      "",
-      "## Extracted Content",
-      ...(ct.paragraphs || []).map((p) => (typeof p === "string" ? p : p?.text || "")),
-    ];
-    triggerBlobDownload(`page-inspection-${taskId}.md`, lines.join("\n"), "text/markdown;charset=utf-8");
-  };
-
-  const filteredHeadings = useMemo(() => {
-    const list = inspection?.content?.headings || [];
-    const q = contentQuery.trim().toLowerCase();
-    return q ? list.filter((h) => String(h.text || "").toLowerCase().includes(q)) : list;
-  }, [inspection, contentQuery]);
-
-  const filteredParagraphs = useMemo(() => {
-    const list = (inspection?.content?.paragraphs || []).map((p) => (typeof p === "string" ? { headingRef: "", text: p } : p));
-    const q = contentQuery.trim().toLowerCase();
-    return q ? list.filter((p) => String(p.text || "").toLowerCase().includes(q)) : list;
-  }, [inspection, contentQuery]);
+  }
 
   const ov = inspection?.overview || {};
   const seo = inspection?.seo || {};
   const tech = inspection?.technical || {};
   const content = inspection?.content || {};
-  const structure = useMemo(() => inspection?.structure || {}, [inspection?.structure]);
-  const allLinks = useMemo(() => {
-    const internal = (structure.internalLinks || []).map((l) => ({ text: l.label || l.text, href: l.url || l.href, internal: true }));
-    const external = (structure.externalLinks || []).map((l) => ({ text: l.label || l.text, href: l.url || l.href, internal: false }));
-    if (internal.length + external.length > 0) return [...internal, ...external];
-    return (structure.navLinks || []).map((l) => ({ text: l.label || l.text, href: l.url || l.href, internal: l.internal ?? false }));
-  }, [structure]);
-  const allImages = content.images || structure.images || [];
-  const allTables = content.tables || structure.tables || [];
-  const ogEntries = Object.entries(seo.openGraph || {});
-  const twEntries = Object.entries(seo.twitterCard || seo.twitter || {});
+  const structure = inspection?.structure || {};
+  const allLinks = [
+    ...(structure.internalLinks || []).map((l) => ({ text: l.label || l.text, href: l.url || l.href, internal: true })),
+    ...(structure.externalLinks || []).map((l) => ({ text: l.label || l.text, href: l.url || l.href, internal: false })),
+  ];
+  const finalLinks = allLinks.length > 0
+    ? allLinks
+    : (structure.navLinks || []).map((l) => ({ text: l.label || l.text, href: l.url || l.href, internal: Boolean(l.internal) }));
+
+  const q = contentQuery.trim().toLowerCase();
+  const filteredParagraphs = (content.paragraphs || [])
+    .map((p) => (typeof p === "string" ? { text: p } : p))
+    .filter((p) => (!q || String(p.text || "").toLowerCase().includes(q)));
+
+  const vp = browser.viewport || {};
+  const redirected = Boolean(browser.finalUrl && task?.targetUrl && browser.finalUrl !== task.targetUrl);
+  const regionLabel = execSummary?.exitRegion || task?.targetRegion || "Android node";
+  const failedChecks = healthChecks.filter((c) => c.status === "fail" || c.status === "warn").length;
+  const loadText = metrics.pageLoadTimeMs != null ? formatDuration(metrics.pageLoadTimeMs) : "Not measured";
+  const verdictHeadline = `Page rendered in ${loadText} at ${vp.width || "?"}×${vp.height || "?"} from ${regionLabel}`;
+  const verdictExplanation = [
+    metrics.httpStatus ? `HTTP ${metrics.httpStatus}` : null,
+    redirected ? "after redirect" : null,
+    failedChecks > 0 ? `${failedChecks} page-health issue${failedChecks === 1 ? "" : "s"} detected.` : "All evaluated page-health checks passed.",
+  ].filter(Boolean).join(" · ");
+
+  const verdictChips = [
+    execSummary?.deviceLabel || `Android WebView · ${regionLabel}`,
+    redirected ? `Redirect: ${task.targetUrl} → ${browser.finalUrl}` : null,
+  ].filter(Boolean);
+
+  const kpiItems = [
+    { id: "load", label: "Load time", value: metrics.pageLoadTimeMs != null ? formatDuration(metrics.pageLoadTimeMs) : null },
+    { id: "ttfb", label: "TTFB", value: metrics.ttfbMs != null ? formatDuration(metrics.ttfbMs) : null },
+    {
+      id: "requests",
+      label: "Requests",
+      value: metrics.resourceCount != null ? String(metrics.resourceCount) : null,
+      hint: metrics.blockedResourceCount != null ? `${metrics.blockedResourceCount} blocked` : undefined,
+    },
+    { id: "bytes", label: "Transferred", value: metrics.transferredBytes != null ? formatBytes(metrics.transferredBytes) : null },
+  ];
+
+  const billingRows = clientBillingRows(billing?.transactions, { clientUserId: task?.clientId?._id ?? task?.clientId });
   const headerEntries = Object.entries(tech.responseHeaders || {});
 
   return (
-    <section className="ps-card ps-browser-result-card" aria-labelledby="browser-result-title">
-      <div className="ps-card-header-clean">
-        <div>
-          <h2 className="ps-card-title" id="browser-result-title">Page Inspection Report</h2>
-          <span style={{ fontSize: 12.5, color: "var(--ps-text-secondary)" }}>Captured page structure, metadata, and extracted content.</span>
-        </div>
-        <span className={`ps-badge ${view.state === "ready" ? "completed" : "failed"}`}>
-          {view.state === "ready" ? "Inspection Verified" : view.state === "failed" ? "Execution failed" : "Result unavailable"}
-        </span>
-      </div>
-
-      {view.state !== "ready" ? (
-        <div className={`ps-public-fetch-state is-${view.state}`} role="status">
-          <strong>{view.state === "failed" ? "Page inspection failed" : view.state === "missing" ? "No stored inspection" : "Result could not be displayed"}</strong>
-          <span>{view.error}</span>
-          {detailError && <span>{String(detailError)}</span>}
-        </div>
-      ) : (
+    <div className="rp-bpi-stack">
+      {activeTab === "overview" && (
         <>
-          <div className="ps-bpi-hero">
-            <div>
-              <h3 className="ps-browser-page-title" style={{ marginBottom: 4 }}>{ov.pageTitle || ov.title || browser.pageTitle || "Untitled page"}</h3>
-              <a href={browser.finalUrl} target="_blank" rel="noreferrer" className="ps-bpi-final-url">
-                <Globe size={13} /> {browser.finalUrl} <ExternalLink size={12} />
-              </a>
-              {execSummary && (
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, fontSize: 12, color: "var(--ps-text-secondary)" }}>
-                  <span><strong>Environment:</strong> {execSummary.deviceLabel}</span>
-                  <span>·</span>
-                  <span><strong>Region:</strong> {execSummary.exitRegion}</span>
+          <ResultVerdict
+            tone={healthGrade.tone}
+            headline={verdictHeadline}
+            explanation={verdictExplanation}
+            score={healthGrade.grade ? { value: healthGrade.grade, label: `${healthGrade.passed}/${healthGrade.evaluated} checks`, tone: healthGrade.tone } : null}
+            chips={verdictChips}
+          />
+
+          <div className="rp-bpi-two">
+            <section className="rp-bpi-card" aria-label="What the visitor saw">
+              <h3 className="rp-bpi-card-title">What the visitor saw</h3>
+              <div className="rp-bpi-shot">
+                <div className="rp-bpi-shot-bar">
+                  <i className="rp-bpi-shot-dot" />
+                  <i className="rp-bpi-shot-dot" />
+                  <i className="rp-bpi-shot-dot" />
+                  <span className="rp-bpi-shot-url">{browser.finalUrl}</span>
                 </div>
-              )}
-            </div>
-            <div className="ps-bpi-kpis">
-              <div className="ps-bpi-kpi"><span>Overflow</span><strong style={{ color: execSummary?.overflowDetected ? "var(--ps-amber)" : "var(--ps-emerald)" }}>{execSummary?.overflowDetected ? `${execSummary.overflowPx}px` : "None"}</strong></div>
-              <div className="ps-bpi-kpi"><span>Resources</span><strong>{value(metrics.resourceCount)} ({metrics.blockedResourceCount ?? 0} blocked)</strong></div>
+                <div className="rp-bpi-shot-body">
+                  {screenshot ? (
+                    <PrivateScreenshot key={screenshot.artifactId} taskId={taskId} screenshot={screenshot} title={browser.pageTitle} />
+                  ) : (
+                    <p className="rp-bpi-muted" style={{ padding: 12 }}>Screenshot was not captured for this inspection.</p>
+                  )}
+                </div>
+              </div>
+              <p className="rp-bpi-muted" style={{ marginTop: 8, fontSize: 12 }}>
+                Visible viewport at capture time{screenshot ? " · SHA-256 verified" : ""}
+              </p>
+            </section>
+
+            <div style={{ display: "grid", gap: 16 }}>
+              <div className="rp-bpi-kpis-2x2">
+                <KpiRow items={kpiItems} label="Inspection metrics" />
+              </div>
+
+              <section className="rp-bpi-card" aria-label="SEO and page health">
+                <CheckList title="SEO & page health" checks={healthChecks} emptyText="No page-health checks were recorded." />
+              </section>
             </div>
           </div>
 
-          {execSummary && (() => {
-            const consoleErrCount = Array.isArray(browser.consoleErrors) ? browser.consoleErrors.length : 0;
-            const jsErrCount = Array.isArray(browser.javascriptErrors) ? browser.javascriptErrors.length : 0;
-            const brokenImgCount = Array.isArray(browser.brokenImages) ? browser.brokenImages.length : 0;
-            const blockedCount = Number(metrics.blockedResourceCount ?? 0);
-            const httpErr = metrics.httpStatus >= 400 ? 1 : 0;
-            const healthPills = [
-              { key: "http", label: metrics.httpStatus ? `HTTP ${metrics.httpStatus}` : "HTTP N/A", count: metrics.httpStatus ?? "—", tone: httpErr ? "bad" : metrics.httpStatus ? "good" : "neutral" },
-              { key: "blocked", label: "Blocked / Failed Res.", count: blockedCount, tone: blockedCount > 0 ? "warn" : "good" },
-              { key: "overflow", label: execSummary.overflowDetected ? `Overflow (${execSummary.overflowPx}px)` : "No Overflow", count: execSummary.overflowDetected ? 1 : 0, tone: execSummary.overflowDetected ? "warn" : "good" },
-              ...(Array.isArray(browser.consoleErrors) ? [{ key: "console", label: "Console Errors", count: consoleErrCount, tone: consoleErrCount > 0 ? "bad" : "good" }] : []),
-              ...(Array.isArray(browser.javascriptErrors) ? [{ key: "js", label: "JS Errors", count: jsErrCount, tone: jsErrCount > 0 ? "bad" : "good" }] : []),
-              ...(Array.isArray(browser.brokenImages) ? [{ key: "img", label: "Broken Images", count: brokenImgCount, tone: brokenImgCount > 0 ? "bad" : "good" }] : []),
-            ];
-            return (
-              <div style={{ border: "1px solid var(--ps-border-subtle)", background: "var(--ps-card-bg-elevated)", borderRadius: 10, padding: "12px 14px", marginBottom: 14 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ps-text-primary)", marginBottom: 8 }}>
-                  {execSummary.conclusion}
-                </div>
-                <SeverityPillStrip counts={healthPills} />
-                {execSummary.findings.length > 0 && (
-                  <ul className="ps-bpi-ul" style={{ margin: "6px 0", fontSize: 12.5, color: "var(--ps-text-secondary)" }}>
-                    {execSummary.findings.map((f, idx) => (
-                      <li key={idx}>
-                        <AlertTriangle size={12} style={{ marginRight: 5, verticalAlign: "middle", color: f.severity === "error" ? "var(--ps-accent-rose)" : "var(--ps-amber)" }} />
-                        {f.message || String(f)}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {execSummary.recommendations.length > 0 && (
-                  <div style={{ fontSize: 12.5, color: "var(--ps-text-secondary)", marginTop: 6 }}>
-                    <strong style={{ color: "var(--ps-text-primary)" }}>Recommended Actions:</strong> {execSummary.recommendations.slice(0, 3).join(" · ")}
-                  </div>
-                )}
-                <div style={{ fontSize: 11.5, color: "var(--ps-text-muted)", marginTop: 6 }}>
-                  Limitations: {execSummary.limitations.join(" ")}
-                </div>
-              </div>
-            );
-          })()}
-
           {peerInspections.length > 0 && (
-            <div className="ps-no-print" style={{ border: "1px solid var(--ps-border-subtle)", borderRadius: 10, padding: "10px 14px", marginBottom: 14 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ps-text-primary)" }}>Compare against another capture</span>
+            <section className="rp-bpi-card" aria-label="Compare with previous inspection">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+                <h3 className="rp-bpi-card-title" style={{ margin: 0 }}>Compared with a previous inspection</h3>
                 <select
                   className="ps-select"
-                  style={{ maxWidth: 360 }}
+                  style={{ maxWidth: 340 }}
                   value={compareTaskId}
                   onChange={(e) => handleSelectCompareTask(e.target.value)}
                 >
-                  <option value="">Select another capture for {browser.finalUrl || "this site"}…</option>
+                  <option value="">Select another capture…</option>
                   {peerInspections.map((peer) => (
                     <option key={peer.taskId} value={peer.taskId}>
                       {peer.viewport ? `${peer.viewport.width}×${peer.viewport.height}` : "Viewport"} · {peer.targetRegion || "Node"} · {peer.executedAt ? new Date(peer.executedAt).toLocaleDateString() : peer.taskId.slice(-6)}
@@ -312,512 +221,198 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                   ))}
                 </select>
               </div>
-              {comparisonLoading && <div style={{ fontSize: 12, color: "var(--ps-text-muted)", marginTop: 8 }}>Comparing captures…</div>}
-              {comparisonData && !comparisonLoading && (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 8, marginTop: 10, fontSize: 12.5 }}>
-                  <div><span style={{ color: "var(--ps-text-muted)" }}>HTTP Status:</span> <strong>{comparisonData.baseline?.httpStatus ?? "—"}</strong> → <strong>{comparisonData.comparison?.httpStatus ?? "—"}</strong></div>
-                  <div><span style={{ color: "var(--ps-text-muted)" }}>Load delta:</span> <strong>{comparisonData.deltas?.pageLoadTimeDiffMs != null ? `${comparisonData.deltas.pageLoadTimeDiffMs > 0 ? "+" : ""}${comparisonData.deltas.pageLoadTimeDiffMs} ms` : "—"}</strong></div>
-                  <div><span style={{ color: "var(--ps-text-muted)" }}>Viewport changed:</span> <strong>{comparisonData.deltas?.viewportChanged ? "Yes" : "No"}</strong></div>
-                  <div><span style={{ color: "var(--ps-text-muted)" }}>Resource delta:</span> <strong>{comparisonData.deltas?.resourceCountDiff != null ? `${comparisonData.deltas.resourceCountDiff > 0 ? "+" : ""}${comparisonData.deltas.resourceCountDiff}` : "—"}</strong></div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* 7-Section Pill Navigation */}
-          <div className="ps-bpi-tabs ps-no-print" role="tablist" aria-label="Inspection sections">
-            {SECTIONS.map((sec) => (
-              <button
-                key={sec.id}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === sec.id}
-                className={`ps-bpi-tab ${activeTab === sec.id ? "active" : ""}`}
-                onClick={() => setActiveTab(sec.id)}
-              >
-                {sec.label}
-              </button>
-            ))}
-          </div>
-
-          {detailError && (
-            <div className="ps-browser-error" role="status">
-              <strong>Execution note</strong>
-              <span>{String(detailError)}</span>
-            </div>
-          )}
-
-          {/* SIDE-BY-SIDE: Visual Viewport Screenshot + Structured Overview & Content */}
-          {(activeTab === "all" || activeTab === "overview" || activeTab === "preview") && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))", gap: 18, alignItems: "start" }}>
-              {(activeTab === "all" || activeTab === "overview" || activeTab === "preview") && (
-                <div className="ps-bpi-section">
-                  <div className="ps-bpi-sec-head">
-                    <h4><ImageIcon size={15} /> Visual Viewport Preview</h4>
-                    <span>{browser.viewport?.width || 1280} × {browser.viewport?.height || 720} px</span>
-                  </div>
-                  <div className="ps-browser-screenshot">
-                    {screenshot ? (
-                      <PrivateScreenshot key={screenshot.artifactId} taskId={taskId} screenshot={screenshot} title={browser.pageTitle} />
-                    ) : (
-                      <div className="ps-public-fetch-state">
-                        <strong>Screenshot was not captured for this inspection</strong>
-                        <span>Only structured DOM/HTML text and metadata were stored for this task.</span>
-                      </div>
-                    )}
-                  </div>
-                  <p style={{ margin: "10px 0 0", fontSize: 12, color: "var(--ps-text-muted)", lineHeight: 1.5 }}>
-                    Note: The screenshot shows only the visible viewport captured at inspection time and is not a complete representation of off-screen or interactive webpage states.
-                  </p>
-                </div>
-              )}
-
-              {show("overview") && (
-                <div className="ps-bpi-section">
-                  <div className="ps-bpi-sec-head">
-                    <h4><Layers size={15} /> Page Overview &amp; Structure Summary</h4>
-                    <span>{ov.domain || "Public host"} · {tech.contentType || ov.contentType || "text/html"}</span>
-                  </div>
-                  <div className="ps-public-fetch-metadata">
-                    <div><span>Meta description</span><strong>{seo.metaDescription || "Not extracted / absent"}</strong></div>
-                    <div><span>Words / Reading time</span><strong>{ov.wordCount ?? 0} words{ov.readingMinutes ? ` (~${ov.readingMinutes} min)` : ""}</strong></div>
-                    <div><span>Headings / Paragraphs</span><strong>{content.headings?.length || 0} / {content.paragraphs?.length || 0}</strong></div>
-                    <div><span>Links (Internal / External)</span><strong>{(structure.internalLinks?.length || 0)} / {(structure.externalLinks?.length || 0)} (Total {allLinks.length})</strong></div>
-                    <div><span>Images / Tables</span><strong>{allImages.length} images / {allTables.length} tables</strong></div>
-                    <div><span>Content type</span><strong>{tech.contentType || ov.contentType || "text/html"}</strong></div>
-                  </div>
-                  {(content.headings?.length || 0) > 0 && (
-                    <div className="ps-bpi-headings-box" style={{ marginTop: 12 }}>
-                      <span className="ps-meta-label">Top Heading Hierarchy ({content.headings.length})</span>
-                      <div className="ps-bpi-headings-list" style={{ marginTop: 6 }}>
-                        {content.headings.slice(0, 8).map((h, i) => {
-                          const tag = String(h.level || h.tag || "h2").toLowerCase();
-                          return (
-                            <div key={i} className={`ps-bpi-h-item tag-${tag}`}>
-                              <span className="ps-bpi-htag">{tag.toUpperCase()}</span>
-                              <span>{h.text}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* SECTION 3: Content */}
-          {show("content") && (
-            <div className="ps-bpi-section">
-              <div className="ps-bpi-sec-head">
-                <h4><FileText size={15} /> 3. Extracted Readable Content</h4>
-                <div className="ps-no-print" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  <div className="ps-bpi-search">
-                    <Search size={13} />
-                    <input
-                      type="search"
-                      placeholder="Filter headings or text..."
-                      value={contentQuery}
-                      onChange={(e) => setContentQuery(e.target.value)}
-                    />
-                  </div>
-                  <button type="button" className="ps-btn-dark" onClick={handleCopyText}>
-                    <Copy size={13} /> {copiedNotice || "Copy clean text"}
-                  </button>
-                </div>
-              </div>
-
-              {filteredHeadings.length > 0 && (
-                <div className="ps-bpi-headings-box">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <span className="ps-meta-label">Document Outline ({filteredHeadings.length})</span>
-                    {filteredHeadings.length > 30 && (
-                      <button type="button" className="ps-btn-dark" style={{ padding: "2px 8px", fontSize: 11.5 }} onClick={() => setShowAllHeadings(v => !v)}>
-                        {showAllHeadings ? "Show 30" : `Show all ${filteredHeadings.length}`}
-                      </button>
-                    )}
-                  </div>
-                  <div className="ps-bpi-headings-list">
-                    {(showAllHeadings ? filteredHeadings : filteredHeadings.slice(0, 30)).map((h, i) => {
-                      const tag = String(h.level || h.tag || "h2").toLowerCase();
-                      return (
-                        <div key={i} className={`ps-bpi-h-item tag-${tag}`}>
-                          <span className="ps-bpi-htag">{tag.toUpperCase()}</span>
-                          <span>{h.text}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {filteredParagraphs.length > 0 ? (
-                <div className="ps-bpi-article">
-                  {filteredParagraphs.map((para, i) => (
-                    <p key={i}>
-                      {para.headingRef && filteredParagraphs.length > 3 && <small style={{ display: "block", color: "#64748b", fontSize: 11 }}>{para.headingRef}</small>}
-                      {para.text}
-                    </p>
-                  ))}
-                </div>
-              ) : (
-                <div className="ps-public-fetch-state" role="status">
-                  <strong>{contentQuery ? "No matching text passages found" : "No visible DOM text extracted"}</strong>
-                  <span>
-                    {metrics.blockedResourceCount > 0
-                      ? `Initial DOM had ${metrics.blockedResourceCount} blocked subresource(s) under read-only sandbox rules.`
-                      : "The inspected page produced no extracted visible paragraphs matching the filter."}
-                  </span>
-                </div>
-              )}
-
-              {(inspection?.content?.lists || []).length > 0 && (
-                <div className="ps-bpi-lists">
-                  <span className="ps-meta-label">Extracted Lists ({inspection.content.lists.length})</span>
-                  <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
-                    {inspection.content.lists.slice(0, 6).map((lst, idx) => (
-                      <ul key={idx} className="ps-bpi-ul">
-                        {(lst.items || []).slice(0, 10).map((li, j) => (
-                          <li key={j}>{li}</li>
-                        ))}
-                      </ul>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* SECTION 4: Page Structure */}
-          {show("structure") && (
-            <div className="ps-bpi-section">
-              <div className="ps-bpi-sec-head">
-                <h4><Layers size={15} /> 4. Page Structure (Links, Images &amp; Tables)</h4>
-                <span>
-                  {allLinks.length} links · {allImages.length} images · {allTables.length} tables · {structure.sections?.length || 0} sections
-                </span>
-              </div>
-
-              {allLinks.length > 0 ? (
-                <div className="ev-table-scroll" style={{ marginBottom: 14 }}>
-                  <table className="ev-table">
-                    <thead>
-                      <tr><th>Anchor Label</th><th>Destination URL</th><th>Scope</th></tr>
-                    </thead>
-                    <tbody>
-                      {(showAllLinks ? allLinks : allLinks.slice(0, 35)).map((lnk, i) => {
-                        const safeHref = resolveSafeHttpUrl(lnk.href, "");
-                        return (
-                          <tr key={i}>
-                            <td>{lnk.text || "(no label)"}</td>
-                            <td style={{ wordBreak: "break-all" }}>
-                              {safeHref ? <a href={safeHref} target="_blank" rel="noreferrer">{safeHref}</a> : <span>{lnk.href}</span>}
-                            </td>
-                            <td><span className={`ps-badge ${lnk.internal ? "completed" : ""}`}>{lnk.internal ? "Internal" : "External"}</span></td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                  {allLinks.length > 35 && (
-                    <div style={{ padding: "8px 10px" }}>
-                      <button type="button" className="ps-btn-dark" onClick={() => setShowAllLinks(v => !v)}>
-                        {showAllLinks ? "Show first 35 links" : `Show all ${allLinks.length} links`}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="ps-public-fetch-state" style={{ marginBottom: 12 }}>No anchor links extracted in page structure snapshot.</div>
-              )}
-
-              {allImages.length > 0 && (
-                <div className="ev-table-scroll" style={{ marginBottom: 14 }}>
-                  <table className="ev-table">
-                    <thead>
-                      <tr><th>Image Alt Text</th><th>Source URL</th><th>Dimensions</th></tr>
-                    </thead>
-                    <tbody>
-                      {(showAllImages ? allImages : allImages.slice(0, 20)).map((img, i) => (
-                        <tr key={i}>
-                          <td>{img.alt || <em style={{ color: "var(--ps-amber)" }}>Missing alt</em>}</td>
-                          <td style={{ wordBreak: "break-all" }}>{img.src}</td>
-                          <td>{img.width || img.height ? `${img.width || "?"} × ${img.height || "?"}` : "Auto"}</td>
+              {comparisonLoading && <p className="rp-bpi-muted">Comparing captures…</p>}
+              {comparisonData && !comparisonLoading && (() => {
+                const loadDelta = formatComparisonDelta(comparisonData.deltas?.pageLoadTimeDiffMs, { lowerIsBetter: true, unit: "ms" });
+                const resDelta = formatComparisonDelta(comparisonData.deltas?.resourceCountDiff, { lowerIsBetter: true });
+                return (
+                  <div style={{ overflowX: "auto" }}>
+                    <table className="ev-table">
+                      <thead><tr><th>Metric</th><th>Baseline</th><th>Comparison</th><th>Change</th></tr></thead>
+                      <tbody>
+                        <tr>
+                          <td>Load time delta</td>
+                          <td>{comparisonData.baseline?.pageLoadTimeMs != null ? formatDuration(comparisonData.baseline.pageLoadTimeMs) : "—"}</td>
+                          <td>{comparisonData.comparison?.pageLoadTimeMs != null ? formatDuration(comparisonData.comparison.pageLoadTimeMs) : "—"}</td>
+                          <td className={`rp-bpi-delta-${loadDelta.tone}`}>{loadDelta.text}</td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {allImages.length > 20 && (
-                    <div style={{ padding: "8px 10px" }}>
-                      <button type="button" className="ps-btn-dark" onClick={() => setShowAllImages(v => !v)}>
-                        {showAllImages ? "Show first 20 images" : `Show all ${allImages.length} images`}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {allTables.length > 0 && (
-                <div style={{ display: "grid", gap: 12 }}>
-                  {allTables.slice(0, 4).map((tbl, idx) => (
-                    <div key={idx} className="ev-table-scroll">
-                      <table className="ev-table">
-                        {tbl.headers?.length > 0 && (
-                          <thead>
-                            <tr>{tbl.headers.map((h, hi) => <th key={hi}>{h}</th>)}</tr>
-                          </thead>
-                        )}
-                        <tbody>
-                          {(tbl.rows || []).slice(0, 12).map((row, ri) => (
-                            <tr key={ri}>{row.map((cell, ci) => <td key={ci}>{cell}</td>)}</tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* SECTION 5: SEO & Metadata */}
-          {show("seo") && (
-            <div className="ps-bpi-section">
-              <div className="ps-bpi-sec-head">
-                <h4><ShieldCheck size={15} /> 5. SEO &amp; Metadata</h4>
-                <span>{seo.language ? `Lang: ${seo.language}` : "Metadata profile"}</span>
-              </div>
-              <div className="ev-table-scroll">
-                <table className="ev-table">
-                  <tbody>
-                    <tr><th>Page Title</th><td>{seo.title || ov.pageTitle || browser.pageTitle || "Not present"}</td></tr>
-                    <tr><th>Meta Description</th><td>{seo.metaDescription || "Not present"}</td></tr>
-                    <tr><th>Canonical URL</th><td style={{ wordBreak: "break-all" }}>{seo.canonicalUrl || "Not specified"}</td></tr>
-                    <tr><th>Robots Directive</th><td>{seo.robotsMeta || "Not specified (default index/follow)"}</td></tr>
-                    <tr><th>HTML Language</th><td>{seo.language || "Not declared"}</td></tr>
-                    <tr><th>Headings (H1 / H2 / H3)</th><td>{seo.h1Count ?? 0} / {seo.h2Count ?? 0} / {seo.h3Count ?? 0}</td></tr>
-                    <tr><th>Structured Data (JSON-LD)</th><td>{(seo.structuredData || seo.structuredDataTypes || []).map((sd) => (typeof sd === "string" ? sd : sd?.type)).filter(Boolean).join(", ") || "None detected"}</td></tr>
-                  </tbody>
-                </table>
-              </div>
-
-              {(seo.issues?.length > 0 || seo.recommendations?.length > 0) && (
-                <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
-                  {seo.issues?.length > 0 && (
-                    <div className="ps-browser-error" role="status">
-                      <strong>SEO Findings ({seo.issues.length})</strong>
-                      <span>{seo.issues.join(" · ")}</span>
-                    </div>
-                  )}
-                  {seo.recommendations?.length > 0 && (
-                    <div className="ps-bpi-headings-box">
-                      <span className="ps-meta-label">SEO Recommendations</span>
-                      <ul className="ps-bpi-ul" style={{ marginTop: 6 }}>
-                        {seo.recommendations.map((rec, i) => <li key={i}>{rec}</li>)}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {(ogEntries.length > 0 || twEntries.length > 0) && (
-                <div className="ps-bpi-og-grid">
-                  {ogEntries.length > 0 && (
-                    <div className="ev-table-scroll">
-                      <table className="ev-table">
-                        <thead><tr><th colSpan={2}>Open Graph Tags</th></tr></thead>
-                        <tbody>
-                          {ogEntries.map(([k, v]) => <tr key={k}><td><code>{k}</code></td><td style={{ wordBreak: "break-all" }}>{v}</td></tr>)}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                  {twEntries.length > 0 && (
-                    <div className="ev-table-scroll">
-                      <table className="ev-table">
-                        <thead><tr><th colSpan={2}>Twitter Card Tags</th></tr></thead>
-                        <tbody>
-                          {twEntries.map(([k, v]) => <tr key={k}><td><code>{k}</code></td><td style={{ wordBreak: "break-all" }}>{v}</td></tr>)}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* SECTION 6: Technical Information */}
-          {show("technical") && (
-            <div className="ps-bpi-section">
-              <div className="ps-bpi-sec-head">
-                <h4><Terminal size={15} /> 6. Technical Information &amp; Security Policy</h4>
-                <span>HTTP {metrics.httpStatus ?? "—"} · {value(metrics.totalTimeMs, " ms")}</span>
-              </div>
-              <div className="ps-public-fetch-metadata">
-                <div><span>TTFB Latency</span><strong>{value(metrics.ttfbMs, " ms")}</strong></div>
-                <div><span>DOM / Page Load</span><strong>{value(metrics.pageLoadTimeMs, " ms")}</strong></div>
-                <div><span>Total Execution</span><strong>{value(metrics.totalTimeMs, " ms")}</strong></div>
-                <div><span>Transferred Bytes</span><strong>{value(metrics.transferredBytes, " bytes")}</strong></div>
-                <div><span>Rendered Text Bytes</span><strong>{value(browser.textSizeBytes, " bytes")}</strong></div>
-                <div><span>Resources Loaded / Blocked</span><strong>{value(metrics.resourceCount)} / {value(metrics.blockedResourceCount)}</strong></div>
-              </div>
-
-              {(tech.redirectHistory || []).length > 0 && (
-                <div style={{ marginTop: 12 }}>
-                  <span className="ps-meta-label">Redirect Hop Chain ({tech.redirectHistory.length})</span>
-                  <ol className="ps-bpi-redirects">
-                    {tech.redirectHistory.map((hop, idx) => (
-                      <li key={idx}><strong>HTTP {hop.statusCode || hop.status || "3xx"}</strong> → <code>{hop.url || hop.from || ""}</code></li>
-                    ))}
-                  </ol>
-                </div>
-              )}
-
-              {headerEntries.length > 0 && (
-                <div className="ev-table-scroll" style={{ marginTop: 12 }}>
-                  <table className="ev-table">
-                    <thead><tr><th>Allowlisted Response Header</th><th>Value</th></tr></thead>
-                    <tbody>
-                      {headerEntries.map(([k, v]) => <tr key={k}><td><code>{k}</code></td><td style={{ wordBreak: "break-all" }}>{v}</td></tr>)}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {(tech.blockedResources || []).length > 0 && (
-                <div style={{ marginTop: 12 }}>
-                  <span className="ps-meta-label">Sandboxed / Blocked Subresources ({tech.blockedResources.length})</span>
-                  <ul className="ps-bpi-blocked-list">
-                    {(showAllBlocked ? tech.blockedResources : tech.blockedResources.slice(0, 16)).map((item, i) => <li key={i}><code>{item}</code></li>)}
-                  </ul>
-                  {tech.blockedResources.length > 16 && (
-                    <button type="button" className="ps-btn-dark" style={{ marginTop: 6 }} onClick={() => setShowAllBlocked(v => !v)}>
-                      {showAllBlocked ? "Show first 16" : `Show all ${tech.blockedResources.length} blocked resources`}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {(tech.warnings || []).length > 0 && (
-                <div className="ps-bpi-headings-box" style={{ marginTop: 12 }}>
-                  <span className="ps-meta-label">Technical Sandbox Diagnostics</span>
-                  <ul className="ps-bpi-ul" style={{ marginTop: 6 }}>
-                    {tech.warnings.map((w, i) => <li key={i}>{w}</li>)}
-                  </ul>
-                </div>
-              )}
-
-              {accessibilityReport && Array.isArray(accessibilityReport.checks) && (
-                <div className="ps-bpi-headings-box" style={{ marginTop: 14 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
-                    <span className="ps-meta-label" style={{ margin: 0 }}>
-                      Browser Accessibility Audit ({accessibilityReport.overview?.testingMethod === "browser_axe_core" ? "axe-core rendered DOM" : "Static + Layout"})
-                    </span>
-                    <span style={{ fontSize: 12.5, color: "var(--ps-text-secondary)" }}>
-                      {accessibilityReport.overview?.counts?.failedChecks ?? 0} failed ·{" "}
-                      {accessibilityReport.overview?.counts?.needsReviewChecks ?? 0} needs review ·{" "}
-                      {accessibilityReport.overview?.counts?.passedChecks ?? 0} passed
-                    </span>
+                        <tr>
+                          <td>Requests delta</td>
+                          <td>{comparisonData.baseline?.resourceCount ?? "—"}</td>
+                          <td>{comparisonData.comparison?.resourceCount ?? "—"}</td>
+                          <td className={`rp-bpi-delta-${resDelta.tone}`}>{resDelta.text}</td>
+                        </tr>
+                        <tr>
+                          <td>HTTP status</td>
+                          <td>{comparisonData.baseline?.httpStatus ?? "—"}</td>
+                          <td>{comparisonData.comparison?.httpStatus ?? "—"}</td>
+                          <td className="rp-bpi-delta-neutral">{comparisonData.baseline?.httpStatus === comparisonData.comparison?.httpStatus ? "Unchanged" : "Changed"}</td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
-                  <p style={{ margin: "0 0 10px", fontSize: 13, color: "var(--ps-text-secondary)" }}>
-                    {accessibilityReport.overview?.headline}
-                  </p>
-                  {accessibilityReport.findings?.length > 0 && (
-                    <div style={{ display: "grid", gap: 8 }}>
-                      {accessibilityReport.findings.slice(0, 8).map((f) => (
-                        <div
-                          key={f.ruleId}
-                          style={{
-                            padding: "8px 10px",
-                            borderRadius: 6,
-                            border: "1px solid var(--ps-border-subtle)",
-                            background: "var(--ps-card-bg-elevated)",
-                            fontSize: 12.5,
-                          }}
-                        >
-                          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                            <strong>{f.title}</strong>
-                            <span style={{ color: f.outcome === "failed" ? "var(--ps-accent-rose)" : "var(--ps-amber)" }}>
-                              {f.outcome === "failed" ? "Failed" : "Needs review"}
-                              {f.impact ? ` · ${f.impact}` : ""}
-                              {f.affectedCount > 0 ? ` · ${f.affectedCount}` : ""}
-                            </span>
-                          </div>
-                          <div style={{ marginTop: 4, color: "var(--ps-text-muted)" }}>{f.explanation}</div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {(Array.isArray(browser.browserErrors) && browser.browserErrors.length > 0 || browser.timingBreakdown) && (
-                <details className="ps-pf-links-box" style={{ marginTop: 12 }}>
-                  <summary>
-                    Browser Errors &amp; Network Timing Breakdown ({Array.isArray(browser.browserErrors) ? browser.browserErrors.length : 0} recorded error(s))
-                  </summary>
-                  {browser.timingBreakdown && (
-                    <div className="ps-public-fetch-metadata" style={{ marginTop: 10 }}>
-                      <div><span>TCP Connect</span><strong>{value(browser.timingBreakdown.tcpConnectMs, " ms")}</strong></div>
-                      <div><span>TLS Handshake</span><strong>{value(browser.timingBreakdown.tlsHandshakeMs, " ms")}</strong></div>
-                      <div><span>TTFB</span><strong>{value(browser.timingBreakdown.ttfbMs ?? metrics.ttfbMs, " ms")}</strong></div>
-                      <div><span>Page Load</span><strong>{value(browser.timingBreakdown.pageLoadTimeMs ?? metrics.pageLoadTimeMs, " ms")}</strong></div>
-                    </div>
-                  )}
-                  {Array.isArray(browser.browserErrors) && browser.browserErrors.length > 0 && (
-                    <div className="ev-table-scroll" style={{ marginTop: 10 }}>
-                      <table className="ev-table">
-                        <thead><tr><th>Category</th><th>Message</th><th>URL</th></tr></thead>
-                        <tbody>
-                          {browser.browserErrors.slice(0, 25).map((errItem, idx) => (
-                            <tr key={idx}>
-                              <td><code>{errItem.category || "error"}</code></td>
-                              <td>{errItem.message || "Recorded error"}</td>
-                              <td style={{ wordBreak: "break-all" }}>{errItem.url || "—"}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </details>
-              )}
-            </div>
-          )}
-
-          {/* SECTION 7: Evidence & Export */}
-          {show("evidence") && (
-            <div className="ps-bpi-section">
-              <div className="ps-bpi-sec-head">
-                <h4><Download size={15} /> Evidence Provenance &amp; Export</h4>
-                <span>Read-only integrity verified</span>
-              </div>
-              <p style={{ fontSize: 13, color: "var(--ps-text-muted)", marginBottom: 12 }}>
-                Collected via NetShare distributed inspection targeting <strong>{value(task?.targetRegion)}</strong> (exit observed: <strong>{value(detail?.nodeRegion || task?.assignedNodeId?.region)}</strong>) on <strong>{value(browser.executedAt ? new Date(browser.executedAt).toLocaleString() : null)}</strong>.
-              </p>
-              <div className="ps-no-print" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
-                <button type="button" className="ps-btn-white" onClick={handleExportJson}><Download size={14} /> Export Structured JSON</button>
-                <button type="button" className="ps-btn-dark" onClick={handleExportCsv}><Download size={14} /> Export Summary CSV</button>
-                <button type="button" className="ps-btn-dark" onClick={handleExportMarkdown}><FileText size={14} /> Export Markdown Report</button>
-                <button type="button" className="ps-btn-dark" onClick={() => window.print()}><Printer size={14} /> Print / Save PDF</button>
-              </div>
-              <details className="ps-pf-links-box">
-                <summary>Advanced Technical Details (Source Identifiers &amp; Raw Extracted Text)</summary>
-                <div style={{ fontSize: 12, color: "var(--ps-text-muted)", margin: "8px 0" }}>
-                  Task Ref: <code>{taskId}</code> · Masked Node: <code>{browser.sourceNodeId ? `node…${String(browser.sourceNodeId).slice(-6)}` : "Not recorded"}</code>
-                  {screenshot ? ` · Screenshot SHA-256: ${screenshot.sha256}` : ""}
-                </div>
-                <pre className="ps-public-fetch-content ps-browser-text" style={{ marginTop: 8 }}>
-                  {view.text || "No raw text recorded."}
-                </pre>
-              </details>
-            </div>
+                );
+              })()}
+            </section>
           )}
         </>
       )}
-    </section>
+
+      {activeTab === "content" && (
+        <>
+          <section className="rp-bpi-card" aria-label="SEO metadata">
+            <h3 className="rp-bpi-card-title">SEO &amp; metadata</h3>
+            <dl className="rp-bpi-dl">
+              <dt>Title</dt><dd>{seo.title || ov.pageTitle || browser.pageTitle || "Not present"}</dd>
+              <dt>Meta description</dt><dd>{seo.metaDescription || "Not present"}</dd>
+              <dt>Canonical URL</dt><dd>{seo.canonicalUrl || "Not specified"}</dd>
+              <dt>Robots</dt><dd>{seo.robotsMeta || "Default"}</dd>
+              <dt>Language</dt><dd>{seo.language || "Not declared"}</dd>
+              <dt>Headings (H1 / H2 / H3)</dt><dd>{seo.h1Count ?? 0} / {seo.h2Count ?? 0} / {seo.h3Count ?? 0}</dd>
+            </dl>
+          </section>
+
+          <section className="rp-bpi-card" aria-label="Extracted content">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+              <h3 className="rp-bpi-card-title" style={{ margin: 0 }}>Extracted text ({filteredParagraphs.length})</h3>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <label className="ps-bpi-search" style={{ margin: 0 }}>
+                  <Search size={13} />
+                  <input type="search" placeholder="Filter text…" value={contentQuery} onChange={(e) => setContentQuery(e.target.value)} />
+                </label>
+                <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={handleCopyText}>
+                  <Copy size={13} /> {copiedNotice || "Copy"}
+                </button>
+              </div>
+            </div>
+            {filteredParagraphs.length > 0 ? (
+              <div style={{ display: "grid", gap: 10, fontSize: 14, lineHeight: 1.6 }}>
+                {filteredParagraphs.slice(0, 60).map((p, i) => <p key={i} style={{ margin: 0 }}>{p.text}</p>)}
+              </div>
+            ) : (
+              <p className="rp-bpi-muted">No matching text passages extracted.</p>
+            )}
+          </section>
+
+          {finalLinks.length > 0 && (
+            <section className="rp-bpi-card" aria-label="Links">
+              <h3 className="rp-bpi-card-title">Links ({finalLinks.length})</h3>
+              <div style={{ overflowX: "auto" }}>
+                <table className="ev-table">
+                  <thead><tr><th>Text</th><th>URL</th><th>Scope</th></tr></thead>
+                  <tbody>
+                    {(showAllLinks ? finalLinks : finalLinks.slice(0, 30)).map((lnk, i) => {
+                      const safe = resolveSafeHttpUrl(lnk.href, "");
+                      return (
+                        <tr key={i}>
+                          <td>{lnk.text || "(no label)"}</td>
+                          <td style={{ wordBreak: "break-all" }}>{safe ? <a href={safe} target="_blank" rel="noreferrer">{safe}</a> : lnk.href}</td>
+                          <td>{lnk.internal ? "Internal" : "External"}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {finalLinks.length > 30 && (
+                <button type="button" className="ps-btn-dark" style={{ marginTop: 10 }} onClick={() => setShowAllLinks((v) => !v)}>
+                  {showAllLinks ? "Show first 30" : `Show all ${finalLinks.length}`}
+                </button>
+              )}
+            </section>
+          )}
+        </>
+      )}
+
+      {activeTab === "network" && (
+        <>
+          <section className="rp-bpi-card" aria-label="Network summary">
+            <h3 className="rp-bpi-card-title">Resources &amp; timings</h3>
+            <dl className="rp-bpi-dl">
+              <dt>HTTP status</dt><dd>{metrics.httpStatus ?? "Not measured"}</dd>
+              <dt>TTFB</dt><dd>{value(metrics.ttfbMs, " ms")}</dd>
+              <dt>Page load</dt><dd>{value(metrics.pageLoadTimeMs, " ms")}</dd>
+              <dt>Total time</dt><dd>{value(metrics.totalTimeMs, " ms")}</dd>
+              <dt>Resources loaded</dt><dd>{value(metrics.resourceCount)}</dd>
+              <dt>Resources blocked</dt><dd>{value(metrics.blockedResourceCount)}</dd>
+              <dt>Transferred</dt><dd>{metrics.transferredBytes != null ? formatBytes(metrics.transferredBytes) : "Not measured"}</dd>
+            </dl>
+          </section>
+
+          {(tech.blockedResources || []).length > 0 && (
+            <section className="rp-bpi-card" aria-label="Blocked subresources">
+              <h3 className="rp-bpi-card-title">Blocked subresources ({tech.blockedResources.length})</h3>
+              <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4, fontSize: 12.5 }}>
+                {(showAllBlocked ? tech.blockedResources : tech.blockedResources.slice(0, 20)).map((item, i) => (
+                  <li key={i} style={{ wordBreak: "break-all" }}><code>{item}</code></li>
+                ))}
+              </ul>
+              {tech.blockedResources.length > 20 && (
+                <button type="button" className="ps-btn-dark" style={{ marginTop: 10 }} onClick={() => setShowAllBlocked((v) => !v)}>
+                  {showAllBlocked ? "Show first 20" : `Show all ${tech.blockedResources.length}`}
+                </button>
+              )}
+            </section>
+          )}
+
+          {headerEntries.length > 0 && (
+            <section className="rp-bpi-card" aria-label="Response headers">
+              <h3 className="rp-bpi-card-title">Allowlisted response headers</h3>
+              <div style={{ overflowX: "auto" }}>
+                <table className="ev-table">
+                  <thead><tr><th>Header</th><th>Value</th></tr></thead>
+                  <tbody>
+                    {headerEntries.map(([k, v]) => <tr key={k}><td><code>{k}</code></td><td style={{ wordBreak: "break-all" }}>{v}</td></tr>)}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+
+      {activeTab === "evidence" && (
+        <>
+          <div className="rp-bpi-two">
+            <section className="rp-bpi-card" aria-label="Provenance and hashes">
+              <h3 className="rp-bpi-card-title">Provenance &amp; integrity</h3>
+              <dl className="rp-bpi-dl">
+                <dt>Task ID</dt><dd><code>{taskId}</code></dd>
+                <dt>Requested region</dt><dd>{task?.targetRegion || "Not specified"}</dd>
+                <dt>Observed exit</dt><dd>{detail?.nodeRegion || task?.assignedNodeId?.region || "Not recorded"}</dd>
+                <dt>Executed</dt><dd>{browser.executedAt ? new Date(browser.executedAt).toLocaleString() : "Not recorded"}</dd>
+                <dt>Screenshot SHA-256</dt>
+                <dd style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}>
+                  {screenshot?.sha256 || "Not captured"}
+                </dd>
+              </dl>
+            </section>
+
+            <section className="rp-bpi-card" aria-label="Cost">
+              <h3 className="rp-bpi-card-title">Cost</h3>
+              <dl className="rp-bpi-dl">
+                <dt>Task cost</dt><dd>{billing?.estimatedCost ?? task?.estimatedCost ?? 0} credits</dd>
+                {billingRows.map((tx, idx) => (
+                  <div key={tx._id ?? idx} style={{ display: "contents" }}>
+                    <dt>{tx.description}</dt>
+                    <dd style={{ color: tx.type === "credit" ? "var(--ps-emerald)" : "var(--ps-accent-rose)" }}>
+                      {tx.type === "credit" ? "+" : "-"}{tx.amount} credits
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          </div>
+
+          <EvidenceDetails
+            title="Raw browser inspection payload (JSON)"
+            dataTitle="Browser inspection record"
+            data={{ browser, metrics, accessibilityReport, extractedText: view.text || null }}
+            methodNotes={execSummary?.limitations || []}
+          />
+        </>
+      )}
+    </div>
   );
 }
 
