@@ -13,6 +13,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import AndroidDownloadModal from "../components/common/AndroidDownloadModal";
+import ThemeToggle from "../components/common/ThemeToggle";
 import "./LandingPage.css";
 
 const marqueeItems = [
@@ -410,6 +411,7 @@ Content-Type: application/json
 
           {/* Nav Actions */}
           <div className="nh-nav-actions">
+            <ThemeToggle compact />
             {user ? (
               <button
                 onClick={() => handleAuthRedirect(user.role)}
@@ -453,6 +455,9 @@ Content-Type: application/json
               <a href="#faq" onClick={() => handleScroll("faq")}>FAQ</a>
             </div>
             <div className="nh-mobile-actions">
+              <div style={{ marginBottom: 10 }}>
+                <ThemeToggle />
+              </div>
               {user ? (
                 <button onClick={() => handleAuthRedirect(user.role)} className="nh-btn-pill-white w-full">
                   Go to Dashboard

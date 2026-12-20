@@ -209,13 +209,13 @@ function RegionAvailabilityPanel({
       </div>
 
       {summary && !compact && !loading && (
-        <div style={{ display: 'flex', gap: 16, marginBottom: 16, padding: '10px 14px', background: '#121418', borderRadius: 8, border: '1px solid #23272e', fontSize: 13, flexWrap: 'wrap' }}>
-          <div><span style={{ color: '#888' }}>Online nodes: </span><strong>{totalOnlineNodes}</strong></div>
-          <div><span style={{ color: '#888' }}>Eligible nodes: </span><strong style={{ color: '#10b981' }}>{totalEligibleNodes}</strong></div>
-          <div><span style={{ color: '#888' }}>Busy nodes: </span><strong style={{ color: '#f59e0b' }}>{totalBusyNodes}</strong></div>
-          <div><span style={{ color: '#888' }}>Available countries: </span><strong>{countriesWithAvailableNodes}</strong></div>
+        <div style={{ display: 'flex', gap: 16, marginBottom: 16, padding: '10px 14px', background: 'var(--ps-card-bg-elevated, #121418)', borderRadius: 8, border: '1px solid var(--ps-card-border, #23272e)', fontSize: 13, flexWrap: 'wrap', color: 'var(--ps-text-primary, #f8fafc)' }}>
+          <div><span style={{ color: 'var(--ps-text-muted, #888)' }}>Online nodes: </span><strong>{totalOnlineNodes}</strong></div>
+          <div><span style={{ color: 'var(--ps-text-muted, #888)' }}>Eligible nodes: </span><strong style={{ color: 'var(--ps-emerald, #10b981)' }}>{totalEligibleNodes}</strong></div>
+          <div><span style={{ color: 'var(--ps-text-muted, #888)' }}>Busy nodes: </span><strong style={{ color: 'var(--ps-amber, #f59e0b)' }}>{totalBusyNodes}</strong></div>
+          <div><span style={{ color: 'var(--ps-text-muted, #888)' }}>Available countries: </span><strong>{countriesWithAvailableNodes}</strong></div>
           {summary?.devLocalhostTestingActive && (
-            <div style={{ marginLeft: 'auto', color: '#38bdf8', fontWeight: 600 }}>
+            <div style={{ marginLeft: 'auto', color: 'var(--ps-cyan, #38bdf8)', fontWeight: 600 }}>
               Dev Mode: Localhost / ADB-reverse devices eligible
             </div>
           )}
@@ -240,8 +240,8 @@ function RegionAvailabilityPanel({
       )}
 
       {displayedRegions.length > 0 && !compact && (
-        <div style={{ background: '#121418', border: '1px solid #23272e', borderRadius: 10, padding: 14, marginBottom: 16 }}>
-          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#cbd5e1', marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+        <div style={{ background: 'var(--ps-card-bg-elevated, #121418)', border: '1px solid var(--ps-card-border, #23272e)', borderRadius: 10, padding: 14, marginBottom: 16 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ps-text-secondary, #cbd5e1)', marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Regional Node Capacity Comparison ({displayedRegions.length} region{displayedRegions.length === 1 ? '' : 's'})
           </div>
           <div style={{ display: 'grid', gap: 8 }}>
@@ -254,13 +254,13 @@ function RegionAvailabilityPanel({
                 const pctEligible = Math.round((eligible / maxCap) * 100);
                 return (
                   <div key={r.countryCode || r.region} style={{ display: 'grid', gap: 3, fontSize: 12.5 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#e2e8f0' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ps-text-primary, #e2e8f0)' }}>
                       <span>{r.countryName || r.region} {r.countryCode && r.countryCode !== 'UNKNOWN' ? `(${r.countryCode})` : ''}</span>
                       <span>{eligible} available / {online} online{Number.isFinite(r.averageLatencyMs) ? ` · ${r.averageLatencyMs}ms` : ''}</span>
                     </div>
-                    <div style={{ height: 8, background: '#1e293b', borderRadius: 99, overflow: 'hidden', position: 'relative' }}>
-                      <div style={{ width: `${pctOnline}%`, height: '100%', background: '#475569', position: 'absolute', inset: 0 }} />
-                      <div style={{ width: `${pctEligible}%`, height: '100%', background: '#10b981', position: 'absolute', inset: 0 }} />
+                    <div style={{ height: 8, background: 'var(--ps-border-subtle, #1e293b)', borderRadius: 99, overflow: 'hidden', position: 'relative' }}>
+                      <div style={{ width: `${pctOnline}%`, height: '100%', background: '#64748b', position: 'absolute', inset: 0 }} />
+                      <div style={{ width: `${pctEligible}%`, height: '100%', background: 'var(--ps-emerald, #10b981)', position: 'absolute', inset: 0 }} />
                     </div>
                   </div>
                 );

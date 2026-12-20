@@ -88,8 +88,8 @@ export function observedPrice(observation, fallbackCurrency, fallbackExponent) {
 }
 
 export function observedStock(observation) {
-  if (observation?.status !== 'observed' || typeof observation.stockAvailable !== 'boolean') return 'Unknown';
-  return observation.stockAvailable ? 'In stock' : 'Out of stock';
+  if (observation?.status !== 'observed' || typeof observation.stockAvailable !== 'boolean') return 'Unverified';
+  return observation.stockAvailable ? 'In Stock' : 'Out of Stock';
 }
 
 export function actualRefundCredits(response) {
@@ -173,5 +173,184 @@ export function classifyEcommerceHealth(monitor) {
     headline: entry.headline,
     detail: monitor.lastErrorReason || 'Latest check failed before price extraction could complete.',
     action: entry.action,
+  };
+}
+
+export function getAvailabilityBadgeMeta(stockAvailable) {
+  if (stockAvailable === true) {
+    return { label: 'In Stock', tone: 'completed' };
+  }
+  if (stockAvailable === false) {
+    return { label: 'Out of Stock', tone: 'failed' };
+  }
+  return { label: 'Unverified', tone: 'pending' };
+}
+
+export function buildEcommerceBusinessInsights(group, allGroups = []) {
+  const listings = Array.isArray(group?.listings) ? group.listings : [];
+  if (!listings.length) return null;
+
+  const currency = String(group.currency || '').toUpperCase();
+  const exponent = Number.isInteger(group.currencyFractionDigits) ? group.currencyFractionDigits : 2;
+  const groups = Array.isArray(allGroups) ? allGroups : [];
+
+  const isSameCurrency = item => !item?.currency || String(item.currency).toUpperCase() === currency;
+  const isCompatibleVariant = item => item?.matchStatus !== 'different';
+  const hasValidPrice = item => Number.isSafeInteger(item?.listedPriceMinorUnits) && item.listedPriceMinorUnits >= 0;
+
+  const comparableAll = listings
+    .filter(item => isSameCurrency(item) && isCompatibleVariant(item) && hasValidPrice(item))
+    .sort((a, b) => a.listedPriceMinorUnits - b.listedPriceMinorUnits);
+
+  const freshComparable = comparableAll.filter(item => item.isStale !== true);
+  const pricedForRanking = freshComparable.length > 0 ? freshComparable : comparableAll;
+
+  const insights = [];
+  const labelFor = item => item.seller || item.websiteDomain || item.productName || 'Listing';
+
+  if (pricedForRanking.length > 0) {
+    const lowest = pricedForRanking[0];
+    const lowestPriceText = formatMinorUnits(lowest.listedPriceMinorUnits, currency, exponent);
+    const lowestAvail = getAvailabilityBadgeMeta(lowest.stockAvailable).label;
+    const staleTag = lowest.isStale ? ' (stale observation)' : '';
+    insights.push(
+      `${labelFor(lowest)} has the lowest comparable observed listing at ${lowestPriceText}${staleTag} — availability: ${lowestAvail}.`
+    );
+
+    // If lowest priced isn't verified In Stock, call out the lowest verified In Stock listing separately
+    if (lowest.stockAvailable !== true) {
+      const lowestInStock = pricedForRanking.find(item => item.stockAvailable === true);
+      if (lowestInStock) {
+        const diff = lowestInStock.listedPriceMinorUnits - lowest.listedPriceMinorUnits;
+        insights.push(
+          `${labelFor(lowestInStock)} is the lowest verified In Stock listing at ${formatMinorUnits(lowestInStock.listedPriceMinorUnits, currency, exponent)}` +
+          (diff > 0 ? ` (${formatMinorUnits(diff, currency, exponent)} above ${labelFor(lowest)}).` : '.')
+        );
+      }
+    }
+  } else {
+    insights.push('No comparable listings have a verified price observation yet.');
+  }
+
+  // Exact price difference between comparable stores in the same currency & compatible variant
+  const inStockComparable = pricedForRanking.filter(item => item.stockAvailable === true);
+  if (inStockComparable.length >= 2) {
+    const cheaper = inStockComparable[0];
+    const higher = inStockComparable[1];
+    const diff = higher.listedPriceMinorUnits - cheaper.listedPriceMinorUnits;
+    if (diff > 0) {
+      insights.push(`${labelFor(cheaper)} is ${formatMinorUnits(diff, currency, exponent)} cheaper than ${labelFor(higher)} (both verified In Stock, ${currency}).`);
+    } else {
+      insights.push(`${labelFor(cheaper)} and ${labelFor(higher)} are tied at the same verified In Stock price.`);
+    }
+  } else if (pricedForRanking.length >= 2) {
+    const cheaper = pricedForRanking[0];
+    const higher = pricedForRanking[1];
+    const diff = higher.listedPriceMinorUnits - cheaper.listedPriceMinorUnits;
+    if (diff > 0) {
+      insights.push(`${labelFor(cheaper)} is listed ${formatMinorUnits(diff, currency, exponent)} below ${labelFor(higher)} (${currency}; confirm availability before ordering).`);
+    }
+  }
+
+  const unverifiedStores = listings
+    .filter(item => item.stockAvailable == null)
+    .map(labelFor);
+  if (unverifiedStores.length > 0) {
+    insights.push(`${unverifiedStores.slice(0, 3).join(', ')}${unverifiedStores.length > 3 ? ` and ${unverifiedStores.length - 3} more` : ''} ${unverifiedStores.length === 1 ? 'has' : 'have'} unverified availability.`);
+  }
+
+  const outOfStockStores = listings
+    .filter(item => item.stockAvailable === false)
+    .map(labelFor);
+  if (outOfStockStores.length > 0) {
+    insights.push(`${outOfStockStores.slice(0, 3).join(', ')} ${outOfStockStores.length === 1 ? 'is' : 'are'} currently Out of Stock.`);
+  }
+
+  const differentVariantListings = listings.filter(item => item.matchStatus === 'different');
+  if (differentVariantListings.length > 0) {
+    insights.push(`${differentVariantListings.length} listing${differentVariantListings.length === 1 ? ' was' : 's were'} excluded from price comparisons due to incompatible product variant or condition.`);
+  }
+
+  const uncertainMatchListings = listings.filter(item => item.matchStatus && item.matchStatus !== 'verified' && item.matchStatus !== 'different');
+  if (uncertainMatchListings.length > 0) {
+    insights.push('One or more listings have probable or unconfirmed product matching — confirm identical model, variant, and warranty before comparing.');
+  }
+
+  const missingPriceStores = listings.filter(item => !hasValidPrice(item)).map(labelFor);
+  if (missingPriceStores.length > 0) {
+    insights.push(`${missingPriceStores.slice(0, 3).join(', ')} ${missingPriceStores.length === 1 ? 'does' : 'do'} not have a recorded price yet.`);
+  }
+
+  const staleStores = listings.filter(item => item.isStale === true && hasValidPrice(item)).map(labelFor);
+  if (staleStores.length > 0) {
+    insights.push(`${staleStores.slice(0, 3).join(', ')} ${staleStores.length === 1 ? 'has a stale observation' : 'have stale observations'} and should be re-checked.`);
+  }
+
+  // Explicitly surface separate currency or variant buckets without performing FX conversion or cross-variant comparisons
+  const sameGroupName = String(group.productGroupName || '').toLowerCase();
+  const otherCurrencies = [...new Set(
+    groups
+      .filter(g => g !== group && String(g.productGroupName || '').toLowerCase() === sameGroupName && String(g.currency || '').toUpperCase() !== currency)
+      .map(g => String(g.currency || '').toUpperCase())
+      .filter(Boolean)
+  )];
+  if (otherCurrencies.length > 0) {
+    insights.push(`Other listings were recorded in ${otherCurrencies.join(', ')} and are kept separate — NetShare does not compare different currencies without a verified exchange rate.`);
+  }
+
+  const otherVariants = groups.filter(g =>
+    g !== group &&
+    String(g.productGroupName || '').toLowerCase() === sameGroupName &&
+    String(g.currency || '').toUpperCase() === currency &&
+    (g.variant !== group.variant || g.condition !== group.condition)
+  );
+  if (otherVariants.length > 0) {
+    insights.push(`${otherVariants.length} separate bucket${otherVariants.length === 1 ? ' exists' : 's exist'} for different variant or condition specifications and ${otherVariants.length === 1 ? 'is' : 'are'} not mixed into this comparison.`);
+  }
+
+  // ONE concise, grounded Recommended Next Action
+  let recommendedAction;
+  if (differentVariantListings.length > 0 || uncertainMatchListings.length > 0) {
+    recommendedAction = 'Investigate the unconfirmed or incompatible product variants and confirm identical model, storage/colour, and warranty before comparing prices.';
+  } else if (missingPriceStores.length > 0) {
+    recommendedAction = `Wait for or re-run checks for ${missingPriceStores[0]} to collect a valid price observation before comparing stores.`;
+  } else if (staleStores.length > 0) {
+    recommendedAction = `Recheck ${staleStores[0]} to refresh stale product information before making a pricing decision.`;
+  } else if (unverifiedStores.length > 0) {
+    recommendedAction = `Verify stock availability directly with ${unverifiedStores.slice(0, 2).join(' and ')} before relying on the listed price.`;
+  } else if (inStockComparable.length >= 2 && inStockComparable[1].listedPriceMinorUnits > inStockComparable[0].listedPriceMinorUnits) {
+    recommendedAction = `Review ${labelFor(inStockComparable[1])}, which is priced higher than comparable verified In Stock listing ${labelFor(inStockComparable[0])}.`;
+  } else {
+    recommendedAction = 'Comparable listings are verified and current; continue scheduled checks to track future price or stock changes.';
+  }
+
+  return {
+    rows: listings.map(row => {
+      const excluded = !isSameCurrency(row) || !isCompatibleVariant(row);
+      const matchMeta = MATCH_STATUS_META[row.matchStatus] || MATCH_STATUS_META.unconfirmed;
+      const conf = Number.isFinite(Number(row.matchConfidence)) ? `${Math.round(Number(row.matchConfidence))}%` : null;
+      return {
+        monitorId: row.monitorId,
+        store: labelFor(row),
+        domain: row.websiteDomain || '',
+        productTitle: row.extractedTitle || row.productName || '—',
+        priceFormatted: hasValidPrice(row)
+          ? formatMinorUnits(row.listedPriceMinorUnits, row.currency || currency, row.currencyFractionDigits ?? exponent)
+          : 'Pending',
+        currency: String(row.currency || currency || '—').toUpperCase(),
+        availability: getAvailabilityBadgeMeta(row.stockAvailable),
+        matchStatus: row.matchStatus || 'unconfirmed',
+        matchLabel: matchMeta.label,
+        matchTone: matchMeta.tone,
+        matchConfidence: conf ? `${matchMeta.label} (${conf})` : matchMeta.label,
+        lastChecked: row.lastObservedAt ? displayTimestamp(row.lastObservedAt) : 'Not checked yet',
+        isStale: Boolean(row.isStale),
+        excludedFromComparison: excluded,
+      };
+    }),
+    insights,
+    recommendedAction,
+    hasDifferentCurrencies: otherCurrencies.length > 0,
+    hasExcludedVariants: differentVariantListings.length > 0 || otherVariants.length > 0,
   };
 }

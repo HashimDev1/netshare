@@ -29,6 +29,43 @@ import { uptimeSummary as computeUptimeSummary } from './regionalUptimeMonitorSe
 import { readScreenshotArtifact } from './screenshotArtifactService.js';
 import config from '../config/env.js';
 
+const SSL_STATUS_LABELS = Object.freeze({
+  valid: 'Valid and trusted',
+  expiring_soon: 'Expiring soon',
+  expired: 'Expired',
+  hostname_mismatch: 'Hostname mismatch',
+  untrusted_chain: 'Untrusted certificate chain',
+  self_signed: 'Self-signed certificate',
+  renewed: 'Renewed',
+  changed: 'Certificate changed',
+  tls_handshake_failure: 'TLS handshake failed',
+  unreachable: 'Unreachable',
+  untrusted: 'Untrusted certificate',
+  pending: 'Pending verification',
+});
+
+const SCHEDULE_STATE_LABELS = Object.freeze({
+  one_time_check: 'One-time check',
+  active: 'Active monitoring',
+  paused: 'Paused monitoring',
+  completed: 'Completed monitoring',
+  budget_exhausted: 'Paused (credit budget reached)',
+  cancelled: 'Cancelled',
+});
+
+const humanizeToken = (value) =>
+  String(value || '')
+    .trim()
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+
+const formatShortDate = (value) => {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+};
+
 const fail = (message, status = 400, code = 'INVALID_SERVICE_INSIGHT_REQUEST') =>
   Object.assign(new Error(message), { status, statusCode: status, code, isOperational: true });
 
@@ -393,9 +430,11 @@ const maybeEnhanceWithExternalAi = async ({
       : '',
     'Rules:',
     '1. Rely ONLY on the supplied stored evidence inside <UNTRUSTED_WEB_EVIDENCE>.',
-    '2. Never invent missing metrics, prices, URLs, or dates. Explicitly list any missing data.',
-    '3. Keep Observed Facts clearly separated from Interpretations and Recommendations.',
-    '4. Respond strictly as JSON object with keys: { "summary": string, "observedFacts": string[], "interpretations": string[], "recommendations": string[] }.',
+    '2. Never invent missing metrics, prices, URLs, or dates. If a detail was not measured, either omit it or state naturally that it was not verified.',
+    '3. Write clear, executive-ready human prose for a customer report. NEVER output raw JSON keys (such as hostnameMatch, chainTrusted, monitorScheduleStatus), NEVER output raw literals ("true", "false", "null", "undefined"), and NEVER output snake_case enums (such as one_time_check, expiring_soon, competitor_pricing).',
+    '4. Keep each Key Finding (observedFacts) a concise, standalone analytical sentence — not a raw "Key: value" telemetry dump.',
+    '5. Keep Observed Facts clearly separated from Interpretations and Recommendations.',
+    '6. Respond strictly as JSON object with keys: { "summary": string, "observedFacts": string[], "interpretations": string[], "recommendations": string[] }.',
     '',
     sanitizeUntrustedWebContent(serviceType, untrustedEvidenceText, 5500),
   ].filter(Boolean).join('\n');
@@ -766,18 +805,18 @@ export const generateClientServiceInsight = async ({
       : 0;
 
     const observedFacts = [
-      `Target ${monitor.targetUrl} monitored from ${monitor.targetRegion} (expecting HTTP ${monitor.expectedStatusCode}).`,
+      `Monitored ${monitor.targetUrl} from ${monitor.targetRegion} against an expected HTTP ${monitor.expectedStatusCode} response.`,
       completed.length > 0
-        ? `Observed availability: ${uptimeStats.observedAvailabilityPercent != null ? `${uptimeStats.observedAvailabilityPercent}%` : 'Insufficient valid target responses'} across ${uptimeStats.targetMeasuredChecks} target check(s) (monitoring coverage: ${uptimeStats.monitoringCoveragePercent != null ? `${uptimeStats.monitoringCoveragePercent}%` : 'N/A'}, ${uptimeStats.missedIntervals || 0} missed/unmeasured interval(s)).`
+        ? `Recorded ${uptimeStats.observedAvailabilityPercent != null ? `${uptimeStats.observedAvailabilityPercent}%` : 'incomplete'} availability across ${uptimeStats.targetMeasuredChecks} completed check(s) (${uptimeStats.monitoringCoveragePercent != null ? `${uptimeStats.monitoringCoveragePercent}% schedule coverage` : 'coverage pending'}${uptimeStats.missedIntervals > 0 ? `, ${uptimeStats.missedIntervals} missed interval(s)` : ''}).`
         : 'No completed availability measurements have arrived yet.',
-      avgMs !== null ? `Average response latency: ${avgMs} ms (min ${minMs} ms, max ${maxMs} ms).` : 'Latency metrics unavailable until checks complete.',
+      avgMs !== null ? `Measured an average response time of ${avgMs} ms (ranging from ${minMs} ms to ${maxMs} ms).` : 'Response latency will be calculated once the first probe finishes.',
       ...(fastestRegion && slowestRegion
-        ? [`Multi-region comparison (sequential timestamps): fastest ${fastestRegion.region} (${fastestRegion.connectionClass}, ${fastestRegion.avgLatencyMs} ms) vs slowest ${slowestRegion.region} (${slowestRegion.connectionClass}, ${slowestRegion.avgLatencyMs} ms, +${latencySpreadMs} ms difference).`]
+        ? [`Across sequential regional checks, ${fastestRegion.region} (${fastestRegion.connectionClass === 'vpn' ? 'VPN' : 'Direct'}) was fastest at ${fastestRegion.avgLatencyMs} ms compared to ${slowestRegion.region} at ${slowestRegion.avgLatencyMs} ms (+${latencySpreadMs} ms).`]
         : []),
-      ...(thresholdBreaches > 0 ? [`Latency threshold (${monitor.latencyThresholdMs} ms) exceeded on ${thresholdBreaches} run(s).`] : []),
-      ...(nodeFailureCount > 0 ? [`Node / transport connection failures: ${nodeFailureCount} (distinct from target website downtime).`] : []),
-      ...(targetFailureCount > 0 ? [`Target website availability failures: ${targetFailureCount}.`] : []),
-      ...topReasons.map(([reason, count]) => `Recorded outage/error cause (${count}x): ${reason}.`),
+      ...(thresholdBreaches > 0 ? [`Response time exceeded your ${monitor.latencyThresholdMs} ms alert threshold on ${thresholdBreaches} check(s).`] : []),
+      ...(nodeFailureCount > 0 ? [`${nodeFailureCount} probe attempt(s) could not complete due to node connectivity rather than website downtime.`] : []),
+      ...(targetFailureCount > 0 ? [`Detected ${targetFailureCount} target availability failure(s) from the website endpoint.`] : []),
+      ...topReasons.map(([reason, count]) => `Most frequent outage cause (${count} occurrence${count === 1 ? '' : 's'}): ${reason}.`),
     ];
     const interpretations = [
       downRuns.length > 0
@@ -919,15 +958,16 @@ export const generateClientServiceInsight = async ({
       diffSummary.removedCount === 0;
 
     const latestRun = runs[0] || null;
+    const objectiveLabel = humanizeToken(monitor.objectiveCategory || 'general').toLowerCase();
     const observedFacts = [
-      `Monitored page ${monitor.targetUrl} in ${monitor.targetRegion} (objective: ${monitor.objectiveCategory || 'general'}): ${monitor.totalChanges || 0} change(s) detected across ${monitor.completedRuns || 0} completed check(s).`,
+      `Tracked ${monitor.targetUrl} from ${monitor.targetRegion} for ${objectiveLabel} updates (${monitor.totalChanges || 0} change(s) across ${monitor.completedRuns || 0} completed check(s)).`,
       isBaselineOnly
-        ? `Baseline Created at ${monitor.baselineObservedAt ? new Date(monitor.baselineObservedAt).toISOString() : 'initial check'}.`
-        : `Normalized comparison (${classified.category}, importance: ${classified.importance}): ${classified.addedCount} added, ${classified.removedCount} removed line(s).`,
+        ? `Initial baseline snapshot captured on ${formatShortDate(monitor.baselineObservedAt) || 'initial check'}.`
+        : `Normalized text comparison (${classified.category}, ${humanizeToken(classified.importance)} significance) found ${classified.addedCount} added and ${classified.removedCount} removed line(s).`,
       ...(classified.priceDelta?.fromAmount != null && classified.priceDelta?.toAmount != null
-        ? [`Verified currency price change: ${classified.priceDelta.currency} ${classified.priceDelta.fromAmount} -> ${classified.priceDelta.toAmount} (${classified.priceDelta.percentChange >= 0 ? '+' : ''}${classified.priceDelta.percentChange}%).`]
+        ? [`Verified price change: ${classified.priceDelta.currency} ${classified.priceDelta.fromAmount} to ${classified.priceDelta.toAmount} (${classified.priceDelta.percentChange >= 0 ? '+' : ''}${classified.priceDelta.percentChange}%).`]
         : []),
-      ...(classified.matchedKeywords?.length ? [`Matched watched keyword(s): ${classified.matchedKeywords.join(', ')}.`] : []),
+      ...(classified.matchedKeywords?.length ? [`Matched watched keywords: ${classified.matchedKeywords.join(', ')}.`] : []),
       ...(diffSummary.importantChanges.slice(0, 4).map(c => `Notable ${c.changeType} content: "${c.snippet}"`)),
     ];
     const interpretations = [
@@ -1268,12 +1308,23 @@ export const generateClientServiceInsight = async ({
     const isExpiringSoon = certData.status === 'expiring_soon' || (certData.trusted === true && daysNum !== null && daysNum <= 14 && daysNum > 0);
     const isHandshakeFail = ['failed', 'tls_handshake_failure', 'unreachable'].includes(certData.status) || /handshake|timeout|connect|unreachable/i.test(errStr);
 
+    const statusLabel = SSL_STATUS_LABELS[certData.status] || humanizeToken(certData.status || 'checked');
+    const trustLabel = certData.trusted === true ? 'Trusted by standard CAs' : certData.trusted === false ? 'Untrusted or invalid' : 'Trust status not verified';
+    const scheduleLabel = SCHEDULE_STATE_LABELS[certData.monitorScheduleStatus] || humanizeToken(certData.monitorScheduleStatus);
+    const expiryDateFormatted = formatShortDate(certData.validTo);
+
     const observedFacts = [
-      `Endpoint ${certData.hostname || certData.target} last observed certificate analysis: ${certData.status || 'pending'}, trusted: ${certData.trusted === true ? 'Yes' : certData.trusted === false ? 'No' : 'Unknown'} (monitor state: ${certData.monitorScheduleStatus}).`,
-      certData.issuer ? `Certificate issuer: ${certData.issuer}${certData.subject ? ` · Subject: ${certData.subject}` : ''}.` : 'Certificate issuer could not be extracted.',
-      certData.subjectAltNames?.length ? `Subject Alternative Names (SANs): ${certData.subjectAltNames.slice(0, 12).join(', ')}.` : '',
-      daysNum !== null ? `Remaining validity: ${daysNum} day(s) (expires ${certData.validTo ? new Date(certData.validTo).toISOString().slice(0, 10) : 'unknown'}).` : 'Expiration countdown unavailable.',
-      certData.tlsProtocol ? `Negotiated protocol: ${certData.tlsProtocol} (${certData.tlsHandshakeMs ?? 'N/A'} ms handshake).` : '',
+      `${certData.hostname || certData.target} reported a "${statusLabel.toLowerCase()}" certificate posture (${trustLabel}) during a ${scheduleLabel.toLowerCase()} from ${certData.region || 'the assigned region'}.`,
+      certData.issuer
+        ? `Issued by ${certData.issuer}${certData.subject && certData.subject !== certData.hostname ? ` for ${certData.subject}` : ''}.`
+        : 'Certificate issuer details could not be extracted from the failed handshake.',
+      certData.subjectAltNames?.length ? `Covers ${certData.subjectAltNames.length} Subject Alternative Name(s): ${certData.subjectAltNames.slice(0, 8).join(', ')}.` : '',
+      daysNum !== null
+        ? (daysNum < 0
+          ? `The certificate expired ${Math.abs(daysNum).toLocaleString()} day(s) ago${expiryDateFormatted ? ` on ${expiryDateFormatted}` : ''}.`
+          : `Remaining certificate validity is ${daysNum} day(s)${expiryDateFormatted ? ` (expires ${expiryDateFormatted})` : ''}.`)
+        : 'Certificate expiration date could not be retrieved.',
+      certData.tlsProtocol ? `TLS handshake negotiated ${certData.tlsProtocol}${certData.tlsHandshakeMs != null ? ` in ${certData.tlsHandshakeMs} ms` : ''}.` : '',
     ].filter(Boolean);
 
     const interpretations = [
@@ -1308,7 +1359,7 @@ export const generateClientServiceInsight = async ({
 
     baseline = finalizeStructuredBaseline({
       ...baseline,
-      summary: `${certData.hostname || certData.target} TLS certificate status is ${certData.status || 'checked'}${daysNum !== null ? ` with ${daysNum} day(s) remaining` : ''}. Issuer: ${certData.issuer || 'N/A'}.`,
+      summary: `${certData.hostname || certData.target} certificate check indicates "${statusLabel.toLowerCase()}"${daysNum !== null ? (daysNum < 0 ? ` — expired ${Math.abs(daysNum).toLocaleString()} day(s) ago` : ` — ${daysNum} day(s) remaining`) : ''}${certData.issuer ? ` (issuer: ${certData.issuer})` : ''}.`,
       observedFacts,
       interpretations,
       recommendations,
@@ -1353,7 +1404,23 @@ export const generateClientServiceInsight = async ({
         title: certData.hostname || certData.target,
       }),
     });
-    evidenceBlobForLlm = JSON.stringify(certData);
+    evidenceBlobForLlm = JSON.stringify({
+      hostname: certData.hostname || certData.target,
+      region: certData.region,
+      certificateVerdict: statusLabel,
+      trustOutcome: trustLabel,
+      checkMode: scheduleLabel,
+      ...(certData.hostnameMatch === true ? { hostnameVerification: 'Matches requested host' } : certData.hostnameMatch === false ? { hostnameVerification: 'Hostname mismatch detected' } : {}),
+      ...(certData.chainTrusted === true ? { chainTrustVerification: 'Trusted CA chain' } : certData.chainTrusted === false ? { chainTrustVerification: 'Untrusted CA chain' } : {}),
+      certificateType: isSelfSigned ? 'Self-signed certificate' : 'CA-signed or standard leaf certificate',
+      daysRemaining: daysNum,
+      validFrom: formatShortDate(certData.validFrom),
+      validTo: expiryDateFormatted,
+      issuer: certData.issuer || 'Not extracted',
+      tlsProtocol: certData.tlsProtocol || 'Not negotiated',
+      tlsHandshakeMs: certData.tlsHandshakeMs ?? null,
+      handshakeError: certData.error || null,
+    });
   } else if (normalizedType === 'PUBLIC_DATA_FETCH') {
     const task = await TestingTask.findOne({ _id: targetId, clientId, serviceType: 'PUBLIC_DATA_FETCH' }).lean();
     if (!task) throw fail('Public Data Fetch task not found for this client.', 404, 'TASK_NOT_FOUND');
@@ -1630,12 +1697,16 @@ export const generateClientServiceInsight = async ({
       return enhanced;
     } else if (normalizedType === 'LOCALIZATION_TESTING') {
       const l10n = summaryEvidence.localizationSummary || {};
+      const htmlLang = l10n.htmlLanguages?.[0] || null;
+      const contentLang = l10n.contentLanguages?.[0] || null;
+      const textDir = l10n.textDirection || null;
+      const hrefCount = l10n.hreflangCount ?? 0;
       baseline = {
         ...baseline,
-        summary: `Localization audit for ${contract.sourceUrl || task.targetUrl}: htmlLang=${l10n.htmlLanguages?.[0] || 'N/A'}, contentLanguage=${l10n.contentLanguages?.[0] || 'N/A'}, dir=${l10n.textDirection || 'unspecified'}, hreflang links=${l10n.hreflangCount ?? 0}.`,
+        summary: `Localization inspection for ${contract.sourceUrl || task.targetUrl} (${contract.region || 'verified region'}): HTML declares ${htmlLang ? `language "${htmlLang}"` : 'no lang attribute'}, HTTP Content-Language is ${contentLang || 'not set'}, and ${hrefCount} alternate hreflang tag(s) were found.`,
         observedFacts: [
-          `HTTP Content-Language: ${l10n.contentLanguages?.join(', ') || 'none'}; <html lang>: ${l10n.htmlLanguages?.join(', ') || 'none'}; <meta> language: ${l10n.metaLanguages?.join(', ') || 'none'}.`,
-          `Text direction: ${l10n.textDirection || 'not explicitly declared'}; alternate hreflang annotations: ${l10n.hreflangCount ?? 0}${l10n.hreflangLocales?.length ? ` (${l10n.hreflangLocales.join(', ')})` : ''}.`,
+          `Declared <html lang> is ${htmlLang || 'absent'}; HTTP Content-Language header is ${contentLang || 'absent'}${l10n.metaLanguages?.length ? `; <meta> language is ${l10n.metaLanguages.join(', ')}` : ''}.`,
+          `Document text direction is ${textDir ? `"${textDir.toUpperCase()}"` : 'unspecified'}, with ${hrefCount} hreflang link annotation(s)${l10n.hreflangLocales?.length ? ` (${l10n.hreflangLocales.join(', ')})` : ''}.`,
         ],
         interpretations: [
           (l10n.warnings || []).length > 0
@@ -1643,7 +1714,7 @@ export const generateClientServiceInsight = async ({
             : 'Declared HTTP and HTML locale signals are consistent for the inspected response.',
         ],
         recommendations: [
-          'Align HTTP Content-Language with <html lang> and declare dir="rtl" for RTL locales.',
+          'Align HTTP Content-Language with <html lang> and declare dir="rtl" for right-to-left locales.',
           'Add <link rel="alternate" hreflang="..."> tags if targeting multiple regions or language variants.',
         ],
         warnings: contract.warnings || [],

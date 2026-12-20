@@ -13,6 +13,10 @@ import { estimateTaskPrice } from './pricingService.js';
 import { validateTarget } from './targetValidationService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
+import {
+  resolveExecutionRegionAndSource,
+  resolveScheduledTaskExecution,
+} from './unifiedExecutionService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { notifyOnce } from './notificationService.js';
 import config from '../config/env.js';
@@ -69,12 +73,12 @@ export const ensureRegionalUptimeMonitorEnabled = () => {
 export const validateRegionalUptimeMonitorSubmission = input => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('Invalid monitor request');
   const allowed = new Set([
-    'targetUrl', 'targetRegion', 'expectedStatusCode', 'latencyThresholdMs',
+    'targetUrl', 'targetRegion', 'executionMode', 'expectedStatusCode', 'latencyThresholdMs',
     'intervalMinutes', 'maxRuns', 'creditBudget', 'name', 'expectedContent', 'alertPreferences', 'projectId',
   ]);
   if (Object.keys(input).some(key => !allowed.has(key))) throw fail('Unknown monitor request fields are not permitted');
   const {
-    targetUrl, targetRegion, expectedStatusCode, latencyThresholdMs,
+    targetUrl, targetRegion, executionMode = 'auto', expectedStatusCode, latencyThresholdMs,
     intervalMinutes, maxRuns, creditBudget, name, expectedContent, alertPreferences, projectId,
   } = input;
   if (typeof targetUrl !== 'string' || !targetUrl.trim() || targetUrl.length > 2048) throw fail('Target URL is required and must not exceed 2048 characters');
@@ -90,10 +94,19 @@ export const validateRegionalUptimeMonitorSubmission = input => {
   if (devLocalhost && !['http:', 'https:'].includes(parsed.protocol)) {
     throw fail('Monitor targets must use http:// or https:// protocol');
   }
-  if (typeof targetRegion !== 'string' || !targetRegion.trim() || targetRegion.trim().length > 80) throw fail('Target region must be between 1 and 80 characters');
-  const country = resolveSupportedCountry(targetRegion);
-  if (!country) throw fail('Target region is not supported');
-  const region = country.countryName;
+  const rawRegionTrimmed = typeof targetRegion === 'string' ? targetRegion.trim() : '';
+  if (!rawRegionTrimmed || rawRegionTrimmed.length > 80) throw fail('Target region must be between 1 and 80 characters');
+  let region;
+  if (rawRegionTrimmed.toLowerCase() === 'cloud') {
+    region = 'Cloud';
+  } else {
+    const country = resolveSupportedCountry(rawRegionTrimmed);
+    if (!country) throw fail('Target region is not supported');
+    region = country.countryName;
+  }
+  const cleanExecMode = ['auto', 'cloud', 'node'].includes(String(executionMode || 'auto').trim().toLowerCase())
+    ? String(executionMode || 'auto').trim().toLowerCase()
+    : 'auto';
   if (!Number.isInteger(expectedStatusCode) || expectedStatusCode < 100 || expectedStatusCode > 599) throw fail('Expected HTTP status must be an integer from 100 to 599');
   if (!Number.isInteger(intervalMinutes) || intervalMinutes < UPTIME_MONITOR_LIMITS.minIntervalMinutes || intervalMinutes > UPTIME_MONITOR_LIMITS.maxIntervalMinutes) {
     throw fail(`Monitoring interval must be between ${UPTIME_MONITOR_LIMITS.minIntervalMinutes} and ${UPTIME_MONITOR_LIMITS.maxIntervalMinutes} minutes`);
@@ -117,6 +130,7 @@ export const validateRegionalUptimeMonitorSubmission = input => {
   return {
     targetUrl: parsed.toString(),
     targetRegion: region,
+    executionMode: cleanExecMode,
     expectedStatusCode,
     ...(latencyThresholdMs != null ? { latencyThresholdMs } : {}),
     ...(cleanExpectedContent ? { expectedContent: cleanExpectedContent } : {}),
@@ -155,11 +169,18 @@ export const createRegionalUptimeMonitor = async ({ clientId, input, idempotency
   if (submission.expectedContent && config.publicDataFetchEnabled !== true) {
     throw fail('Content-matched uptime checks require public data fetch capability to be enabled', 400, 'SERVICE_UNAVAILABLE');
   }
-  await ensureRegionAvailable(submission.targetRegion);
+  const resolvedExec = await resolveExecutionRegionAndSource({
+    targetRegion: submission.targetRegion,
+    executionMode: submission.executionMode,
+    serviceType: REGIONAL_UPTIME_MONITOR,
+  });
+  submission.targetRegion = resolvedExec.targetRegion;
+  submission.executionMode = resolvedExec.executionMode;
   const pricing = await estimateTaskPrice({
     targetRegion: submission.targetRegion,
     executionLimit: 1,
     serviceType: submission.expectedContent ? 'PUBLIC_DATA_FETCH' : 'performance_testing',
+    executionMode: resolvedExec.executionSource,
   });
   const perRunCredits = pricing.quote.totalCredits;
   if (submission.creditBudget < perRunCredits) throw fail(`Credit budget must cover at least one run (${perRunCredits} credits)`);
@@ -256,6 +277,14 @@ const maybeFinishMonitor = async (monitor, session) => {
 // The unique monitor/sequence index is a second guard against multi-instance races.
 export const scheduleNextRegionalUptimeRun = async (monitorId, now = new Date()) => {
   ensureRegionalUptimeMonitorEnabled();
+  const preCandidate = await RegionalUptimeMonitor.findById(monitorId).select('targetRegion executionMode').lean();
+  const resolvedExec = preCandidate
+    ? await resolveScheduledTaskExecution({
+      targetRegion: preCandidate.targetRegion,
+      executionMode: preCandidate.executionMode || 'auto',
+      serviceType: REGIONAL_UPTIME_MONITOR,
+    })
+    : { executionSource: 'node', targetRegion: 'Pakistan' };
   const taskId = new mongoose.Types.ObjectId();
   return runTransaction(async session => {
     const candidate = await RegionalUptimeMonitor.findOne({
@@ -319,7 +348,9 @@ export const scheduleNextRegionalUptimeRun = async (monitorId, now = new Date())
       method: 'GET',
       serviceType: usesContentCheck ? 'PUBLIC_DATA_FETCH' : 'performance_testing',
       ...(usesContentCheck ? { maxPageBytes: 262144 } : {}),
-      targetRegion: monitor.targetRegion,
+      targetRegion: resolvedExec.targetRegion || monitor.targetRegion,
+      executionSource: resolvedExec.executionSource,
+      requestedExecutionMode: monitor.executionMode || 'auto',
       executionLimit: 1,
       estimatedCost: costCredits,
       pricingSnapshot: monitor.pricingSnapshot,
@@ -331,7 +362,7 @@ export const scheduleNextRegionalUptimeRun = async (monitorId, now = new Date())
       monitorId: monitor._id,
       sequence,
       taskId: task._id,
-      region: monitor.targetRegion,
+      region: resolvedExec.targetRegion || monitor.targetRegion,
       expectedStatusCode: monitor.expectedStatusCode,
       costCredits,
       scheduledAt: now,
@@ -475,6 +506,16 @@ export const settleRegionalUptimeRun = async ({
     ? node.egressConnectionClass
     : (node?.externalVpnDetected ? 'vpn' : (node?.egressVerified ? 'direct' : (payload?.observedConnectionClass || 'unknown')));
   run.observedExternalVpn = Boolean(node?.externalVpnDetected);
+  run.executionNodeId = node?._id || null;
+  run.executionSource = (() => {
+    const rawSrc = String(payload?.executionSource || '').trim().toLowerCase();
+    if (['node', 'cloud', 'external', 'hybrid'].includes(rawSrc)) return rawSrc;
+    const cls = String(run.observedConnectionClass || '').toLowerCase();
+    if (cls === 'cloud' || String(run.nodeRegion || '').toLowerCase() === 'cloud') return 'cloud';
+    if (cls.startsWith('external_')) return 'external';
+    if (node?._id) return 'node';
+    return null;
+  })();
   run.completedAt = new Date();
   await run.save({ session });
 
@@ -487,21 +528,42 @@ export const settleRegionalUptimeRun = async ({
   let alertDecision = null;
   if (run.availabilitySuccess === false && outcomeCategory !== 'node_unavailable') {
     monitor.consecutiveFailures = prevConsecutive + 1;
+    const peerRuns = await fetchPeerTargetRuns({
+      clientId: monitor.clientId,
+      targetUrl: monitor.targetUrl,
+      excludeMonitorId: monitor._id,
+      minTime: new Date(nowTs.getTime() - CORROBORATION_WINDOW_MS),
+      maxTime: new Date(nowTs.getTime() + CORROBORATION_WINDOW_MS),
+      session,
+    });
+    const corroboration = findIndependentCorroboration({ run, monitor, peerRuns });
+    const ver = classifyProbeVerification({
+      run,
+      monitor,
+      consecutiveFailures: monitor.consecutiveFailures,
+      corroboration,
+    });
+    const regionText = run.nodeRegion || monitor.targetRegion;
     if (
       prefs.notifyOnDown &&
       monitor.consecutiveFailures >= prefs.consecutiveFailuresThreshold &&
       (!inCooldown || prevConsecutive < prefs.consecutiveFailuresThreshold)
     ) {
       monitor.lastAlertedAt = nowTs;
+      const msg = ver.verificationStatus === 'confirmed_outage'
+        ? `${monitor.targetUrl} failed in ${regionText} (${outcomeCategory}) and was independently corroborated by ${corroboration.corroborationCount} other source(s): ${corroboration.corroboratedBy.slice(0, 3).join(', ')}.`
+        : ver.verificationStatus === 'repeated_probe_failure'
+          ? `${monitor.targetUrl} failed ${monitor.consecutiveFailures} consecutive single-monitor check(s) in ${regionText} (${outcomeCategory}): ${run.errorReason || 'Unavailable'}. No independent corroboration yet — confirm from a second region or probe source before treating as a confirmed outage.`
+          : `${monitor.targetUrl} recorded a single probe failure in ${regionText} (${outcomeCategory}): ${run.errorReason || 'Unavailable'}. Await follow-up or independent corroboration before confirming an outage.`;
       alertDecision = {
         shouldAlert: true,
         eventKey: `regional_uptime:${monitor._id}:down:${run._id}`,
         type: 'monitor_outage',
-        title: `Regional Outage (${run.nodeRegion || monitor.targetRegion})`,
+        title: `${ver.verificationLabel} (${regionText})`,
         relatedType: 'regional_uptime_monitor',
         relatedId: monitor._id,
         skipEmail: prefs.emailEnabled === false,
-        message: `${monitor.targetUrl} failed check in ${run.nodeRegion || monitor.targetRegion} (${outcomeCategory}): ${run.errorReason || 'Unavailable'}`,
+        message: msg,
       };
     }
   } else if (outcomeCategory === 'degraded_performance') {
@@ -607,6 +669,230 @@ export const failRegionalUptimeRun = async ({ task, reason, session }) => {
   return true;
 };
 
+export const CORROBORATION_WINDOW_MS = 10 * 60_000;
+
+export const deriveProbeSource = (run) => {
+  const cls = String(run?.observedConnectionClass || '').toLowerCase();
+  const reg = String(run?.nodeRegion || run?.region || '').trim();
+  if (cls === 'cloud' || reg.toLowerCase() === 'cloud') return 'NetShare Cloud';
+  if (cls === 'external_probe') return 'External Probe';
+  if (cls === 'external_lighthouse') return 'External Lighthouse';
+  if (cls === 'vpn') return 'Android Node (VPN)';
+  if (cls === 'direct') return 'Android Node (Direct)';
+  if (reg && reg.toLowerCase() !== 'unknown') return 'Android Node';
+  return 'Unknown';
+};
+
+const isNodeSideFailure = (run, monitor = null) => {
+  const oc = deriveRunOutcome(run, monitor);
+  if (oc === 'node_unavailable') return true;
+  if (['node_unavailable', 'unverified_region'].includes(run?.failureCategory)) return true;
+  return false;
+};
+
+export const deriveExecutionClass = (run) => {
+  const src = String(run?.executionSource || '').trim().toLowerCase();
+  if (src === 'cloud') return 'cloud';
+  if (src === 'external') return 'external';
+  if (src === 'node') return 'node';
+  const cls = String(run?.observedConnectionClass || '').trim().toLowerCase();
+  const reg = String(run?.nodeRegion || run?.region || '').trim().toLowerCase();
+  if (cls === 'cloud' || reg === 'cloud') return 'cloud';
+  if (cls === 'external_probe' || cls === 'external_lighthouse') return 'external';
+  if (cls === 'direct' || cls === 'vpn' || run?.executionNodeId) return 'node';
+  if (reg && reg !== 'unknown') return 'node';
+  return 'unknown';
+};
+
+/**
+ * Checks whether a target-side failed probe is independently corroborated by at least one
+ * genuinely independent failure on the same URL within the corroboration window.
+ *
+ * Strict independence rules:
+ * - Multiple retries from one monitor or same taskId are NEVER independent.
+ * - Multiple monitors executing on the SAME Android node (executionNodeId) are NEVER independent.
+ * - Multiple monitors both executing on NetShare Cloud ('cloud') are NEVER independent.
+ * - node_unavailable / unverified_region NEVER corroborate target outages.
+ * - Independent corroboration requires EITHER:
+ *     (a) a distinct execution source class (e.g. node vs cloud, node vs external, cloud vs external), OR
+ *     (b) a distinct verified non-cloud region (with distinct taskId and distinct executionNodeId when known).
+ */
+export const findIndependentCorroboration = ({
+  run,
+  monitor = null,
+  peerRuns = [],
+  windowMs = CORROBORATION_WINDOW_MS,
+}) => {
+  const runTime = new Date(run?.completedAt || run?.scheduledAt || 0).getTime();
+  if (!Number.isFinite(runTime) || runTime <= 0) {
+    return { corroborated: false, corroborationCount: 0, corroboratedBy: [] };
+  }
+  const selfTaskId = run?.taskId ? String(run.taskId) : null;
+  const selfNodeId = run?.executionNodeId ? String(run.executionNodeId) : null;
+  const selfExecClass = deriveExecutionClass(run);
+  const selfRegion = String(run?.nodeRegion || run?.region || monitor?.targetRegion || '').trim().toLowerCase();
+  const selfSource = deriveProbeSource(run).toLowerCase();
+  const seenKeys = new Set();
+  const corroboratedBy = [];
+
+  for (const peer of Array.isArray(peerRuns) ? peerRuns : []) {
+    if (!peer || peer.availabilitySuccess !== false) continue;
+    if (isNodeSideFailure(peer)) continue;
+    if (!['completed', 'failed'].includes(peer.status)) continue;
+    const peerTime = new Date(peer.completedAt || peer.scheduledAt || 0).getTime();
+    if (!Number.isFinite(peerTime) || Math.abs(peerTime - runTime) > windowMs) continue;
+
+    // 1. Multiple records or retries from the same execution taskId are NEVER independent
+    const peerTaskId = peer?.taskId ? String(peer.taskId) : null;
+    if (selfTaskId && peerTaskId && selfTaskId === peerTaskId) continue;
+
+    // 2. Two runs from the exact same Android node are NEVER independent (even across different monitors)
+    const peerNodeId = peer?.executionNodeId ? String(peer.executionNodeId) : null;
+    if (selfNodeId && peerNodeId && selfNodeId === peerNodeId) continue;
+
+    const peerExecClass = deriveExecutionClass(peer);
+    const peerRegion = String(peer.nodeRegion || peer.region || '').trim();
+    const peerRegionLower = peerRegion.toLowerCase();
+    const peerSource = deriveProbeSource(peer);
+    const peerSourceLower = peerSource.toLowerCase();
+
+    // 3. Two runs on the shared NetShare Cloud server are NEVER independent
+    if (selfExecClass === 'cloud' && peerExecClass === 'cloud') continue;
+
+    // 4. Reject unknown execution classes unless both have distinct explicit node IDs & distinct verified regions
+    if (selfExecClass === 'unknown' || peerExecClass === 'unknown') {
+      const hasDistinctExplicitNodes = Boolean(selfNodeId && peerNodeId && selfNodeId !== peerNodeId);
+      const hasDistinctVerifiedRegions = Boolean(
+        selfRegion && peerRegionLower && selfRegion !== 'unknown' && peerRegionLower !== 'unknown' &&
+        selfRegion !== 'cloud' && peerRegionLower !== 'cloud' && selfRegion !== peerRegionLower
+      );
+      if (!hasDistinctExplicitNodes || !hasDistinctVerifiedRegions) continue;
+    }
+
+    // 5. Require genuine source-class independence OR distinct verified non-cloud regions
+    const isDistinctSourceClass = selfExecClass !== peerExecClass && selfExecClass !== 'unknown' && peerExecClass !== 'unknown';
+    const isDistinctVerifiedRegion = Boolean(
+      selfRegion && peerRegionLower &&
+      selfRegion !== 'unknown' && peerRegionLower !== 'unknown' &&
+      selfRegion !== 'cloud' && peerRegionLower !== 'cloud' &&
+      selfRegion !== peerRegionLower
+    );
+    if (!isDistinctSourceClass && !isDistinctVerifiedRegion) continue;
+
+    // 6. Never let the exact same monitor + region + source label corroborate itself
+    if (peerRegionLower === selfRegion && peerSourceLower === selfSource) continue;
+
+    const dedupeKey = `${peerExecClass}::${peerNodeId || peerRegionLower}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+    corroboratedBy.push(`${peerRegion || 'Unknown region'} (${peerSource})`);
+  }
+
+  return {
+    corroborated: corroboratedBy.length > 0,
+    corroborationCount: corroboratedBy.length,
+    corroboratedBy,
+  };
+};
+
+export const classifyProbeVerification = ({
+  run,
+  monitor = null,
+  consecutiveFailures = 0,
+  corroboration = null,
+}) => {
+  if (!run || run.status === 'queued' || run.status === 'running') {
+    return { verificationStatus: 'pending', verificationLabel: 'Pending', isTargetOutage: false };
+  }
+  const oc = deriveRunOutcome(run, monitor);
+  if (oc === 'node_unavailable' || ['node_unavailable', 'unverified_region'].includes(run.failureCategory)) {
+    return { verificationStatus: 'node_unavailable', verificationLabel: 'Node Unavailable', isTargetOutage: false };
+  }
+  if (run.availabilitySuccess === true) {
+    if (oc === 'degraded_performance') {
+      return { verificationStatus: 'degraded', verificationLabel: 'Degraded Performance', isTargetOutage: false };
+    }
+    return { verificationStatus: 'operational', verificationLabel: 'Operational', isTargetOutage: false };
+  }
+  if (oc === 'measurement_failed' && run.httpStatus == null && !['dns_failure', 'tls_failure', 'timeout', 'target_unreachable'].includes(run.failureCategory)) {
+    return { verificationStatus: 'measurement_failed', verificationLabel: 'Measurement Failed', isTargetOutage: false };
+  }
+  if (corroboration?.corroborated) {
+    return { verificationStatus: 'confirmed_outage', verificationLabel: 'Confirmed Outage', isTargetOutage: true };
+  }
+  if (Number(consecutiveFailures) >= 2) {
+    return { verificationStatus: 'repeated_probe_failure', verificationLabel: 'Repeated Probe Failure', isTargetOutage: true };
+  }
+  return { verificationStatus: 'probe_failure', verificationLabel: 'Probe Failure', isTargetOutage: true };
+};
+
+export const enrichRunsWithVerification = (runs = [], monitor = null, peerRuns = []) => {
+  const asc = [...runs].sort((a, b) => (a.sequence || 0) - (b.sequence || 0));
+  let streak = 0;
+  const enrichedBySeq = new Map();
+
+  for (const run of asc) {
+    const oc = deriveRunOutcome(run, monitor);
+    let currentStreak = streak;
+    let corroboration = { corroborated: false, corroborationCount: 0, corroboratedBy: [] };
+
+    if (run.status === 'completed' || run.status === 'failed') {
+      if (oc === 'node_unavailable' || ['node_unavailable', 'unverified_region'].includes(run.failureCategory)) {
+        // Node availability issues must NOT be counted as target downtime or target failure streaks.
+        currentStreak = 0;
+      } else if (run.availabilitySuccess === false) {
+        streak += 1;
+        currentStreak = streak;
+        corroboration = findIndependentCorroboration({ run, monitor, peerRuns });
+      } else if (run.availabilitySuccess === true) {
+        streak = 0;
+        currentStreak = 0;
+      }
+    }
+
+    const ver = classifyProbeVerification({
+      run,
+      monitor,
+      consecutiveFailures: currentStreak,
+      corroboration,
+    });
+
+    enrichedBySeq.set(run.sequence, {
+      ...run,
+      probeSource: deriveProbeSource(run),
+      consecutiveFailures: currentStreak,
+      corroborationCount: corroboration.corroborationCount,
+      corroboratedBy: corroboration.corroboratedBy,
+      verificationStatus: ver.verificationStatus,
+      verificationLabel: ver.verificationLabel,
+      isTargetOutage: ver.isTargetOutage,
+    });
+  }
+
+  return runs.map(run => enrichedBySeq.get(run.sequence) || run);
+};
+
+const fetchPeerTargetRuns = async ({ clientId, targetUrl, excludeMonitorId, minTime, maxTime, session = null }) => {
+  if (!clientId || !targetUrl) return [];
+  const peerMonitorQuery = RegionalUptimeMonitor.find({
+    clientId,
+    targetUrl,
+    deletedAt: null,
+    ...(excludeMonitorId ? { _id: { $ne: excludeMonitorId } } : {}),
+  }).select('_id targetRegion');
+  if (session) peerMonitorQuery.session(session);
+  const peerMonitors = await peerMonitorQuery.lean();
+  if (!peerMonitors.length) return [];
+  const peerRunsQuery = RegionalUptimeRun.find({
+    monitorId: { $in: peerMonitors.map(m => m._id) },
+    status: { $in: ['completed', 'failed'] },
+    availabilitySuccess: false,
+    ...(minTime && maxTime ? { completedAt: { $gte: minTime, $lte: maxTime } } : {}),
+  }).select('taskId monitorId region nodeRegion observedExitCountryCode observedConnectionClass executionNodeId executionSource outcomeCategory failureCategory availabilitySuccess status completedAt scheduledAt').limit(200);
+  if (session) peerRunsQuery.session(session);
+  return peerRunsQuery.lean();
+};
+
 const deriveRunOutcome = (run, monitor) => {
   if (run.outcomeCategory && run.outcomeCategory !== 'unknown') return run.outcomeCategory;
   if (run.status === 'queued' || run.status === 'running') return 'unknown';
@@ -630,10 +916,12 @@ const deriveRunOutcome = (run, monitor) => {
   return run.availabilitySuccess === false ? 'target_unavailable' : 'unknown';
 };
 
-export const uptimeSummary = (runs, monitor = null, now = new Date()) => {
-  const samples = runs.filter(run => ['completed', 'failed'].includes(run.status));
+export const uptimeSummary = (runs, monitor = null, now = new Date(), peerRuns = []) => {
+  const enrichedAll = enrichRunsWithVerification(runs, monitor, peerRuns);
+  const samples = enrichedAll.filter(run => ['completed', 'failed'].includes(run.status));
   const latency = samples.map(run => run.responseLatencyMs).filter(Number.isFinite).sort((a, b) => a - b);
   const passed = samples.filter(run => run.availabilitySuccess === true).length;
+  const testedRegions = [...new Set(samples.map(r => r.nodeRegion || r.region || monitor?.targetRegion).filter(Boolean))];
 
   const outcomeBreakdown = {
     available: 0,
@@ -700,6 +988,10 @@ export const uptimeSummary = (runs, monitor = null, now = new Date()) => {
     const oc = deriveRunOutcome(run, monitor);
     const at = run.completedAt || run.scheduledAt;
     const regionLabel = run.nodeRegion || run.region || monitor?.targetRegion || 'Unknown';
+    if (oc === 'node_unavailable') {
+      // Do NOT merge Node Unavailable into target outage incidents.
+      continue;
+    }
     if (run.availabilitySuccess === false) {
       if (!activeIncident) {
         activeIncident = {
@@ -713,9 +1005,21 @@ export const uptimeSummary = (runs, monitor = null, now = new Date()) => {
           endSequence: run.sequence,
           affectedRegions: [regionLabel],
           classification: oc,
+          verificationStatus: run.verificationStatus || 'probe_failure',
+          verificationLabel: run.verificationLabel || 'Probe Failure',
+          corroborationCount: run.corroborationCount || 0,
+          corroboratedBy: run.corroboratedBy || [],
           lastHttpStatus: run.httpStatus ?? null,
           lastErrorReason: run.errorReason || null,
-          failureEvidence: [{ sequence: run.sequence, region: regionLabel, httpStatus: run.httpStatus ?? null, reason: run.errorReason || oc, at }],
+          failureEvidence: [{
+            sequence: run.sequence,
+            region: regionLabel,
+            probeSource: run.probeSource || deriveProbeSource(run),
+            httpStatus: run.httpStatus ?? null,
+            reason: run.errorReason || oc,
+            verificationLabel: run.verificationLabel || 'Probe Failure',
+            at,
+          }],
         };
         incidents.push(activeIncident);
       } else {
@@ -725,8 +1029,25 @@ export const uptimeSummary = (runs, monitor = null, now = new Date()) => {
         if (!activeIncident.affectedRegions.includes(regionLabel)) activeIncident.affectedRegions.push(regionLabel);
         activeIncident.lastHttpStatus = run.httpStatus ?? activeIncident.lastHttpStatus;
         activeIncident.lastErrorReason = run.errorReason || activeIncident.lastErrorReason;
+        if ((run.corroborationCount || 0) > (activeIncident.corroborationCount || 0)) {
+          activeIncident.verificationStatus = run.verificationStatus;
+          activeIncident.verificationLabel = run.verificationLabel;
+          activeIncident.corroborationCount = run.corroborationCount;
+          activeIncident.corroboratedBy = run.corroboratedBy || [];
+        } else if (activeIncident.verificationStatus !== 'confirmed_outage') {
+          activeIncident.verificationStatus = 'repeated_probe_failure';
+          activeIncident.verificationLabel = 'Repeated Probe Failure';
+        }
         if (activeIncident.failureEvidence.length < 10) {
-          activeIncident.failureEvidence.push({ sequence: run.sequence, region: regionLabel, httpStatus: run.httpStatus ?? null, reason: run.errorReason || oc, at });
+          activeIncident.failureEvidence.push({
+            sequence: run.sequence,
+            region: regionLabel,
+            probeSource: run.probeSource || deriveProbeSource(run),
+            httpStatus: run.httpStatus ?? null,
+            reason: run.errorReason || oc,
+            verificationLabel: run.verificationLabel || 'Probe Failure',
+            at,
+          });
         }
       }
     } else if (run.availabilitySuccess === true && activeIncident) {
@@ -736,6 +1057,69 @@ export const uptimeSummary = (runs, monitor = null, now = new Date()) => {
       activeIncident = null;
     }
   }
+
+  const latestSample = [...samples].sort((a, b) => (b.sequence || 0) - (a.sequence || 0))[0] || null;
+  const latestVerification = latestSample ? {
+    status: latestSample.verificationStatus,
+    label: latestSample.verificationLabel,
+    consecutiveFailures: latestSample.consecutiveFailures || 0,
+    corroborationCount: latestSample.corroborationCount || 0,
+    corroboratedBy: latestSample.corroboratedBy || [],
+    probeSource: latestSample.probeSource || deriveProbeSource(latestSample),
+  } : {
+    status: 'pending',
+    label: 'Pending',
+    consecutiveFailures: 0,
+    corroborationCount: 0,
+    corroboratedBy: [],
+    probeSource: null,
+  };
+
+  const keyFindings = [];
+  if (!samples.length) {
+    keyFindings.push('No probe measurements have completed yet.');
+  } else {
+    if (observedAvailabilityPercent != null) {
+      keyFindings.push(`Observed availability is ${observedAvailabilityPercent}% across ${targetMeasuredChecks} target check(s) from ${testedRegions.length} region${testedRegions.length === 1 ? '' : 's'} (${testedRegions.join(', ') || 'Unknown'}).`);
+    } else {
+      keyFindings.push('No valid target response has been measured yet — only node-side or execution failures occurred.');
+    }
+    if (latestVerification.status === 'confirmed_outage') {
+      keyFindings.push(`Latest failure is a Confirmed Outage corroborated by ${latestVerification.corroborationCount} independent source(s): ${latestVerification.corroboratedBy.slice(0, 3).join(', ')}.`);
+    } else if (latestVerification.status === 'repeated_probe_failure') {
+      keyFindings.push(`Latest status is Repeated Probe Failure (${latestVerification.consecutiveFailures} consecutive failures from a single monitor without independent corroboration).`);
+    } else if (latestVerification.status === 'probe_failure') {
+      keyFindings.push('Latest check recorded a single Probe Failure with no independent corroboration.');
+    } else if (latestVerification.status === 'node_unavailable') {
+      keyFindings.push('Latest check ended as Node Unavailable — this reflects participant/execution unavailability, NOT target downtime.');
+    } else if (latestVerification.status === 'degraded') {
+      keyFindings.push('Latest target check responded successfully but exceeded your latency threshold.');
+    }
+    if (outcomeBreakdown.node_unavailable > 0) {
+      keyFindings.push(`${outcomeBreakdown.node_unavailable} check(s) ended as Node Unavailable and were excluded from target downtime counts.`);
+    }
+    if (testedRegions.length === 1) {
+      keyFindings.push(`Only 1 region (${testedRegions[0]}) was tested; multi-region verification has not occurred.`);
+    }
+  }
+
+  let recommendedAction;
+  if (!samples.length) {
+    recommendedAction = 'Wait for the first scheduled probe to complete or trigger Check Now to establish baseline reachability.';
+  } else if (latestVerification.status === 'confirmed_outage') {
+    recommendedAction = 'Investigate the target server, DNS, TLS, and upstream provider immediately — outage is independently corroborated.';
+  } else if (latestVerification.status === 'repeated_probe_failure') {
+    recommendedAction = 'Run a check from a second region or external probe source to corroborate whether the target is genuinely down or only unreachable from this node.';
+  } else if (latestVerification.status === 'probe_failure') {
+    recommendedAction = 'Monitor the next scheduled probe or run an immediate verification check before escalating a single failed probe.';
+  } else if (latestVerification.status === 'node_unavailable') {
+    recommendedAction = 'Do not treat this as target downtime; verify participant node availability or switch execution mode to Automatic/Cloud.';
+  } else if (latestVerification.status === 'degraded') {
+    recommendedAction = 'Inspect server response times (TTFB) and compare against another region to diagnose latency.';
+  } else {
+    recommendedAction = 'Target is responding normally; continue scheduled monitoring for availability or latency regressions.';
+  }
+
   return {
     measuredChecks: samples.length,
     targetMeasuredChecks,
@@ -747,6 +1131,11 @@ export const uptimeSummary = (runs, monitor = null, now = new Date()) => {
     monitoringCoveragePercent,
     observedAvailabilityPercent,
     uptimePercent: samples.length ? Number((passed / samples.length * 100).toFixed(2)) : null,
+    testedRegionsCount: testedRegions.length,
+    testedRegions,
+    latestVerification,
+    keyFindings,
+    recommendedAction,
     outcomeBreakdown,
     averageLatencyMs: latency.length ? Number((latency.reduce((sum, item) => sum + item, 0) / latency.length).toFixed(2)) : null,
     p50LatencyMs: latency.length >= 2 ? percentile(latency, 0.5) : null,
@@ -761,13 +1150,24 @@ export const getRegionalUptimeMonitor = async ({ monitorId, clientId, historyLim
   const monitor = await RegionalUptimeMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
   if (!monitor) return null;
   const allRuns = await RegionalUptimeRun.find({ monitorId }).sort({ sequence: -1 }).limit(UPTIME_MONITOR_LIMITS.maxHistory).lean();
-  const filteredRuns = (status && status !== 'all') ? allRuns.filter(r => r.status === String(status)) : allRuns;
+  const times = allRuns.map(r => new Date(r.completedAt || r.scheduledAt).getTime()).filter(Number.isFinite);
+  const peerRuns = times.length
+    ? await fetchPeerTargetRuns({
+      clientId,
+      targetUrl: monitor.targetUrl,
+      excludeMonitorId: monitor._id,
+      minTime: new Date(Math.min(...times) - CORROBORATION_WINDOW_MS),
+      maxTime: new Date(Math.max(...times) + CORROBORATION_WINDOW_MS),
+    })
+    : [];
+  const enrichedAll = enrichRunsWithVerification(allRuns, monitor, peerRuns);
+  const filteredRuns = (status && status !== 'all') ? enrichedAll.filter(r => r.status === String(status)) : enrichedAll;
   const limit = Math.min(UPTIME_MONITOR_LIMITS.maxHistory, Math.max(1, Number(historyLimit) || 100));
   const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
   const start = (safePage - 1) * limit;
   return {
     monitor: publicMonitor(monitor),
-    summary: uptimeSummary(allRuns, monitor),
+    summary: uptimeSummary(allRuns, monitor, new Date(), peerRuns),
     runs: filteredRuns.slice(start, start + limit).map(({ __v, taskId, ...run }) => run),
     pagination: { total: filteredRuns.length, page: safePage, limit, pages: Math.max(1, Math.ceil(filteredRuns.length / limit)) },
   };
@@ -929,6 +1329,7 @@ export const createUptimeProject = async ({ clientId, input, idempotencyKey = nu
     name,
     targetUrls = [],
     targetRegions = [],
+    executionMode = 'auto',
     intervalMinutes = 60,
     expectedStatusCode = 200,
     latencyThresholdMs = 2000,
@@ -954,12 +1355,22 @@ export const createUptimeProject = async ({ clientId, input, idempotencyKey = nu
     throw fail('Content-matched uptime checks require public data fetch capability to be enabled', 400, 'SERVICE_UNAVAILABLE');
   }
 
+  const cleanExecMode = ['auto', 'cloud', 'node'].includes(String(executionMode || 'auto').trim().toLowerCase())
+    ? String(executionMode || 'auto').trim().toLowerCase()
+    : 'auto';
+
   const normalizedRegions = [];
+  const regionSources = new Map();
   for (const rawRegion of cleanRegionsInput) {
-    const country = resolveSupportedCountry(rawRegion);
-    if (!country) throw fail(`Unsupported region: ${rawRegion}`);
-    await ensureRegionAvailable(country.countryName);
-    if (!normalizedRegions.includes(country.countryName)) normalizedRegions.push(country.countryName);
+    const resolved = await resolveExecutionRegionAndSource({
+      targetRegion: rawRegion,
+      executionMode: cleanExecMode,
+      serviceType: REGIONAL_UPTIME_MONITOR,
+    });
+    if (!normalizedRegions.includes(resolved.targetRegion)) {
+      normalizedRegions.push(resolved.targetRegion);
+      regionSources.set(resolved.targetRegion, resolved.executionSource);
+    }
   }
   for (const urlStr of cleanUrls) {
     await validateRegionalUptimeTarget(urlStr);
@@ -983,6 +1394,7 @@ export const createUptimeProject = async ({ clientId, input, idempotencyKey = nu
       targetRegion: reg,
       executionLimit: 1,
       serviceType: cleanExpectedContent ? 'PUBLIC_DATA_FETCH' : 'performance_testing',
+      executionMode: regionSources.get(reg) || 'auto',
     });
     regionQuotes.set(reg, p);
   }
@@ -1058,6 +1470,7 @@ export const createUptimeProject = async ({ clientId, input, idempotencyKey = nu
         ...(idx === 0 && idempotencyKey ? { clientRequestKey: `proj:${idempotencyKey}` } : {}),
         targetUrl: spec.targetUrl,
         targetRegion: spec.targetRegion,
+        executionMode: cleanExecMode,
         expectedStatusCode: safeStatus,
         ...(safeThreshold != null ? { latencyThresholdMs: safeThreshold } : {}),
         ...(cleanExpectedContent ? { expectedContent: cleanExpectedContent } : {}),
@@ -1225,8 +1638,8 @@ export const buildUptimeReportExport = async ({ monitor, summary, runs = [], for
     ${(summary.incidents || []).map((i) => `<tr><td>${escapeHtmlUptime(i.startedAt)}</td><td>${escapeHtmlUptime(i.ongoing ? 'Ongoing' : i.resolvedAt)}</td><td>${escapeHtmlUptime(i.durationMs != null ? Math.round(i.durationMs / 1000) : 'Ongoing')}</td><td>${escapeHtmlUptime(i.checkCount)}</td><td>${escapeHtmlUptime(i.lastErrorReason || i.classification)}</td></tr>`).join('') || '<tr><td colspan="5">No incidents recorded.</td></tr>'}
   </table>
   <h2>Recent Checks</h2>
-  <table><tr><th>#</th><th>Outcome</th><th>HTTP</th><th>Latency</th><th>TTFB</th><th>Region</th><th>Timestamp</th></tr>
-    ${runs.slice(0, 100).map((r) => `<tr><td>${escapeHtmlUptime(r.sequence)}</td><td>${escapeHtmlUptime(r.outcomeCategory || r.status)}</td><td>${escapeHtmlUptime(r.httpStatus ?? 'N/A')}</td><td>${escapeHtmlUptime(r.responseLatencyMs != null ? `${r.responseLatencyMs} ms` : 'N/A')}</td><td>${escapeHtmlUptime(r.ttfbMs != null ? `${r.ttfbMs} ms` : 'N/A')}</td><td>${escapeHtmlUptime(r.nodeRegion || r.region)}</td><td>${escapeHtmlUptime(r.completedAt || r.scheduledAt)}</td></tr>`).join('')}
+  <table><tr><th>Region</th><th>Probe Source</th><th>Response Time</th><th>HTTP / Reason</th><th>Consecutive Failures</th><th>Verification Status</th><th>Timestamp</th></tr>
+    ${runs.slice(0, 100).map((r) => `<tr><td>${escapeHtmlUptime(r.nodeRegion || r.region)}</td><td>${escapeHtmlUptime(r.probeSource || deriveProbeSource(r))}</td><td>${escapeHtmlUptime(r.responseLatencyMs != null ? `${r.responseLatencyMs} ms` : 'N/A')}</td><td>${escapeHtmlUptime(r.httpStatus != null ? `HTTP ${r.httpStatus}` : (r.errorReason || 'N/A'))}</td><td>${escapeHtmlUptime(r.consecutiveFailures ?? 0)}</td><td>${escapeHtmlUptime(r.verificationLabel || r.outcomeCategory || r.status)}</td><td>${escapeHtmlUptime(r.completedAt || r.scheduledAt)}</td></tr>`).join('')}
   </table>
 </body></html>`;
     return { contentType: 'text/html; charset=utf-8', filename: `${baseName}.html`, body: html };
@@ -1265,7 +1678,8 @@ export const buildUptimeReportExport = async ({ monitor, summary, runs = [], for
   }
 
   const headers = [
-    'monitorId', 'targetUrl', 'region', 'sequence', 'status', 'outcomeCategory',
+    'monitorId', 'targetUrl', 'region', 'probeSource', 'sequence', 'status', 'outcomeCategory',
+    'verificationStatus', 'verificationLabel', 'consecutiveFailures', 'corroborationCount',
     'httpStatus', 'responseLatencyMs', 'dnsLookupMs', 'tcpConnectMs', 'tlsHandshakeMs',
     'ttfbMs', 'contentMatched', 'nodeRegion', 'errorReason', 'scheduledAt', 'completedAt',
   ];
@@ -1273,9 +1687,14 @@ export const buildUptimeReportExport = async ({ monitor, summary, runs = [], for
     monitor._id,
     monitor.targetUrl,
     monitor.targetRegion,
+    r ? (r.probeSource || deriveProbeSource(r)) : '',
     r?.sequence ?? '',
     r?.status ?? '',
     r?.outcomeCategory ?? '',
+    r?.verificationStatus ?? '',
+    r?.verificationLabel ?? '',
+    r?.consecutiveFailures ?? '',
+    r?.corroborationCount ?? '',
     r?.httpStatus ?? '',
     r?.responseLatencyMs ?? '',
     r?.dnsLookupMs ?? '',

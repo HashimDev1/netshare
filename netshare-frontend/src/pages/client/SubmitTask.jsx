@@ -142,9 +142,11 @@ function SubmitTask() {
   const matchedRegionObj = availableCountries.find(
     (c) => (c.countryName || c.region).toLowerCase() === form.targetRegion.toLowerCase()
   ) || availableCountries[0] || null;
-  const activeRegion = matchedRegionObj
-    ? matchedRegionObj.countryName || matchedRegionObj.region
-    : (requiresAndroidNode ? "" : (form.targetRegion || (effectiveExecutionMode === "external" ? "Global" : "Cloud")));
+  const activeRegion = effectiveExecutionMode === "cloud"
+    ? "Cloud"
+    : matchedRegionObj
+      ? matchedRegionObj.countryName || matchedRegionObj.region
+      : (requiresAndroidNode ? "" : (form.targetRegion || (effectiveExecutionMode === "external" ? "Global" : "Cloud")));
 
   const isSingleRunService = ["PUBLIC_DATA_FETCH", "BROWSER_PAGE_INSPECT", "SSL_CERTIFICATE_CHECK"].includes(
     form.serviceType
@@ -626,12 +628,12 @@ function SubmitTask() {
                   onChange={handleChange}
                   disabled={requiresAndroidNode && !hasAvailableCountry}
                 >
-                  {!requiresAndroidNode && !hasAvailableCountry && (
+                  {!requiresAndroidNode && (
                     <option value={effectiveExecutionMode === "external" ? "Global" : "Cloud"}>
-                      {effectiveExecutionMode === "external" ? "Global External Network" : "NetShare Cloud"}
+                      {effectiveExecutionMode === "external" ? "Global External Network" : "NetShare Cloud (Direct Server)"}
                     </option>
                   )}
-                  {availability.regions?.length > 0 ? (
+                  {effectiveExecutionMode !== "cloud" && availability.regions?.length > 0 ? (
                     availability.regions.map((c) => {
                       const name = c.countryName || c.region;
                       const code = c.countryCode;
@@ -646,11 +648,11 @@ function SubmitTask() {
                         </option>
                       );
                     })
-                  ) : (
+                  ) : requiresAndroidNode ? (
                     <option value="">
-                      {availability.loading ? "Checking available regions..." : "No regions available"}
+                      {availability.loading ? "Checking available regions..." : "No active Android regions online"}
                     </option>
-                  )}
+                  ) : null}
                 </select>
               </label>
 
@@ -873,7 +875,11 @@ function SubmitTask() {
               </div>
               <div>
                 <dt>Eligible nodes</dt>
-                <dd>{hasAvailableCountry ? `${eligibleNodeCount} ready` : (requiresAndroidNode ? "0 online" : "Cloud/Ext ready")}</dd>
+                <dd>
+                  {effectiveExecutionMode === "cloud"
+                    ? "Cloud ready (0 nodes needed)"
+                    : (hasAvailableCountry ? `${eligibleNodeCount} ready` : (requiresAndroidNode ? "0 online" : "Cloud/Ext ready"))}
+                </dd>
               </div>
               {executionPlan && (
                 <div>
@@ -892,7 +898,7 @@ function SubmitTask() {
               <div className="ps-alert error" role="alert" style={{ marginBottom: 12 }}>
                 <span>
                   Insufficient balance ({walletBalance} available, {effectivePricing.totalCredits} required).{" "}
-                  <Link to="/client/wallet" style={{ color: "#ffffff", fontWeight: 600 }}>
+                  <Link to="/client/wallet" style={{ color: "var(--ps-text-primary, #ffffff)", fontWeight: 600 }}>
                     Add funds
                   </Link>
                 </span>

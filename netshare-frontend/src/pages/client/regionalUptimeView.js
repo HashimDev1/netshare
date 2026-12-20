@@ -147,7 +147,7 @@ export function formatOutcomeMeta(outcome) {
     case "unexpected_response":
       return { label: "Unexpected response", tone: "failed" };
     case "node_unavailable":
-      return { label: "Node unavailable", tone: "pending" };
+      return { label: "Node Unavailable", tone: "pending" };
     case "measurement_failed":
       return { label: "Measurement failed", tone: "failed" };
     case "scheduled_missed":
@@ -155,4 +155,130 @@ export function formatOutcomeMeta(outcome) {
     default:
       return { label: "Unknown", tone: "neutral" };
   }
+}
+
+export function formatVerificationMeta(status, fallbackLabel = null) {
+  switch (status) {
+    case "operational":
+      return { label: fallbackLabel || "Operational", tone: "completed" };
+    case "degraded":
+      return { label: fallbackLabel || "Degraded Performance", tone: "pending" };
+    case "confirmed_outage":
+      return { label: fallbackLabel || "Confirmed Outage", tone: "failed" };
+    case "repeated_probe_failure":
+      return { label: fallbackLabel || "Repeated Probe Failure", tone: "failed" };
+    case "probe_failure":
+      return { label: fallbackLabel || "Probe Failure", tone: "pending" };
+    case "node_unavailable":
+      return { label: fallbackLabel || "Node Unavailable", tone: "neutral" };
+    case "measurement_failed":
+      return { label: fallbackLabel || "Measurement Failed", tone: "pending" };
+    case "pending":
+      return { label: fallbackLabel || "Pending", tone: "neutral" };
+    default:
+      return { label: fallbackLabel || "Unverified", tone: "neutral" };
+  }
+}
+
+export function deriveProbeSourceLabel(run) {
+  if (run?.probeSource) return run.probeSource;
+  const cls = String(run?.observedConnectionClass || "").toLowerCase();
+  const reg = String(run?.nodeRegion || run?.region || "").trim();
+  if (cls === "cloud" || reg.toLowerCase() === "cloud") return "NetShare Cloud";
+  if (cls === "external_probe") return "External Probe";
+  if (cls === "external_lighthouse") return "External Lighthouse";
+  if (cls === "vpn") return "Android Node (VPN)";
+  if (cls === "direct") return "Android Node (Direct)";
+  if (reg && reg.toLowerCase() !== "unknown") return "Android Node";
+  return "Unknown";
+}
+
+export function buildUptimeExecutiveReport(monitor, summary, runs = []) {
+  const safeRuns = Array.isArray(runs) ? runs : [];
+  const latestRun = [...safeRuns].sort((a, b) => (b.sequence || 0) - (a.sequence || 0))[0] || null;
+  const latestVer = summary?.latestVerification || (latestRun ? {
+    status: latestRun.verificationStatus || (
+      latestRun.outcomeCategory === "node_unavailable" ? "node_unavailable" :
+      latestRun.availabilitySuccess === true ? (latestRun.outcomeCategory === "degraded_performance" ? "degraded" : "operational") :
+      latestRun.availabilitySuccess === false ? ((latestRun.consecutiveFailures || 0) >= 2 ? "repeated_probe_failure" : "probe_failure") :
+      "pending"
+    ),
+    label: latestRun.verificationLabel || null,
+    consecutiveFailures: latestRun.consecutiveFailures || 0,
+    corroborationCount: latestRun.corroborationCount || 0,
+  } : { status: "pending", label: "Pending", consecutiveFailures: 0, corroborationCount: 0 });
+
+  const verMeta = formatVerificationMeta(latestVer.status, latestVer.label);
+  const obsAvail = summary?.observedAvailabilityPercent ?? summary?.uptimePercent;
+  const targetChecks = summary?.targetMeasuredChecks ?? summary?.measuredChecks ?? 0;
+
+  let headline;
+  if (!safeRuns.length) {
+    headline = `Uptime monitor active — awaiting first probe from ${monitor?.targetRegion || "selected region"}`;
+  } else if (latestVer.status === "confirmed_outage") {
+    headline = `Confirmed Outage — corroborated by ${latestVer.corroborationCount || 1} independent source(s)`;
+  } else if (latestVer.status === "repeated_probe_failure") {
+    headline = `Repeated Probe Failure — ${latestVer.consecutiveFailures} consecutive failure(s) from one monitor`;
+  } else if (latestVer.status === "probe_failure") {
+    headline = `Probe Failure — single uncorroborated failed check from ${monitor?.targetRegion || "selected region"}`;
+  } else if (latestVer.status === "node_unavailable") {
+    headline = "Node Unavailable — participant or execution unavailable (not Target Down)";
+  } else if (obsAvail != null) {
+    headline = `${formatUptimePercent(obsAvail)} observed availability across ${targetChecks} target check(s)`;
+  } else {
+    headline = "Awaiting valid target response measurements";
+  }
+
+  const keyFindings = Array.isArray(summary?.keyFindings) && summary.keyFindings.length > 0
+    ? summary.keyFindings
+    : (safeRuns.length === 0
+      ? ["No probe measurements have completed yet."]
+      : [
+          obsAvail != null
+            ? `Observed availability is ${formatUptimePercent(obsAvail)} across ${targetChecks} target check(s).`
+            : "No valid target response has been recorded yet.",
+        ]);
+
+  const recommendedAction = summary?.recommendedAction || (
+    latestVer.status === "confirmed_outage"
+      ? "Investigate target server, DNS, TLS, and upstream provider immediately."
+      : latestVer.status === "repeated_probe_failure"
+        ? "Corroborate from a second region or probe source before declaring a confirmed outage."
+        : latestVer.status === "probe_failure"
+          ? "Wait for the next scheduled check or run Check Now before escalating."
+          : latestVer.status === "node_unavailable"
+            ? "Do not treat this as target downtime; check node availability or use Automatic/Cloud mode."
+            : "Continue scheduled monitoring for availability or latency changes."
+  );
+
+  return {
+    headline,
+    verificationMeta: verMeta,
+    latestVerification: latestVer,
+    keyFindings,
+    recommendedAction,
+    evidenceRows: safeRuns.slice(0, 25).map((run) => {
+      const isNodeFail = run.verificationStatus === "node_unavailable" || run.outcomeCategory === "node_unavailable";
+      const vStatus = run.verificationStatus || (
+        isNodeFail ? "node_unavailable" :
+        run.availabilitySuccess === true ? (run.outcomeCategory === "degraded_performance" ? "degraded" : "operational") :
+        run.availabilitySuccess === false ? ((run.consecutiveFailures || 0) >= 2 ? "repeated_probe_failure" : "probe_failure") :
+        "pending"
+      );
+      return {
+        key: run._id || run.sequence,
+        sequence: run.sequence,
+        region: run.nodeRegion || run.region || monitor?.targetRegion || "Unknown",
+        probeSource: deriveProbeSourceLabel(run),
+        responseTime: formatLatency(run.responseLatencyMs),
+        statusOrReason: run.httpStatus != null
+          ? `HTTP ${run.httpStatus}${run.errorReason ? ` · ${run.errorReason}` : ""}`
+          : (run.errorReason || (isNodeFail ? "Node unavailable" : "No response")),
+        timestamp: new Date(run.completedAt || run.scheduledAt).toLocaleString(),
+        consecutiveFailures: run.consecutiveFailures ?? 0,
+        verification: formatVerificationMeta(vStatus, run.verificationLabel),
+        isNodeFail,
+      };
+    }),
+  };
 }

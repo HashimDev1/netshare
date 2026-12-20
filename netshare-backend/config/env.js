@@ -851,7 +851,7 @@ const config = Object.freeze({
   })(),
   hybrid: Object.freeze({
     cloudExecutionEnabled: process.env.CLOUD_EXECUTION_ENABLED !== 'false',
-    serverBrowserEnabled: process.env.SERVER_BROWSER_EXECUTION_ENABLED === 'true',
+    serverBrowserEnabled: (process.env.SERVER_BROWSER_ENABLED ?? process.env.SERVER_BROWSER_EXECUTION_ENABLED) === 'true',
     cloudTimeoutMs: boundedInt(process.env.CLOUD_EXECUTION_TIMEOUT_MS, 15000, 1000, 30000),
     cloudMaxResponseBytes: boundedInt(process.env.CLOUD_EXECUTION_MAX_BYTES, 2 * 1024 * 1024, 65536, 4 * 1024 * 1024),
     globalping: Object.freeze({
@@ -862,7 +862,7 @@ const config = Object.freeze({
       maxProbes: boundedInt(process.env.GLOBALPING_MAX_PROBES, 5, 1, 20),
     }),
     pagespeed: Object.freeze({
-      enabled: process.env.PAGESPEED_INSIGHTS_ENABLED !== 'false',
+      enabled: (process.env.PAGESPEED_ENABLED ?? process.env.PAGESPEED_INSIGHTS_ENABLED) !== 'false',
       apiKey: String(process.env.PAGESPEED_API_KEY || '').trim(),
       baseUrl: String(process.env.PAGESPEED_BASE_URL || 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed').trim(),
       timeoutMs: boundedInt(process.env.PAGESPEED_TIMEOUT_MS, 25000, 3000, 45000),

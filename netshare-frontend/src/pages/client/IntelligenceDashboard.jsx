@@ -569,7 +569,7 @@ export default function IntelligenceDashboard({ initialCreateOpen = false }) {
                             <button
                               type="button"
                               className="ns-agent-options-item"
-                              style={{ color: "#fca5a5" }}
+                              style={{ color: "var(--ps-accent-rose, #e11d48)" }}
                               onClick={() => handleArchiveProject(p._id, p.title)}
                             >
                               <Trash2 size={13} /> Archive

@@ -24,7 +24,7 @@ import {
 } from "./browserPageInspectView.js";
 import { downloadCsv, downloadJson, triggerBlobDownload } from "./monitorExport.js";
 import { resolveSafeHttpUrl } from "./readerHtmlParser.js";
-import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
+import { SeverityPillStrip } from "../../components/client/ResultVisuals";
 
 const value = (item, suffix = "") => (item == null || item === "" ? "Not measured" : `${item}${suffix}`);
 
@@ -41,7 +41,7 @@ const SECTIONS = [
 
 export default function BrowserPageInspectResult({ taskId, result, success, detail, task, accessibilityReport = null }) {
   const view = prepareBrowserPageInspectResult(result, success);
-  const [activeTab, setActiveTab] = useState("all");
+  const [activeTab, setActiveTab] = useState("overview");
   const [contentQuery, setContentQuery] = useState("");
   const [copiedNotice, setCopiedNotice] = useState("");
   const [showAllHeadings, setShowAllHeadings] = useState(false);
@@ -219,19 +219,9 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
           <h2 className="ps-card-title" id="browser-result-title">Page Inspection Report</h2>
           <span style={{ fontSize: 12.5, color: "var(--ps-text-secondary)" }}>Captured page structure, metadata, and extracted content.</span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          {view.state === "ready" && (
-            <div className="ps-no-print" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              <button type="button" className="ps-btn-dark" onClick={handleExportJson}><Download size={13} /> JSON</button>
-              <button type="button" className="ps-btn-dark" onClick={handleExportCsv}><Download size={13} /> CSV</button>
-              <button type="button" className="ps-btn-dark" onClick={handleExportMarkdown}><FileText size={13} /> MD</button>
-              <button type="button" className="ps-btn-dark" onClick={() => window.print()}><Printer size={13} /> Print</button>
-            </div>
-          )}
-          <span className={`ps-badge ${view.state === "ready" ? "completed" : "failed"}`}>
-            {view.state === "ready" ? "Inspection Verified" : view.state === "failed" ? "Execution failed" : "Result unavailable"}
-          </span>
-        </div>
+        <span className={`ps-badge ${view.state === "ready" ? "completed" : "failed"}`}>
+          {view.state === "ready" ? "Inspection Verified" : view.state === "failed" ? "Execution failed" : "Result unavailable"}
+        </span>
       </div>
 
       {view.state !== "ready" ? (
@@ -257,38 +247,52 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
               )}
             </div>
             <div className="ps-bpi-kpis">
-              <div className="ps-bpi-kpi"><span>HTTP</span><strong style={{ color: metrics.httpStatus < 400 ? "var(--ps-emerald)" : "var(--ps-accent-rose)" }}>{value(metrics.httpStatus)}</strong></div>
-              <div className="ps-bpi-kpi"><span>Load Time</span><strong>{value(metrics.pageLoadTimeMs, " ms")}</strong></div>
               <div className="ps-bpi-kpi"><span>Overflow</span><strong style={{ color: execSummary?.overflowDetected ? "var(--ps-amber)" : "var(--ps-emerald)" }}>{execSummary?.overflowDetected ? `${execSummary.overflowPx}px` : "None"}</strong></div>
               <div className="ps-bpi-kpi"><span>Resources</span><strong>{value(metrics.resourceCount)} ({metrics.blockedResourceCount ?? 0} blocked)</strong></div>
             </div>
           </div>
 
-          {execSummary && (
-            <div style={{ border: "1px solid var(--ps-border-subtle)", background: "var(--ps-card-bg-elevated)", borderRadius: 10, padding: "12px 14px", marginBottom: 14 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ps-text-primary)", marginBottom: execSummary.findings.length ? 8 : 4 }}>
-                {execSummary.conclusion}
-              </div>
-              {execSummary.findings.length > 0 && (
-                <ul className="ps-bpi-ul" style={{ margin: "6px 0", fontSize: 12.5, color: "var(--ps-text-secondary)" }}>
-                  {execSummary.findings.map((f, idx) => (
-                    <li key={idx}>
-                      <AlertTriangle size={12} style={{ marginRight: 5, verticalAlign: "middle", color: f.severity === "error" ? "var(--ps-accent-rose)" : "var(--ps-amber)" }} />
-                      {f.message || String(f)}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {execSummary.recommendations.length > 0 && (
-                <div style={{ fontSize: 12.5, color: "var(--ps-text-secondary)", marginTop: 6 }}>
-                  <strong style={{ color: "var(--ps-text-primary)" }}>Recommended Actions:</strong> {execSummary.recommendations.slice(0, 3).join(" · ")}
+          {execSummary && (() => {
+            const consoleErrCount = Array.isArray(browser.consoleErrors) ? browser.consoleErrors.length : 0;
+            const jsErrCount = Array.isArray(browser.javascriptErrors) ? browser.javascriptErrors.length : 0;
+            const brokenImgCount = Array.isArray(browser.brokenImages) ? browser.brokenImages.length : 0;
+            const blockedCount = Number(metrics.blockedResourceCount ?? 0);
+            const httpErr = metrics.httpStatus >= 400 ? 1 : 0;
+            const healthPills = [
+              { key: "http", label: metrics.httpStatus ? `HTTP ${metrics.httpStatus}` : "HTTP N/A", count: metrics.httpStatus ?? "—", tone: httpErr ? "bad" : metrics.httpStatus ? "good" : "neutral" },
+              { key: "blocked", label: "Blocked / Failed Res.", count: blockedCount, tone: blockedCount > 0 ? "warn" : "good" },
+              { key: "overflow", label: execSummary.overflowDetected ? `Overflow (${execSummary.overflowPx}px)` : "No Overflow", count: execSummary.overflowDetected ? 1 : 0, tone: execSummary.overflowDetected ? "warn" : "good" },
+              ...(Array.isArray(browser.consoleErrors) ? [{ key: "console", label: "Console Errors", count: consoleErrCount, tone: consoleErrCount > 0 ? "bad" : "good" }] : []),
+              ...(Array.isArray(browser.javascriptErrors) ? [{ key: "js", label: "JS Errors", count: jsErrCount, tone: jsErrCount > 0 ? "bad" : "good" }] : []),
+              ...(Array.isArray(browser.brokenImages) ? [{ key: "img", label: "Broken Images", count: brokenImgCount, tone: brokenImgCount > 0 ? "bad" : "good" }] : []),
+            ];
+            return (
+              <div style={{ border: "1px solid var(--ps-border-subtle)", background: "var(--ps-card-bg-elevated)", borderRadius: 10, padding: "12px 14px", marginBottom: 14 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ps-text-primary)", marginBottom: 8 }}>
+                  {execSummary.conclusion}
                 </div>
-              )}
-              <div style={{ fontSize: 11.5, color: "var(--ps-text-muted)", marginTop: 6 }}>
-                Limitations: {execSummary.limitations.join(" ")}
+                <SeverityPillStrip counts={healthPills} />
+                {execSummary.findings.length > 0 && (
+                  <ul className="ps-bpi-ul" style={{ margin: "6px 0", fontSize: 12.5, color: "var(--ps-text-secondary)" }}>
+                    {execSummary.findings.map((f, idx) => (
+                      <li key={idx}>
+                        <AlertTriangle size={12} style={{ marginRight: 5, verticalAlign: "middle", color: f.severity === "error" ? "var(--ps-accent-rose)" : "var(--ps-amber)" }} />
+                        {f.message || String(f)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {execSummary.recommendations.length > 0 && (
+                  <div style={{ fontSize: 12.5, color: "var(--ps-text-secondary)", marginTop: 6 }}>
+                    <strong style={{ color: "var(--ps-text-primary)" }}>Recommended Actions:</strong> {execSummary.recommendations.slice(0, 3).join(" · ")}
+                  </div>
+                )}
+                <div style={{ fontSize: 11.5, color: "var(--ps-text-muted)", marginTop: 6 }}>
+                  Limitations: {execSummary.limitations.join(" ")}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {peerInspections.length > 0 && (
             <div className="ps-no-print" style={{ border: "1px solid var(--ps-border-subtle)", borderRadius: 10, padding: "10px 14px", marginBottom: 14 }}>
@@ -343,17 +347,10 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
             </div>
           )}
 
-          <ServiceAiInsightCard
-            serviceType="BROWSER_PAGE_INSPECT"
-            targetId={taskId}
-            title="AI Page Inspection Summary"
-            placeholder="Ask about this page's headings, SEO health, links, warnings, or unextracted elements..."
-          />
-
           {/* SIDE-BY-SIDE: Visual Viewport Screenshot + Structured Overview & Content */}
           {(activeTab === "all" || activeTab === "overview" || activeTab === "preview") && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))", gap: 18, alignItems: "start" }}>
-              {show("preview") && (
+              {(activeTab === "all" || activeTab === "overview" || activeTab === "preview") && (
                 <div className="ps-bpi-section">
                   <div className="ps-bpi-sec-head">
                     <h4><ImageIcon size={15} /> Visual Viewport Preview</h4>
@@ -369,7 +366,7 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                       </div>
                     )}
                   </div>
-                  <p style={{ margin: "10px 0 0", fontSize: 12, color: "#94a3b8", lineHeight: 1.5 }}>
+                  <p style={{ margin: "10px 0 0", fontSize: 12, color: "var(--ps-text-muted)", lineHeight: 1.5 }}>
                     Note: The screenshot shows only the visible viewport captured at inspection time and is not a complete representation of off-screen or interactive webpage states.
                   </p>
                 </div>
@@ -382,16 +379,12 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                     <span>{ov.domain || "Public host"} · {tech.contentType || ov.contentType || "text/html"}</span>
                   </div>
                   <div className="ps-public-fetch-metadata">
-                    <div><span>Page URL</span><strong style={{ wordBreak: "break-all" }}>{browser.finalUrl}</strong></div>
                     <div><span>Meta description</span><strong>{seo.metaDescription || "Not extracted / absent"}</strong></div>
-                    <div><span>HTTP response</span><strong>{value(metrics.httpStatus)}</strong></div>
-                    <div><span>Content type</span><strong>{tech.contentType || ov.contentType || "text/html"}</strong></div>
                     <div><span>Words / Reading time</span><strong>{ov.wordCount ?? 0} words{ov.readingMinutes ? ` (~${ov.readingMinutes} min)` : ""}</strong></div>
                     <div><span>Headings / Paragraphs</span><strong>{content.headings?.length || 0} / {content.paragraphs?.length || 0}</strong></div>
                     <div><span>Links (Internal / External)</span><strong>{(structure.internalLinks?.length || 0)} / {(structure.externalLinks?.length || 0)} (Total {allLinks.length})</strong></div>
                     <div><span>Images / Tables</span><strong>{allImages.length} images / {allTables.length} tables</strong></div>
-                    <div><span>Collection Region</span><strong>{value(task?.targetRegion)} (exit: {value(detail?.nodeRegion || task?.assignedNodeId?.region)})</strong></div>
-                    <div><span>Collected timestamp</span><strong>{value(browser.executedAt ? new Date(browser.executedAt).toLocaleString() : null)}</strong></div>
+                    <div><span>Content type</span><strong>{tech.contentType || ov.contentType || "text/html"}</strong></div>
                   </div>
                   {(content.headings?.length || 0) > 0 && (
                     <div className="ps-bpi-headings-box" style={{ marginTop: 12 }}>
@@ -548,7 +541,7 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                     <tbody>
                       {(showAllImages ? allImages : allImages.slice(0, 20)).map((img, i) => (
                         <tr key={i}>
-                          <td>{img.alt || <em style={{ color: "#fbbf24" }}>Missing alt</em>}</td>
+                          <td>{img.alt || <em style={{ color: "var(--ps-amber)" }}>Missing alt</em>}</td>
                           <td style={{ wordBreak: "break-all" }}>{img.src}</td>
                           <td>{img.width || img.height ? `${img.width || "?"} × ${img.height || "?"}` : "Auto"}</td>
                         </tr>
@@ -740,13 +733,13 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                             padding: "8px 10px",
                             borderRadius: 6,
                             border: "1px solid var(--ps-border-subtle)",
-                            background: "rgba(255,255,255,0.02)",
+                            background: "var(--ps-card-bg-elevated)",
                             fontSize: 12.5,
                           }}
                         >
                           <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                             <strong>{f.title}</strong>
-                            <span style={{ color: f.outcome === "failed" ? "#fda4af" : "#fcd34d" }}>
+                            <span style={{ color: f.outcome === "failed" ? "var(--ps-accent-rose)" : "var(--ps-amber)" }}>
                               {f.outcome === "failed" ? "Failed" : "Needs review"}
                               {f.impact ? ` · ${f.impact}` : ""}
                               {f.affectedCount > 0 ? ` · ${f.affectedCount}` : ""}
@@ -801,7 +794,7 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
                 <h4><Download size={15} /> Evidence Provenance &amp; Export</h4>
                 <span>Read-only integrity verified</span>
               </div>
-              <p style={{ fontSize: 13, color: "#94a3b8", marginBottom: 12 }}>
+              <p style={{ fontSize: 13, color: "var(--ps-text-muted)", marginBottom: 12 }}>
                 Collected via NetShare distributed inspection targeting <strong>{value(task?.targetRegion)}</strong> (exit observed: <strong>{value(detail?.nodeRegion || task?.assignedNodeId?.region)}</strong>) on <strong>{value(browser.executedAt ? new Date(browser.executedAt).toLocaleString() : null)}</strong>.
               </p>
               <div className="ps-no-print" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
@@ -812,7 +805,7 @@ export default function BrowserPageInspectResult({ taskId, result, success, deta
               </div>
               <details className="ps-pf-links-box">
                 <summary>Advanced Technical Details (Source Identifiers &amp; Raw Extracted Text)</summary>
-                <div style={{ fontSize: 12, color: "#94a3b8", margin: "8px 0" }}>
+                <div style={{ fontSize: 12, color: "var(--ps-text-muted)", margin: "8px 0" }}>
                   Task Ref: <code>{taskId}</code> · Masked Node: <code>{browser.sourceNodeId ? `node…${String(browser.sourceNodeId).slice(-6)}` : "Not recorded"}</code>
                   {screenshot ? ` · Screenshot SHA-256: ${screenshot.sha256}` : ""}
                 </div>

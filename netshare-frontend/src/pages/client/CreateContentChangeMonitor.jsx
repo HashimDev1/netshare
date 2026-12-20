@@ -8,6 +8,7 @@ import { useRegionAvailability } from "../../hooks/useRegionAvailability";
 import {
   formatRegionOptionLabel,
   getAvailableCountries,
+  isCloudServiceSupported,
   pickLiveTargetRegion,
 } from "../../utils/regionOptions";
 import {
@@ -60,9 +61,14 @@ function CreateContentChangeMonitor() {
     creditBudget: Number(searchParams.get("creditBudget")) || 500,
   }));
 
+  const [creationEnabled, setCreationEnabled] = useState(false);
+  const [cloudSupported, setCloudSupported] = useState(true);
+  const [loadingCapabilities, setLoadingCapabilities] = useState(true);
+
   const availableCountries = getAvailableCountries(availability.regions);
   const hasAvailableCountry = availableCountries.length > 0;
-  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion);
+  const hasExecutionCapacity = hasAvailableCountry || cloudSupported;
+  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion, { cloudSupported });
   const selectedRegions = mode === "project"
     ? (form.targetRegions.length ? form.targetRegions : (activeRegion ? [activeRegion] : []))
     : (activeRegion ? [activeRegion] : []);
@@ -78,8 +84,6 @@ function CreateContentChangeMonitor() {
   const [pricingError, setPricingError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
-  const [creationEnabled, setCreationEnabled] = useState(false);
-  const [loadingCapabilities, setLoadingCapabilities] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -90,6 +94,7 @@ function CreateContentChangeMonitor() {
       .then(([capRes, walletRes]) => {
         if (!active) return;
         setCreationEnabled(isContentChangeMonitorCreationEnabled(capRes.data));
+        setCloudSupported(isCloudServiceSupported(capRes.data, "CONTENT_CHANGE_MONITOR"));
         const bal = walletRes.data?.wallet?.balance;
         if (Number.isFinite(bal)) setWalletBalance(bal);
       })
@@ -354,6 +359,20 @@ function CreateContentChangeMonitor() {
                   <div className="ec-field" style={{ gridColumn: "1 / -1" }}>
                     <span>Execution regions</span>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+                      {cloudSupported && (
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: "1px solid var(--ps-border-subtle)", borderRadius: 8, fontSize: 12.5, cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedRegions.includes("Cloud")}
+                            onChange={() => {
+                              const checked = selectedRegions.includes("Cloud");
+                              const next = checked ? selectedRegions.filter((r) => r !== "Cloud") : [...selectedRegions, "Cloud"].slice(0, 5);
+                              handleChange("targetRegions", next);
+                            }}
+                          />
+                          <span>NetShare Cloud (Direct Server)</span>
+                        </label>
+                      )}
                       {availableCountries.length ? availableCountries.map((country) => {
                         const rName = country.countryName || country.region;
                         const checked = selectedRegions.includes(rName);
@@ -370,7 +389,7 @@ function CreateContentChangeMonitor() {
                             <span>{formatRegionOptionLabel(country)}</span>
                           </label>
                         );
-                      }) : <small style={{ color: "var(--ps-text-muted)" }}>No active regions online</small>}
+                      }) : (!cloudSupported ? <small style={{ color: "var(--ps-text-muted)" }}>No active regions online</small> : null)}
                     </div>
                   </div>
                 </>
@@ -394,8 +413,11 @@ function CreateContentChangeMonitor() {
                     <select
                       value={activeRegion}
                       onChange={(e) => handleChange("targetRegion", e.target.value)}
-                      disabled={submitting || !creationEnabled || !hasAvailableCountry}
+                      disabled={submitting || !creationEnabled || !hasExecutionCapacity}
                     >
+                      {cloudSupported && (
+                        <option value="Cloud">NetShare Cloud (Direct Server)</option>
+                      )}
                       {availability.regions?.length > 0 ? (
                         availability.regions.map((country) => {
                           const name = country.countryName || country.region;
@@ -405,11 +427,11 @@ function CreateContentChangeMonitor() {
                             </option>
                           );
                         })
-                      ) : (
+                      ) : !cloudSupported ? (
                         <option value="">
                           {availability.loading ? "Checking live regions..." : "No active regions available"}
                         </option>
-                      )}
+                      ) : null}
                     </select>
                     {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
                   </label>
@@ -607,7 +629,7 @@ function CreateContentChangeMonitor() {
               disabled={
                 submitting ||
                 !creationEnabled ||
-                !hasAvailableCountry ||
+                !hasExecutionCapacity ||
                 !activeRegion ||
                 perRunCredits == null ||
                 !hasEnoughWalletBalance

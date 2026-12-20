@@ -26,6 +26,7 @@ import {
 } from "./accessibilityView.js";
 import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
 import ServiceResultActionsBar from "../../components/client/ServiceResultActionsBar";
+import { SeverityPillStrip } from "../../components/client/ResultVisuals";
 import "./AccessibilityResultView.css";
 
 const EXPORT_FORMATS = [
@@ -103,6 +104,33 @@ export default function AccessibilityResultView({
 
   const issuesAttentionCount =
     (counts.failedChecks ?? 0) + (counts.needsReviewChecks ?? 0);
+
+  const severityBreakdown = useMemo(() => {
+    let critical = 0;
+    let serious = 0;
+    let moderate = 0;
+    let minor = 0;
+    let review = 0;
+    for (const f of report.findings || []) {
+      if (f.outcome === "needs_review") {
+        review += 1;
+        continue;
+      }
+      const imp = String(f.impact || "").toLowerCase();
+      if (imp === "critical") critical += 1;
+      else if (imp === "serious") serious += 1;
+      else if (imp === "moderate") moderate += 1;
+      else minor += 1;
+    }
+    return [
+      { key: "critical", label: "Critical", count: critical, tone: critical > 0 ? "bad" : "neutral" },
+      { key: "serious", label: "Serious", count: serious, tone: serious > 0 ? "bad" : "neutral" },
+      { key: "moderate", label: "Moderate", count: moderate, tone: moderate > 0 ? "warn" : "neutral" },
+      { key: "minor", label: "Minor", count: minor, tone: minor > 0 ? "warn" : "neutral" },
+      { key: "needs_review", label: "Needs Review", count: review, tone: review > 0 ? "warn" : "neutral" },
+      { key: "passed", label: "Passed", count: counts.passedChecks ?? 0, tone: "good" },
+    ];
+  }, [report.findings, counts.passedChecks]);
 
   const taskId = String(task?._id || "");
   const rerunUrl = `/client/submit-task?targetUrl=${encodeURIComponent(
@@ -198,6 +226,8 @@ export default function AccessibilityResultView({
           <section className="ns-a11y-section" aria-label="Accessibility summary">
             <h2 className="ns-a11y-headline">{ov.headline}</h2>
             <p className="ns-a11y-lead">{ov.summaryDescription}</p>
+
+            <SeverityPillStrip counts={severityBreakdown} />
 
             <div className="ns-a11y-kpis">
               <div className="ns-a11y-kpi">
@@ -442,10 +472,7 @@ export default function AccessibilityResultView({
                   region={displayRegion}
                   nodeEvidence={ev.parser || "Cheerio"}
                   existingProjectId={task?.intelligenceProjectId || null}
-                  limitations={[
-                    "Static HTML inspection checks document structure only unless Browser Page Inspection with axe-core is explicitly run.",
-                    "Keyboard navigation and screen-reader announcements require manual testing.",
-                  ]}
+                  limitations={[]}
                 />
               </div>
             )}
@@ -653,9 +680,9 @@ export default function AccessibilityResultView({
           )}
 
           {Array.isArray(timeline?.stateHistory) && timeline.stateHistory.length > 0 && (
-            <div style={{ marginTop: 18 }}>
-              <h3 className="ns-a11y-h2" style={{ fontSize: 15 }}>Execution timeline</h3>
-              <ul className="ns-a11y-elements-list">
+            <details className="ns-a11y-advanced-details" style={{ marginTop: 18 }}>
+              <summary>Technical execution log ({timeline.stateHistory.length} steps)</summary>
+              <ul className="ns-a11y-elements-list" style={{ marginTop: 10 }}>
                 {timeline.stateHistory.map((step, idx) => (
                   <li key={idx} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                     <span>
@@ -667,7 +694,7 @@ export default function AccessibilityResultView({
                   </li>
                 ))}
               </ul>
-            </div>
+            </details>
           )}
 
           {Array.isArray(billing?.transactions) && billing.transactions.length > 0 && (

@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/authState";
 import NotificationBell from "../components/common/NotificationBell";
+import ThemeToggle from "../components/common/ThemeToggle";
 import "./AdminLayout.css";
 
 function AdminLayout({ children }) {
@@ -175,6 +176,7 @@ function AdminLayout({ children }) {
           </div>
 
           <div className="admin-topbar-right">
+            <ThemeToggle compact />
             <NotificationBell />
 
             <Link to="/admin/profile" className="admin-user-pill">

@@ -624,7 +624,7 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
       // release another task's capacity or overwrite a successful settlement.
       const allowPendingTimeout =
         task?.status === 'pending' &&
-        reason === 'pending_allocation_timeout' &&
+        ['pending_allocation_timeout', 'cloud_execution_timeout'].includes(reason) &&
         !route &&
         !task.assignedNodeId;
       if (!task || (!['assigned', 'running'].includes(task.status) && !allowPendingTimeout)) return;

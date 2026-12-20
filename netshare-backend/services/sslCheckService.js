@@ -10,7 +10,10 @@ const reject = (message, code = 'INVALID_SSL_CHECK') =>
   Object.assign(new Error(message), { code });
 
 const allowedSubmissionFields = new Set([
-  'targetUrl', 'serviceType', 'targetRegion', 'executionLimit', 'executionSource', 'externalProvider',
+  'targetUrl', 'targetUrls', 'serviceType', 'targetRegion', 'targetRegions',
+  'executionLimit', 'executionMode', 'executionSource', 'externalProvider',
+  'allocationStrategy', 'distributionMode', 'objective', 'maxCreditBudget',
+  'timeoutMs', 'repeatIntervalMs',
 ]);
 const allowedPayloadFields = new Set([
   'contractVersion', 'serviceType', 'taskId', 'routingSessionId', 'nodeId', 'executedAt',

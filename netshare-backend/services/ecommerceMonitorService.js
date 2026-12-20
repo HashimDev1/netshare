@@ -13,6 +13,10 @@ import { estimateTaskPrice } from './pricingService.js';
 import { validateTarget } from './targetValidationService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
+import {
+  resolveExecutionRegionAndSource,
+  resolveScheduledTaskExecution,
+} from './unifiedExecutionService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import config from '../config/env.js';
 import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
@@ -310,6 +314,8 @@ const publicMonitor = monitor => {
   value.highestObservedPrice = minorUnitsToDecimal(value.highestObservedPriceMinorUnits, value.currencyFractionDigits);
   value.priceChangePercent = percentFromBasisPoints(value.priceChangeBasisPoints);
   value.isStale = isMonitorObservationStale(value);
+  value.stockVerificationStatus = typeof value.stockAvailable === 'boolean' ? 'verified' : 'unverified';
+  value.availabilityLabel = value.stockAvailable === true ? 'In Stock' : value.stockAvailable === false ? 'Out of Stock' : 'Unverified';
   if (value.alertRules && value.alertRules.priceBelowMinorUnits != null) {
     value.alertRules = {
       ...value.alertRules,
@@ -330,6 +336,9 @@ const publicObservation = observation => {
   value.totalDeliveredPrice = minorUnitsToDecimal(value.totalDeliveredMinorUnits, value.currencyFractionDigits);
   value.direction = value.priceDirection;
   value.priceChangePercent = percentFromBasisPoints(value.priceChangeBasisPoints);
+  value.stockVerificationStatus = typeof value.stockAvailable === 'boolean' ? 'verified' : 'unverified';
+  value.availabilityLabel = value.stockAvailable === true ? 'In Stock' : value.stockAvailable === false ? 'Out of Stock' : 'Unverified';
+  value.stockWarning = value.sourceEvidence?.stockWarning || null;
   return value;
 };
 
@@ -346,7 +355,7 @@ export const isEcommerceMonitorExecutable = () =>
   config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true;
 
 const allowedSubmissionFields = new Set([
-  'productName', 'productUrl', 'targetRegion', 'priceFieldPath', 'currency', 'stockFieldPath',
+  'productName', 'productUrl', 'targetRegion', 'executionMode', 'priceFieldPath', 'currency', 'stockFieldPath',
   'intervalMinutes', 'maxRuns', 'creditBudget',
   'projectId', 'productGroupName', 'condition', 'identifiers', 'alertRules', 'seller', 'variant',
 ]);
@@ -409,10 +418,18 @@ export const validateEcommerceMonitorSubmission = input => {
   if (devLocalhost && !['http:', 'https:'].includes(parsed.protocol)) {
     throw failRun('Product URL must use http:// or https:// protocol');
   }
-  if (typeof input.targetRegion !== 'string') throw failRun('Target region is required');
-  const country = resolveSupportedCountry(input.targetRegion);
-  if (!country) throw failRun('Target region is not supported');
-  const region = country.countryName;
+  if (typeof input.targetRegion !== 'string' || !input.targetRegion.trim()) throw failRun('Target region is required');
+  let region;
+  if (input.targetRegion.trim().toLowerCase() === 'cloud') {
+    region = 'Cloud';
+  } else {
+    const country = resolveSupportedCountry(input.targetRegion);
+    if (!country) throw failRun('Target region is not supported');
+    region = country.countryName;
+  }
+  const cleanExecMode = ['auto', 'cloud', 'node'].includes(String(input.executionMode || 'auto').trim().toLowerCase())
+    ? String(input.executionMode || 'auto').trim().toLowerCase()
+    : 'auto';
   if (!Number.isInteger(input.intervalMinutes) || input.intervalMinutes < ECOMMERCE_MONITOR_LIMITS.minIntervalMinutes || input.intervalMinutes > ECOMMERCE_MONITOR_LIMITS.maxIntervalMinutes) {
     throw failRun(`Monitoring interval must be between ${ECOMMERCE_MONITOR_LIMITS.minIntervalMinutes} and ${ECOMMERCE_MONITOR_LIMITS.maxIntervalMinutes} minutes`);
   }
@@ -445,6 +462,7 @@ export const validateEcommerceMonitorSubmission = input => {
     productGroupName,
     productUrl: parsed.toString(),
     targetRegion: region,
+    executionMode: cleanExecMode,
     priceFieldPath,
     stockFieldPath,
     currency,
@@ -500,8 +518,18 @@ export const createEcommerceMonitor = async ({ clientId, input, idempotencyKey, 
   if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(idempotencyKey)) throw failRun('An Idempotency-Key header with 8 to 100 safe characters is required');
   const requestHash = crypto.createHash('sha256').update(JSON.stringify(submission)).digest('hex');
   await validateEcommerceMonitorTarget(submission.productUrl);
-  await ensureRegionAvailable(submission.targetRegion);
-  const pricing = await estimateTaskPrice({ targetRegion: submission.targetRegion, executionLimit: 1 });
+  const resolvedExec = await resolveExecutionRegionAndSource({
+    targetRegion: submission.targetRegion,
+    executionMode: submission.executionMode,
+    serviceType: ECOMMERCE_MONITOR,
+  });
+  submission.targetRegion = resolvedExec.targetRegion;
+  submission.executionMode = resolvedExec.executionMode;
+  const pricing = await estimateTaskPrice({
+    targetRegion: submission.targetRegion,
+    executionLimit: 1,
+    executionMode: resolvedExec.executionSource,
+  });
   const perRunCredits = pricing.quote.totalCredits;
   if (submission.creditBudget < perRunCredits) throw failRun(`Credit budget must cover at least one run (${perRunCredits} credits)`);
   if (submission.creditBudget > perRunCredits * submission.maxRuns) throw failRun(`Credit budget cannot exceed the maximum run cost of ${perRunCredits * submission.maxRuns} credits`);
@@ -553,6 +581,14 @@ export const createEcommerceMonitor = async ({ clientId, input, idempotencyKey, 
 
 export const scheduleNextEcommerceObservation = async (monitorId, now = new Date()) => {
   if (!isEcommerceMonitorExecutable()) return null;
+  const preCandidate = await EcommerceMonitor.findById(monitorId).select('targetRegion executionMode').lean();
+  const resolvedExec = preCandidate
+    ? await resolveScheduledTaskExecution({
+        targetRegion: preCandidate.targetRegion,
+        executionMode: preCandidate.executionMode || 'auto',
+        serviceType: ECOMMERCE_MONITOR,
+      })
+    : { executionSource: 'node', targetRegion: 'Pakistan' };
   const taskId = new mongoose.Types.ObjectId();
   return runTransaction(async session => {
     const candidate = await EcommerceMonitor.findOne({
@@ -581,12 +617,16 @@ export const scheduleNextEcommerceObservation = async (monitorId, now = new Date
     const costCredits = candidate.perRunCredits;
     const [task] = await TestingTask.create([{
       _id: taskId, clientId: monitor.clientId, targetUrl: monitor.productUrl, method: 'GET',
-      serviceType: 'PUBLIC_DATA_FETCH', targetRegion: monitor.targetRegion, executionLimit: 1,
+      serviceType: 'PUBLIC_DATA_FETCH',
+      targetRegion: resolvedExec.targetRegion || monitor.targetRegion,
+      executionSource: resolvedExec.executionSource,
+      requestedExecutionMode: monitor.executionMode || 'auto',
+      executionLimit: 1,
       estimatedCost: costCredits, pricingSnapshot: monitor.pricingSnapshot, status: 'pending',
       ecommerceMonitorId: monitor._id, ecommerceObservationCost: costCredits,
     }], { session });
     const [observation] = await EcommerceObservation.create([{
-      monitorId: monitor._id, sequence, taskId: task._id, region: monitor.targetRegion,
+      monitorId: monitor._id, sequence, taskId: task._id, region: resolvedExec.targetRegion || monitor.targetRegion,
       costCredits, scheduledAt: now, currency: monitor.currency,
       currencyFractionDigits: monitor.currencyFractionDigits, status: 'queued',
     }], { session });
@@ -1046,9 +1086,10 @@ const parseObservation = ({ monitor, publicFetch }) => {
   const baseUrl = sanitizeHttpUrl(publicFetch.finalUrl || monitor.productUrl) || monitor.productUrl;
   let priceMinorUnits;
   let stockAvailable = null;
+  let stockWarning = null;
   let metaDetails;
   let priceSource = monitor.priceFieldPath;
-  let stockSource = monitor.stockFieldPath || null;
+  let stockSource = null;
   if (isJson) {
     let document;
     try { document = parseJsonExactNumbers(publicFetch.content); } catch { throw failRun('Product endpoint returned malformed JSON', 400, 'INVALID_ECOMMERCE_MONITOR', 'unsupported_content'); }
@@ -1058,9 +1099,21 @@ const parseObservation = ({ monitor, publicFetch }) => {
     priceSource = `json:${monitor.priceFieldPath}`;
     if (monitor.stockFieldPath) {
       const stockField = readOwnPath(document, monitor.stockFieldPath);
-      if (!stockField.found) throw failRun('Configured stock field was missing from the JSON response', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
-      stockAvailable = classifyStock(stockField.value);
-      stockSource = `json:${monitor.stockFieldPath}`;
+      if (!stockField.found) {
+        // Optional stock extraction failed: preserve the valid price observation and mark availability Unverified.
+        stockAvailable = null;
+        stockSource = null;
+        stockWarning = `Configured stock field (${monitor.stockFieldPath}) was missing from the JSON response; availability marked Unverified.`;
+      } else {
+        try {
+          stockAvailable = classifyStock(stockField.value);
+          stockSource = `json:${monitor.stockFieldPath}`;
+        } catch (stockErr) {
+          stockAvailable = null;
+          stockSource = null;
+          stockWarning = `Stock field could not be verified (${stockErr.message}); availability marked Unverified.`;
+        }
+      }
     }
     metaDetails = pickJsonMetadata(document, baseUrl);
   } else {
@@ -1080,9 +1133,21 @@ const parseObservation = ({ monitor, publicFetch }) => {
     priceSource = priceField.source || monitor.priceFieldPath;
     if (monitor.stockFieldPath) {
       const stockField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.stockFieldPath, true, monitor.currency);
-      if (!stockField.found) throw failRun('Configured stock selector/metadata was missing from the HTML page', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
-      stockAvailable = classifyStock(stockField.value);
-      stockSource = stockField.source || monitor.stockFieldPath;
+      if (!stockField.found) {
+        // Optional stock extraction failed: preserve the valid price observation and mark availability Unverified.
+        stockAvailable = null;
+        stockSource = null;
+        stockWarning = `Configured stock selector/metadata (${monitor.stockFieldPath}) was missing from the HTML page; availability marked Unverified.`;
+      } else {
+        try {
+          stockAvailable = classifyStock(stockField.value);
+          stockSource = stockField.source || monitor.stockFieldPath;
+        } catch (stockErr) {
+          stockAvailable = null;
+          stockSource = null;
+          stockWarning = `Stock selector value could not be verified (${stockErr.message}); availability marked Unverified.`;
+        }
+      }
     }
   }
   const { originalPriceMinorUnits, discountPercent } = computeOriginalAndDiscount({
@@ -1113,6 +1178,8 @@ const parseObservation = ({ monitor, publicFetch }) => {
     sourceEvidence: {
       priceSource,
       stockSource,
+      stockVerificationStatus: typeof stockAvailable === 'boolean' ? 'verified' : 'unverified',
+      ...(stockWarning ? { stockWarning } : {}),
       shippingSource: metaDetails.shippingSource || null,
       finalUrl: baseUrl,
     },
@@ -1224,7 +1291,7 @@ const evaluateMonitorAlertRules = ({ monitor, observation, now }) => {
   return { fired, nextAlertedAt };
 };
 
-const setFailedObservation = async ({ observation, monitor, reason, failureCategory = null, httpStatus = null, latency = null, responseSizeBytes = null, node, session }) => {
+const setFailedObservation = async ({ observation, monitor, reason, failureCategory = null, httpStatus = null, latency = null, responseSizeBytes = null, node, publicFetch = null, session }) => {
   const safeMsg = safeError(reason);
   observation.status = 'failed';
   observation.failureCategory = failureCategory || null;
@@ -1282,7 +1349,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
     const category = classifyFailureCategory({ publicFetch, errorCategory: error.failureCategory, reason: error.message });
     return setFailedObservation({
       observation, monitor, reason: error.message, failureCategory: category, httpStatus: publicFetch?.httpStatus,
-      latency: publicFetch?.totalTimeMs, responseSizeBytes: publicFetch?.responseSizeBytes, node, session
+      latency: publicFetch?.totalTimeMs, responseSizeBytes: publicFetch?.responseSizeBytes, node, publicFetch, session
     });
   }
 
@@ -1669,8 +1736,13 @@ export const getEcommerceMonitor = async ({ monitorId, clientId, historyLimit = 
       siblingComparisons = buildPriceComparisonGroups(siblings, { excludeStale: true });
     }
   }
+  const latestObserved = all.find(item => item.status === 'observed');
+  const monPayload = publicMonitor(monitor);
+  monPayload.stockWarning = latestObserved?.sourceEvidence?.stockWarning || null;
+  monPayload.latestPriceSource = latestObserved?.sourceEvidence?.priceSource || null;
+  monPayload.latestStockSource = latestObserved?.sourceEvidence?.stockSource || null;
   return {
-    monitor: publicMonitor(monitor),
+    monitor: monPayload,
     summary: observationSummary(all),
     observations: chronological,
     comparisons: siblingComparisons,
@@ -1892,7 +1964,11 @@ export const triggerEcommerceMonitorCheckNow = async ({ monitorId, clientId }) =
   if (monitor.scheduledRuns >= monitor.maxRuns || monitor.availableCredits < monitor.perRunCredits) {
     throw failRun('Monitor has insufficient remaining budget or runs', 409, 'MONITOR_EXHAUSTED');
   }
-  await ensureRegionAvailable(monitor.targetRegion);
+  await resolveExecutionRegionAndSource({
+    targetRegion: monitor.targetRegion,
+    executionMode: monitor.executionMode || 'auto',
+    serviceType: ECOMMERCE_MONITOR,
+  });
   await EcommerceMonitor.updateOne({ _id: monitor._id, inFlightRuns: 0 }, { $set: { nextRunAt: now } });
   const scheduled = await scheduleNextEcommerceObservation(monitor._id, now);
   if (!scheduled?.task) return { queued: false, alreadyRunning: true, monitor: publicMonitor(monitor) };
@@ -2015,7 +2091,7 @@ export const buildEcommerceExport = async ({ clientId, projectId = null, monitor
           minorUnitsToDecimal(l.shippingMinorUnits, l.currencyFractionDigits) ?? '',
           minorUnitsToDecimal(l.deliveredPriceMinorUnits, l.currencyFractionDigits) ?? '',
           l.deliveryPricingStatus,
-          typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unknown',
+          typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unverified',
           minorUnitsToDecimal(l.lowestHistoricalPriceMinorUnits, l.currencyFractionDigits) ?? '',
           l.isStale ? 'Yes' : 'No',
           l.lastObservedAt ? new Date(l.lastObservedAt).toISOString() : '',
@@ -2036,7 +2112,7 @@ export const buildEcommerceExport = async ({ clientId, projectId = null, monitor
           <td>${escHtml(l.condition)} / ${escHtml(l.variant || 'default')}</td>
           <td>${listed != null ? `${escHtml(l.currency)} ${escHtml(listed)}` : 'Not observed'}</td>
           <td>${delivered != null ? `${escHtml(l.currency)} ${escHtml(delivered)}` : escHtml(l.deliveryInfo || 'Not disclosed')}</td>
-          <td>${typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unknown'}</td>
+          <td>${typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unverified'}</td>
           <td>${l.isStale ? 'Stale' : 'Fresh'} (${l.lastObservedAt ? new Date(l.lastObservedAt).toISOString().slice(0, 16) : 'Pending'})</td>
         </tr>`;
       }).join('');
@@ -2082,7 +2158,7 @@ export const buildEcommerceExport = async ({ clientId, projectId = null, monitor
       for (const l of grp.listings) {
         const p = minorUnitsToDecimal(l.listedPriceMinorUnits, l.currencyFractionDigits);
         const priceLabel = p != null ? `${l.currency} ${p}` : 'Pending';
-        const stockLabel = typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unknown';
+        const stockLabel = typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unverified';
         doc.fontSize(9).fillColor('#18181b').text(
           `• ${l.seller} | ${priceLabel} | ${stockLabel} | Match: ${l.matchStatus} | ${l.isStale ? 'Stale' : 'Fresh'}`
         );

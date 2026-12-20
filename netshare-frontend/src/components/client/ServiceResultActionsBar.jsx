@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertTriangle, CheckCircle2, Clock, Download, FolderPlus, Globe, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, FolderPlus, Sparkles } from "lucide-react";
 import { saveServiceResultToProject } from "../../api/intelligenceApi";
 
 /**
- * Shared service result metadata + action bar:
- * - Last execution timestamp, region, node evidence
- * - Optional limitations
- * - Save to Project, Export, and Ask AI (with result attached automatically)
+ * Clean editorial action bar for service reports:
+ * - Save to Project / Open Project, Export, Ask AI
+ * - Subtle scope/limitations footnote
  */
 export default function ServiceResultActionsBar({
   serviceType,
@@ -15,13 +14,10 @@ export default function ServiceResultActionsBar({
   title,
   objective,
   askAiPrompt,
-  executedAt,
-  region,
-  nodeEvidence,
   limitations = [],
   existingProjectId = null,
   onExport = null,
-  exportLabel = "Export",
+  exportLabel = "Export JSON",
 }) {
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
@@ -65,42 +61,19 @@ export default function ServiceResultActionsBar({
     navigate(`/client/agent?${params.toString()}`);
   };
 
-  const formattedTime =
-    executedAt && Number.isFinite(Date.parse(executedAt))
-      ? new Date(executedAt).toLocaleString()
-      : executedAt || "Pending";
-
   return (
-    <section
-      aria-label="Result Actions and Context"
-      style={{
-        background: "var(--ps-surface-card, rgba(255, 255, 255, 0.02))",
-        border: "1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08))",
-        borderRadius: 12,
-        padding: "12px 16px",
-        marginBottom: 16,
-        display: "grid",
-        gap: 10,
-      }}
-    >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12.5, color: "var(--ps-text-secondary, #cbd5e1)" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <Clock size={13} color="#10b981" /> <strong>Executed:</strong> {formattedTime}
-          </span>
-          {region && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <Globe size={13} color="#06b6d4" /> <strong>Region:</strong> {region}
-            </span>
-          )}
-          {nodeEvidence && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <CheckCircle2 size={13} color="#10b981" /> <strong>Source:</strong> {nodeEvidence}
-            </span>
-          )}
-        </div>
+    <section aria-label="Report actions" className="ns-report-actions-bar">
+      <div className="ns-report-actions-row">
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            type="button"
+            className="ps-btn-white"
+            onClick={handleAskAi}
+            style={{ fontSize: 12.5 }}
+          >
+            <Sparkles size={14} /> Ask AI about this result
+          </button>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {savedProject?._id ? (
             <Link
               to={`/client/intelligence/projects/${encodeURIComponent(savedProject._id)}`}
@@ -131,32 +104,12 @@ export default function ServiceResultActionsBar({
               <Download size={14} /> {exportLabel}
             </button>
           )}
-
-          <button
-            type="button"
-            className="ps-btn-white"
-            onClick={handleAskAi}
-            style={{ fontSize: 12.5 }}
-          >
-            <Sparkles size={14} /> Ask AI about this result
-          </button>
         </div>
       </div>
 
       {Array.isArray(limitations) && limitations.length > 0 && (
-        <div
-          role="note"
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            gap: 8,
-            paddingTop: 8,
-            borderTop: "1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08))",
-            fontSize: 12,
-            color: "#fcd34d",
-          }}
-        >
-          <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+        <div role="note" className="ns-report-footnote">
+          <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2, color: "var(--ps-amber, #f59e0b)" }} />
           <div>{limitations.join(" · ")}</div>
         </div>
       )}

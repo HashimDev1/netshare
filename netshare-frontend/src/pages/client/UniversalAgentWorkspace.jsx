@@ -131,7 +131,7 @@ const AgentMessageRow = memo(function AgentMessageRow({
         <span className="ns-llm-assistant-avatar">
           <Sparkles size={13} color="#10b981" />
         </span>
-        <span style={{ fontWeight: 600, color: "#e2e8f0" }}>NetShare</span>
+        <span style={{ fontWeight: 600, color: "var(--ps-text-primary, #e2e8f0)" }}>NetShare</span>
       </div>
 
       {Array.isArray(m.toolCalls) && m.toolCalls.length > 0 && (
@@ -147,8 +147,8 @@ const AgentMessageRow = memo(function AgentMessageRow({
           {stepsOpen && (
             <div className="ns-llm-steps-body">
               {m.toolCalls.map((tc, tIdx) => (
-                <div key={tIdx} style={{ fontSize: "0.78rem", color: "#94a3b8" }}>
-                  <strong style={{ color: "#cbd5e1" }}>{tc.toolName}</strong> · {tc.status}
+                <div key={tIdx} style={{ fontSize: "0.78rem", color: "var(--ps-text-muted, #94a3b8)" }}>
+                  <strong style={{ color: "var(--ps-text-secondary, #cbd5e1)" }}>{tc.toolName}</strong> · {tc.status}
                   {tc.resultSummary ? ` — ${tc.resultSummary}` : ""}
                 </div>
               ))}
@@ -1074,8 +1074,8 @@ export default function UniversalAgentWorkspace() {
                     ) : (
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
-                          <MessageSquare size={13} style={{ flexShrink: 0, color: isActive ? "#10b981" : "#64748b" }} />
-                          <span style={{ fontSize: "0.83rem", fontWeight: isActive ? 600 : 450, color: isActive ? "#f8fafc" : "#cbd5e1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          <MessageSquare size={13} style={{ flexShrink: 0, color: isActive ? "var(--ps-emerald, #10b981)" : "var(--ps-text-muted, #64748b)" }} />
+                          <span style={{ fontSize: "0.83rem", fontWeight: isActive ? 600 : 450, color: isActive ? "var(--ps-text-primary, #f8fafc)" : "var(--ps-text-secondary, #cbd5e1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {s.title || "Untitled Chat"}
                           </span>
                         </div>
@@ -1259,13 +1259,13 @@ export default function UniversalAgentWorkspace() {
           </div>
 
           {notice && (
-            <div style={{ maxWidth: 820, width: "calc(100% - 48px)", margin: "12px auto 0", padding: "9px 14px", borderRadius: 10, border: "1px solid rgba(16, 185, 129, 0.3)", background: "rgba(16, 185, 129, 0.08)", color: "#a7f3d0", fontSize: "0.84rem" }}>
+            <div style={{ maxWidth: 820, width: "calc(100% - 48px)", margin: "12px auto 0", padding: "9px 14px", borderRadius: 10, border: "1px solid rgba(16, 185, 129, 0.3)", background: "rgba(16, 185, 129, 0.1)", color: "var(--ps-emerald, #10b981)", fontSize: "0.84rem" }}>
               {notice}
             </div>
           )}
 
           {error && (
-            <div style={{ maxWidth: 820, width: "calc(100% - 48px)", margin: "12px auto 0", padding: "9px 14px", borderRadius: 10, border: "1px solid rgba(239, 68, 68, 0.3)", background: "rgba(127, 29, 29, 0.2)", color: "#fecaca", fontSize: "0.84rem", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ maxWidth: 820, width: "calc(100% - 48px)", margin: "12px auto 0", padding: "9px 14px", borderRadius: 10, border: "1px solid rgba(225, 29, 72, 0.3)", background: "rgba(225, 29, 72, 0.1)", color: "var(--ps-accent-rose, #e11d48)", fontSize: "0.84rem", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <span>{error}</span>
               {lastFailedPrompt && !asking && (
                 <button
@@ -1485,16 +1485,16 @@ export default function UniversalAgentWorkspace() {
                       <span className="ns-llm-assistant-avatar">
                         <Sparkles size={13} color="#10b981" />
                       </span>
-                      <span style={{ fontWeight: 600, color: "#e2e8f0" }}>NetShare</span>
-                      {livePhaseLabel && <span style={{ fontSize: "0.76rem", color: "#94a3b8" }}>· {livePhaseLabel}</span>}
+                      <span style={{ fontWeight: 600, color: "var(--ps-text-primary, #e2e8f0)" }}>NetShare</span>
+                      {livePhaseLabel && <span style={{ fontSize: "0.76rem", color: "var(--ps-text-muted, #94a3b8)" }}>· {livePhaseLabel}</span>}
                     </div>
                     <div className="ns-llm-assistant-body">
                       {streamingText ? (
-                        <div style={{ whiteSpace: "pre-wrap", lineHeight: 1.65, color: "#e2e8f0" }}>
+                        <div style={{ whiteSpace: "pre-wrap", lineHeight: 1.65, color: "var(--ps-text-primary, #e2e8f0)" }}>
                           {streamingText}
                         </div>
                       ) : (
-                        <span style={{ color: "#8b949e", fontSize: "0.88rem" }}>Thinking...</span>
+                        <span style={{ color: "var(--ps-text-muted, #8b949e)", fontSize: "0.88rem" }}>Thinking...</span>
                       )}
                     </div>
                   </div>

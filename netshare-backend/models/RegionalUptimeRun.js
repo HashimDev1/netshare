@@ -36,6 +36,8 @@ const regionalUptimeRunSchema = new mongoose.Schema({
   availabilitySuccess: { type: Boolean, default: null },
   errorReason: { type: String, maxlength: 1000, default: null },
   nodeRegion: { type: String, maxlength: 80, default: null },
+  executionNodeId: { type: mongoose.Schema.Types.ObjectId, ref: 'NodeDevice', default: null },
+  executionSource: { type: String, enum: ['node', 'cloud', 'external', 'hybrid', null], default: null },
   observedExitCountryCode: { type: String, maxlength: 16, default: 'UNKNOWN' },
   observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'cloud', 'external_probe', 'external_lighthouse', 'unknown'], default: 'unknown' },
   observedExternalVpn: { type: Boolean, default: false },

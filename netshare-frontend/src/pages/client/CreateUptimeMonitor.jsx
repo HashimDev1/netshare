@@ -8,6 +8,7 @@ import { useRegionAvailability } from "../../hooks/useRegionAvailability";
 import {
   formatRegionOptionLabel,
   getAvailableCountries,
+  isCloudServiceSupported,
   pickLiveTargetRegion,
 } from "../../utils/regionOptions";
 import {
@@ -56,9 +57,14 @@ function CreateUptimeMonitor() {
   }));
   const [projectMode, setProjectMode] = useState(searchParams.get("mode") === "project");
 
+  const [featureEnabled, setFeatureEnabled] = useState(false);
+  const [cloudSupported, setCloudSupported] = useState(true);
+  const [loadingCapabilities, setLoadingCapabilities] = useState(true);
+
   const availableCountries = getAvailableCountries(availability.regions);
   const hasAvailableCountry = availableCountries.length > 0;
-  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion);
+  const hasExecutionCapacity = hasAvailableCountry || cloudSupported;
+  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion, { cloudSupported });
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [walletBalance, setWalletBalance] = useState(null);
@@ -67,8 +73,6 @@ function CreateUptimeMonitor() {
   const [pricingError, setPricingError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
-  const [featureEnabled, setFeatureEnabled] = useState(false);
-  const [loadingCapabilities, setLoadingCapabilities] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -79,6 +83,7 @@ function CreateUptimeMonitor() {
       .then(([capRes, walletRes]) => {
         if (!active) return;
         setFeatureEnabled(isRegionalUptimeMonitorEnabled(capRes.data));
+        setCloudSupported(isCloudServiceSupported(capRes.data, "REGIONAL_UPTIME_MONITOR"));
         const bal = walletRes.data?.wallet?.balance;
         if (Number.isFinite(bal)) setWalletBalance(bal);
       })
@@ -350,8 +355,11 @@ function CreateUptimeMonitor() {
                   <select
                     value={activeRegion}
                     onChange={(e) => handleChange("targetRegion", e.target.value)}
-                    disabled={!featureEnabled || submitting || !hasAvailableCountry}
+                    disabled={!featureEnabled || submitting || !hasExecutionCapacity}
                   >
+                    {cloudSupported && (
+                      <option value="Cloud">NetShare Cloud (Direct Server)</option>
+                    )}
                     {availability.regions?.length > 0 ? (
                       availability.regions.map((country) => {
                         const name = country.countryName || country.region;
@@ -361,11 +369,11 @@ function CreateUptimeMonitor() {
                           </option>
                         );
                       })
-                    ) : (
+                    ) : !cloudSupported ? (
                       <option value="">
                         {availability.loading ? "Checking live regions..." : "No active regions available"}
                       </option>
-                    )}
+                    ) : null}
                   </select>
                   {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
                 </label>
@@ -373,6 +381,22 @@ function CreateUptimeMonitor() {
                 <div className="ec-field" style={{ gridColumn: "1 / -1" }}>
                   <span>Select execution regions</span>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+                    {cloudSupported && (
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${(form.selectedRegions.includes("Cloud") || availableCountries.length === 0) ? "var(--ps-emerald)" : "var(--ps-border-subtle)"}`, borderRadius: 6, fontSize: 12.5, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={form.selectedRegions.includes("Cloud") || (availableCountries.length === 0 && form.selectedRegions.length === 0)}
+                          onChange={() => {
+                            const checked = form.selectedRegions.includes("Cloud");
+                            handleChange(
+                              "selectedRegions",
+                              checked ? form.selectedRegions.filter((r) => r !== "Cloud") : [...form.selectedRegions, "Cloud"]
+                            );
+                          }}
+                        />
+                        <span>NetShare Cloud (Direct Server)</span>
+                      </label>
+                    )}
                     {availableCountries.map((country) => {
                       const regName = country.countryName || country.region;
                       const checked = form.selectedRegions.includes(regName);
@@ -567,7 +591,7 @@ function CreateUptimeMonitor() {
               disabled={
                 !featureEnabled ||
                 submitting ||
-                !hasAvailableCountry ||
+                !hasExecutionCapacity ||
                 !activeRegion ||
                 perRunCredits == null ||
                 !hasEnoughWalletBalance

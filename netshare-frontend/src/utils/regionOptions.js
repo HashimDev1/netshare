@@ -2,10 +2,26 @@ export function getAvailableCountries(regions) {
   return (Array.isArray(regions) ? regions : []).filter((country) => country?.available === true);
 }
 
-export function pickLiveTargetRegion(regions, currentRegion) {
+export function isCloudServiceSupported(capabilitiesPayload, serviceType) {
+  if (!capabilitiesPayload) return true;
+  const reg = capabilitiesPayload?.serviceRegistry?.[serviceType];
+  if (reg) return reg.cloudSupported === true;
+  const cloudEnabled = capabilitiesPayload?.executionArchitecture?.cloud?.enabled;
+  return cloudEnabled !== false && serviceType !== "BROWSER_PAGE_INSPECT";
+}
+
+export function pickLiveTargetRegion(regions, currentRegion, options = {}) {
+  const { cloudSupported = false, executionMode = "auto" } = options;
+  const normalizedMode = String(executionMode || "auto").toLowerCase();
+  if (normalizedMode === "cloud" && cloudSupported) return "Cloud";
   const available = getAvailableCountries(regions);
-  if (available.length === 0) return "";
   const normalizedCurrent = String(currentRegion || "").trim().toLowerCase();
+  if (normalizedCurrent === "cloud" && cloudSupported && normalizedMode !== "node") {
+    return "Cloud";
+  }
+  if (available.length === 0) {
+    return cloudSupported && normalizedMode !== "node" ? "Cloud" : "";
+  }
   const match = normalizedCurrent
     ? available.find((country) => {
         const name = String(country.countryName || country.region || "").toLowerCase();

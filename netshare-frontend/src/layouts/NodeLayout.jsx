@@ -20,6 +20,7 @@ import axiosInstance from "../api/axiosInstance";
 import NotificationBell from "../components/common/NotificationBell";
 import { getNodeDashboard } from "../api/nodeApi";
 import StatusBadge from "../components/common/StatusBadge";
+import ThemeToggle from "../components/common/ThemeToggle";
 import "./NodeLayout.css";
 
 function NodeLayout({ children }) {
@@ -231,6 +232,7 @@ function NodeLayout({ children }) {
           </div>
 
           <div className="node-topbar-right">
+            <ThemeToggle compact />
             <div className="node-status-indicator">
               <span className="node-device-name">{deviceName || "Desktop Node"}</span>
               <StatusBadge status={nodeStatus} />

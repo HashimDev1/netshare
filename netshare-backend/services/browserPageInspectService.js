@@ -38,7 +38,10 @@ export const getBrowserInspectCapabilities = () => ({
 const reject = (message, code = 'INVALID_BROWSER_PAGE_INSPECT') =>
   Object.assign(new Error(message), { code });
 const submissionFields = new Set([
-  'targetUrl', 'serviceType', 'targetRegion', 'executionLimit', 'browserPageInspect', 'executionSource', 'externalProvider',
+  'targetUrl', 'targetUrls', 'serviceType', 'targetRegion', 'targetRegions',
+  'executionLimit', 'browserPageInspect', 'executionMode', 'executionSource', 'externalProvider',
+  'allocationStrategy', 'distributionMode', 'objective', 'maxCreditBudget',
+  'timeoutMs', 'repeatIntervalMs',
 ]);
 const optionsFields = new Set([
   'contractVersion', 'viewport', 'pageLoadTimeoutMs', 'maxTextBytes', 'captureScreenshot', 'runAccessibilityAudit',

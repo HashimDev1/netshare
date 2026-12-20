@@ -9,6 +9,7 @@ const sslCertificateMonitorSchema = new mongoose.Schema({
   targetUrl: { type: String, required: true, maxlength: 2048 },
   hostname: { type: String, required: true, trim: true, lowercase: true, maxlength: 255 },
   targetRegion: { type: String, required: true, trim: true, maxlength: 80 },
+  executionMode: { type: String, enum: ['auto', 'cloud', 'node'], default: 'auto' },
   warningDays: { type: Number, required: true, min: 1, max: 90, default: 30 },
   intervalMinutes: { type: Number, required: true, min: 5, max: 1440 },
   maxRuns: { type: Number, required: true, min: 1, max: 500 },

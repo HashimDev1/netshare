@@ -147,19 +147,21 @@ export const validateTaskSubmission = (req, res, next) => {
     targetRegions,
     targetUrls,
     executionLimit,
-    executionSource = 'node',
+    executionMode,
+    executionSource,
     method = 'GET',
     timeoutMs,
     repeatIntervalMs,
     maxCreditBudget,
   } = req.body;
+  const effectiveSource = String(executionMode ?? executionSource ?? 'node').trim().toLowerCase();
   let { targetRegion, targetUrl } = req.body;
   if (!targetUrl && Array.isArray(targetUrls) && targetUrls.length > 0) {
     targetUrl = String(targetUrls[0] || '').trim();
     req.body.targetUrl = targetUrl;
   }
-  if (!targetRegion && !Array.isArray(targetRegions) && ['cloud', 'external', 'auto'].includes(String(executionSource || '').toLowerCase())) {
-    targetRegion = executionSource === 'cloud' ? 'Cloud' : (executionSource === 'external' ? 'Global' : 'Auto');
+  if (!targetRegion && !Array.isArray(targetRegions) && ['cloud', 'external', 'auto'].includes(effectiveSource)) {
+    targetRegion = effectiveSource === 'cloud' ? 'Cloud' : (effectiveSource === 'external' ? 'Global' : 'Auto');
     req.body.targetRegion = targetRegion;
   }
 

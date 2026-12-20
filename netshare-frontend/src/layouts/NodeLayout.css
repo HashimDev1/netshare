@@ -260,3 +260,192 @@
 @media (prefers-reduced-motion: reduce) {
   .node-layout *, .node-layout *::before, .node-layout *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+/* Light theme overrides for NodeLayout */
+html[data-theme="light"] .node-layout {
+  --node-bg: #f8fafc;
+  --node-sidebar: #ffffff;
+  --node-panel: #ffffff;
+  --node-border: rgba(15, 23, 42, 0.11);
+  --node-text: #0f172a;
+  --node-muted: #475569;
+  --node-accent: #0891b2;
+  background: #f8fafc;
+  color: #0f172a;
+  color-scheme: light;
+}
+
+html[data-theme="light"] .node-layout .node-sidebar {
+  background: #ffffff;
+  border-right-color: rgba(15, 23, 42, 0.09);
+  box-shadow: none;
+}
+
+html[data-theme="light"] .node-layout .node-nav {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+html[data-theme="light"] .node-layout .node-nav:hover {
+  scrollbar-color: rgba(15, 23, 42, 0.16) transparent;
+}
+
+html[data-theme="light"] .node-layout .node-nav::-webkit-scrollbar {
+  width: 4px;
+}
+
+html[data-theme="light"] .node-layout .node-nav::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 9999px;
+}
+
+html[data-theme="light"] .node-layout .node-nav:hover::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.16);
+}
+
+html[data-theme="light"] .node-layout .node-brand-name,
+html[data-theme="light"] .node-layout .node-topbar-left h2,
+html[data-theme="light"] .node-layout .node-wallet-pill-val,
+html[data-theme="light"] .node-layout .node-user-name,
+html[data-theme="light"] .node-layout .stats-card .stats-value,
+html[data-theme="light"] .node-layout .metric-value,
+html[data-theme="light"] .node-layout .spec-value,
+html[data-theme="light"] .node-layout .node-hero-banner h2,
+html[data-theme="light"] .node-layout .session-title-block h2,
+html[data-theme="light"] .node-layout .control-card-header h2,
+html[data-theme="light"] .node-layout .node-card h3,
+html[data-theme="light"] .node-layout .telemetry-card h3,
+html[data-theme="light"] .node-layout .settings-title-wrap h3,
+html[data-theme="light"] .node-layout .ledger-title-wrap h3 {
+  color: #0f172a;
+}
+
+html[data-theme="light"] .node-layout .node-brand-tag,
+html[data-theme="light"] .node-layout .node-topbar-left p,
+html[data-theme="light"] .node-layout .node-hero-banner p,
+html[data-theme="light"] .node-layout .session-title-block p,
+html[data-theme="light"] .node-layout .control-card-header p,
+html[data-theme="light"] .node-layout .promo-text p {
+  color: #475569;
+}
+
+html[data-theme="light"] .node-layout .node-nav a:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+html[data-theme="light"] .node-layout .node-nav a.active {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.09);
+  font-weight: 600;
+}
+
+html[data-theme="light"] .node-layout .node-topbar {
+  background: #ffffff;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.09);
+}
+
+html[data-theme="light"] .node-layout .node-status-indicator,
+html[data-theme="light"] .node-layout .node-wallet-pill,
+html[data-theme="light"] .node-layout .node-cart-pill,
+html[data-theme="light"] .node-layout .node-user-pill,
+html[data-theme="light"] .node-layout .node-hamburger-btn,
+html[data-theme="light"] .node-layout .node-mobile-close-btn {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #1e293b;
+}
+
+html[data-theme="light"] .node-layout .node-dropdown-menu {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.14);
+}
+
+html[data-theme="light"] .node-layout .node-dropdown-menu a:hover,
+html[data-theme="light"] .node-layout .node-dropdown-menu button:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+html[data-theme="light"] .node-layout .stats-card,
+html[data-theme="light"] .node-layout .node-hero-banner,
+html[data-theme="light"] .node-layout .node-card,
+html[data-theme="light"] .node-layout .session-hero-header,
+html[data-theme="light"] .node-layout .telemetry-card,
+html[data-theme="light"] .node-layout .participation-control-card,
+html[data-theme="light"] .node-layout .participation-settings-card,
+html[data-theme="light"] .node-layout .wallet-ledger-card,
+html[data-theme="light"] .node-layout .node-onboarding-card,
+html[data-theme="light"] .node-layout .safety-notice-box,
+html[data-theme="light"] .node-layout .marketplace-promo-banner {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+html[data-theme="light"] .node-layout .node-register-form input,
+html[data-theme="light"] .node-layout .node-register-form select,
+html[data-theme="light"] .node-layout .setting-field input,
+html[data-theme="light"] .node-layout .setting-field select {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+html[data-theme="light"] .node-layout .settings-link-btn,
+html[data-theme="light"] .node-layout .session-refresh-btn,
+html[data-theme="light"] .node-layout .quick-start-btn,
+html[data-theme="light"] .node-layout .card-link {
+  background: #f8fafc;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+html[data-theme="light"] .node-layout .settings-link-btn:hover,
+html[data-theme="light"] .node-layout .session-refresh-btn:hover,
+html[data-theme="light"] .node-layout .quick-start-btn:hover,
+html[data-theme="light"] .node-layout .card-link:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+html[data-theme="light"] .node-layout .realtime-status-pill,
+html[data-theme="light"] .node-layout .spec-item,
+html[data-theme="light"] .node-layout .speed-col,
+html[data-theme="light"] .node-layout .task-parameters-grid,
+html[data-theme="light"] .node-layout .quota-tag,
+html[data-theme="light"] .node-layout .task-count-pill,
+html[data-theme="light"] .node-layout .total-tx-pill,
+html[data-theme="light"] .node-layout .hero-region-badge {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.1);
+  color: #334155;
+}
+
+html[data-theme="light"] .node-layout .progress-bar-track {
+  background: #e2e8f0;
+}
+
+html[data-theme="light"] .node-layout .ledger-table th {
+  color: #475569;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+html[data-theme="light"] .node-layout .ledger-table td {
+  color: #1e293b;
+  border-color: rgba(15, 23, 42, 0.06);
+}
+
+html[data-theme="light"] .node-layout .ledger-table tbody tr:hover {
+  background: #f8fafc;
+}
+
+html[data-theme="light"] .node-layout .table-responsive {
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+html[data-theme="light"] .node-mobile-backdrop {
+  background: rgba(15, 23, 42, 0.45);
+}

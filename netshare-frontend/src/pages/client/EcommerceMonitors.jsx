@@ -619,7 +619,7 @@ export default function EcommerceMonitors() {
         {showNewProject && (
           <div className="ps-help-backdrop" role="dialog" aria-modal="true" onClick={() => setShowNewProject(false)}>
             <form className="ps-help-dialog" onSubmit={handleCreateProject} onClick={(e) => e.stopPropagation()}>
-              <h2 style={{ margin: 0, fontSize: 17, color: "#ffffff" }}>Create Monitoring Project</h2>
+              <h2 style={{ margin: 0, fontSize: 17, color: "var(--ps-text-primary, #ffffff)" }}>Create Monitoring Project</h2>
               <p style={{ margin: "6px 0 12px", fontSize: 13, color: "var(--ps-text-muted)" }}>
                 Group multiple products and seller listings under one project for side-by-side price comparison.
               </p>
@@ -645,7 +645,7 @@ export default function EcommerceMonitors() {
         {confirmCancel && (
           <div className="ps-help-backdrop" role="dialog" aria-modal="true" onClick={() => setConfirmCancel(null)}>
             <div className="ps-help-dialog" onClick={(e) => e.stopPropagation()}>
-              <h2 style={{ margin: 0, fontSize: 17, color: "#ffffff" }}>Cancel product monitor?</h2>
+              <h2 style={{ margin: 0, fontSize: 17, color: "var(--ps-text-primary, #ffffff)" }}>Cancel product monitor?</h2>
               <p style={{ margin: 0, fontSize: 13, color: "var(--ps-text-muted)" }}>
                 Stop tracking <strong>{confirmCancel.productName || confirmCancel.productUrl}</strong> and refund unused reserved credits.
               </p>

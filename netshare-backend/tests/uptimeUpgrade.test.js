@@ -202,6 +202,7 @@ describe('Regional Uptime Monitoring Intelligence Upgrade', () => {
         name: 'Offline Region Test',
         targetUrls: ['https://example.com'],
         targetRegions: ['France'],
+        executionMode: 'node',
         intervalMinutes: 15,
         expectedStatusCode: 200,
         maxRunsPerMonitor: 2,

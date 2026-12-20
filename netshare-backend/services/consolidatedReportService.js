@@ -35,57 +35,272 @@ const SOURCE_TITLES = Object.freeze({
   external: 'Authorized External Measurement Network',
 });
 
+const SOURCE_LABELS = Object.freeze({
+  node: 'Android Node',
+  cloud: 'NetShare Cloud',
+  external: 'External Probe',
+});
+
+const STATUS_LABELS = Object.freeze({
+  completed: 'Completed',
+  settled: 'Completed',
+  partial: 'Partial',
+  failed: 'Failed',
+  pending: 'Pending',
+  cancelled: 'Cancelled',
+});
+
+const formatSourceLabel = (src) => SOURCE_LABELS[String(src || '').toLowerCase()] || (src ? String(src) : 'Unknown');
+const formatStatusLabel = (s) => STATUS_LABELS[String(s || '').toLowerCase()] || (s ? String(s) : 'Pending');
+
+const pluralize = (count, singular, plural = `${singular}s`) =>
+  `${count} ${count === 1 ? singular : plural}`;
+
+const formatReportDate = (iso) => {
+  if (!iso) return 'Unknown date';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return `${d.toLocaleString('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone: 'UTC',
+  })} UTC`;
+};
+
+const formatBytesShort = (bytes) => {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+const statusColors = (status) => {
+  const s = String(status || '').toLowerCase();
+  if (s === 'completed' || s === 'settled') return { accent: '#059669', bg: '#ecfdf5', text: '#065f46', border: '#a7f3d0' };
+  if (s === 'failed' || s === 'cancelled') return { accent: '#e11d48', bg: '#fff1f2', text: '#9f1239', border: '#fecdd3' };
+  return { accent: '#d97706', bg: '#fffbeb', text: '#92400e', border: '#fde68a' };
+};
+
+const severityMeta = (sev) => {
+  const s = String(sev || 'info').toLowerCase();
+  if (s === 'positive') return { label: 'Passed', bg: '#ecfdf5', text: '#065f46', border: '#a7f3d0' };
+  if (s === 'critical') return { label: 'Issue', bg: '#fff1f2', text: '#9f1239', border: '#fecdd3' };
+  if (s === 'warning') return { label: 'Warning', bg: '#fffbeb', text: '#92400e', border: '#fde68a' };
+  return { label: 'Info', bg: '#f1f5f9', text: '#334155', border: '#cbd5e1' };
+};
+
+const buildSummaryKpis = (report) => {
+  const es = report.executiveSummary;
+  const obs = report.appendixObservations || [];
+  const firstHttp = obs.find((o) => o.httpStatus != null)?.httpStatus ?? null;
+  const latencyVals = obs.map((o) => Number(o.totalTimeMs)).filter((n) => Number.isFinite(n) && n >= 0);
+  const avgLatency = latencyVals.length
+    ? Math.round(latencyVals.reduce((sum, n) => sum + n, 0) / latencyVals.length)
+    : null;
+  const totalBytes = obs.map((o) => Number(o.responseSizeBytes)).find((n) => Number.isFinite(n) && n > 0) ?? null;
+
+  return [
+    {
+      label: 'HTTP Response',
+      value: firstHttp != null ? (firstHttp === 0 ? 'No response' : `HTTP ${firstHttp}`) : formatStatusLabel(es.overallStatus),
+    },
+    {
+      label: 'Avg Response Time',
+      value: avgLatency != null ? `${avgLatency.toLocaleString()} ms` : 'Not measured',
+    },
+    {
+      label: 'Checks Passed',
+      value: `${es.completedObservations} / ${es.totalObservations} (${es.successRatePercent}%)`,
+    },
+    {
+      label: totalBytes != null ? 'Response Size' : 'Regions Checked',
+      value: totalBytes != null ? formatBytesShort(totalBytes) : `${es.regionsCovered.length || 1}`,
+    },
+  ];
+};
+
 const buildPdfBuffer = (report) =>
   new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ margin: 44, size: 'A4' });
+    const doc = new PDFDocument({ margin: 40, size: 'A4', bufferPages: true });
     const chunks = [];
     doc.on('data', (chunk) => chunks.push(chunk));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
     const es = report.executiveSummary;
-    doc.fontSize(18).fillColor('#09090b').text(es.serviceLabel);
-    doc.moveDown(0.25);
-    doc.fontSize(9).fillColor('#52525b').text(
-      `Generated: ${report.generatedAt} | Status: ${es.overallStatus.toUpperCase()} | Success: ${es.completedObservations}/${es.totalObservations}`
-    );
-    doc.moveDown(0.8);
+    const tone = statusColors(es.overallStatus);
+    const left = 40;
+    const width = doc.page.width - left * 2;
+    const kpis = buildSummaryKpis(report);
 
-    doc.fontSize(12).fillColor('#09090b').text('Executive Summary');
-    doc.fontSize(10).fillColor('#18181b').text(es.headline);
-    for (const hl of es.highlights.slice(0, 6)) {
-      doc.fontSize(9).fillColor('#27272a').text(`- ${hl}`);
+    const ensureSpace = (needed = 60) => {
+      if (doc.y + needed > doc.page.height - 54) {
+        doc.addPage();
+      }
+    };
+
+    // Top brand header strip
+    doc.rect(left, 34, width, 3).fill(tone.accent);
+    doc.font('Helvetica-Bold').fontSize(12).fillColor('#0f172a').text('NetShare', left, 48, { continued: true });
+    doc.font('Helvetica').fontSize(9).fillColor('#64748b').text('   ·   SERVICE INTELLIGENCE REPORT');
+
+    // Status pill top right
+    const statusText = formatStatusLabel(es.overallStatus).toUpperCase();
+    const pillW = Math.max(76, doc.widthOfString(statusText) + 20);
+    doc.roundedRect(left + width - pillW, 44, pillW, 20, 10).fill(tone.bg);
+    doc.font('Helvetica-Bold').fontSize(8.5).fillColor(tone.text).text(statusText, left + width - pillW, 50, { width: pillW, align: 'center' });
+
+    // Report title & metadata
+    doc.y = 76;
+    doc.font('Helvetica-Bold').fontSize(20).fillColor('#0f172a').text(es.serviceLabel, left, doc.y, { width });
+    doc.moveDown(0.2);
+    if (es.targetUrls?.length) {
+      doc.font('Helvetica').fontSize(10).fillColor('#0891b2').text(es.targetUrls.join(', '), left, doc.y, { width });
+      doc.moveDown(0.15);
     }
-    doc.moveDown(0.8);
+    doc.font('Helvetica').fontSize(8.5).fillColor('#64748b').text(
+      `Generated ${formatReportDate(report.generatedAt)}  ·  Source: ${(es.sourcesUsed || []).map(formatSourceLabel).join(', ') || 'Not recorded'}  ·  ${pluralize(es.regionsCovered.length || 1, 'region')}`,
+      left,
+      doc.y,
+      { width }
+    );
+    doc.moveDown(0.9);
 
+    // Executive Summary card with left accent bar
+    const sumY = doc.y;
+    const sumText = es.headline;
+    doc.font('Helvetica').fontSize(10);
+    const sumH = Math.max(54, doc.heightOfString(sumText, { width: width - 32 }) + (es.highlights.length ? 30 : 22));
+    doc.roundedRect(left, sumY, width, sumH, 8).fillAndStroke('#f8fafc', '#e2e8f0');
+    doc.rect(left, sumY, 4, sumH).fill(tone.accent);
+    doc.font('Helvetica-Bold').fontSize(8).fillColor(tone.text).text('EXECUTIVE SUMMARY', left + 16, sumY + 12);
+    doc.font('Helvetica').fontSize(10).fillColor('#0f172a').text(sumText, left + 16, sumY + 26, { width: width - 32 });
+    if (es.highlights.length) {
+      doc.font('Helvetica').fontSize(8.5).fillColor('#475569').text(es.highlights.slice(0, 2).join('  ·  '), left + 16, doc.y + 4, { width: width - 32 });
+    }
+    doc.y = sumY + sumH + 16;
+
+    // 4-Column KPI Grid
+    const gap = 10;
+    const cardW = (width - gap * 3) / 4;
+    const kpiY = doc.y;
+    kpis.forEach((kpi, idx) => {
+      const x = left + idx * (cardW + gap);
+      doc.roundedRect(x, kpiY, cardW, 52, 7).fillAndStroke('#ffffff', '#e2e8f0');
+      doc.font('Helvetica-Bold').fontSize(7).fillColor('#64748b').text(kpi.label.toUpperCase(), x + 10, kpiY + 11, { width: cardW - 20 });
+      doc.font('Helvetica-Bold').fontSize(13).fillColor('#0f172a').text(String(kpi.value), x + 10, kpiY + 25, { width: cardW - 20 });
+    });
+    doc.y = kpiY + 68;
+
+    // Key Findings
     if (report.verifiedFindings.length > 0) {
-      doc.fontSize(12).fillColor('#09090b').text('Verified Findings');
-      for (const f of report.verifiedFindings.slice(0, 14)) {
-        doc.fontSize(9.5).fillColor('#111827').text(`[${String(f.severity || 'info').toUpperCase()}] ${f.title}: ${f.detail}`);
+      ensureSpace(70);
+      doc.font('Helvetica-Bold').fontSize(12).fillColor('#0f172a').text('Key Findings', left, doc.y);
+      doc.moveDown(0.35);
+      for (const f of report.verifiedFindings.slice(0, 12)) {
+        ensureSpace(46);
+        const sm = severityMeta(f.severity);
+        const fy = doc.y;
+        const bodyText = `${f.title}: ${f.detail}`;
+        doc.font('Helvetica').fontSize(9);
+        const rowH = Math.max(30, doc.heightOfString(bodyText, { width: width - 86 }) + 16);
+        doc.roundedRect(left, fy, width, rowH, 6).fillAndStroke('#ffffff', '#e2e8f0');
+        doc.roundedRect(left + 8, fy + 8, 56, 15, 7).fill(sm.bg);
+        doc.font('Helvetica-Bold').fontSize(7).fillColor(sm.text).text(sm.label.toUpperCase(), left + 8, fy + 12, { width: 56, align: 'center' });
+        doc.font('Helvetica-Bold').fontSize(9).fillColor('#0f172a').text(f.title, left + 74, fy + 8, { width: width - 86, continued: false });
+        doc.font('Helvetica').fontSize(8.5).fillColor('#475569').text(f.detail, left + 74, doc.y + 1, { width: width - 86 });
+        doc.y = fy + rowH + 6;
       }
-      doc.moveDown(0.8);
+      doc.moveDown(0.6);
     }
 
-    doc.fontSize(12).fillColor('#09090b').text('Source & Methodology Disclosure');
-    for (const sm of report.sourceMethodology) {
-      doc.fontSize(9).fillColor('#3f3f46').text(`- ${sm.title} (${sm.observationCount} obs): ${sm.disclosure}`);
-    }
-    doc.moveDown(0.8);
-
+    // Recommended Next Steps
     if (report.recommendedActions.length > 0) {
-      doc.fontSize(12).fillColor('#09090b').text('Recommended Actions');
-      for (const act of report.recommendedActions.slice(0, 8)) {
-        doc.fontSize(9).fillColor('#18181b').text(`- ${act}`);
+      ensureSpace(60);
+      doc.font('Helvetica-Bold').fontSize(12).fillColor('#0f172a').text('Recommended Next Steps', left, doc.y);
+      doc.moveDown(0.35);
+      for (const act of report.recommendedActions.slice(0, 6)) {
+        ensureSpace(24);
+        doc.font('Helvetica').fontSize(9).fillColor('#1e293b').text(`•  ${act}`, left + 6, doc.y, { width: width - 12 });
+        doc.moveDown(0.2);
+      }
+      doc.moveDown(0.5);
+    }
+
+    // Measurements Table
+    if (report.appendixObservations.length > 0) {
+      ensureSpace(70);
+      doc.font('Helvetica-Bold').fontSize(12).fillColor('#0f172a').text('Measurements', left, doc.y);
+      doc.moveDown(0.35);
+      const cols = [
+        { label: 'Target', w: width * 0.34, get: (o) => o.targetUrl },
+        { label: 'Region', w: width * 0.14, get: (o) => o.observedRegion },
+        { label: 'Source', w: width * 0.16, get: (o) => formatSourceLabel(o.executionSource) },
+        { label: 'Status', w: width * 0.12, get: (o) => formatStatusLabel(o.status) },
+        { label: 'HTTP', w: width * 0.1, get: (o) => (o.httpStatus != null ? String(o.httpStatus) : '—') },
+        { label: 'Latency', w: width * 0.14, get: (o) => (o.totalTimeMs != null ? `${o.totalTimeMs} ms` : '—') },
+      ];
+      const thY = doc.y;
+      doc.rect(left, thY, width, 22).fill('#f1f5f9');
+      let cx = left;
+      for (const c of cols) {
+        doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#475569').text(c.label.toUpperCase(), cx + 6, thY + 7, { width: c.w - 10 });
+        cx += c.w;
+      }
+      doc.y = thY + 22;
+
+      for (const o of report.appendixObservations.slice(0, 20)) {
+        ensureSpace(26);
+        const ry = doc.y;
+        doc.moveTo(left, ry + 22).lineTo(left + width, ry + 22).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+        let rx = left;
+        for (const c of cols) {
+          doc.font('Helvetica').fontSize(8).fillColor('#0f172a').text(String(c.get(o) || '—'), rx + 6, ry + 7, {
+            width: c.w - 10,
+            lineBreak: false,
+            ellipsis: true,
+          });
+          rx += c.w;
+        }
+        doc.y = ry + 22;
       }
       doc.moveDown(0.8);
     }
 
-    doc.fontSize(11).fillColor('#09090b').text('Confidence & Limitations');
-    doc.fontSize(9).fillColor('#52525b').text(
-      `Confidence: ${report.confidenceAndLimitations.confidenceLevel.toUpperCase()} — ${report.confidenceAndLimitations.reason}`
+    // Methodology & Limitations
+    ensureSpace(70);
+    doc.moveTo(left, doc.y).lineTo(left + width, doc.y).strokeColor('#e2e8f0').lineWidth(0.75).stroke();
+    doc.moveDown(0.5);
+    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#334155').text('Methodology & Limitations', left, doc.y);
+    doc.moveDown(0.2);
+    for (const sm of report.sourceMethodology) {
+      doc.font('Helvetica').fontSize(8).fillColor('#64748b').text(`${sm.title}: ${sm.disclosure}`, left, doc.y, { width });
+      doc.moveDown(0.15);
+    }
+    doc.font('Helvetica').fontSize(8).fillColor('#64748b').text(
+      `Confidence: ${report.confidenceAndLimitations.confidenceLevel.toUpperCase()} — ${report.confidenceAndLimitations.reason}`,
+      left,
+      doc.y,
+      { width }
     );
-    for (const lim of report.confidenceAndLimitations.limitations.slice(0, 5)) {
-      doc.fontSize(8.5).fillColor('#52525b').text(`- ${lim}`);
+    for (const lim of report.confidenceAndLimitations.limitations.slice(0, 3)) {
+      doc.font('Helvetica').fontSize(7.8).fillColor('#64748b').text(`• ${lim}`, left + 4, doc.y + 1, { width: width - 8 });
+    }
+
+    // Footer across pages
+    const pageCount = doc.bufferedPageRange().count;
+    for (let i = 0; i < pageCount; i += 1) {
+      doc.switchToPage(i);
+      doc.font('Helvetica').fontSize(7.5).fillColor('#94a3b8').text(
+        `NetShare Distributed Web Intelligence   ·   Page ${i + 1} of ${pageCount}`,
+        left,
+        doc.page.height - 30,
+        { width, align: 'center' }
+      );
     }
 
     doc.end();
@@ -184,7 +399,29 @@ export const buildConsolidatedReport = ({
 
   for (const obs of observations) {
     const sp = obs.servicePayload;
-    if (!sp) continue;
+    if (!sp) {
+      if (obs.serviceType === 'performance_testing' && obs.status !== 'failed') {
+        const lat = obs.timings?.totalTimeMs;
+        const speedLabel = lat == null ? 'not measured' : lat < 500 ? 'fast response' : lat <= 1500 ? 'moderate response' : 'slow response';
+        const parts = [
+          obs.httpStatus != null ? `HTTP ${obs.httpStatus}` : null,
+          lat != null ? `${Math.round(lat).toLocaleString()} ms (${speedLabel})` : null,
+          obs.timings?.ttfbMs != null ? `TTFB ${Math.round(obs.timings.ttfbMs)} ms` : null,
+          obs.responseSizeBytes > 0 ? formatBytesShort(obs.responseSizeBytes) : null,
+        ].filter(Boolean);
+        verifiedFindings.push({
+          category: 'performance',
+          severity: obs.httpStatus >= 400 || lat > 2500 ? 'warning' : 'positive',
+          title: `Response from ${obs.observedRegion} (${formatSourceLabel(obs.executionSource)})`,
+          detail: parts.join(' · ') || 'Performance measurement completed.',
+          evidenceRef: obs.observationId,
+        });
+        if (lat != null && lat > 1500) {
+          recommendedActions.push(`Check server response time and caching headers for ${obs.targetUrl} (observed ${Math.round(lat)} ms).`);
+        }
+      }
+      continue;
+    }
 
     if (sp.kind === 'ecommerce' && sp.product) {
       const p = sp.product;
@@ -210,19 +447,43 @@ export const buildConsolidatedReport = ({
       }
     } else if (sp.kind === 'ssl' && sp.sslCheck) {
       const s = sp.sslCheck;
-      const daysText = s.daysRemaining != null ? `${s.daysRemaining} days remaining` : 'expiry unmeasured';
+      const daysText = s.daysRemaining != null
+        ? (s.daysRemaining < 0 ? `expired ${Math.abs(s.daysRemaining).toLocaleString()} day(s) ago` : `${s.daysRemaining} day(s) remaining`)
+        : 'expiry unmeasured';
       const severity = s.trusted && s.hostnameMatch !== false && (s.daysRemaining == null || s.daysRemaining > 14) ? 'positive' : 'warning';
+      const trustPhrase = s.trusted ? 'Trusted certificate' : 'Untrusted or expired certificate';
+      const issuerClean = s.issuer && s.issuer !== 'Unknown' ? `Issuer: ${s.issuer}` : null;
+      const protoClean = s.tlsProtocol && s.tlsProtocol !== 'Unknown' ? s.tlsProtocol : null;
       verifiedFindings.push({
         category: 'ssl_certificate',
         severity,
         title: `TLS inspection for ${s.host || obs.targetUrl}`,
-        detail: `Trusted: ${Boolean(s.trusted)} · Issuer: ${s.issuer || 'Unknown'} · Protocol: ${s.tlsProtocol || 'Unknown'} · ${daysText}`,
+        detail: [trustPhrase, issuerClean, protoClean, daysText].filter(Boolean).join(' · '),
         evidenceRef: obs.observationId,
       });
       if (!s.trusted || s.hostnameMatch === false) {
         recommendedActions.push(`Verify TLS certificate chain and SAN hostname configuration on ${s.host || obs.targetUrl}.`);
       } else if (s.daysRemaining != null && s.daysRemaining <= 14) {
         recommendedActions.push(`Renew TLS certificate for ${s.host || obs.targetUrl} (${s.daysRemaining} days remaining).`);
+      }
+    } else if (sp.kind === 'performance' || obs.serviceType === 'performance_testing') {
+      const lat = obs.timings?.totalTimeMs;
+      const speedLabel = lat == null ? 'not measured' : lat < 500 ? 'fast response' : lat <= 1500 ? 'moderate response' : 'slow response';
+      const parts = [
+        obs.httpStatus != null ? `HTTP ${obs.httpStatus}` : null,
+        lat != null ? `${Math.round(lat).toLocaleString()} ms (${speedLabel})` : null,
+        obs.timings?.ttfbMs != null ? `TTFB ${Math.round(obs.timings.ttfbMs)} ms` : null,
+        obs.responseSizeBytes > 0 ? formatBytesShort(obs.responseSizeBytes) : null,
+      ].filter(Boolean);
+      verifiedFindings.push({
+        category: 'performance',
+        severity: obs.httpStatus >= 400 || lat > 2500 ? 'warning' : 'positive',
+        title: `Response from ${obs.observedRegion} (${formatSourceLabel(obs.executionSource)})`,
+        detail: parts.join(' · ') || 'Performance measurement completed.',
+        evidenceRef: obs.observationId,
+      });
+      if (lat != null && lat > 1500) {
+        recommendedActions.push(`Check server response time and caching headers for ${obs.targetUrl} (observed ${Math.round(lat)} ms).`);
       }
     } else if (sp.kind === 'accessibility') {
       const c = sp.counts || {};
@@ -300,32 +561,33 @@ export const buildConsolidatedReport = ({
     const fastest = regionalComparison[0];
     const slowest = regionalComparison[regionalComparison.length - 1];
     highlights.push(
-      `Fastest observed endpoint: ${fastest.region} (${fastest.executionSource}, avg ${fastest.avgLatencyMs}ms); slowest: ${slowest.region} (${slowest.executionSource}, avg ${slowest.avgLatencyMs}ms).`
+      `Fastest endpoint: ${fastest.region} (${formatSourceLabel(fastest.executionSource)}, avg ${fastest.avgLatencyMs} ms); slowest: ${slowest.region} (${formatSourceLabel(slowest.executionSource)}, avg ${slowest.avgLatencyMs} ms).`
     );
   } else if (regionalComparison.length === 1) {
     const only = regionalComparison[0];
-    highlights.push(`Measured average latency: ${only.avgLatencyMs}ms in ${only.region} (${only.executionSource}).`);
+    highlights.push(`Measured average latency: ${only.avgLatencyMs.toLocaleString()} ms via ${formatSourceLabel(only.executionSource)} (${only.region}).`);
   }
   if (crossSourceDeltaMs != null) {
     highlights.push(
-      `Cross-source variance: Participating Android Nodes averaged ${groupObs.bySource.node.avgLatencyMs}ms vs NetShare Cloud ${groupObs.bySource.cloud.avgLatencyMs}ms (delta ${crossSourceDeltaMs}ms).`
+      `Cross-source difference: Android Nodes averaged ${groupObs.bySource.node.avgLatencyMs} ms vs NetShare Cloud ${groupObs.bySource.cloud.avgLatencyMs} ms (${crossSourceDeltaMs} ms delta).`
     );
   }
   if (completedObservations > 0) {
-    highlights.push(`${completedObservations} of ${observations.length} observation(s) completed across ${regionsCovered.length || 1} location scope(s).`);
+    highlights.push(`${completedObservations} of ${observations.length} ${observations.length === 1 ? 'check' : 'checks'} completed across ${pluralize(regionsCovered.length || 1, 'region')}.`);
   }
   if (failedObservations > 0) {
-    highlights.push(`${failedObservations} observation(s) failed and eligible unused task reservations were refunded.`);
+    highlights.push(`${pluralize(failedObservations, 'check')} failed; eligible unused credit reservations were refunded.`);
   }
 
+  const friendlySources = sourcesUsed.map(formatSourceLabel).join(' & ');
   const headline =
     observations.length === 0
-      ? `No observations have completed yet for ${serviceLabel}.`
+      ? `No measurements have completed yet for ${serviceLabel}.`
       : failedObservations === 0 && completedObservations > 0
-        ? `${serviceLabel} completed cleanly across ${observations.length} observation(s) (${sourcesUsed.join(' + ')}).`
+        ? `${serviceLabel} completed successfully across ${pluralize(observations.length, 'measurement')} via ${friendlySources || 'NetShare'}.`
         : completedObservations > 0
-          ? `${serviceLabel} produced ${completedObservations} successful and ${failedObservations} failed observation(s).`
-          : `${serviceLabel} did not complete any valid observation (${failedObservations} failed).`;
+          ? `${serviceLabel} produced ${completedObservations} successful and ${failedObservations} failed ${failedObservations === 1 ? 'measurement' : 'measurements'}.`
+          : `${serviceLabel} could not complete a valid measurement (${pluralize(failedObservations, 'failure')}).`;
 
   const sourceMethodology = sourcesUsed.map((src) => {
     const obsForSource = observations.filter((o) => o.executionSource === src);
@@ -511,34 +773,142 @@ export const buildConsolidatedReportExport = async ({
 
   if (fmt === 'html') {
     const es = report.executiveSummary;
+    const tone = statusColors(es.overallStatus);
+    const kpis = buildSummaryKpis(report);
     const html = `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(es.serviceLabel)}</title>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(es.serviceLabel)} — NetShare Report</title>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111827; margin: 32px; line-height: 1.5; }
-  h1, h2 { margin: 0 0 8px; }
-  .meta { color: #52525b; font-size: 13px; margin-bottom: 18px; }
-  .summary { border: 1px solid #e4e4e7; border-left: 4px solid #059669; padding: 12px 16px; margin-bottom: 20px; background: #fafafa; }
-  table { width: 100%; border-collapse: collapse; margin: 14px 0 22px; font-size: 13px; }
-  th, td { border: 1px solid #e4e4e7; padding: 8px; text-align: left; }
-  th { background: #f4f4f5; }
-  ul { padding-left: 20px; margin: 8px 0 18px; }
-</style></head><body>
-  <h1>${escapeHtml(es.serviceLabel)}</h1>
-  <div class="meta">Generated: ${escapeHtml(report.generatedAt)} | Status: ${escapeHtml(es.overallStatus)} | Completed: ${es.completedObservations}/${es.totalObservations} | Sources: ${escapeHtml(es.sourcesUsed.join(', ') || 'none')}</div>
-  <div class="summary"><strong>Executive Summary:</strong> ${escapeHtml(es.headline)}</div>
-  <ul>${es.highlights.map((h) => `<li>${escapeHtml(h)}</li>`).join('')}</ul>
-  <h2>Verified Findings</h2>
-  <ul>${(report.verifiedFindings.length ? report.verifiedFindings.map((f) => `<li><strong>[${escapeHtml(String(f.severity || 'info').toUpperCase())}] ${escapeHtml(f.title)}:</strong> ${escapeHtml(f.detail)}</li>`).join('') : '<li>No verified findings recorded.</li>')}</ul>
-  <h2>Observation Ledger</h2>
-  <table><thead><tr><th>Target</th><th>Region</th><th>Source</th><th>Provider</th><th>Status</th><th>HTTP</th><th>Latency (ms)</th></tr></thead><tbody>
-  ${report.appendixObservations.map((o) => `<tr><td>${escapeHtml(o.targetUrl)}</td><td>${escapeHtml(o.observedRegion)}</td><td>${escapeHtml(o.executionSource)}</td><td>${escapeHtml(o.providerIdentity)}</td><td>${escapeHtml(o.status)}</td><td>${o.httpStatus ?? '-'}</td><td>${o.totalTimeMs ?? '-'}</td></tr>`).join('')}
-  </tbody></table>
-  <h2>Source &amp; Methodology Disclosure</h2>
-  <ul>${report.sourceMethodology.map((sm) => `<li><strong>${escapeHtml(sm.title)}:</strong> ${escapeHtml(sm.disclosure)}</li>`).join('')}</ul>
-  <h2>Confidence &amp; Limitations</h2>
-  <p><strong>${escapeHtml(report.confidenceAndLimitations.confidenceLevel.toUpperCase())}:</strong> ${escapeHtml(report.confidenceAndLimitations.reason)}</p>
-  <ul>${report.confidenceAndLimitations.limitations.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul>
-</body></html>`;
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px 20px; background: #f8fafc; color: #0f172a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; line-height: 1.55; }
+  .sheet { max-width: 860px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; box-shadow: 0 8px 30px rgba(15, 23, 42, 0.06); }
+  .top-accent { height: 4px; background: ${tone.accent}; }
+  .inner { padding: 32px 36px; }
+  .brand-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: #0f172a; }
+  .brand-tag { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #64748b; padding: 2px 8px; border-radius: 999px; background: #f1f5f9; }
+  .status-pill { font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 5px 12px; border-radius: 999px; background: ${tone.bg}; color: ${tone.text}; border: 1px solid ${tone.border}; }
+  .print-btn { font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 8px; border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; cursor: pointer; }
+  .print-btn:hover { background: #f1f5f9; }
+  h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.025em; line-height: 1.2; color: #0f172a; }
+  .target-url { color: #0891b2; font-size: 14px; text-decoration: none; word-break: break-all; }
+  .meta { color: #64748b; font-size: 12.5px; margin-top: 6px; }
+  .summary-box { margin: 24px 0 20px; padding: 16px 20px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid ${tone.accent}; }
+  .summary-label { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: ${tone.text}; margin-bottom: 4px; }
+  .summary-headline { font-size: 15px; font-weight: 600; color: #0f172a; margin: 0; }
+  .summary-sub { margin: 8px 0 0; font-size: 13px; color: #475569; }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 28px; }
+  .kpi { border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; background: #ffffff; }
+  .kpi-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; }
+  .kpi-value { font-size: 18px; font-weight: 700; color: #0f172a; margin-top: 4px; letter-spacing: -0.02em; }
+  h2 { margin: 28px 0 12px; font-size: 15px; font-weight: 700; color: #0f172a; letter-spacing: -0.01em; }
+  .findings { display: grid; gap: 10px; }
+  .finding { display: grid; grid-template-columns: 74px 1fr; gap: 12px; align-items: start; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; background: #ffffff; }
+  .sev { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; text-align: center; padding: 3px 8px; border-radius: 999px; }
+  .finding-title { font-size: 13.5px; font-weight: 650; color: #0f172a; margin: 0 0 2px; }
+  .finding-detail { font-size: 12.8px; color: #475569; margin: 0; }
+  .actions { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; color: #1e293b; }
+  .table-wrap { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { background: #f8fafc; color: #475569; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 10px 12px; text-align: left; border-bottom: 1px solid #e2e8f0; }
+  td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; color: #1e293b; vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  .mono { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .footer-box { margin-top: 28px; padding-top: 18px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; }
+  .footer-box ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
+  .watermark { text-align: center; margin-top: 16px; font-size: 11.5px; color: #94a3b8; }
+  @media (max-width: 680px) {
+    .inner { padding: 22px 18px; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .finding { grid-template-columns: 1fr; }
+  }
+  @media print {
+    body { padding: 0; background: #ffffff; }
+    .sheet { border: none; border-radius: 0; box-shadow: none; max-width: 100%; }
+    .print-btn { display: none; }
+  }
+</style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="top-accent"></div>
+    <div class="inner">
+      <div class="brand-row">
+        <div class="brand">NetShare <span class="brand-tag">Service Report</span></div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="status-pill">${escapeHtml(formatStatusLabel(es.overallStatus))}</span>
+          <button type="button" class="print-btn" onclick="window.print()">Print / Save PDF</button>
+        </div>
+      </div>
+
+      <h1>${escapeHtml(es.serviceLabel)}</h1>
+      ${es.targetUrls?.length ? `<div>${es.targetUrls.map((u) => `<a class="target-url" href="${escapeHtml(u)}" target="_blank" rel="noopener noreferrer">${escapeHtml(u)}</a>`).join(' · ')}</div>` : ''}
+      <div class="meta">Generated ${escapeHtml(formatReportDate(report.generatedAt))} · Source: ${escapeHtml((es.sourcesUsed || []).map(formatSourceLabel).join(', ') || 'Not recorded')} · ${escapeHtml(pluralize(es.regionsCovered.length || 1, 'region'))}</div>
+
+      <div class="summary-box">
+        <div class="summary-label">Executive Summary</div>
+        <p class="summary-headline">${escapeHtml(es.headline)}</p>
+        ${es.highlights.length ? `<p class="summary-sub">${escapeHtml(es.highlights.join(' · '))}</p>` : ''}
+      </div>
+
+      <div class="kpis">
+        ${kpis.map((k) => `<div class="kpi"><div class="kpi-label">${escapeHtml(k.label)}</div><div class="kpi-value">${escapeHtml(String(k.value))}</div></div>`).join('')}
+      </div>
+
+      ${report.verifiedFindings.length ? `
+      <h2>Key Findings</h2>
+      <div class="findings">
+        ${report.verifiedFindings.map((f) => {
+          const sm = severityMeta(f.severity);
+          return `<div class="finding">
+            <span class="sev" style="background:${sm.bg};color:${sm.text};border:1px solid ${sm.border};">${escapeHtml(sm.label)}</span>
+            <div>
+              <p class="finding-title">${escapeHtml(f.title)}</p>
+              <p class="finding-detail">${escapeHtml(f.detail)}</p>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>` : ''}
+
+      ${report.recommendedActions.length ? `
+      <h2>Recommended Next Steps</h2>
+      <ul class="actions">
+        ${report.recommendedActions.map((a) => `<li>${escapeHtml(a)}</li>`).join('')}
+      </ul>` : ''}
+
+      <h2>Measurements</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Target</th><th>Region</th><th>Source</th><th>Status</th><th>HTTP</th><th>Response Time</th><th>Size</th></tr></thead>
+          <tbody>
+            ${report.appendixObservations.map((o) => `<tr>
+              <td style="word-break:break-all;">${escapeHtml(o.targetUrl)}</td>
+              <td>${escapeHtml(o.observedRegion)}</td>
+              <td>${escapeHtml(formatSourceLabel(o.executionSource))}</td>
+              <td>${escapeHtml(formatStatusLabel(o.status))}</td>
+              <td class="mono">${o.httpStatus ?? '—'}</td>
+              <td class="mono">${o.totalTimeMs != null ? `${o.totalTimeMs.toLocaleString()} ms` : '—'}</td>
+              <td>${escapeHtml(formatBytesShort(o.responseSizeBytes))}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="footer-box">
+        <div><strong>Confidence: ${escapeHtml(report.confidenceAndLimitations.confidenceLevel.toUpperCase())}</strong> — ${escapeHtml(report.confidenceAndLimitations.reason)}</div>
+        <ul>
+          ${report.sourceMethodology.map((sm) => `<li><strong>${escapeHtml(sm.title)}:</strong> ${escapeHtml(sm.disclosure)}</li>`).join('')}
+          ${report.confidenceAndLimitations.limitations.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="watermark">NetShare Distributed Web Intelligence · ${escapeHtml(formatReportDate(report.generatedAt))}</div>
+</body>
+</html>`;
     return {
       contentType: 'text/html; charset=utf-8',
       filename: `${safeBase}.html`,

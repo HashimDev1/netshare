@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/authState";
 import { useCart } from "../context/cartState";
+import ThemeToggle from "../components/common/ThemeToggle";
 import axiosInstance from "../api/axiosInstance";
 import NotificationBell from "../components/common/NotificationBell";
 import "./ClientLayout.css";
@@ -424,8 +425,9 @@ function ClientLayout({
             </div>
           )}
 
-          {showAnyTopbarAction && (
+          {showAnyTopbarAction ? (
             <div className="client-topbar-right">
+              <ThemeToggle compact />
               {resolvedTopbarActions.submitTask && (
                 <Link to="/client/submit-task" className="client-topbar-cta">
                   <span>Submit Task</span>
@@ -547,6 +549,10 @@ function ClientLayout({
                   )}
                 </div>
               )}
+            </div>
+          ) : (
+            <div className="client-topbar-theme-only">
+              <ThemeToggle compact />
             </div>
           )}
         </header>

@@ -245,7 +245,7 @@ function UptimeMonitors() {
         {projects.length > 0 && (
           <section className="ps-monitor-panel" aria-label="Monitoring projects" style={{ marginBottom: 14 }}>
             <div className="ps-panel-header-row" style={{ marginBottom: 10 }}>
-              <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600, color: "#fff" }}>
+              <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600, color: "var(--ps-text-primary, #fff)" }}>
                 Monitoring Projects ({projects.length})
               </h2>
               {selectedProjectId !== "all" && (
@@ -269,7 +269,7 @@ function UptimeMonitors() {
                     onClick={() => setSelectedProjectId(isSelected ? "all" : String(proj._id))}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <strong style={{ color: "#fff", fontSize: 13.5 }}>{proj.name}</strong>
+                      <strong style={{ color: "var(--ps-text-primary, #fff)", fontSize: 13.5 }}>{proj.name}</strong>
                       <span className="ps-badge completed">{proj.activeMonitorCount}/{proj.monitorCount} active</span>
                     </div>
                     <div style={{ fontSize: 12, color: "var(--ps-text-muted)", marginTop: 6 }}>
@@ -455,7 +455,7 @@ function UptimeMonitors() {
         {confirmCancel && (
           <div className="ps-help-backdrop" role="dialog" aria-modal="true" onClick={() => setConfirmCancel(null)}>
             <div className="ps-help-dialog" onClick={(e) => e.stopPropagation()}>
-              <h2 style={{ margin: 0, fontSize: 17, color: "#ffffff" }}>Cancel uptime monitor?</h2>
+              <h2 style={{ margin: 0, fontSize: 17, color: "var(--ps-text-primary, #ffffff)" }}>Cancel uptime monitor?</h2>
               <p style={{ margin: 0, fontSize: 13, color: "var(--ps-text-muted)" }}>
                 Stop scheduled uptime checks on <strong>{confirmCancel.targetUrl}</strong> and refund unused reserved credits.
               </p>

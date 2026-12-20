@@ -8,6 +8,7 @@ import { useRegionAvailability } from "../../hooks/useRegionAvailability";
 import {
   formatRegionOptionLabel,
   getAvailableCountries,
+  isCloudServiceSupported,
   pickLiveTargetRegion,
 } from "../../utils/regionOptions";
 import {
@@ -73,6 +74,7 @@ export default function CreateEcommerceMonitor() {
   const [discoverBusy, setDiscoverBusy] = useState(false);
   const [discoveryResult, setDiscoveryResult] = useState(null);
   const [enabled, setEnabled] = useState(false);
+  const [cloudSupported, setCloudSupported] = useState(true);
   const [capabilityLoading, setCapabilityLoading] = useState(true);
   const [capabilityError, setCapabilityError] = useState("");
   const [perRun, setPerRun] = useState(null);
@@ -82,7 +84,8 @@ export default function CreateEcommerceMonitor() {
 
   const availableCountries = getAvailableCountries(availability.regions);
   const hasAvailableCountry = availableCountries.length > 0;
-  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion);
+  const hasExecutionCapacity = hasAvailableCountry || cloudSupported;
+  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion, { cloudSupported });
   const effectivePerRun = activeRegion ? perRun : null;
   const fieldErrors = useMemo(
     () => validateEcommerceInput({ ...form, targetRegion: activeRegion }),
@@ -99,6 +102,7 @@ export default function CreateEcommerceMonitor() {
       .then(([cap, walletResponse, projResponse]) => {
         if (!active) return;
         setEnabled(isEcommerceCreationEnabled(cap.data));
+        setCloudSupported(isCloudServiceSupported(cap.data, "ECOMMERCE_MONITOR"));
         const balance = walletResponse.data?.wallet?.balance;
         setWallet(Number.isFinite(balance) ? balance : null);
         setProjects(Array.isArray(projResponse.data?.projects) ? projResponse.data.projects : []);
@@ -347,7 +351,10 @@ export default function CreateEcommerceMonitor() {
 
               <label className="ec-field">
                 <span>Execution region</span>
-                <select value={activeRegion} onChange={change("targetRegion")} disabled={!hasAvailableCountry} aria-invalid={Boolean(fieldErrors.targetRegion)}>
+                <select value={activeRegion} onChange={change("targetRegion")} disabled={!hasExecutionCapacity} aria-invalid={Boolean(fieldErrors.targetRegion)}>
+                  {cloudSupported && (
+                    <option value="Cloud">NetShare Cloud (Direct Server)</option>
+                  )}
                   {availability.regions?.length ? (
                     availability.regions.map((country) => {
                       const value = country.countryName || country.region;
@@ -357,11 +364,11 @@ export default function CreateEcommerceMonitor() {
                         </option>
                       );
                     })
-                  ) : (
+                  ) : !cloudSupported ? (
                     <option value="">
                       {availability.loading ? "Checking live regions..." : "No active regions available"}
                     </option>
-                  )}
+                  ) : null}
                 </select>
                 {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
               </label>
@@ -585,7 +592,7 @@ export default function CreateEcommerceMonitor() {
               disabled={
                 capabilityLoading ||
                 !enabled ||
-                !hasAvailableCountry ||
+                !hasExecutionCapacity ||
                 !activeRegion ||
                 submitting ||
                 effectivePerRun == null ||

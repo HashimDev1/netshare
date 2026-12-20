@@ -24,7 +24,7 @@ export function ServiceHelpDialog({ open, title, sections = [], onClose }) {
     >
       <div className="ps-help-dialog" onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-          <h2 style={{ margin: 0, fontSize: 17, fontWeight: 650, color: "#ffffff" }}>
+          <h2 style={{ margin: 0, fontSize: 17, fontWeight: 650, color: "var(--ps-text-primary, #ffffff)" }}>
             {title || "How it works"}
           </h2>
           <button type="button" className="ps-btn-icon" onClick={onClose} aria-label="Close help">

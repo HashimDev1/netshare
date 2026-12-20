@@ -57,7 +57,7 @@ export default function NewInvestigationModal({
   });
 
   const effectiveTargetRegion = useMemo(
-    () => form.targetRegion || pickLiveTargetRegion(liveRegions, "") || (liveRegions?.[0]?.countryName || ""),
+    () => form.targetRegion || pickLiveTargetRegion(liveRegions, "", { cloudSupported: true }) || (liveRegions?.[0]?.countryName || "Cloud"),
     [form.targetRegion, liveRegions]
   );
 
@@ -103,7 +103,7 @@ export default function NewInvestigationModal({
       : [];
     const cleanUrl = form.startUrl.trim() || parsedSeeds[0] || "";
     const resolvedTitle = form.title.trim() || (cleanObjective.slice(0, 64) || "Research Project");
-    const regionValue = effectiveTargetRegion || "Pakistan";
+    const regionValue = effectiveTargetRegion || "Cloud";
 
     const payload = {
       title: resolvedTitle,
@@ -339,6 +339,7 @@ export default function NewInvestigationModal({
                       disabled={regionsLoading}
                     >
                       <option value="">{regionsLoading ? "Checking regions..." : "Auto / Available region"}</option>
+                      <option value="Cloud">NetShare Cloud (Direct Server)</option>
                       {(liveRegions || []).map((c) => (
                         <option key={c.countryCode || c.countryName} value={c.countryName || c.region}>
                           {formatRegionOptionLabel(c)}
@@ -360,6 +361,7 @@ export default function NewInvestigationModal({
                     disabled={regionsLoading}
                   >
                     <option value="">{regionsLoading ? "Checking regions..." : "Auto / Available region"}</option>
+                      <option value="Cloud">NetShare Cloud (Direct Server)</option>
                     {(liveRegions || []).map((c) => (
                       <option key={c.countryCode || c.countryName} value={c.countryName || c.region}>
                         {formatRegionOptionLabel(c)}
@@ -498,6 +500,7 @@ export default function NewInvestigationModal({
                   disabled={regionsLoading}
                 >
                   <option value="">{regionsLoading ? "Checking regions..." : "Auto / Available region"}</option>
+                      <option value="Cloud">NetShare Cloud (Direct Server)</option>
                   {(liveRegions || []).map((c) => (
                     <option key={c.countryCode || c.countryName} value={c.countryName || c.region}>
                       {formatRegionOptionLabel(c)}
@@ -566,6 +569,7 @@ export default function NewInvestigationModal({
                   disabled={regionsLoading}
                 >
                   <option value="">{regionsLoading ? "Checking regions..." : "Auto / Available region"}</option>
+                      <option value="Cloud">NetShare Cloud (Direct Server)</option>
                   {(liveRegions || []).map((c) => (
                     <option key={c.countryCode || c.countryName} value={c.countryName || c.region}>
                       {formatRegionOptionLabel(c)}

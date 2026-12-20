@@ -268,17 +268,17 @@ describe('Phase 13A regional uptime monitoring', () => {
     const ctx = await newClient({ withVerifiedNode: false });
     const { user, wallet, monitors } = ctx;
 
-    await expect(createRegionalUptimeMonitor({ clientId: user._id, input: input({ targetRegion: 'France' }), idempotencyKey: 'p13a-no-nodes-fr' }))
+    await expect(createRegionalUptimeMonitor({ clientId: user._id, input: input({ targetRegion: 'France', executionMode: 'node' }), idempotencyKey: 'p13a-no-nodes-fr' }))
       .rejects.toMatchObject({ status: 400, code: 'REGION_UNAVAILABLE' });
     expect((await Wallet.findById(wallet._id)).balance).toBe(100);
 
     await attachVerifiedNode(ctx, { countryCode: 'DE', countryName: 'Germany', verified: false });
     await attachVerifiedNode(ctx, { countryCode: 'DE', countryName: 'Germany', verified: true, expired: true });
-    await expect(createRegionalUptimeMonitor({ clientId: user._id, input: input({ targetRegion: 'Germany' }), idempotencyKey: 'p13a-unverified-de' }))
+    await expect(createRegionalUptimeMonitor({ clientId: user._id, input: input({ targetRegion: 'Germany', executionMode: 'node' }), idempotencyKey: 'p13a-unverified-de' }))
       .rejects.toMatchObject({ status: 400, code: 'REGION_UNAVAILABLE' });
 
     await attachVerifiedNode(ctx, { countryCode: 'CA', countryName: 'Canada' });
-    const created = await createRegionalUptimeMonitor({ clientId: user._id, input: input({ targetRegion: 'CA' }), idempotencyKey: 'p13a-verified-ca' });
+    const created = await createRegionalUptimeMonitor({ clientId: user._id, input: input({ targetRegion: 'CA', executionMode: 'node' }), idempotencyKey: 'p13a-verified-ca' });
     monitors.push({ _id: created.monitor._id });
     expect(created.monitor.targetRegion).toBe('Canada');
   });

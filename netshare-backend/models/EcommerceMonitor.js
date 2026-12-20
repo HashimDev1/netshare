@@ -29,6 +29,7 @@ const ecommerceMonitorSchema = new mongoose.Schema({
   productKey: { type: String, trim: true, maxlength: 180, default: null },
   productUrl: { type: String, required: true, maxlength: 2048 },
   targetRegion: { type: String, required: true, trim: true, maxlength: 80 },
+  executionMode: { type: String, enum: ['auto', 'cloud', 'node'], default: 'auto' },
   priceFieldPath: { type: String, required: true, maxlength: 256 },
   stockFieldPath: { type: String, default: null, maxlength: 256 },
   currency: { type: String, required: true, match: /^[A-Z]{3}$/ },

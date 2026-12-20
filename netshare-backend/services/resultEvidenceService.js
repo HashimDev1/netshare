@@ -226,6 +226,10 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
   const accessibilityReport = accessibilitySummary?.report || null;
   const localizationSummary = serviceName === 'localization_testing' ? buildLocalizationSummary(executions) : null;
   const errorText = detail.error || (['failed', 'cancelled'].includes(task.status) ? task.resultSummary?.message : null) || null;
+  const executionSource = result?.executionSource || task?.executionSource || 'node';
+  const sourceRuntimeLabel = executionSource === 'cloud'
+    ? 'NetShare Cloud'
+    : (executionSource === 'external' ? 'external probe' : 'Android');
   const warnings = [
     ...(accessibilitySummary?.issues || []),
     ...(localizationSummary?.warnings || []),
@@ -233,8 +237,8 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
     ...(localizationSummary?.limitations || []),
     ...(serviceName === 'performance_testing' && latencies.length > 0
       ? [hasSocketBreakdown
-        ? 'Measures Android HTTP/socket timings (DNS, TCP, TLS, TTFB, download) over active tunnel — does not represent full browser page load or Web Vitals.'
-        : 'Measures Android HttpClient request timings over active tunnel — DNS/TCP/TLS socket isolation not recorded on this run, and does not represent browser Web Vitals.']
+        ? `Measures ${sourceRuntimeLabel} HTTP/socket timings (DNS, TCP, TLS, TTFB, download) — does not represent full browser page load or Web Vitals.`
+        : `Measures ${sourceRuntimeLabel} HTTP request timings — DNS/TCP/TLS socket isolation not recorded on this run, and does not represent browser Web Vitals.`]
       : []),
   ];
   const status = !result
@@ -243,7 +247,6 @@ export function summarizeResult(task, result, { includeObservedNodeIp = false } 
   const httpStatus = executions.length ? executions.at(-1).statusCode : typed?.httpStatus ?? detail.httpStatus ?? (result?.sslCheck ? (result.sslCheck.trusted ? 200 : 0) : null);
 
   const observations = normalizeTaskObservations(task, result);
-  const executionSource = result?.executionSource || task?.executionSource || 'node';
   const providerIdentity = result?.providerIdentity || task?.externalProvider || (executionSource === 'cloud' ? 'netshare-cloud' : 'android-node');
 
   return {

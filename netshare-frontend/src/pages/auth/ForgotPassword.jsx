@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Sun, ArrowUpRight, CheckCircle2 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import { savePendingVerification } from "../../context/authSessionHelpers";
+import ThemeToggle from "../../components/common/ThemeToggle";
 import "./Register.css";
 
 function ForgotPassword() {
@@ -79,11 +80,14 @@ function ForgotPassword() {
             <span className="ps-brand-name">NetShare</span>
           </Link>
 
-          <Link to="/login" className="ps-nav-link">
-            <Sun size={14} className="ps-nav-sun" />
-            <span>Back to Login</span>
-            <ArrowUpRight size={13} className="ps-nav-arrow" />
-          </Link>
+          <div className="ps-header-actions">
+            <ThemeToggle compact />
+            <Link to="/login" className="ps-nav-link">
+              <Sun size={14} className="ps-nav-sun" />
+              <span>Back to Login</span>
+              <ArrowUpRight size={13} className="ps-nav-arrow" />
+            </Link>
+          </div>
         </div>
       </header>
 

@@ -24,7 +24,124 @@ import {
   sanitizeHtmlForPreview,
 } from "./publicDataFetchView";
 import JsonStructuredViewer from "../../components/client/JsonStructuredViewer";
-import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
+import { downloadCsv } from "./monitorExport";
+
+function JsonDatasetPreview({ rawText, query, taskId, sourceUrl, executedAt }) {
+  const analysis = useMemo(() => {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText || "");
+    } catch {
+      return null;
+    }
+    let rows = null;
+    let pathLabel = "root";
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((r) => r && typeof r === "object" && !Array.isArray(r))) {
+      rows = parsed;
+    } else if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (Array.isArray(v) && v.length > 0 && v.every((r) => r && typeof r === "object" && !Array.isArray(r))) {
+          rows = v;
+          pathLabel = k;
+          break;
+        }
+      }
+    }
+    if (!rows || rows.length === 0) return null;
+
+    const fieldSet = new Set();
+    for (const row of rows.slice(0, 200)) {
+      Object.keys(row).forEach((k) => fieldSet.add(k));
+    }
+    const fields = [...fieldSet].slice(0, 12);
+    const seen = new Set();
+    let duplicates = 0;
+    let missingCells = 0;
+    for (const row of rows) {
+      const sig = JSON.stringify(row);
+      if (seen.has(sig)) duplicates += 1;
+      else seen.add(sig);
+      for (const f of fields) {
+        const v = row[f];
+        if (v === null || v === undefined || v === "") missingCells += 1;
+      }
+    }
+    const totalCells = rows.length * Math.max(1, fields.length);
+    const completenessPct = Math.round(((totalCells - missingCells) / Math.max(1, totalCells)) * 100);
+    return { rows, pathLabel, fields, duplicates, missingCells, completenessPct };
+  }, [rawText]);
+
+  if (!analysis) return null;
+  const q = String(query || "").trim().toLowerCase();
+  const visible = q
+    ? analysis.rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q))
+    : analysis.rows;
+
+  const formatCell = (val) => {
+    if (val === null || val === undefined || val === "") return "—";
+    if (typeof val === "object") {
+      const s = JSON.stringify(val);
+      return s.length > 60 ? `${s.slice(0, 57)}…` : s;
+    }
+    const s = String(val);
+    return s.length > 80 ? `${s.slice(0, 77)}…` : s;
+  };
+
+  const handleExportDatasetCsv = () => {
+    downloadCsv(
+      `netshare-dataset-${taskId || "fetch"}.csv`,
+      analysis.fields,
+      analysis.rows.map((r) => analysis.fields.map((f) => (typeof r[f] === "object" && r[f] !== null ? JSON.stringify(r[f]) : (r[f] ?? ""))))
+    );
+  };
+
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <div className="ns-vis-severity-strip" style={{ alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <span className="ns-vis-sev-pill tone-good"><strong>{analysis.rows.length}</strong> Records ({analysis.pathLabel})</span>
+          <span className="ns-vis-sev-pill tone-neutral"><strong>{analysis.fields.length}</strong> Fields</span>
+          <span className={`ns-vis-sev-pill tone-${analysis.completenessPct >= 90 ? "good" : "warn"}`}><strong>{analysis.completenessPct}%</strong> Complete</span>
+          {analysis.missingCells > 0 && <span className="ns-vis-sev-pill tone-warn"><strong>{analysis.missingCells}</strong> Missing values</span>}
+          {analysis.duplicates > 0 && <span className="ns-vis-sev-pill tone-warn"><strong>{analysis.duplicates}</strong> Duplicates</span>}
+        </div>
+        <button type="button" className="ps-btn-dark" style={{ height: 30, fontSize: 12 }} onClick={handleExportDatasetCsv}>
+          <Download size={13} /> Export Dataset CSV
+        </button>
+      </div>
+      {(sourceUrl || executedAt) && (
+        <div style={{ fontSize: 11.5, color: "var(--ps-text-muted)", marginBottom: 8 }}>
+          {sourceUrl ? <>Source: {sourceUrl}</> : null}
+          {sourceUrl && executedAt ? " · " : null}
+          {executedAt ? <>Extracted: {executedAt}</> : null}
+        </div>
+      )}
+      <div className="ps-pf-table-wrap" style={{ maxHeight: 380, overflow: "auto" }}>
+        <table className="ps-pf-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              {analysis.fields.map((f) => <th key={f}>{f}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {visible.slice(0, 50).map((row, idx) => (
+              <tr key={idx}>
+                <td>{idx + 1}</td>
+                {analysis.fields.map((f) => <td key={f}>{formatCell(row[f])}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {visible.length > 50 && (
+        <p className="ns-vis-note" style={{ marginTop: 6 }}>
+          Showing first 50 of {visible.length} matching records. Export CSV to download the full dataset.
+        </p>
+      )}
+    </div>
+  );
+}
 
 const FONT_SIZES = [
   { key: "sm", label: "S" },
@@ -378,8 +495,6 @@ export default function PublicFetchViewer({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const [relatedPages, setRelatedPages] = useState([]);
-
   const scrollToHeading = (anchorId) => {
     const rootEl = readerContainerRef.current;
     if (!rootEl || !anchorId) return;
@@ -433,31 +548,20 @@ export default function PublicFetchViewer({
         )}
       </div>
 
-      {task?._id && publicFetch.state === "ready" && (
-        <div style={{ marginTop: 14 }}>
-          <ServiceAiInsightCard
-            serviceType="PUBLIC_DATA_FETCH"
-            targetId={task._id}
-            title="AI Document Summary &amp; Related Pages"
-            placeholder="Ask about this document's extracted text, links, or related pages..."
-            onInsightLoaded={(ins) => {
-              if (Array.isArray(ins?.relatedPages)) setRelatedPages(ins.relatedPages);
-            }}
-          />
+      <details className="ns-report-advanced" style={{ marginTop: 14 }}>
+        <summary>Fetch timing &amp; connection metadata</summary>
+        <div className="ps-public-fetch-metadata" style={{ marginTop: 10 }}>
+          <div><span>HTTP status</span><strong>{val(publicFetch.httpStatus)}</strong></div>
+          <div><span>Content type</span><strong>{val(publicFetch.contentType)}</strong></div>
+          <div><span>Response size</span><strong>{formatBytesHuman(publicFetch.responseSizeBytes)}</strong></div>
+          <div><span>Target region</span><strong>{val(task.targetRegion)}</strong></div>
+          <div><span>Node region</span><strong>{val(publicFetch.nodeRegion || detail.nodeRegion || task.assignedNodeId?.region)}</strong></div>
+          <div><span>Executed</span><strong>{val(publicFetch.executedAt)}</strong></div>
+          <div><span>Time to first byte</span><strong>{publicFetch.ttfbMs == null ? "Not measured" : `${publicFetch.ttfbMs} ms`}</strong></div>
+          <div><span>Total response time</span><strong>{publicFetch.totalTimeMs == null ? "Not measured" : `${publicFetch.totalTimeMs} ms`}</strong></div>
+          <div className="ps-public-fetch-url"><span>Final URL</span><strong>{val(publicFetch.finalUrl)}</strong></div>
         </div>
-      )}
-
-      <div className="ps-public-fetch-metadata">
-        <div><span>HTTP status</span><strong>{val(publicFetch.httpStatus)}</strong></div>
-        <div><span>Content type</span><strong>{val(publicFetch.contentType)}</strong></div>
-        <div><span>Response size</span><strong>{formatBytesHuman(publicFetch.responseSizeBytes)}</strong></div>
-        <div><span>Target region</span><strong>{val(task.targetRegion)}</strong></div>
-        <div><span>Node region</span><strong>{val(publicFetch.nodeRegion || detail.nodeRegion || task.assignedNodeId?.region)}</strong></div>
-        <div><span>Executed</span><strong>{val(publicFetch.executedAt)}</strong></div>
-        <div><span>Time to first byte</span><strong>{publicFetch.ttfbMs == null ? "Not measured" : `${publicFetch.ttfbMs} ms`}</strong></div>
-        <div><span>Total response time</span><strong>{publicFetch.totalTimeMs == null ? "Not measured" : `${publicFetch.totalTimeMs} ms`}</strong></div>
-        <div className="ps-public-fetch-url"><span>Final URL</span><strong>{val(publicFetch.finalUrl)}</strong></div>
-      </div>
+      </details>
 
       {publicFetch.state === "ready" ? (
         <>
@@ -773,6 +877,13 @@ export default function PublicFetchViewer({
 
           {isJson && activeMode === "formatted" && (
             <div style={{ marginTop: 8 }}>
+              <JsonDatasetPreview
+                rawText={publicFetch.content}
+                query={searchTerm}
+                taskId={taskId}
+                sourceUrl={publicFetch.finalUrl || task?.targetUrl || ""}
+                executedAt={publicFetch.executedAt || ""}
+              />
               {doc?.kind === "json" && (
                 <div className="ps-pf-eyebrow" style={{ marginBottom: 12 }}>
                   <span className="ps-pf-pill">JSON ({doc.rootType})</span>
@@ -793,7 +904,7 @@ export default function PublicFetchViewer({
           {activeMode === "source" && (
             <div>
               <details open>
-                <summary style={{ cursor: "pointer", fontSize: 12.5, color: "#94a3b8", marginBottom: 8 }}>
+                <summary style={{ cursor: "pointer", fontSize: 12.5, color: "var(--ps-text-muted)", marginBottom: 8 }}>
                   Advanced Details (Raw Source Text)
                 </summary>
                 <pre className="ps-public-fetch-content" aria-label="Fetched response text">
@@ -803,45 +914,6 @@ export default function PublicFetchViewer({
             </div>
           )}
 
-          {relatedPages.length > 0 && (
-            <div style={{ marginTop: 18, padding: 14, borderRadius: 10, background: "var(--ps-card-bg)", border: "1px solid var(--ps-card-border)" }}>
-              <strong style={{ display: "block", fontSize: 13.5, color: "var(--ps-text-primary)", marginBottom: 8 }}>
-                Related Collected Pages ({relatedPages.length})
-              </strong>
-              <div style={{ display: "grid", gap: 8 }}>
-                {relatedPages.map((rp) => {
-                  const inner = (
-                    <>
-                      <div style={{ minWidth: 0 }}>
-                        <strong style={{ color: "var(--ps-text-primary)" }}>{rp.title}</strong>
-                        <div style={{ color: "var(--ps-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rp.url}</div>
-                      </div>
-                      <span className="ps-badge completed">{rp.sameDomain ? "Same Domain" : rp.serviceType}</span>
-                    </>
-                  );
-                  const rowStyle = {
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 10,
-                    fontSize: 12.5,
-                    borderBottom: "1px solid var(--ps-border-subtle)",
-                    paddingBottom: 6,
-                    textDecoration: "none",
-                  };
-                  return rp.openPath ? (
-                    <Link key={`${rp.sourceKind}-${rp.id}`} to={rp.openPath} style={rowStyle}>
-                      {inner}
-                    </Link>
-                  ) : (
-                    <a key={`${rp.sourceKind}-${rp.id}`} href={rp.url} target="_blank" rel="noopener noreferrer" style={rowStyle}>
-                      {inner}
-                    </a>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </>
       ) : (
         <div className={`ps-public-fetch-state is-${publicFetch.state}`} role="status">

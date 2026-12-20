@@ -23,6 +23,7 @@ const contentChangeMonitorSchema = new mongoose.Schema({
   // Target configuration
   targetUrl:        { type: String, required: true, maxlength: 2048 },
   targetRegion:     { type: String, required: true, trim: true, maxlength: 80 },
+  executionMode:    { type: String, enum: ['auto', 'cloud', 'node'], default: 'auto' },
   objectiveCategory:{
     type: String,
     enum: [

@@ -53,6 +53,11 @@ const researchProjectSchema = new mongoose.Schema(
       trim: true,
       maxlength: 80,
     },
+    executionMode: {
+      type: String,
+      enum: ['auto', 'cloud', 'node'],
+      default: 'auto',
+    },
     collectionMode: {
       type: String,
       enum: ['controlled', 'automatic'],

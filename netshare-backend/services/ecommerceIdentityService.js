@@ -461,7 +461,9 @@ export const buildPriceComparisonGroups = (monitors = [], { excludeStale = true,
     const reference = group.listings[0];
     const annotatedListings = group.listings.map((item, idx) => {
       const autoMatch = idx === 0
-        ? { matchStatus: item.matchStatus === 'different' ? 'different' : 'verified', confidence: 100, reason: 'Primary reference listing' }
+        ? (item.matchStatus === 'different'
+          ? { matchStatus: 'different', confidence: item.matchConfidence ?? 0, reason: item.matchReason || 'Marked as different product' }
+          : { matchStatus: 'verified', confidence: 100, reason: 'Primary reference listing' })
         : evaluateListingMatch(reference, item);
       const effectiveMatchStatus = item.matchReviewedByClient && item.matchStatus
         ? item.matchStatus
@@ -501,6 +503,8 @@ export const buildPriceComparisonGroups = (monitors = [], { excludeStale = true,
         lowestHistoricalPriceMinorUnits: item.lowestObservedPriceMinorUnits ?? item.currentPriceMinorUnits ?? null,
         lowestHistoricalAt: item.lowestObservedAt || item.lastObservedAt || null,
         stockAvailable: typeof item.stockAvailable === 'boolean' ? item.stockAvailable : null,
+        availabilityLabel: item.stockAvailable === true ? 'In Stock' : item.stockAvailable === false ? 'Out of Stock' : 'Unverified',
+        stockVerificationStatus: typeof item.stockAvailable === 'boolean' ? 'verified' : 'unverified',
         lastObservedAt: item.lastObservedAt || null,
         lastFailureCategory: item.lastFailureCategory || null,
         isStale: item.isStale,

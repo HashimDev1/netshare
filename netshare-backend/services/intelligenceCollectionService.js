@@ -14,6 +14,7 @@ import { deductCredits, refundCredits } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
+import { resolveExecutionRegionAndSource } from './unifiedExecutionService.js';
 import { enqueueTask } from './taskQueueService.js';
 import { PUBLIC_DATA_FETCH } from './publicDataFetchService.js';
 import {
@@ -167,9 +168,20 @@ export const createResearchProject = async ({ clientId, body }) => {
   }
   const urlCheck = validatedSeeds[0];
 
-  const country = resolveSupportedCountry(body?.targetRegion || 'Pakistan');
-  if (!country) throw fail('A supported execution region is required.');
-  const regionName = country.countryName;
+  const rawRegionInput = String(body?.targetRegion || '').trim();
+  const executionMode = ['auto', 'cloud', 'node'].includes(String(body?.executionMode || 'auto').trim().toLowerCase())
+    ? String(body?.executionMode || 'auto').trim().toLowerCase()
+    : 'auto';
+  let regionName = 'Cloud';
+  if (rawRegionInput && rawRegionInput.toLowerCase() !== 'cloud') {
+    const country = resolveSupportedCountry(rawRegionInput);
+    if (!country) throw fail('A supported execution region is required.');
+    regionName = country.countryName;
+  } else if (!rawRegionInput && (!config.hybrid?.cloudExecutionEnabled || executionMode === 'node')) {
+    const fallbackCountry = resolveSupportedCountry('Pakistan');
+    if (!fallbackCountry) throw fail('A supported execution region is required.');
+    regionName = fallbackCountry.countryName;
+  }
 
   const researchMode = ['single_page', 'multi_url', 'objective_research'].includes(body?.researchMode)
     ? body.researchMode
@@ -247,7 +259,11 @@ export const createResearchProject = async ({ clientId, body }) => {
         title,
       });
 
-  const perPageQuote = await estimateTaskPrice({ targetRegion: regionName, executionLimit: 1 });
+  const perPageQuote = await estimateTaskPrice({
+    targetRegion: regionName,
+    executionLimit: 1,
+    executionMode: regionName === 'Cloud' || executionMode === 'cloud' ? 'cloud' : executionMode,
+  });
   const perPageCredits = Math.max(1, Number(perPageQuote?.quote?.totalCredits ?? 8));
 
   const project = await runTransaction(async (session) => {
@@ -262,6 +278,7 @@ export const createResearchProject = async ({ clientId, body }) => {
       allowedDomains,
       excludedPatterns,
       targetRegion: regionName,
+      executionMode,
       collectionMode,
       researchMode,
       objectiveType,
@@ -374,7 +391,17 @@ export const queueAndDispatchFrontierItems = async ({
   const project = await ResearchProject.findOne({ _id: projectId, clientId, deletedAt: null });
   if (!project) throw fail('Research project not found.', 404, 'PROJECT_NOT_FOUND');
 
-  const priceRes = await estimateTaskPrice({ targetRegion: project.targetRegion, executionLimit: 1 });
+  const resolvedExec = await resolveExecutionRegionAndSource({
+    targetRegion: project.targetRegion || 'Cloud',
+    executionMode: project.executionMode || 'auto',
+    serviceType: PUBLIC_DATA_FETCH,
+  });
+
+  const priceRes = await estimateTaskPrice({
+    targetRegion: resolvedExec.targetRegion,
+    executionLimit: 1,
+    executionMode: resolvedExec.executionSource,
+  });
   const unitCost = Math.max(1, Number(priceRes?.quote?.totalCredits ?? 8));
   const pricingVersion = priceRes?.quote?.version || 'rule-v1';
 
@@ -570,7 +597,6 @@ export const queueAndDispatchFrontierItems = async ({
           });
 
       if (!regionChecked) {
-        await ensureRegionAvailable(lockedProject.targetRegion);
         regionChecked = true;
       }
 
@@ -591,7 +617,9 @@ export const queueAndDispatchFrontierItems = async ({
         targetUrl: item.url,
         method: 'GET',
         serviceType,
-        targetRegion: lockedProject.targetRegion,
+        targetRegion: resolvedExec.targetRegion,
+        executionSource: resolvedExec.executionSource,
+        requestedExecutionMode: lockedProject.executionMode || 'auto',
         executionLimit: 1,
         maxPageBytes: lockedProject.maxPageBytes,
         estimatedCost: unitCost,
@@ -818,6 +846,7 @@ export const queueAndDispatchProjectServiceTask = async ({
   serviceType,
   targetUrl,
   targetRegion = null,
+  executionMode = null,
   browserPageInspect = null,
 }) => {
   const ALLOWED_SERVICE_AUDIT_TYPES = ['performance_testing', 'accessibility_testing', 'localization_testing'];
@@ -873,13 +902,19 @@ export const queueAndDispatchProjectServiceTask = async ({
     await validateSslCheckTarget(urlCheck.url);
   }
 
-  const effectiveRegion = resolveSupportedCountry(targetRegion || project?.targetRegion || 'Pakistan')?.countryName
-    || targetRegion
-    || project?.targetRegion
-    || 'Pakistan';
-  await ensureRegionAvailable(effectiveRegion);
+  const resolvedExec = await resolveExecutionRegionAndSource({
+    targetRegion: targetRegion || project?.targetRegion || 'Cloud',
+    executionMode: executionMode || project?.executionMode || 'auto',
+    serviceType,
+  });
+  const effectiveRegion = resolvedExec.targetRegion;
 
-  const pricingRes = await estimateTaskPrice({ targetRegion: effectiveRegion, executionLimit: 1 });
+  const pricingRes = await estimateTaskPrice({
+    targetRegion: effectiveRegion,
+    executionLimit: 1,
+    serviceType,
+    executionMode: resolvedExec.executionSource,
+  });
   const unitCost = Math.max(1, Number(pricingRes?.quote?.totalCredits ?? 8));
   const pricingVersion = pricingRes?.quote?.pricingVersion || 'pricing-v1';
 
@@ -938,6 +973,8 @@ export const queueAndDispatchProjectServiceTask = async ({
       serviceType,
       ...(normalizedInspectOptions ? { browserPageInspect: normalizedInspectOptions } : {}),
       targetRegion: effectiveRegion,
+      executionSource: resolvedExec.executionSource,
+      requestedExecutionMode: resolvedExec.executionMode,
       executionLimit: 1,
       estimatedCost: unitCost,
       pricingSnapshot: { version: pricingVersion, unitCost, ...(lockedProject ? { projectId: String(lockedProject._id) } : {}) },

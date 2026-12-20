@@ -5,6 +5,7 @@ import axiosInstance from "../../api/axiosInstance";
 import { useAuth } from "../../context/authState";
 import { getAuthorizedHomeRoute, savePendingVerification } from "../../context/authSessionHelpers";
 import AndroidDownloadModal from "../../components/common/AndroidDownloadModal";
+import ThemeToggle from "../../components/common/ThemeToggle";
 import "./Register.css";
 
 function Register() {
@@ -150,11 +151,14 @@ function Register() {
             <span className="ps-brand-name">NetShare</span>
           </Link>
 
-          <Link to="/" className="ps-nav-link">
-            <Sun size={14} className="ps-nav-sun" />
-            <span>Back to netshare.io</span>
-            <ArrowUpRight size={13} className="ps-nav-arrow" />
-          </Link>
+          <div className="ps-header-actions">
+            <ThemeToggle compact />
+            <Link to="/" className="ps-nav-link">
+              <Sun size={14} className="ps-nav-sun" />
+              <span>Back to netshare.io</span>
+              <ArrowUpRight size={13} className="ps-nav-arrow" />
+            </Link>
+          </div>
         </div>
       </header>
 

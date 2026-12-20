@@ -34,6 +34,10 @@ import { estimateTaskPrice } from './pricingService.js';
 import { validateTarget } from './targetValidationService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
+import {
+  resolveExecutionRegionAndSource,
+  resolveScheduledTaskExecution,
+} from './unifiedExecutionService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import config from '../config/env.js';
 import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
@@ -383,7 +387,7 @@ export const isContentChangeMonitorExecutable = () =>
 const ALLOWED_SUBMISSION_FIELDS = new Set([
   'targetUrl', 'targetRegion', 'intervalMinutes', 'maxRuns', 'creditBudget',
   'objective', 'objectiveCategory', 'alertOnCategories', 'sectionSelector',
-  'sensitivity', 'watchKeywords', 'alertPreferences', 'name', 'projectId',
+  'sensitivity', 'watchKeywords', 'alertPreferences', 'name', 'projectId', 'executionMode',
 ]);
 
 export const validateContentChangeMonitorSubmission = input => {
@@ -411,12 +415,21 @@ export const validateContentChangeMonitorSubmission = input => {
     throw fail('Monitor targets must use http:// or https:// protocol');
   }
 
-  if (typeof targetRegion !== 'string' || !targetRegion.trim() || targetRegion.trim().length > 80) {
+  const rawRegionTrimmed = typeof targetRegion === 'string' ? targetRegion.trim() : '';
+  if (!rawRegionTrimmed || rawRegionTrimmed.length > 80) {
     throw fail('Target region must be between 1 and 80 characters');
   }
-  const country = resolveSupportedCountry(targetRegion);
-  if (!country) throw fail('Target region is not supported');
-  const region = country.countryName;
+  let region;
+  if (rawRegionTrimmed.toLowerCase() === 'cloud') {
+    region = 'Cloud';
+  } else {
+    const country = resolveSupportedCountry(rawRegionTrimmed);
+    if (!country) throw fail('Target region is not supported');
+    region = country.countryName;
+  }
+  const cleanExecMode = ['auto', 'cloud', 'node'].includes(String(input.executionMode || 'auto').trim().toLowerCase())
+    ? String(input.executionMode || 'auto').trim().toLowerCase()
+    : 'auto';
 
   if (
     !Number.isInteger(intervalMinutes) ||
@@ -457,6 +470,7 @@ export const validateContentChangeMonitorSubmission = input => {
   return {
     targetUrl: parsed.toString(),
     targetRegion: region,
+    executionMode: cleanExecMode,
     intervalMinutes,
     maxRuns,
     creditBudget,
@@ -543,9 +557,19 @@ export const createContentChangeMonitor = async ({ clientId, input, idempotencyK
   }
   const requestHash = crypto.createHash('sha256').update(JSON.stringify(submission)).digest('hex');
   await validateContentChangeMonitorTarget(submission.targetUrl);
-  await ensureRegionAvailable(submission.targetRegion);
+  const resolvedExec = await resolveExecutionRegionAndSource({
+    targetRegion: submission.targetRegion,
+    executionMode: submission.executionMode,
+    serviceType: CONTENT_CHANGE_MONITOR,
+  });
+  submission.targetRegion = resolvedExec.targetRegion;
+  submission.executionMode = resolvedExec.executionMode;
 
-  const pricing = await estimateTaskPrice({ targetRegion: submission.targetRegion, executionLimit: 1 });
+  const pricing = await estimateTaskPrice({
+    targetRegion: submission.targetRegion,
+    executionLimit: 1,
+    executionMode: resolvedExec.executionSource,
+  });
   const perRunCredits = pricing.quote.totalCredits;
 
   if (submission.creditBudget < perRunCredits) {
@@ -626,6 +650,14 @@ export const createContentChangeMonitor = async ({ clientId, input, idempotencyK
  */
 export const scheduleNextContentChangeRun = async (monitorId, now = new Date()) => {
   ensureContentChangeMonitorEnabled();
+  const preCandidate = await ContentChangeMonitor.findById(monitorId).select('targetRegion executionMode').lean();
+  const resolvedExec = preCandidate
+    ? await resolveScheduledTaskExecution({
+        targetRegion: preCandidate.targetRegion,
+        executionMode: preCandidate.executionMode || 'auto',
+        serviceType: CONTENT_CHANGE_MONITOR,
+      })
+    : { executionSource: 'node', targetRegion: 'Pakistan' };
   const taskId = new mongoose.Types.ObjectId();
   return runTransaction(async session => {
     const candidate = await ContentChangeMonitor.findOne({
@@ -691,7 +723,9 @@ export const scheduleNextContentChangeRun = async (monitorId, now = new Date()) 
       targetUrl: monitor.targetUrl,
       method: 'GET',
       serviceType: 'PUBLIC_DATA_FETCH',
-      targetRegion: monitor.targetRegion,
+      targetRegion: resolvedExec.targetRegion || monitor.targetRegion,
+      executionSource: resolvedExec.executionSource,
+      requestedExecutionMode: monitor.executionMode || 'auto',
       executionLimit: 1,
       estimatedCost: costCredits,
       pricingSnapshot: monitor.pricingSnapshot,
@@ -704,7 +738,7 @@ export const scheduleNextContentChangeRun = async (monitorId, now = new Date()) 
       monitorId: monitor._id,
       sequence,
       taskId: task._id,
-      region: monitor.targetRegion,
+      region: resolvedExec.targetRegion || monitor.targetRegion,
       costCredits,
       scheduledAt: now,
       status: 'queued',
@@ -1311,11 +1345,17 @@ export const createContentChangeProject = async ({ clientId, input, idempotencyK
     await validateContentChangeMonitorTarget(urlStr);
   }
   const normalizedRegions = [];
+  const regionSources = new Map();
   for (const rawRegion of cleanRegionsInput) {
-    const country = resolveSupportedCountry(rawRegion);
-    if (!country) throw fail(`Unsupported region: ${rawRegion}`);
-    await ensureRegionAvailable(country.countryName);
-    if (!normalizedRegions.includes(country.countryName)) normalizedRegions.push(country.countryName);
+    const resolved = await resolveExecutionRegionAndSource({
+      targetRegion: rawRegion,
+      executionMode: 'auto',
+      serviceType: CONTENT_CHANGE_MONITOR,
+    });
+    if (!normalizedRegions.includes(resolved.targetRegion)) {
+      normalizedRegions.push(resolved.targetRegion);
+      regionSources.set(resolved.targetRegion, resolved.executionSource);
+    }
   }
 
   const safeInterval = Number.parseInt(intervalMinutes, 10);
@@ -1334,7 +1374,11 @@ export const createContentChangeProject = async ({ clientId, input, idempotencyK
 
   const regionQuotes = new Map();
   for (const reg of normalizedRegions) {
-    const p = await estimateTaskPrice({ targetRegion: reg, executionLimit: 1 });
+    const p = await estimateTaskPrice({
+      targetRegion: reg,
+      executionLimit: 1,
+      executionMode: regionSources.get(reg) || 'auto',
+    });
     regionQuotes.set(reg, p);
   }
   const specs = [];

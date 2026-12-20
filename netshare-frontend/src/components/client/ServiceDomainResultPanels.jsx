@@ -42,7 +42,7 @@ export default function ServiceDomainResultPanels({ task, result }) {
             <div className="ps-meta-item">
               <span className="ps-meta-label">AVAILABILITY</span>
               <span className="ps-meta-value">
-                {ecom.stockAvailable === true ? "In Stock" : ecom.stockAvailable === false ? "Out of Stock" : "Unlisted"}
+                {ecom.stockAvailable === true ? "In Stock" : ecom.stockAvailable === false ? "Out of Stock" : "Unverified"}
               </span>
             </div>
             <div className="ps-meta-item">

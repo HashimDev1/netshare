@@ -27,7 +27,7 @@ export function EvidenceChart({ rows = [], valueKey = 'latencyMs', label = 'Resp
   </figure>;
 }
 
-export function ResultEvidence({ task, evidence }) {
+export function ResultEvidence({ task, evidence, hideSummaryStrip = false }) {
   if (!evidence) return <section className="ev-panel">No normalized result evidence was returned by the API. Refresh after updating the backend.</section>;
   const isDemo = evidence.origin?.kind === 'demo';
   const metrics = evidence.metrics || {};
@@ -35,16 +35,20 @@ export function ResultEvidence({ task, evidence }) {
   const tun = evidence.tun || {};
   const code = evidence.httpStatus;
   return <div className="ev-stack">
-    <div className="ev-source"><span className="ev-source-dot" />{evidence.origin?.label || 'Persisted execution record'}<span>{evidence.recordedAt ? `${isDemo ? 'Sample timestamp' : 'Recorded'} ${displayDate(evidence.recordedAt)}` : 'No result recorded'}</span></div>
+    {!hideSummaryStrip && (
+      <div className="ev-source"><span className="ev-source-dot" />{evidence.origin?.label || 'Persisted execution record'}<span>{evidence.recordedAt ? `${isDemo ? 'Sample timestamp' : 'Recorded'} ${displayDate(evidence.recordedAt)}` : 'No result recorded'}</span></div>
+    )}
     {!evidence.hasResult ? <section className="ev-panel" role="status"><h2>{['failed', 'cancelled'].includes(task.status) ? 'Task ended without execution evidence' : 'Waiting for recorded results'}</h2><p>{evidence.error || (['failed', 'cancelled'].includes(task.status) ? 'No result payload was stored. No measurements are available.' : 'Results will appear after the assigned node returns its execution evidence.')}</p></section> : <>
-      {evidence.quality === 'legacy_limited' && <div className="ev-notice">Legacy result: detailed execution evidence was not stored. Default summary values are not treated as measurements.</div>}
-      <section className="ev-metrics" aria-label="Stored execution metrics">
-        <Metric label="HTTP response" value={code == null ? 'Not recorded' : code === 0 ? 'No response' : `HTTP ${code}`} note={code > 0 ? 'Target returned an HTTP response' : 'Reachability not established'} />
-        <Metric label="Average latency" value={displayMetric(metrics.averageLatencyMs, 'ms')} note={`${metrics.latencySamples || 0} ${isDemo ? 'sample' : 'recorded'} ${metrics.latencySamples === 1 ? 'measurement' : 'measurements'}`} />
-        <Metric label="Latency range" value={metrics.minLatencyMs == null ? 'Not recorded' : `${displayMetric(metrics.minLatencyMs)} – ${displayMetric(metrics.maxLatencyMs, 'ms')}`} />
-        <Metric label="Transferred content" value={displayMetric(metrics.transferredBytes, 'bytes')} note="Response body bytes, not TUN traffic" />
-        <Metric label="Exit country" value={evidence.observedExitCountry || 'Not recorded'} note={evidence.observedExitCountryCode ? `ISO code: ${evidence.observedExitCountryCode}` : 'Country not detected'} />
-      </section>
+      {!hideSummaryStrip && evidence.quality === 'legacy_limited' && <div className="ev-notice">Legacy result: detailed execution evidence was not stored. Default summary values are not treated as measurements.</div>}
+      {!hideSummaryStrip && (
+        <section className="ev-metrics" aria-label="Stored execution metrics">
+          <Metric label="HTTP response" value={code == null ? 'Not recorded' : code === 0 ? 'No response' : `HTTP ${code}`} note={code > 0 ? 'Target returned an HTTP response' : 'Reachability not established'} />
+          <Metric label="Average latency" value={displayMetric(metrics.averageLatencyMs, 'ms')} note={`${metrics.latencySamples || 0} ${isDemo ? 'sample' : 'recorded'} ${metrics.latencySamples === 1 ? 'measurement' : 'measurements'}`} />
+          <Metric label="Latency range" value={metrics.minLatencyMs == null ? 'Not recorded' : `${displayMetric(metrics.minLatencyMs)} – ${displayMetric(metrics.maxLatencyMs, 'ms')}`} />
+          <Metric label="Transferred content" value={displayMetric(metrics.transferredBytes, 'bytes')} note="Response body bytes" />
+          <Metric label="Exit country" value={evidence.observedExitCountry || 'Not recorded'} note={evidence.observedExitCountryCode ? `ISO code: ${evidence.observedExitCountryCode}` : 'Country not detected'} />
+        </section>
+      )}
       {evidence.error && <div className="ev-notice" role="status">{evidence.error}</div>}
       {task.serviceType === 'performance_testing' && (() => {
         const hasSocketPhases =
@@ -87,9 +91,13 @@ export function ResultEvidence({ task, evidence }) {
               </div>
             )}
             <p className="ev-note" style={{ marginBottom: 12 }}>
-              {hasSocketPhases
-                ? 'Measures Android HTTP/socket timings (DNS, TCP, TLS, TTFB, download) over active tunnel — does not represent browser page load or Web Vitals.'
-                : 'Measures Android HttpClient request timings over active tunnel — does not isolate DNS/TCP/TLS sockets separately or browser Web Vitals (LCP/CLS/INP).'}
+              {(() => {
+                const src = evidence.executionSource || task?.executionSource || 'node';
+                const runtime = src === 'cloud' ? 'NetShare Cloud' : (src === 'external' ? 'external probe' : 'Android');
+                return hasSocketPhases
+                  ? `Measures ${runtime} HTTP/socket timings (DNS, TCP, TLS, TTFB, download) — does not represent browser page load or Web Vitals.`
+                  : `Measures ${runtime} HTTP request timings — does not isolate DNS/TCP/TLS sockets separately or browser Web Vitals (LCP/CLS/INP).`;
+              })()}
             </p>
             {sampleCount >= 2 ? (
               <>
@@ -149,13 +157,14 @@ export function ResultEvidence({ task, evidence }) {
         const latestL10n = [...rows].reverse().find(r => r.serviceEvidence)?.serviceEvidence || null;
         return <section className="ev-panel">
           <div className="ev-panel-heading"><h2>Localization observations</h2><span>Observed language: {evidence.languages?.length ? evidence.languages.join(', ') : 'Not recorded'}</span></div>
-          <p>HTTP Content-Language, HTML lang/dir, and hreflang observations collected by the regional exit node.</p>
-          <div className="ev-metrics" style={{ marginTop: 10, marginBottom: 10 }}>
-            <Metric label="HTML lang" value={latestL10n?.htmlLanguage || l10nSummary.htmlLanguages?.[0] || 'Not declared'} />
-            <Metric label="Content-Language" value={latestL10n?.contentLanguage || l10nSummary.contentLanguages?.[0] || 'Not declared'} />
-            <Metric label="Text direction" value={latestL10n?.textDirection || l10nSummary.textDirection || 'Not declared'} />
-            <Metric label="Hreflang alternates" value={String(l10nSummary.hreflangCount ?? latestL10n?.hreflangCount ?? 0)} />
-          </div>
+          {!hideSummaryStrip && (
+            <div className="ev-metrics" style={{ marginTop: 10, marginBottom: 10 }}>
+              <Metric label="HTML lang" value={latestL10n?.htmlLanguage || l10nSummary.htmlLanguages?.[0] || 'Not declared'} />
+              <Metric label="Content-Language" value={latestL10n?.contentLanguage || l10nSummary.contentLanguages?.[0] || 'Not declared'} />
+              <Metric label="Text direction" value={latestL10n?.textDirection || l10nSummary.textDirection || 'Not declared'} />
+              <Metric label="Hreflang alternates" value={String(l10nSummary.hreflangCount ?? latestL10n?.hreflangCount ?? 0)} />
+            </div>
+          )}
           {l10nWarnings.length > 0 && (
             <div className="ev-notice" role="status" style={{ marginTop: 8 }}>
               {l10nWarnings.map((w, idx) => <div key={idx}>{w}</div>)}
@@ -205,23 +214,25 @@ export function ResultEvidence({ task, evidence }) {
       })()}
       {task.serviceType === 'SSL_CERTIFICATE_CHECK' && evidence.sslCheck && <section className="ev-panel">
         <div className="ev-panel-heading"><h2>SSL / TLS Certificate Evidence</h2><span>{evidence.sslCheck.tlsProtocol || 'TLS'} · {evidence.sslCheck.hostname}:{evidence.sslCheck.port || 443}</span></div>
-        <div className="ev-metrics">
-          <Metric label="Trust status" value={evidence.sslCheck.trusted ? 'Trusted' : 'Untrusted / Alert'} />
-          <Metric
-            label="Validity"
-            value={formatSslExpiration({
-              lastCertificateStatus:
-                evidence.sslCheck.daysRemaining != null && evidence.sslCheck.daysRemaining < 0
-                  ? 'expired'
-                  : 'valid',
-              lastDaysRemaining: evidence.sslCheck.daysRemaining,
-              lastValidTo: evidence.sslCheck.validTo,
-            })}
-          />
-          <Metric label="TLS handshake" value={displayMetric(evidence.sslCheck.tlsHandshakeMs, 'ms')} />
-          <Metric label="Valid from" value={displayDate(evidence.sslCheck.validFrom)} />
-          <Metric label="Valid until" value={displayDate(evidence.sslCheck.validTo)} />
-        </div>
+        {!hideSummaryStrip && (
+          <div className="ev-metrics">
+            <Metric label="Trust status" value={evidence.sslCheck.trusted ? 'Trusted' : 'Untrusted / Alert'} />
+            <Metric
+              label="Validity"
+              value={formatSslExpiration({
+                lastCertificateStatus:
+                  evidence.sslCheck.daysRemaining != null && evidence.sslCheck.daysRemaining < 0
+                    ? 'expired'
+                    : 'valid',
+                lastDaysRemaining: evidence.sslCheck.daysRemaining,
+                lastValidTo: evidence.sslCheck.validTo,
+              })}
+            />
+            <Metric label="TLS handshake" value={displayMetric(evidence.sslCheck.tlsHandshakeMs, 'ms')} />
+            <Metric label="Valid from" value={displayDate(evidence.sslCheck.validFrom)} />
+            <Metric label="Valid until" value={displayDate(evidence.sslCheck.validTo)} />
+          </div>
+        )}
         {evidence.sslCheck.daysRemaining != null && (
           <div style={{ marginTop: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
@@ -239,15 +250,17 @@ export function ResultEvidence({ task, evidence }) {
         )}
         {evidence.sslCheck.trustError && <div className="ev-notice" role="status">{evidence.sslCheck.trustError}</div>}
         <p className="ev-note" style={{ marginTop: 10 }}>Leaf X.509 certificate and platform TLS handshake verification on port 443; full OCSP/CRL revocation status is outside static probe scope.</p>
-        <div className="ev-table-scroll" style={{ marginTop: 12 }}>
-          <table className="ev-table">
-            <tbody>
-              <tr><th>Subject</th><td style={{ wordBreak: 'break-all' }}>{evidence.sslCheck.subject || 'Not recorded'}</td></tr>
-              <tr><th>Issuer</th><td style={{ wordBreak: 'break-all' }}>{evidence.sslCheck.issuer || 'Not recorded'}</td></tr>
-              <tr><th>SHA-256 Fingerprint</th><td style={{ wordBreak: 'break-all', fontFamily: 'monospace' }}>{evidence.sslCheck.fingerprintSha256 || 'Not recorded'}</td></tr>
-            </tbody>
-          </table>
-        </div>
+        {!hideSummaryStrip && (
+          <div className="ev-table-scroll" style={{ marginTop: 12 }}>
+            <table className="ev-table">
+              <tbody>
+                <tr><th>Subject</th><td style={{ wordBreak: 'break-all' }}>{evidence.sslCheck.subject || 'Not recorded'}</td></tr>
+                <tr><th>Issuer</th><td style={{ wordBreak: 'break-all' }}>{evidence.sslCheck.issuer || 'Not recorded'}</td></tr>
+                <tr><th>SHA-256 Fingerprint</th><td style={{ wordBreak: 'break-all', fontFamily: 'monospace' }}>{evidence.sslCheck.fingerprintSha256 || 'Not recorded'}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        )}
         <details style={{ marginTop: 10 }}>
           <summary style={{ cursor: 'pointer', fontSize: 12.5, color: 'var(--ps-text-secondary)' }}>Advanced Details (Certificate Technical Data)</summary>
           <div style={{ marginTop: 10 }}>
@@ -270,8 +283,28 @@ export function ResultEvidence({ task, evidence }) {
           </div>
         </details>
       </section>}
-      <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution history</h2><span>{rows.length} {isDemo ? 'sample' : 'recorded'} {rows.length === 1 ? 'run' : 'runs'}</span></div>{!rows.length ? <p>No individual execution records were stored for this result. Response metadata is shown separately where available.</p> : <div className="ev-table-scroll"><table className="ev-table"><thead><tr><th>Run</th><th>Outcome</th><th>HTTP</th><th>Latency</th><th>TTFB</th><th>Bytes</th><th>Recorded time</th><th>Advanced Details</th></tr></thead><tbody>{rows.map((row, index) => <tr key={index}><td>#{row.execution}</td><td><span className={`ps-badge ${row.success === true ? 'completed' : row.success === false ? 'failed' : ''}`}>{row.success === true ? 'Succeeded' : row.success === false ? 'Failed' : 'Unknown'}</span></td><td>{row.statusCode === 0 ? 'No response' : row.statusCode ?? 'Not recorded'}</td><td>{displayMetric(row.latencyMs, 'ms')}</td><td>{displayMetric(row.ttfbMs, 'ms')}</td><td>{displayMetric(row.responseSizeBytes)}</td><td>{displayDate(row.completedAt || row.startedAt)}</td><td><details><summary>Structured metadata</summary><div style={{ marginTop: 6, minWidth: 260 }}><JsonStructuredViewer title={null} data={row} advancedLabel="Raw JSON" /></div></details></td></tr>)}</tbody></table></div>}</section>
-      <details className="ev-panel" open={Boolean(tun.samples)}><summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: 15 }}>Advanced Network Diagnostics (Interface Counters)</summary><div style={{ marginTop: 10 }}>{tun.samples ? <><div className="ev-metrics"><Metric label="Bytes in" value={displayMetric(tun.bytesInDelta)} /><Metric label="Bytes out" value={displayMetric(tun.bytesOutDelta)} /><Metric label="Packets in" value={displayMetric(tun.packetsInDelta)} /><Metric label="Packets out" value={displayMetric(tun.packetsOutDelta)} /></div><p>{tun.samples} runs contain node-reported traffic deltas. These counters do not independently verify the source IP.</p></> : <p>Interface traffic counters were not persisted in this record. No synthetic byte or packet counts are reconstructed.</p>}</div></details>
+      <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution history</h2><span>{rows.length} {isDemo ? 'sample' : 'recorded'} {rows.length === 1 ? 'run' : 'runs'}</span></div>{!rows.length ? <p>No individual execution records were stored for this result.</p> : <div className="ev-table-scroll"><table className="ev-table"><thead><tr><th>Run</th><th>Outcome</th><th>HTTP</th><th>Latency</th><th>TTFB</th><th>Bytes</th><th>Recorded time</th></tr></thead><tbody>{rows.map((row, index) => <tr key={index}><td>#{row.execution}</td><td><span className={`ps-badge ${row.success === true ? 'completed' : row.success === false ? 'failed' : ''}`}>{row.success === true ? 'Succeeded' : row.success === false ? 'Failed' : 'Unknown'}</span></td><td>{row.statusCode === 0 ? 'No response' : row.statusCode ?? 'Not recorded'}</td><td>{displayMetric(row.latencyMs, 'ms')}</td><td>{displayMetric(row.ttfbMs, 'ms')}</td><td>{displayMetric(row.responseSizeBytes)}</td><td>{displayDate(row.completedAt || row.startedAt)}</td></tr>)}</tbody></table></div>}</section>
+      {(Boolean(tun.samples) || rows.length > 0) && (
+        <details className="ev-panel">
+          <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13.5, color: 'var(--ps-text-secondary)' }}>Advanced network &amp; raw execution diagnostics</summary>
+          <div style={{ marginTop: 12, display: 'grid', gap: 14 }}>
+            {tun.samples ? (
+              <div>
+                <div className="ev-metrics">
+                  <Metric label="Bytes in" value={displayMetric(tun.bytesInDelta)} />
+                  <Metric label="Bytes out" value={displayMetric(tun.bytesOutDelta)} />
+                  <Metric label="Packets in" value={displayMetric(tun.packetsInDelta)} />
+                  <Metric label="Packets out" value={displayMetric(tun.packetsOutDelta)} />
+                </div>
+                <p className="ev-note">{tun.samples} runs contain node-reported traffic deltas.</p>
+              </div>
+            ) : null}
+            {rows.length > 0 && (
+              <JsonStructuredViewer title="Raw Execution Records" data={rows} advancedLabel="Raw JSON" />
+            )}
+          </div>
+        </details>
+      )}
     </>}
   </div>;
 }

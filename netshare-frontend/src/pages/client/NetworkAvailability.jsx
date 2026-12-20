@@ -11,8 +11,19 @@ import "./NetworkAvailability.css";
 const statusBadgeClass = (status) => {
   if (status === "available") return "completed";
   if (status === "stored_analysis") return "active";
-  if (status === "awaiting_node" || status === "configuration_required") return "pending";
+  if (status === "awaiting_node" || status === "configuration_required" || status === "offline" || status === "not_configured") return "pending";
   return "cancelled";
+};
+
+const formatExecutionModeLabel = (mode) => {
+  const m = String(mode || "").toLowerCase();
+  if (m === "auto") return "Automatic";
+  if (m === "cloud") return "Cloud";
+  if (m === "node") return "Android Node";
+  if (m === "external") return "External";
+  if (m === "hybrid") return "Hybrid";
+  if (m === "stored_analysis") return "Stored Analysis";
+  return mode || "—";
 };
 
 export default function NetworkAvailability() {
@@ -225,23 +236,63 @@ export default function NetworkAvailability() {
                 <thead>
                   <tr>
                     <th>Service</th>
-                    <th>Availability</th>
-                    <th className="ns-col-action">Action</th>
+                    <th>Cloud</th>
+                    <th>Node</th>
+                    <th>External</th>
+                    <th>Status</th>
+                    <th className="ns-col-action">Open</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(serviceStatus.services || []).map((svc) => {
                     const isOpen = expandedServiceId === svc.id;
                     const rowDetail = svc.detail || svc.limitation || svc.summary;
+                    const cloudInfo = svc.cloud || {};
+                    const nodeInfo = svc.node || {};
+                    const externalInfo = svc.external || {};
+                    const supportedModesText = Array.isArray(svc.supportedModes) && svc.supportedModes.length > 0
+                      ? svc.supportedModes.map(formatExecutionModeLabel).join(", ")
+                      : "Node";
+                    const regionsText = Array.isArray(svc.availableRegions) && svc.availableRegions.length > 0
+                      ? svc.availableRegions.join(", ")
+                      : "None active";
+                    const hasDetails = Boolean(rowDetail || svc.supportedModes?.length || svc.unavailableReasons?.length);
                     return (
                       <tr key={svc.id}>
                         <td>
                           <div className="ns-service-name-cell">
                             <span className="ns-service-name">{svc.name}</span>
-                            {isOpen && rowDetail && (
-                              <p className="ns-service-detail-text">{rowDetail}</p>
+                            {isOpen && (
+                              <div className="ns-service-details-box">
+                                {rowDetail && <p className="ns-service-detail-text">{rowDetail}</p>}
+                                <div className="ns-service-detail-meta">
+                                  <span><strong>Recommended:</strong> {formatExecutionModeLabel(svc.recommendedMode)}</span>
+                                  <span><strong>Supported modes:</strong> {supportedModesText}</span>
+                                  <span><strong>Available regions:</strong> {regionsText}</span>
+                                </div>
+                                {Array.isArray(svc.unavailableReasons) && svc.unavailableReasons.length > 0 && (
+                                  <div className="ns-service-limitations">
+                                    <strong>Limitations:</strong> {svc.unavailableReasons.join(" · ")}
+                                  </div>
+                                )}
+                              </div>
                             )}
                           </div>
+                        </td>
+                        <td>
+                          <span className={`ps-badge ${statusBadgeClass(cloudInfo.status)}`}>
+                            {cloudInfo.statusLabel || "Unknown"}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`ps-badge ${statusBadgeClass(nodeInfo.status)}`}>
+                            {nodeInfo.statusLabel || "Offline"}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`ps-badge ${statusBadgeClass(externalInfo.status)}`}>
+                            {externalInfo.statusLabel || "Disabled"}
+                          </span>
                         </td>
                         <td>
                           <span className={`ps-badge ${statusBadgeClass(svc.status)}`}>
@@ -250,7 +301,7 @@ export default function NetworkAvailability() {
                         </td>
                         <td className="ns-col-action">
                           <div className="ns-service-row-actions">
-                            {rowDetail && (
+                            {hasDetails && (
                               <button
                                 type="button"
                                 className="ns-region-expand-btn"

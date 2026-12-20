@@ -4,9 +4,11 @@ import { getAvailableCountries, pickLiveTargetRegion, formatRegionOptionLabel } 
 import {
   ECOMMERCE_SERVICE_TAGLINE,
   actualRefundCredits,
+  buildEcommerceBusinessInsights,
   classifyEcommerceHealth,
   formatMinorUnits,
   formatPriceDelta,
+  getAvailabilityBadgeMeta,
   isEcommerceCreationEnabled,
   observedPrice,
   observedStock,
@@ -58,10 +60,10 @@ test('only validated observations contribute real price changes and stock state'
   const increase = { status: 'observed', priceMinorUnits: 1500, currency: 'USD', currencyFractionDigits: 2, direction: 'increase', priceChangePercent: '25.00', stockAvailable: true };
   assert.equal(observedPrice(increase), '$15.00');
   assert.equal(increase.direction, 'increase');
-  assert.equal(observedStock(increase), 'In stock');
-  assert.equal(observedStock({ ...increase, stockAvailable: false }), 'Out of stock');
+  assert.equal(observedStock(increase), 'In Stock');
+  assert.equal(observedStock({ ...increase, stockAvailable: false }), 'Out of Stock');
   assert.equal(observedPrice({ ...increase, status: 'failed', priceMinorUnits: null }), 'Not recorded');
-  assert.equal(observedStock({ ...increase, status: 'failed' }), 'Unknown');
+  assert.equal(observedStock({ ...increase, status: 'failed' }), 'Unverified');
   assert.equal(actualRefundCredits({ monitor: { refundedCredits: 32 } }), 32);
   assert.equal(actualRefundCredits({ monitor: {} }), null);
 });
@@ -95,4 +97,61 @@ test('formats price deltas, discount metadata, and failure diagnostics honestly'
   const captchaDiag = classifyEcommerceHealth({ lastFailureCategory: 'captcha_blocked', lastErrorReason: 'Cloudflare challenge' });
   assert.equal(captchaDiag.severity, 'critical');
   assert.match(captchaDiag.action, /never bypasses CAPTCHAs/i);
+});
+
+test('buildEcommerceBusinessInsights produces clear Store comparison, unverified stock badges, and variant caution', () => {
+  assert.deepEqual(getAvailabilityBadgeMeta(true), { label: 'In Stock', tone: 'completed' });
+  assert.deepEqual(getAvailabilityBadgeMeta(false), { label: 'Out of Stock', tone: 'failed' });
+  assert.deepEqual(getAvailabilityBadgeMeta(null), { label: 'Unverified', tone: 'pending' });
+
+  const primary = {
+    productGroupName: 'Wireless Headphones',
+    currency: 'PKR',
+    currencyFractionDigits: 0,
+    condition: 'new',
+    variant: 'black',
+    listings: [
+      { monitorId: 'm1', productName: 'WH-1000', extractedTitle: 'Wireless Headphones A', seller: 'Store A', websiteDomain: 'store-a.test', currency: 'PKR', listedPriceMinorUnits: 12500, stockAvailable: true, matchStatus: 'verified', matchConfidence: 98, lastObservedAt: '2026-12-20T08:00:00Z' },
+      { monitorId: 'm2', productName: 'WH-1000', extractedTitle: 'Wireless Headphones B', seller: 'Store B', websiteDomain: 'store-b.test', currency: 'PKR', listedPriceMinorUnits: 14000, stockAvailable: true, matchStatus: 'verified', matchConfidence: 95, lastObservedAt: '2026-12-20T08:00:00Z' },
+      { monitorId: 'm3', productName: 'WH-1000', extractedTitle: 'Wireless Headphones C', seller: 'Store C', websiteDomain: 'store-c.test', currency: 'PKR', listedPriceMinorUnits: 11900, stockAvailable: null, matchStatus: 'probable', matchConfidence: 76, lastObservedAt: '2026-12-20T08:00:00Z' },
+      { monitorId: 'm4', productName: 'WH-1000 256', extractedTitle: 'Different Variant', seller: 'Store D', websiteDomain: 'store-d.test', currency: 'PKR', listedPriceMinorUnits: 9000, stockAvailable: true, matchStatus: 'different', matchConfidence: 15, lastObservedAt: '2026-12-20T08:00:00Z' },
+    ],
+  };
+  const usdGroup = {
+    productGroupName: 'Wireless Headphones',
+    currency: 'USD',
+    currencyFractionDigits: 2,
+    condition: 'new',
+    variant: 'black',
+    listings: [{ monitorId: 'm5', seller: 'US Store', currency: 'USD', listedPriceMinorUnits: 29900, stockAvailable: true, matchStatus: 'verified' }],
+  };
+
+  const biz = buildEcommerceBusinessInsights(primary, [primary, usdGroup]);
+
+  assert.equal(biz.rows.length, 4);
+  assert.equal(biz.rows[2].availability.label, 'Unverified');
+  assert.equal(biz.rows[3].excludedFromComparison, true);
+  assert.equal(biz.rows[0].currency, 'PKR');
+  assert.equal(biz.rows[0].productTitle, 'Wireless Headphones A');
+  assert.match(biz.rows[0].matchConfidence, /Verified Match \(98%\)/);
+  // Incompatible variant Store D (9000) must NOT be picked as lowest comparable price!
+  assert.ok(biz.insights.some(line => /Store C has the lowest comparable observed listing/.test(line)));
+  assert.ok(biz.insights.some(line => /Store A is.*cheaper than Store B/.test(line)));
+  assert.ok(biz.insights.some(line => /Store C has unverified availability/.test(line)));
+  assert.ok(biz.insights.some(line => /excluded from price comparisons/.test(line)));
+  assert.ok(biz.insights.some(line => /USD.*not compare different currencies/.test(line)));
+  assert.match(biz.recommendedAction, /model, storage\/colour, and warranty/);
+});
+
+test('buildEcommerceBusinessInsights flags stale observations and recommends rechecking', () => {
+  const biz = buildEcommerceBusinessInsights({
+    productGroupName: 'Laptop',
+    currency: 'USD',
+    currencyFractionDigits: 2,
+    listings: [
+      { monitorId: 's1', seller: 'Old Store', currency: 'USD', listedPriceMinorUnits: 79900, stockAvailable: true, matchStatus: 'verified', isStale: true },
+    ],
+  });
+  assert.ok(biz.insights.some(line => /stale observation/.test(line)));
+  assert.match(biz.recommendedAction, /Recheck Old Store/);
 });

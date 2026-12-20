@@ -274,17 +274,17 @@ describe('Phase 16A e-commerce monitor backend', () => {
     const ctx = await client('platform_client', { withVerifiedNode: false });
     const { user, wallet, monitors } = ctx;
 
-    await expect(createEcommerceMonitor({ clientId: user._id, input: baseInput({ targetRegion: 'France' }), idempotencyKey: 'p16a-no-nodes-fr' }))
+    await expect(createEcommerceMonitor({ clientId: user._id, input: baseInput({ targetRegion: 'France', executionMode: 'node' }), idempotencyKey: 'p16a-no-nodes-fr' }))
       .rejects.toMatchObject({ status: 400, code: 'REGION_UNAVAILABLE' });
     expect((await Wallet.findById(wallet._id)).balance).toBe(100);
 
     await attachVerifiedNode(ctx, { countryCode: 'DE', countryName: 'Germany', verified: false });
     await attachVerifiedNode(ctx, { countryCode: 'DE', countryName: 'Germany', verified: true, expired: true });
-    await expect(createEcommerceMonitor({ clientId: user._id, input: baseInput({ targetRegion: 'Germany' }), idempotencyKey: 'p16a-unverified-de' }))
+    await expect(createEcommerceMonitor({ clientId: user._id, input: baseInput({ targetRegion: 'Germany', executionMode: 'node' }), idempotencyKey: 'p16a-unverified-de' }))
       .rejects.toMatchObject({ status: 400, code: 'REGION_UNAVAILABLE' });
 
     await attachVerifiedNode(ctx, { countryCode: 'CA', countryName: 'Canada' });
-    const created = await createEcommerceMonitor({ clientId: user._id, input: baseInput({ targetRegion: 'CA' }), idempotencyKey: 'p16a-verified-ca' });
+    const created = await createEcommerceMonitor({ clientId: user._id, input: baseInput({ targetRegion: 'CA', executionMode: 'node' }), idempotencyKey: 'p16a-verified-ca' });
     monitors.push({ _id: created.monitor._id });
     expect(created.monitor.targetRegion).toBe('Canada');
   });

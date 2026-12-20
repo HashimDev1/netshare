@@ -262,7 +262,7 @@ export default function SslMonitors() {
         {projects.length > 0 && (
           <section className="ps-card" style={{ padding: 14, marginBottom: 14 }} aria-label="SSL domain projects">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
-              <strong style={{ fontSize: 13.5, color: "#fff" }}>Multi-Domain SSL Projects ({projects.length})</strong>
+              <strong style={{ fontSize: 13.5, color: "var(--ps-text-primary, #fff)" }}>Multi-Domain SSL Projects ({projects.length})</strong>
               {selectedProjectId !== "all" && (
                 <button type="button" className="ps-btn-dark" style={{ height: 28, fontSize: 12 }} onClick={() => setSelectedProjectId("all")}>
                   Show All Domains
@@ -514,7 +514,7 @@ export default function SslMonitors() {
         {confirmCancel && (
           <div className="ps-help-backdrop" role="dialog" aria-modal="true" onClick={() => setConfirmCancel(null)}>
             <div className="ps-help-dialog" onClick={(e) => e.stopPropagation()}>
-              <h2 style={{ margin: 0, fontSize: 17, color: "#ffffff" }}>Cancel SSL monitor?</h2>
+              <h2 style={{ margin: 0, fontSize: 17, color: "var(--ps-text-primary, #ffffff)" }}>Cancel SSL monitor?</h2>
               <p style={{ margin: 0, fontSize: 13, color: "var(--ps-text-muted)" }}>
                 Monitoring for <strong>{confirmCancel.hostname || confirmCancel.targetUrl}</strong> will stop and any unused reserved credits will be refunded to your wallet.
               </p>

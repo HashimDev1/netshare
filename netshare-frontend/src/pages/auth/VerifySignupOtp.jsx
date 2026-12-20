@@ -11,6 +11,7 @@ import {
   loadPendingVerification,
   savePendingVerification,
 } from "../../context/authSessionHelpers";
+import ThemeToggle from "../../components/common/ThemeToggle";
 import "./Register.css";
 
 const RESEND_COOLDOWN_SECONDS = 60;
@@ -216,11 +217,14 @@ function VerifySignupOtp() {
             <span className="ps-brand-name">NetShare</span>
           </Link>
 
-          <button type="button" onClick={handleBackToLogin} className="ps-nav-link">
-            <Sun size={14} className="ps-nav-sun" />
-            <span>Back to Login</span>
-            <ArrowUpRight size={13} className="ps-nav-arrow" />
-          </button>
+          <div className="ps-header-actions">
+            <ThemeToggle compact />
+            <button type="button" onClick={handleBackToLogin} className="ps-nav-link">
+              <Sun size={14} className="ps-nav-sun" />
+              <span>Back to Login</span>
+              <ArrowUpRight size={13} className="ps-nav-arrow" />
+            </button>
+          </div>
         </div>
       </header>
 

@@ -4,19 +4,19 @@ import { AlertTriangle, ExternalLink, RefreshCw, Sparkles } from "lucide-react";
 import { generateServiceInsight } from "../../api/intelligenceApi";
 
 /**
- * Clean native AI Insights section operating over persisted client evidence.
- * Presents Key findings, What this means, Recommended actions, optional Limitations,
- * and a single "Ask AI about this result" launch into Universal AI Agent.
+ * Editorial Analysis section operating over persisted client evidence.
+ * Presents executive summary, Key Findings, What This Means, Recommended Actions,
+ * and clean scope limitations without dashboard-box clutter or raw JSON echoes.
  */
 export default function ServiceAiInsightCard({
   serviceType,
   targetId,
   targetLabel = "",
-  title = "AI Insights",
+  title = "Analysis & Recommendations",
   initialInsight = null,
   onInsightLoaded = null,
   enabled = true,
-  disabledMessage = "AI insights will be available after execution completes.",
+  disabledMessage = "Analysis will be available after execution completes.",
 }) {
   const navigate = useNavigate();
   const [insight, setInsight] = useState(initialInsight);
@@ -44,7 +44,7 @@ export default function ServiceAiInsightCard({
       setInsight(data);
       if (typeof onInsightLoaded === "function" && data) onInsightLoaded(data);
     } catch (err) {
-      setError(err?.response?.data?.message || err?.message || "Unable to load insights right now.");
+      setError(err?.response?.data?.message || err?.message || "Unable to load analysis right now.");
     } finally {
       setLoading(false);
     }
@@ -79,32 +79,22 @@ export default function ServiceAiInsightCard({
     ]),
   ].filter(Boolean);
   const uniqueLimitations = [...new Set(limitations)];
-  const ctx = insight?.executionContext || null;
-  const completeness = insight?.dataCompleteness || null;
   const comparisons = Array.isArray(insight?.comparisons) ? insight.comparisons : [];
   const pubStruct = insight?.serviceType === "PUBLIC_DATA_FETCH" ? (insight?.structuredData || null) : null;
   const quickActions = (Array.isArray(insight?.contextualActions) ? insight.contextualActions : [])
     .filter((a) => a && a.kind === "navigate" && a.id !== "ask_ai");
 
+  const resolvedHeading =
+    title === "AI Evidence Summary & Analysis" || title === "AI Insights"
+      ? "Analysis & Recommendations"
+      : title;
+
   return (
-    <section
-      aria-label="AI Insights"
-      style={{
-        background: "var(--ps-surface-card, rgba(255, 255, 255, 0.02))",
-        border: "1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08))",
-        borderRadius: 12,
-        padding: 20,
-        display: "grid",
-        gap: 14,
-        marginBottom: 18,
-      }}
-    >
+    <section aria-label={resolvedHeading} className="ns-report-section" style={{ display: "grid", gap: 14 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Sparkles size={16} color="#10b981" />
-          <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 650, color: "var(--ps-text-primary, #f8fafc)" }}>
-            {title === "AI Evidence Summary & Analysis" ? "AI Insights" : title}
-          </h3>
+          <Sparkles size={15} color="#10b981" />
+          <h2 className="ns-report-h2" style={{ margin: 0 }}>{resolvedHeading}</h2>
         </div>
         {enabled && (
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -113,18 +103,18 @@ export default function ServiceAiInsightCard({
               className="ps-btn-dark"
               disabled={loading}
               onClick={() => loadInsight(true)}
-              style={{ fontSize: 12.5, padding: "6px 11px" }}
+              style={{ fontSize: 12, padding: "5px 10px", height: 30 }}
             >
-              <RefreshCw size={13} /> {loading ? "Analyzing..." : "Refresh"}
+              <RefreshCw size={12} /> {loading ? "Refreshing..." : "Refresh"}
             </button>
             {insight && (
               <button
                 type="button"
-                className="ps-btn-white"
+                className="ps-btn-dark"
                 onClick={handleOpenAgent}
-                style={{ fontSize: 12.5, padding: "6px 12px" }}
+                style={{ fontSize: 12, padding: "5px 11px", height: 30 }}
               >
-                <Sparkles size={13} /> Ask AI about this result
+                <Sparkles size={12} /> Ask AI
               </button>
             )}
           </div>
@@ -132,11 +122,11 @@ export default function ServiceAiInsightCard({
       </div>
 
       {!enabled ? (
-        <div role="status" style={{ fontSize: 13, color: "var(--ps-text-secondary, #94a3b8)", lineHeight: 1.5 }}>
+        <div role="status" style={{ fontSize: 13.5, color: "var(--ps-text-secondary, #94a3b8)", lineHeight: 1.55 }}>
           {disabledMessage}
         </div>
       ) : pendingNotice && !insight ? (
-        <div role="status" style={{ fontSize: 13, color: "var(--ps-text-secondary, #94a3b8)", lineHeight: 1.5 }}>
+        <div role="status" style={{ fontSize: 13.5, color: "var(--ps-text-secondary, #94a3b8)", lineHeight: 1.55 }}>
           {pendingNotice}
         </div>
       ) : null}
@@ -148,71 +138,51 @@ export default function ServiceAiInsightCard({
       )}
 
       {enabled && loading && !insight ? (
-        <div style={{ fontSize: 13.5, color: "var(--ps-text-secondary, #94a3b8)" }}>Generating summary from stored results...</div>
+        <div style={{ fontSize: 13.5, color: "var(--ps-text-secondary, #94a3b8)" }}>Preparing analysis from captured results...</div>
       ) : enabled && insight ? (
         <>
-          {(ctx || completeness) && (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 14, fontSize: 12, color: "var(--ps-text-muted, #94a3b8)" }}>
-              {ctx?.verifiedRegions?.length > 0 && (
-                <span><strong>Verified execution:</strong> {ctx.verifiedRegions.join(", ")}{ctx.connectionClasses?.length ? ` (${ctx.connectionClasses.join(", ")})` : ""}</span>
-              )}
-              {ctx?.isSequentialMultiRegion && (
-                <span><strong>Comparison mode:</strong> Sequential observations (distinct timestamps)</span>
-              )}
-              {completeness?.status && (
-                <span><strong>Data completeness:</strong> {completeness.status} ({completeness.scorePct}%)</span>
-              )}
-            </div>
-          )}
-
           {insight.summary && (
-            <p style={{ margin: 0, fontSize: 14, lineHeight: 1.6, color: "var(--ps-text-primary, #e2e8f0)" }}>
+            <p style={{ margin: 0, fontSize: 14, lineHeight: 1.65, color: "var(--ps-text-primary, #e2e8f0)" }}>
               {insight.summary}
             </p>
           )}
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 18, paddingTop: 12, borderTop: "1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08))" }}>
+          <div className="ns-report-cols" style={{ paddingTop: 6 }}>
             {Array.isArray(insight.observedFacts) && insight.observedFacts.length > 0 && (
               <div>
-                <h4 style={{ margin: "0 0 8px", fontSize: 12.5, fontWeight: 650, color: "#10b981", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                  Key findings
-                </h4>
-                <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, color: "var(--ps-text-primary, #e2e8f0)", display: "grid", gap: 6, lineHeight: 1.5 }}>
-                  {insight.observedFacts.map((fact, idx) => <li key={idx}>{fact}</li>)}
+                <h3 className="ns-report-col-title findings">Key findings</h3>
+                <ul className="ns-report-list">
+                  {insight.observedFacts.slice(0, 5).map((fact, idx) => <li key={idx}>{fact}</li>)}
                 </ul>
               </div>
             )}
 
             {Array.isArray(insight.interpretations) && insight.interpretations.length > 0 && (
               <div>
-                <h4 style={{ margin: "0 0 8px", fontSize: 12.5, fontWeight: 650, color: "var(--ps-text-secondary, #94a3b8)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                  What this means
-                </h4>
-                <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, color: "var(--ps-text-primary, #e2e8f0)", display: "grid", gap: 6, lineHeight: 1.5 }}>
-                  {insight.interpretations.map((line, idx) => <li key={idx}>{line}</li>)}
+                <h3 className="ns-report-col-title">What this means</h3>
+                <ul className="ns-report-list">
+                  {insight.interpretations.slice(0, 4).map((line, idx) => <li key={idx}>{line}</li>)}
                 </ul>
               </div>
             )}
 
             {Array.isArray(insight.recommendations) && insight.recommendations.length > 0 && (
               <div>
-                <h4 style={{ margin: "0 0 8px", fontSize: 12.5, fontWeight: 650, color: "#06b6d4", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                  Recommended actions
-                </h4>
-                <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, color: "var(--ps-text-primary, #e2e8f0)", display: "grid", gap: 6, lineHeight: 1.5 }}>
-                  {insight.recommendations.map((rec, idx) => <li key={idx}>{rec}</li>)}
+                <h3 className="ns-report-col-title actions">Recommended actions</h3>
+                <ul className="ns-report-list">
+                  {insight.recommendations.slice(0, 5).map((rec, idx) => <li key={idx}>{rec}</li>)}
                 </ul>
               </div>
             )}
           </div>
 
           {pubStruct && (pubStruct.productsAndServices?.length > 0 || pubStruct.publishedPricing?.length > 0 || pubStruct.prioritizedLinks?.length > 0) && (
-            <div style={{ display: "grid", gap: 12, paddingTop: 12, borderTop: "1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08))" }}>
+            <div style={{ display: "grid", gap: 14, paddingTop: 12, borderTop: "1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08))" }}>
               {(pubStruct.productsAndServices?.length > 0 || pubStruct.publishedPricing?.length > 0) && (
                 <div>
-                  <h4 style={{ margin: "0 0 8px", fontSize: 12.5, fontWeight: 650, color: "var(--ps-text-secondary, #94a3b8)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                  <h3 className="ns-report-col-title" style={{ marginBottom: 8 }}>
                     Extracted Offerings &amp; Pricing ({pubStruct.organizationNames?.[0] || "Page"})
-                  </h4>
+                  </h3>
                   <div className="ps-table-wrapper">
                     <table className="ps-data-table">
                       <thead><tr><th>Item</th><th>Price / Figure</th><th>Availability</th></tr></thead>
@@ -232,9 +202,9 @@ export default function ServiceAiInsightCard({
 
               {pubStruct.prioritizedLinks?.length > 0 && (
                 <div>
-                  <h4 style={{ margin: "0 0 8px", fontSize: 12.5, fontWeight: 650, color: "var(--ps-text-secondary, #94a3b8)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                    Prioritized Linked Pages for Further Research
-                  </h4>
+                  <h3 className="ns-report-col-title" style={{ marginBottom: 8 }}>
+                    Related Links for Follow-Up Research
+                  </h3>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
                     {pubStruct.prioritizedLinks.slice(0, 6).map((lnk, i) => (
                       <Link
@@ -254,9 +224,9 @@ export default function ServiceAiInsightCard({
 
           {insight?.serviceType === "REGIONAL_UPTIME_MONITOR" && comparisons.length > 1 && (
             <div style={{ paddingTop: 12, borderTop: "1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08))" }}>
-              <h4 style={{ margin: "0 0 8px", fontSize: 12.5, fontWeight: 650, color: "#06b6d4", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                Cross-Region Performance Comparison (Sequential)
-              </h4>
+              <h3 className="ns-report-col-title actions" style={{ marginBottom: 8 }}>
+                Cross-Region Latency Comparison (Sequential)
+              </h3>
               <div className="ps-table-wrapper">
                 <table className="ps-data-table">
                   <thead>
@@ -280,8 +250,8 @@ export default function ServiceAiInsightCard({
           )}
 
           {quickActions.length > 0 && (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 10, borderTop: "1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08))" }}>
-              {quickActions.map((act) => (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
+              {quickActions.slice(0, 4).map((act) => (
                 <Link
                   key={act.id}
                   to={act.path}
@@ -295,10 +265,10 @@ export default function ServiceAiInsightCard({
           )}
 
           {uniqueLimitations.length > 0 && (
-            <div style={{ display: "flex", alignItems: "flex-start", gap: 8, paddingTop: 10, borderTop: "1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.08))", fontSize: 12.5, color: "#fcd34d" }}>
-              <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div className="ns-report-footnote" style={{ paddingTop: 6 }}>
+              <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2, color: "var(--ps-amber, #f59e0b)" }} />
               <div>
-                <strong>Limitations:</strong> {uniqueLimitations.join(" · ")}
+                <strong>Scope &amp; limitations:</strong> {uniqueLimitations.slice(0, 2).join(" · ")}
               </div>
             </div>
           )}

@@ -11,6 +11,10 @@ import { refundCredits, deductCredits } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
+import {
+  resolveExecutionRegionAndSource,
+  resolveScheduledTaskExecution,
+} from './unifiedExecutionService.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { percentile } from './resultEvidenceService.js';
 import { SSL_CERTIFICATE_CHECK, validateSslCheckTarget } from './sslCheckService.js';
@@ -162,9 +166,9 @@ export const ensureSslCertificateMonitorEnabled = () => {
 
 export const validateSslCertificateMonitorSubmission = input => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('Invalid monitor request');
-  const allowed = new Set(['targetUrl', 'targetRegion', 'warningDays', 'intervalMinutes', 'maxRuns', 'creditBudget', 'name', 'alertPreferences', 'projectId']);
+  const allowed = new Set(['targetUrl', 'targetRegion', 'executionMode', 'warningDays', 'intervalMinutes', 'maxRuns', 'creditBudget', 'name', 'alertPreferences', 'projectId']);
   if (Object.keys(input).some(key => !allowed.has(key))) throw fail('Unknown monitor request fields are not permitted');
-  const { targetUrl, targetRegion, warningDays = 30, intervalMinutes, maxRuns, creditBudget, name, alertPreferences, projectId } = input;
+  const { targetUrl, targetRegion, executionMode = 'auto', warningDays = 30, intervalMinutes, maxRuns, creditBudget, name, alertPreferences, projectId } = input;
   if (typeof targetUrl !== 'string' || !targetUrl.trim() || targetUrl.length > 2048) {
     throw fail('Target URL is required and must not exceed 2048 characters');
   }
@@ -177,11 +181,21 @@ export const validateSslCertificateMonitorSubmission = input => {
   if (parsed.protocol !== 'https:' || (!devLocalhost && parsed.port && parsed.port !== '443')) {
     throw fail('SSL monitors require public HTTPS URLs on port 443 without credentials or fragments');
   }
-  if (typeof targetRegion !== 'string' || !targetRegion.trim() || targetRegion.trim().length > 80) {
+  const rawRegionTrimmed = typeof targetRegion === 'string' ? targetRegion.trim() : '';
+  if (!rawRegionTrimmed || rawRegionTrimmed.length > 80) {
     throw fail('Target region must be between 1 and 80 characters');
   }
-  const country = resolveSupportedCountry(targetRegion);
-  if (!country) throw fail('Target region is not supported');
+  let resolvedRegionName;
+  if (rawRegionTrimmed.toLowerCase() === 'cloud') {
+    resolvedRegionName = 'Cloud';
+  } else {
+    const country = resolveSupportedCountry(rawRegionTrimmed);
+    if (!country) throw fail('Target region is not supported');
+    resolvedRegionName = country.countryName;
+  }
+  const cleanExecMode = ['auto', 'cloud', 'node'].includes(String(executionMode || 'auto').trim().toLowerCase())
+    ? String(executionMode || 'auto').trim().toLowerCase()
+    : 'auto';
   const warn = Number(warningDays);
   if (!Number.isInteger(warn) || warn < SSL_MONITOR_LIMITS.minWarningDays || warn > SSL_MONITOR_LIMITS.maxWarningDays) {
     throw fail(`Expiry warning threshold must be between ${SSL_MONITOR_LIMITS.minWarningDays} and ${SSL_MONITOR_LIMITS.maxWarningDays} days`);
@@ -201,7 +215,8 @@ export const validateSslCertificateMonitorSubmission = input => {
     alertPreferences: normalizeSslAlertPreferences(alertPreferences),
     targetUrl: parsed.toString(),
     hostname: parsed.hostname.toLowerCase(),
-    targetRegion: country.countryName,
+    targetRegion: resolvedRegionName,
+    executionMode: cleanExecMode,
     warningDays: warn,
     intervalMinutes,
     maxRuns,
@@ -226,8 +241,18 @@ export const createSslCertificateMonitor = async ({ clientId, input, idempotency
   await validateSslCheckTarget(submission.targetUrl).catch(err => {
     throw fail(err.message, 400, err.code || 'TARGET_REJECTED');
   });
-  await ensureRegionAvailable(submission.targetRegion);
-  const pricing = await estimateTaskPrice({ targetRegion: submission.targetRegion, executionLimit: 1 });
+  const resolvedExec = await resolveExecutionRegionAndSource({
+    targetRegion: submission.targetRegion,
+    executionMode: submission.executionMode,
+    serviceType: SSL_CERTIFICATE_MONITOR,
+  });
+  submission.targetRegion = resolvedExec.targetRegion;
+  submission.executionMode = resolvedExec.executionMode;
+  const pricing = await estimateTaskPrice({
+    targetRegion: submission.targetRegion,
+    executionLimit: 1,
+    executionMode: resolvedExec.executionSource,
+  });
   const perRunCredits = pricing.quote.totalCredits;
   if (submission.creditBudget < perRunCredits) {
     throw fail(`Credit budget must cover at least one run (${perRunCredits} credits)`);
@@ -336,6 +361,14 @@ const maybeFinishMonitor = async (monitor, session) => {
 
 export const scheduleNextSslCertificateRun = async (monitorId, now = new Date()) => {
   ensureSslCertificateMonitorEnabled();
+  const preCandidate = await SslCertificateMonitor.findById(monitorId).select('targetRegion executionMode').lean();
+  const resolvedExec = preCandidate
+    ? await resolveScheduledTaskExecution({
+        targetRegion: preCandidate.targetRegion,
+        executionMode: preCandidate.executionMode || 'auto',
+        serviceType: SSL_CERTIFICATE_MONITOR,
+      })
+    : { executionSource: 'node', targetRegion: 'Pakistan' };
   const taskId = new mongoose.Types.ObjectId();
   return runTransaction(async session => {
     const candidate = await SslCertificateMonitor.findOne({
@@ -399,7 +432,9 @@ export const scheduleNextSslCertificateRun = async (monitorId, now = new Date())
       targetUrl: monitor.targetUrl,
       method: 'GET',
       serviceType: SSL_CERTIFICATE_CHECK,
-      targetRegion: monitor.targetRegion,
+      targetRegion: resolvedExec.targetRegion || monitor.targetRegion,
+      executionSource: resolvedExec.executionSource,
+      requestedExecutionMode: monitor.executionMode || 'auto',
       executionLimit: 1,
       estimatedCost: creditsCharged,
       pricingSnapshot: monitor.pricingSnapshot,
@@ -412,7 +447,7 @@ export const scheduleNextSslCertificateRun = async (monitorId, now = new Date())
       clientId: monitor.clientId,
       sequence,
       taskId: task._id,
-      nodeRegion: monitor.targetRegion,
+      nodeRegion: resolvedExec.targetRegion || monitor.targetRegion,
       creditsCharged,
       scheduledAt: now,
       status: 'queued',
@@ -813,7 +848,11 @@ export const resumeSslCertificateMonitor = async ({ monitorId, clientId, adminOv
   await validateSslCheckTarget(monitor.targetUrl).catch(err => {
     throw fail(err.message, 400, err.code || 'TARGET_REJECTED');
   });
-  await ensureRegionAvailable(monitor.targetRegion);
+  await resolveExecutionRegionAndSource({
+    targetRegion: monitor.targetRegion,
+    executionMode: monitor.executionMode || 'auto',
+    serviceType: SSL_CERTIFICATE_MONITOR,
+  });
   monitor.status = 'active';
   monitor.pausedAt = null;
   monitor.nextRunAt = now;
@@ -943,11 +982,17 @@ export const createSslProject = async ({ clientId, input, idempotencyKey = null,
   }
 
   const normalizedRegions = [];
+  const regionSources = new Map();
   for (const reg of targetRegions) {
-    const country = resolveSupportedCountry(reg);
-    if (!country) throw fail(`Unsupported target region: ${reg}`);
-    await ensureRegionAvailable(country.countryName);
-    if (!normalizedRegions.includes(country.countryName)) normalizedRegions.push(country.countryName);
+    const resolved = await resolveExecutionRegionAndSource({
+      targetRegion: reg,
+      executionMode: 'auto',
+      serviceType: SSL_CERTIFICATE_MONITOR,
+    });
+    if (!normalizedRegions.includes(resolved.targetRegion)) {
+      normalizedRegions.push(resolved.targetRegion);
+      regionSources.set(resolved.targetRegion, resolved.executionSource);
+    }
   }
 
   const warn = Number(warningDays);
@@ -960,7 +1005,11 @@ export const createSslProject = async ({ clientId, input, idempotencyKey = null,
 
   const regionQuotes = new Map();
   for (const reg of normalizedRegions) {
-    regionQuotes.set(reg, await estimateTaskPrice({ targetRegion: reg, executionLimit: 1 }));
+    regionQuotes.set(reg, await estimateTaskPrice({
+      targetRegion: reg,
+      executionLimit: 1,
+      executionMode: regionSources.get(reg) || 'auto',
+    }));
   }
 
   const specs = [];

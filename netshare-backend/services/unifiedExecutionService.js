@@ -6,6 +6,8 @@ import { refundFailedTaskCredits } from './walletService.js';
 import { enqueueTask } from './taskQueueService.js';
 import { notifyAndPush, emitUserEvent } from './notificationService.js';
 import { executeCloudTask } from './cloudExecutionService.js';
+import { getRegionAvailability, ensureRegionAvailable } from './regionAvailabilityService.js';
+import { resolveSupportedCountry } from './geoIpService.js';
 import {
   EXTERNAL_PROVIDERS,
   executeExternalProviderTask,
@@ -78,6 +80,141 @@ export const normalizeExecutionSource = (rawMode) => {
   const mode = String(rawMode || EXECUTION_MODES.NODE).trim().toLowerCase();
   if (VALID_EXECUTION_MODES.has(mode)) return mode;
   return EXECUTION_MODES.NODE;
+};
+
+/**
+ * Shared authoritative execution-source + region resolver for monitors, research projects, and tasks.
+ * Never silently labels Cloud execution as a country's Android node; Cloud runs record region 'Cloud'.
+ */
+export const resolveExecutionRegionAndSource = async ({
+  targetRegion,
+  executionMode = 'auto',
+  serviceType = null,
+} = {}) => {
+  const normalizedMode = ['auto', 'cloud', 'node'].includes(String(executionMode || 'auto').trim().toLowerCase())
+    ? String(executionMode || 'auto').trim().toLowerCase()
+    : 'auto';
+  const rawRegion = String(targetRegion || '').trim();
+  const wantsCloudExplicit = rawRegion.toLowerCase() === 'cloud';
+  const isBrowserService = serviceType === 'BROWSER_PAGE_INSPECT';
+  const cloudOperational = Boolean(config.hybrid?.cloudExecutionEnabled) &&
+    (!isBrowserService || Boolean(config.hybrid?.serverBrowserEnabled));
+
+  if (normalizedMode === 'cloud' || wantsCloudExplicit) {
+    if (!cloudOperational) {
+      throw Object.assign(
+        new Error(isBrowserService
+          ? 'Cloud execution is unavailable for Browser Page Inspection because SERVER_BROWSER_ENABLED is false.'
+          : 'Cloud execution is disabled on this deployment.'),
+        { status: 400, code: 'CLOUD_EXECUTION_UNAVAILABLE' }
+      );
+    }
+    return {
+      targetRegion: 'Cloud',
+      executionSource: EXECUTION_MODES.CLOUD,
+      executionMode: normalizedMode === 'cloud' ? 'cloud' : 'auto',
+    };
+  }
+
+  let countryName = '';
+  if (rawRegion) {
+    const country = resolveSupportedCountry(rawRegion);
+    if (!country) {
+      throw Object.assign(new Error('Target region is not supported'), {
+        status: 400,
+        code: 'UNSUPPORTED_REGION',
+      });
+    }
+    countryName = country.countryName;
+  }
+
+  if (normalizedMode === 'node') {
+    if (!countryName) {
+      throw Object.assign(new Error('Target region is required for node execution'), {
+        status: 400,
+        code: 'MISSING_TARGET_REGION',
+      });
+    }
+    await ensureRegionAvailable(countryName);
+    return {
+      targetRegion: countryName,
+      executionSource: EXECUTION_MODES.NODE,
+      executionMode: 'node',
+    };
+  }
+
+  // Automatic mode: use eligible node if online in target country, else route cleanly to Cloud if operational
+  if (countryName) {
+    const [avail] = await getRegionAvailability([countryName]);
+    if (avail?.available && Number(avail.eligibleNodes) > 0) {
+      return {
+        targetRegion: countryName,
+        executionSource: EXECUTION_MODES.NODE,
+        executionMode: 'auto',
+      };
+    }
+    if (cloudOperational) {
+      return {
+        targetRegion: 'Cloud',
+        executionSource: EXECUTION_MODES.CLOUD,
+        executionMode: 'auto',
+      };
+    }
+    await ensureRegionAvailable(countryName);
+  }
+
+  if (cloudOperational) {
+    return {
+      targetRegion: 'Cloud',
+      executionSource: EXECUTION_MODES.CLOUD,
+      executionMode: 'auto',
+    };
+  }
+
+  throw Object.assign(
+    new Error('No eligible participant nodes are currently available and Cloud execution is disabled.'),
+    { status: 400, code: 'REGION_UNAVAILABLE' }
+  );
+};
+
+/**
+ * Non-throwing run-time resolution for scheduled monitors & research tasks.
+ */
+export const resolveScheduledTaskExecution = async ({
+  targetRegion,
+  executionMode = 'auto',
+  serviceType = null,
+} = {}) => {
+  const mode = ['auto', 'cloud', 'node'].includes(String(executionMode || 'auto').trim().toLowerCase())
+    ? String(executionMode || 'auto').trim().toLowerCase()
+    : 'auto';
+  const rawRegion = String(targetRegion || '').trim() || 'Cloud';
+  const isBrowserService = serviceType === 'BROWSER_PAGE_INSPECT';
+  const cloudOperational = Boolean(config.hybrid?.cloudExecutionEnabled) &&
+    (!isBrowserService || Boolean(config.hybrid?.serverBrowserEnabled));
+
+  if (mode === 'cloud' || rawRegion.toLowerCase() === 'cloud') {
+    if (cloudOperational) {
+      return { executionSource: EXECUTION_MODES.CLOUD, targetRegion: 'Cloud' };
+    }
+    return { executionSource: EXECUTION_MODES.NODE, targetRegion: rawRegion };
+  }
+  if (mode === 'node') {
+    return { executionSource: EXECUTION_MODES.NODE, targetRegion: rawRegion };
+  }
+
+  try {
+    const [avail] = await getRegionAvailability([rawRegion]);
+    if (avail?.available && Number(avail.eligibleNodes) > 0) {
+      return { executionSource: EXECUTION_MODES.NODE, targetRegion: avail.countryName || rawRegion };
+    }
+  } catch {
+    // Fall through cleanly
+  }
+  if (cloudOperational) {
+    return { executionSource: EXECUTION_MODES.CLOUD, targetRegion: 'Cloud' };
+  }
+  return { executionSource: EXECUTION_MODES.NODE, targetRegion: rawRegion };
 };
 
 /**

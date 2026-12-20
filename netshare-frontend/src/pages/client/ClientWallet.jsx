@@ -442,16 +442,16 @@ function ClientWallet() {
                             {formatTransactionCategoryLabel(tx)}
                           </span>
                         </td>
-                        <td style={{ color: "#ffffff", fontWeight: 500 }}>
+                        <td style={{ color: "var(--ps-text-primary, #ffffff)", fontWeight: 500 }}>
                           <div>{tx.description}</div>
-                          <div style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace" }}>
+                          <div style={{ fontSize: 11, color: "var(--ps-text-muted, #64748b)", fontFamily: "monospace" }}>
                             {tx._id}
                             {tx.metadata?.verifiedAmountPkr != null && ` · Paid ${formatPkrValue(tx.metadata.verifiedAmountPkr)}`}
                           </div>
                         </td>
                         <td>
                           {tx.taskId ? (
-                            <Link to={`/client/tasks/${tx.taskId}`} style={{ color: "#5eead4", fontSize: 12, fontFamily: "monospace" }}>
+                            <Link to={`/client/tasks/${tx.taskId}`} style={{ color: "var(--ps-cyan, #5eead4)", fontSize: 12, fontFamily: "monospace" }}>
                               Task {String(tx.taskId).slice(-8)}
                             </Link>
                           ) : tx.orderId ? (

@@ -96,11 +96,14 @@ const extractServicePayload = (serviceName, task = {}, result = null) => {
       ? { kind: 'content_change', snapshot: rd.contentChangeSnapshot }
       : null;
   }
-  if (['SSL_CERTIFICATE_CHECK', 'SSL_CERTIFICATE_MONITOR'].includes(serviceName) || result?.sslCheck || rd.sslCheck) {
+  if (['SSL_CERTIFICATE_CHECK', 'SSL_CERTIFICATE_MONITOR'].includes(serviceName)) {
     const ssl = result?.sslCheck || rd.sslCheck || null;
-    return ssl ? { kind: 'ssl', sslCheck: ssl } : null;
+    const hasSslData = Boolean(
+      ssl && (ssl.issuer || ssl.fingerprintSha256 || ssl.validTo || ssl.trustError || ssl.hostname)
+    );
+    return hasSslData ? { kind: 'ssl', sslCheck: ssl } : null;
   }
-  if (serviceName === 'BROWSER_PAGE_INSPECT' || result?.browserPageInspect || rd.categoryScores) {
+  if (serviceName === 'BROWSER_PAGE_INSPECT' || rd.categoryScores) {
     if (rd.categoryScores) {
       return {
         kind: 'browser_lighthouse',
@@ -110,7 +113,8 @@ const extractServicePayload = (serviceName, task = {}, result = null) => {
       };
     }
     const bi = result?.browserPageInspect;
-    return bi
+    const hasBrowserData = Boolean(bi && (bi.finalUrl || bi.pageTitle || bi.httpStatus != null || bi.viewport || bi.screenshotArtifact?.artifactId));
+    return hasBrowserData
       ? {
           kind: 'browser_inspect',
           viewport: bi.viewport || null,

@@ -244,9 +244,15 @@ function ContentChangeMonitorDetails() {
               backTo="/client/content-monitors"
               backLabel="Content Monitors"
               serviceTitle="Content Change Monitoring"
+              reportTitle={monitor.name || "Content change report"}
               targetTitle={monitor.targetUrl}
+              targetUrl={monitor.targetUrl}
               statusLabel={changeMeta?.label || statusMeta?.label}
               statusTone={monitor.changeStatus === "changed" ? "warn" : monitor.baselineContentHash ? "good" : "neutral"}
+              executiveHeadline={findingSummary?.headline || changeMeta?.label || "Monitoring active"}
+              executiveSummary={findingSummary?.relevance || null}
+              sourceSummary={`${monitor.completedRuns || 0} snapshot(s)`}
+              costSummary={`${monitor.spentCredits ?? 0} credits spent`}
               scheduleNotice={monitor.status === "budget_exhausted" ? "Scheduled checks paused because monitor credit budget is exhausted." : null}
               lastExecutedAt={monitor.lastRunAt ? new Date(monitor.lastRunAt).toLocaleString() : "Pending first snapshot"}
               region={monitor.targetRegion}
@@ -298,9 +304,6 @@ function ContentChangeMonitorDetails() {
                   title={`Content Change: ${monitor.targetUrl}`}
                   objective={`Analyze content baseline and meaningful text changes on ${monitor.targetUrl}.`}
                   askAiPrompt={`What changed since the previous check on ${monitor.targetUrl}, and what is the likely business impact?`}
-                  executedAt={monitor.lastRunAt || monitor.updatedAt}
-                  region={monitor.targetRegion}
-                  nodeEvidence={`${monitor.completedRuns || 0} completed snapshot(s)`}
                   onExport={() => downloadJson(`content-monitor-${monitor._id}.json`, data)}
                   exportLabel="Export JSON"
                   limitations={
@@ -314,27 +317,47 @@ function ContentChangeMonitorDetails() {
               }
             >
               {activeTab === "overview" && (
-                <div style={{ display: "grid", gap: 16 }}>
-                  {findingSummary && (
-                    <section className="ps-card" style={{ padding: 18 }}>
+                <div>
+                  {isBaselineOnly && (
+                    <section className="ns-report-section" aria-label="Baseline status">
+                      <div className="ns-vis-issue-row">
+                        <span className="ns-vis-issue-badge low">Baseline</span>
+                        <div className="ns-vis-issue-body">
+                          <span className="ns-vis-issue-title">Initial baseline snapshot recorded — no change report yet</span>
+                          <span className="ns-vis-issue-detail">
+                            Content change comparisons require a valid previous snapshot. Run Check Now or wait for the next scheduled check to detect added, removed, or modified content.
+                          </span>
+                        </div>
+                      </div>
+                    </section>
+                  )}
+
+                  {findingSummary && !isBaselineOnly && (findingSummary.action || findingSummary.priceDelta?.fromAmount != null || findingSummary.matchedKeywords?.length > 0 || findingSummary.diffHunks?.length > 0) && (
+                    <section className="ns-report-section" aria-label="Change summary">
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
                         <div>
-                          <div style={{ fontSize: 12, color: "var(--ps-text-muted)", marginBottom: 4 }}>
-                            {formatObjectiveLabel(monitor.objectiveCategory)}
-                            {findingSummary.observedAt ? ` · Observed ${new Date(findingSummary.observedAt).toLocaleString()}` : ""}
-                          </div>
-                          <h2 style={{ margin: 0, fontSize: 17, color: "#fff" }}>{findingSummary.headline}</h2>
-                          <p style={{ margin: "6px 0 0", fontSize: 13.5, color: "var(--ps-text-secondary)" }}>
-                            <strong>Why it matters:</strong> {findingSummary.relevance}
-                          </p>
-                          <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--ps-text-muted)" }}>
-                            <strong>Recommended action:</strong> {findingSummary.action}
-                          </p>
+                          {monitor.lastChangeImportance && (
+                            <div style={{ marginBottom: 8 }}>
+                              <span className={`ns-vis-issue-badge ${monitor.lastChangeImportance === "high" ? "high" : monitor.lastChangeImportance === "low" ? "low" : "med"}`}>
+                                {monitor.lastChangeImportance} importance
+                              </span>
+                              {monitor.lastChangeCategory && (
+                                <span style={{ marginLeft: 8, fontSize: 12.5, color: "var(--ps-text-muted)" }}>
+                                  Category: {monitor.lastChangeCategory}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {findingSummary.action && (
+                            <p style={{ margin: 0, fontSize: 13.5, color: "var(--ps-text-secondary)", lineHeight: 1.55 }}>
+                              <strong style={{ color: "var(--ps-text-primary)" }}>Recommended action:</strong> {findingSummary.action}
+                            </p>
+                          )}
                         </div>
                         {findingSummary.priceDelta?.fromAmount != null && findingSummary.priceDelta?.toAmount != null && (
                           <div style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid var(--ps-border-subtle)", background: "var(--ps-surface-card)" }}>
                             <div style={{ fontSize: 11, color: "var(--ps-text-muted)" }}>Verified Price Change</div>
-                            <strong style={{ fontSize: 14, color: "#fff" }}>
+                            <strong style={{ fontSize: 14, color: "var(--ps-text-primary)" }}>
                               {findingSummary.priceDelta.currency} {findingSummary.priceDelta.fromAmount} → {findingSummary.priceDelta.toAmount}
                               {findingSummary.priceDelta.percentChange != null ? ` (${findingSummary.priceDelta.percentChange >= 0 ? "+" : ""}${findingSummary.priceDelta.percentChange}%)` : ""}
                             </strong>
@@ -351,18 +374,18 @@ function ContentChangeMonitorDetails() {
                       )}
 
                       {findingSummary.diffHunks?.length > 0 && (
-                        <div style={{ marginTop: 14, borderTop: "1px solid var(--ps-border-subtle)", paddingTop: 12 }}>
-                          <div style={{ fontSize: 12.5, fontWeight: 600, color: "#fff", marginBottom: 8 }}>Before vs After</div>
+                        <div style={{ marginTop: 14 }}>
+                          <h2 className="ns-report-h2" style={{ marginBottom: 10 }}>Before vs After</h2>
                           <div style={{ display: "grid", gap: 6, fontSize: 12.5 }}>
                             {findingSummary.diffHunks.slice(0, 8).map((hunk, idx) => (
                               <div key={idx} style={{ display: "grid", gap: 4 }}>
                                 {hunk.before && (
-                                  <div style={{ padding: "4px 8px", borderRadius: 6, background: "rgba(239, 68, 68, 0.14)", color: "#fca5a5" }}>
+                                  <div style={{ padding: "4px 8px", borderRadius: 6, background: "rgba(225, 29, 72, 0.1)", color: "var(--ps-accent-rose, #e11d48)" }}>
                                     - {hunk.before}
                                   </div>
                                 )}
                                 {hunk.after && (
-                                  <div style={{ padding: "4px 8px", borderRadius: 6, background: "rgba(16, 185, 129, 0.14)", color: "#6ee7b7" }}>
+                                  <div style={{ padding: "4px 8px", borderRadius: 6, background: "rgba(5, 150, 105, 0.1)", color: "var(--ps-emerald, #059669)" }}>
                                     + {hunk.after}
                                   </div>
                                 )}
@@ -375,10 +398,8 @@ function ContentChangeMonitorDetails() {
                   )}
 
                   {summary?.missedIntervals > 0 && (
-                    <div className="ps-alert" role="status">
-                      <span>
-                        {summary.missedIntervals} scheduled interval(s) missed or delayed ({summary.monitoringCoveragePercent ?? 0}% coverage) due to offline node windows or infrastructure sleep. Failed runs never overwrite your baseline.
-                      </span>
+                    <div className="ns-report-notice" role="status" style={{ marginBottom: 14 }}>
+                      {summary.missedIntervals} scheduled interval(s) missed or delayed ({summary.monitoringCoveragePercent ?? 0}% coverage) due to offline node windows or infrastructure sleep. Failed runs never overwrite your baseline.
                     </div>
                   )}
 
@@ -424,8 +445,8 @@ function ContentChangeMonitorDetails() {
                                     gap: 8,
                                     padding: "2px 6px",
                                     borderRadius: 4,
-                                    background: row.type === "added" ? "rgba(16, 185, 129, 0.16)" : row.type === "removed" ? "rgba(239, 68, 68, 0.16)" : "transparent",
-                                    color: row.type === "added" ? "#6ee7b7" : row.type === "removed" ? "#fca5a5" : "#cbd5e1",
+                                    background: row.type === "added" ? "rgba(5, 150, 105, 0.12)" : row.type === "removed" ? "rgba(225, 29, 72, 0.12)" : "transparent",
+                                    color: row.type === "added" ? "var(--ps-emerald, #059669)" : row.type === "removed" ? "var(--ps-accent-rose, #e11d48)" : "var(--ps-text-primary, #cbd5e1)",
                                     whiteSpace: "pre-wrap",
                                     wordBreak: "break-word",
                                   }}
@@ -441,7 +462,7 @@ function ContentChangeMonitorDetails() {
                                 <span className="ccm-hash-box-label">Previous Version</span>
                                 <div style={{ marginTop: 6, fontFamily: "monospace", fontSize: 11.5 }}>
                                   {sideBySide.left.map((row, idx) => (
-                                    <div key={idx} style={{ padding: "2px 6px", borderRadius: 4, background: row.type === "removed" ? "rgba(239, 68, 68, 0.18)" : "transparent", color: row.type === "removed" ? "#fca5a5" : row.type === "empty" ? "#475569" : "#cbd5e1", whiteSpace: "pre-wrap", wordBreak: "break-word", minHeight: 18 }}>
+                                    <div key={idx} style={{ padding: "2px 6px", borderRadius: 4, background: row.type === "removed" ? "rgba(225, 29, 72, 0.12)" : "transparent", color: row.type === "removed" ? "var(--ps-accent-rose, #e11d48)" : row.type === "empty" ? "var(--ps-text-muted)" : "var(--ps-text-primary)", whiteSpace: "pre-wrap", wordBreak: "break-word", minHeight: 18 }}>
                                       {row.type === "removed" ? `- ${row.text}` : row.text || " "}
                                     </div>
                                   ))}
@@ -451,7 +472,7 @@ function ContentChangeMonitorDetails() {
                                 <span className="ccm-hash-box-label">Current Version</span>
                                 <div style={{ marginTop: 6, fontFamily: "monospace", fontSize: 11.5 }}>
                                   {sideBySide.right.map((row, idx) => (
-                                    <div key={idx} style={{ padding: "2px 6px", borderRadius: 4, background: row.type === "added" ? "rgba(16, 185, 129, 0.18)" : "transparent", color: row.type === "added" ? "#6ee7b7" : row.type === "empty" ? "#475569" : "#cbd5e1", whiteSpace: "pre-wrap", wordBreak: "break-word", minHeight: 18 }}>
+                                    <div key={idx} style={{ padding: "2px 6px", borderRadius: 4, background: row.type === "added" ? "rgba(5, 150, 105, 0.12)" : "transparent", color: row.type === "added" ? "var(--ps-emerald, #059669)" : row.type === "empty" ? "var(--ps-text-muted)" : "var(--ps-text-primary)", whiteSpace: "pre-wrap", wordBreak: "break-word", minHeight: 18 }}>
                                       {row.type === "added" ? `+ ${row.text}` : row.text || " "}
                                     </div>
                                   ))}
@@ -479,7 +500,7 @@ function ContentChangeMonitorDetails() {
 
                   <div className="ps-card" style={{ padding: 18 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-                      <h3 style={{ margin: 0, fontSize: 15, color: "#fff" }}>Alert Preferences</h3>
+                      <h3 style={{ margin: 0, fontSize: 15, color: "var(--ps-text-primary)" }}>Alert Preferences</h3>
                       {alertSaved && <span style={{ fontSize: 12, color: "var(--ps-emerald)" }}>{alertSaved}</span>}
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 14, fontSize: 13 }}>
@@ -513,7 +534,7 @@ function ContentChangeMonitorDetails() {
                   {summary?.trends?.length > 0 && (
                     <div className="ps-card ps-table-panel-card">
                       <div className="ps-panel-header-row">
-                        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 650, color: "#fff" }}>Observation Trends</h3>
+                        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 650, color: "var(--ps-text-primary)" }}>Observation Trends</h3>
                       </div>
                       <div className="ps-table-wrapper">
                         <table className="ps-data-table">
@@ -535,7 +556,7 @@ function ContentChangeMonitorDetails() {
 
                   <div className="ps-card ps-table-panel-card">
                     <div className="ps-panel-header-row">
-                      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 650, color: "#fff" }}>Snapshot Timeline ({runs.length})</h3>
+                      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 650, color: "var(--ps-text-primary)" }}>Snapshot Timeline ({runs.length})</h3>
                       <button
                         type="button"
                         className="ps-btn-dark"
@@ -560,7 +581,7 @@ function ContentChangeMonitorDetails() {
                               return (
                                 <tr key={r._id || r.sequence}>
                                   <td>#{r.sequence}</td>
-                                  <td><span className={`ps-badge ${r.status}`}>{runMeta.label}</span>{r.errorReason && <div style={{ fontSize: 10.5, color: "#fb7185" }}>{r.errorReason}</div>}</td>
+                                  <td><span className={`ps-badge ${r.status}`}>{runMeta.label}</span>{r.errorReason && <div style={{ fontSize: 10.5, color: "var(--ps-accent-rose)" }}>{r.errorReason}</div>}</td>
                                   <td>{r.httpStatus || "--"}</td>
                                   <td>{formatLatency(r.responseLatencyMs)}</td>
                                   <td>{r.responseSizeBytes != null ? `${(r.responseSizeBytes / 1024).toFixed(1)} KiB` : "--"}</td>
@@ -587,8 +608,10 @@ function ContentChangeMonitorDetails() {
               {activeTab === "evidence" && (
                 <div style={{ display: "grid", gap: 16 }}>
                   <MonitorEvidence kind="content" data={data} />
-                  <div className="ps-card" style={{ padding: 18 }}>
-                    <h3 style={{ margin: "0 0 12px", fontSize: 15, color: "#fff" }}>Cryptographic Baseline &amp; Budget</h3>
+                  <details className="ns-report-advanced">
+                    <summary>Technical hashes &amp; credit ledger ({monitor.spentCredits} / {monitor.creditBudget} credits)</summary>
+                    <div className="ps-card" style={{ padding: 18, marginTop: 10 }}>
+                      <h3 style={{ margin: "0 0 12px", fontSize: 15, color: "var(--ps-text-primary)" }}>Cryptographic Baseline &amp; Budget</h3>
                     <div className="ccm-crypto-hashes-grid">
                       <div className="ccm-hash-box">
                         <span className="ccm-hash-box-label">Baseline SHA-256 Digest</span>
@@ -606,6 +629,7 @@ function ContentChangeMonitorDetails() {
                       <div className="ccm-budget-item"><span className="ccm-budget-label">Refunded</span><span className="ccm-budget-val">{monitor.refundedCredits} credits</span></div>
                     </div>
                   </div>
+                  </details>
                 </div>
               )}
 
@@ -614,7 +638,7 @@ function ContentChangeMonitorDetails() {
                   <div className="ccm-modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
                     <div className="ccm-modal-header">
                       <Ban size={20} style={{ color: "var(--ps-accent-rose)" }} />
-                      <h3 style={{ margin: 0, fontSize: 17, color: "#fff" }}>Cancel Content Change Monitor?</h3>
+                      <h3 style={{ margin: 0, fontSize: 17, color: "var(--ps-text-primary)" }}>Cancel Content Change Monitor?</h3>
                     </div>
                     <p className="ccm-modal-desc">Future scheduled checks for <strong>{monitor.targetUrl}</strong> will be stopped and unspent credits refunded.</p>
                     {cancelError && <div className="ps-alert error">{cancelError}</div>}

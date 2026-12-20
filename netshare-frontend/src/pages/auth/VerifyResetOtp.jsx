@@ -9,6 +9,7 @@ import {
   loadPendingVerification,
   savePendingVerification,
 } from "../../context/authSessionHelpers";
+import ThemeToggle from "../../components/common/ThemeToggle";
 import "./Register.css";
 
 const RESEND_COOLDOWN_SECONDS = 60;
@@ -168,11 +169,14 @@ function VerifyResetOtp() {
             <span className="ps-brand-name">NetShare</span>
           </Link>
 
-          <Link to="/login" onClick={() => clearPendingVerification("reset")} className="ps-nav-link">
-            <Sun size={14} className="ps-nav-sun" />
-            <span>Back to Login</span>
-            <ArrowUpRight size={13} className="ps-nav-arrow" />
-          </Link>
+          <div className="ps-header-actions">
+            <ThemeToggle compact />
+            <Link to="/login" onClick={() => clearPendingVerification("reset")} className="ps-nav-link">
+              <Sun size={14} className="ps-nav-sun" />
+              <span>Back to Login</span>
+              <ArrowUpRight size={13} className="ps-nav-arrow" />
+            </Link>
+          </div>
         </div>
       </header>
 

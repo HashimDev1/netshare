@@ -62,6 +62,7 @@ import {
 } from "../services/unifiedExecutionService.js";
 import {
   buildExecutionPlan,
+  getServiceAvailabilitySnapshot,
   getServiceCapabilityRegistry,
 } from "../services/executionPlannerService.js";
 import {
@@ -100,6 +101,9 @@ const buildBasicCapabilitiesPayload = () => ({
   ecommerceMonitorEnabled: config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true,
   sslCertificateMonitorEnabled: config.sslCertificateMonitorEnabled === true,
   sslCertificateCheckEnabled: config.sslCertificateMonitorEnabled === true,
+  intelligenceEnabled: config.intelligenceEnabled === true,
+  executionArchitecture: getExecutionArchitectureCapabilities(),
+  serviceRegistry: getServiceCapabilityRegistry(),
 });
 
 const buildCapabilitiesPayload = () => ({
@@ -220,122 +224,21 @@ export const getServiceStatus = async (req, res) => {
     const connectedNodesCount = getConnectedNodesList().length;
     const availSummary = await getGlobalAvailabilitySummary();
     const eligibleNodesCount = Number(availSummary?.totalEligibleNodes || 0);
-    const hasEligibleNode = eligibleNodesCount > 0;
-    const browserInspectAvailable = isBrowserPageInspectAvailable(config.browserPageInspectEnabled);
-
-    const resolveDistributedState = (
-      enabled,
-      disabledStatus = "configuration_required",
-      disabledLabel = "Configuration required",
-      disabledDetail = "This service is disabled in platform settings."
-    ) => {
-      if (!enabled) {
-        return { status: disabledStatus, statusLabel: disabledLabel, detail: disabledDetail };
-      }
-      if (isRestricted) {
-        return {
-          status: "restricted",
-          statusLabel: "Restricted",
-          detail: "Account is in read-only restricted mode.",
-        };
-      }
-      if (hasEligibleNode) {
-        return {
-          status: "available",
-          statusLabel: "Available now",
-          detail: `${eligibleNodesCount} eligible regional node${eligibleNodesCount === 1 ? "" : "s"} ready for execution.`,
-        };
-      }
-      return {
-        status: "awaiting_node",
-        statusLabel: "Awaiting eligible node",
-        detail: connectedNodesCount > 0
-          ? "Connected nodes are completing region verification or busy on active tasks."
-          : "No eligible nodes are currently online. Tasks queue until an eligible node connects.",
-      };
-    };
-
-    const perfState = resolveDistributedState(true);
-    const a11yState = resolveDistributedState(true);
-    const locState = resolveDistributedState(true);
-    const fetchState = resolveDistributedState(
-      config.publicDataFetchEnabled === true,
-      "temporarily_unavailable",
-      "Temporarily unavailable",
-      "Public data collection is currently disabled."
-    );
-    const uptimeState = resolveDistributedState(
-      config.regionalUptimeMonitorEnabled === true,
-      "configuration_required",
-      "Configuration required",
-      "Regional uptime monitoring is not currently enabled."
-    );
-    const contentState = resolveDistributedState(
-      config.contentChangeMonitorEnabled === true && config.publicDataFetchEnabled === true,
-      "configuration_required",
-      "Configuration required",
-      "Content change monitoring is not currently enabled."
-    );
-    const ecomState = resolveDistributedState(
-      config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true,
-      "configuration_required",
-      "Configuration required",
-      "E-commerce monitoring is not currently enabled."
-    );
-    const inspectState = resolveDistributedState(
-      browserInspectAvailable,
-      "temporarily_unavailable",
-      "Temporarily unavailable",
-      "Browser page inspection is currently disabled."
-    );
-    const sslState = resolveDistributedState(
-      config.sslCertificateMonitorEnabled === true,
-      "configuration_required",
-      "Configuration required",
-      "SSL certificate monitoring is not currently enabled."
-    );
-
-    const hasAiProvider = getAiProviderHealth().externalConfigured;
-    const aiState = config.intelligenceEnabled !== true
-      ? {
-        status: "configuration_required",
-        statusLabel: "Configuration required",
-        detail: "AI Research workspace is currently disabled.",
-      }
-      : hasEligibleNode
-        ? {
-          status: "available",
-          statusLabel: "Available now",
-          detail: hasAiProvider
-            ? "Live regional collection, AI research assistant, and stored project analysis are active."
-            : "Live regional collection and stored project analysis are active.",
-        }
-        : {
-          status: "stored_analysis",
-          statusLabel: "Available for stored analysis",
-          detail: hasAiProvider
-            ? "AI research assistant and saved project analysis are ready; new live web collection awaits an eligible node."
-            : "Saved project analysis and structured AI workspace are ready; new live web collection awaits an eligible node.",
-        };
-
-    const services = [
-      { id: "performance_testing", name: "Performance Testing", actionRoute: "/client/submit-task?serviceType=performance_testing", ...perfState },
-      { id: "accessibility_testing", name: "Accessibility Testing", actionRoute: "/client/submit-task?serviceType=accessibility_testing", ...a11yState },
-      { id: "localization_testing", name: "Localization Testing", actionRoute: "/client/submit-task?serviceType=localization_testing", ...locState },
-      { id: "PUBLIC_DATA_FETCH", name: "Public Data Intelligence", actionRoute: "/client/submit-task?serviceType=PUBLIC_DATA_FETCH", ...fetchState },
-      { id: "REGIONAL_UPTIME_MONITOR", name: "Regional Uptime Monitoring", actionRoute: "/client/uptime-monitors", ...uptimeState },
-      { id: "CONTENT_CHANGE_MONITOR", name: "Content Change Monitoring", actionRoute: "/client/content-monitors", ...contentState },
-      { id: "ECOMMERCE_MONITOR", name: "E-commerce Intelligence", actionRoute: "/client/ecommerce-monitors", ...ecomState },
-      { id: "BROWSER_PAGE_INSPECT", name: "Browser Page Inspection", actionRoute: "/client/submit-task?serviceType=BROWSER_PAGE_INSPECT", ...inspectState },
-      { id: "SSL_CERTIFICATE_MONITOR", name: "SSL Certificate Monitoring", actionRoute: "/client/ssl-monitors", ...sslState },
-      { id: "NETSHARE_INTELLIGENCE", name: "AI Research and Analysis", actionRoute: "/client/agent", ...aiState },
-    ];
+    const services = getServiceAvailabilitySnapshot({
+      availSummary,
+      connectedNodesCount,
+      isRestricted,
+    });
 
     const payload = {
       source: "live_backend_config",
       connectedNodesCount,
       eligibleNodesCount,
+      cloudExecutionEnabled: Boolean(config.hybrid?.cloudExecutionEnabled),
+      serverBrowserEnabled: Boolean(config.hybrid?.serverBrowserEnabled),
       services,
+      serviceRegistry: getServiceCapabilityRegistry(),
+      executionArchitecture: getExecutionArchitectureCapabilities(),
     };
 
     if (isAdmin) {
@@ -373,7 +276,8 @@ export const createTask = async (req, res) => {
       distributionMode = null,
       preferredNetworkTypes = [],
       requireDistinctNetworks = false,
-      executionSource: rawExecutionSource = EXECUTION_MODES.NODE,
+      executionMode: rawExecutionMode,
+      executionSource: rawExecutionSourceLegacy,
       externalProvider: rawExternalProvider = null,
       objective = "",
       method = 'GET',
@@ -381,6 +285,7 @@ export const createTask = async (req, res) => {
       repeatIntervalMs = 0,
       maxCreditBudget = null,
     } = req.body;
+    const rawExecutionSource = rawExecutionMode ?? rawExecutionSourceLegacy ?? EXECUTION_MODES.NODE;
     const cleanedUrlsList = Array.isArray(targetUrls) && targetUrls.length > 0
       ? [...new Set(targetUrls.map((u) => String(u || "").trim()).filter(Boolean))].slice(0, 25)
       : (rawTargetUrl ? [String(rawTargetUrl).trim()] : []);
@@ -580,6 +485,7 @@ const regionQuotes = await Promise.all(
       executionLimit: Number(executionLimit),
       serviceType,
       estimatedBandwidthMB: Number(req.body?.estimatedBandwidthMB || 0),
+      executionMode: requestedExecutionSource,
     })
   )
 );
@@ -789,7 +695,6 @@ const createdTasks = await runTransaction(async session => {
     targetRegion: primaryRegion,
     executionLimit,
     executionSource: requestedExecutionSource,
-    requestedExecutionMode: requestedExecutionSource,
     requestedExecutionMode: String(rawExecutionSource || requestedExecutionSource).trim().toLowerCase() === 'auto' ? 'auto' : requestedExecutionSource,
     externalProvider: requestedExecutionSource === EXECUTION_MODES.EXTERNAL ? (normalizedExternalProvider || "globalping") : null,
     estimatedCost,

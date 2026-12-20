@@ -8,6 +8,7 @@ import { useRegionAvailability } from "../../hooks/useRegionAvailability";
 import {
   formatRegionOptionLabel,
   getAvailableCountries,
+  isCloudServiceSupported,
   pickLiveTargetRegion,
 } from "../../utils/regionOptions";
 import {
@@ -63,6 +64,7 @@ export default function CreateSslMonitor() {
     creditBudget: Number(searchParams.get("creditBudget")) || initialForm.creditBudget,
   }));
   const [enabled, setEnabled] = useState(false);
+  const [cloudSupported, setCloudSupported] = useState(true);
   const [capabilityLoading, setCapabilityLoading] = useState(true);
   const [capabilityError, setCapabilityError] = useState("");
   const [perRun, setPerRun] = useState(null);
@@ -72,7 +74,8 @@ export default function CreateSslMonitor() {
 
   const availableCountries = getAvailableCountries(availability.regions);
   const hasAvailableCountry = availableCountries.length > 0;
-  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion);
+  const hasExecutionCapacity = hasAvailableCountry || cloudSupported;
+  const activeRegion = pickLiveTargetRegion(availability.regions, form.targetRegion, { cloudSupported });
   const selectedRegions = mode === "project"
     ? (form.targetRegions.length ? form.targetRegions : (activeRegion ? [activeRegion] : []))
     : (activeRegion ? [activeRegion] : []);
@@ -92,6 +95,7 @@ export default function CreateSslMonitor() {
       .then(([cap, walletRes]) => {
         if (!active) return;
         setEnabled(isSslMonitorCreationEnabled(cap.data));
+        setCloudSupported(isCloudServiceSupported(cap.data, "SSL_CERTIFICATE_MONITOR"));
         const balance = walletRes.data?.wallet?.balance;
         setWallet(Number.isFinite(balance) ? balance : null);
       })
@@ -317,6 +321,20 @@ export default function CreateSslMonitor() {
                   <div className="ec-field" style={{ gridColumn: "1 / -1" }}>
                     <span>Execution regions</span>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+                      {cloudSupported && (
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: "1px solid var(--ps-border-subtle)", borderRadius: 8, fontSize: 12.5, cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedRegions.includes("Cloud")}
+                            onChange={() => {
+                              const checked = selectedRegions.includes("Cloud");
+                              const next = checked ? selectedRegions.filter((r) => r !== "Cloud") : [...selectedRegions, "Cloud"].slice(0, 5);
+                              update("targetRegions", next);
+                            }}
+                          />
+                          <span>NetShare Cloud (Direct Server)</span>
+                        </label>
+                      )}
                       {availableCountries.length ? availableCountries.map((country) => {
                         const rName = country.countryName || country.region;
                         const checked = selectedRegions.includes(rName);
@@ -333,7 +351,7 @@ export default function CreateSslMonitor() {
                             <span>{formatRegionOptionLabel(country)}</span>
                           </label>
                         );
-                      }) : <small style={{ color: "var(--ps-text-muted)" }}>No active regions online</small>}
+                      }) : (!cloudSupported ? <small style={{ color: "var(--ps-text-muted)" }}>No active regions online</small> : null)}
                     </div>
                   </div>
                 </>
@@ -353,7 +371,10 @@ export default function CreateSslMonitor() {
 
                   <label className="ec-field">
                     <span>Execution region</span>
-                    <select value={activeRegion} onChange={change("targetRegion")} disabled={!hasAvailableCountry} aria-invalid={Boolean(fieldErrors.targetRegion)}>
+                    <select value={activeRegion} onChange={change("targetRegion")} disabled={!hasExecutionCapacity} aria-invalid={Boolean(fieldErrors.targetRegion)}>
+                      {cloudSupported && (
+                        <option value="Cloud">NetShare Cloud (Direct Server)</option>
+                      )}
                       {availability.regions?.length ? (
                         availability.regions.map((country) => {
                           const value = country.countryName || country.region;
@@ -363,11 +384,11 @@ export default function CreateSslMonitor() {
                             </option>
                           );
                         })
-                      ) : (
+                      ) : !cloudSupported ? (
                         <option value="">
                           {availability.loading ? "Checking live regions..." : "No active regions available"}
                         </option>
-                      )}
+                      ) : null}
                     </select>
                     {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
                   </label>
@@ -501,7 +522,7 @@ export default function CreateSslMonitor() {
               disabled={
                 capabilityLoading ||
                 !enabled ||
-                !hasAvailableCountry ||
+                !hasExecutionCapacity ||
                 !activeRegion ||
                 submitting ||
                 effectivePerRun == null ||

@@ -3,6 +3,8 @@ import { getExternalProviderStatuses, EXTERNAL_PROVIDERS } from './externalExecu
 import { getRegionAvailability } from './regionAvailabilityService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { EXECUTION_MODES } from './unifiedExecutionService.js';
+import { isBrowserPageInspectAvailable } from './browserPageInspectService.js';
+import { getAiProviderHealth } from './aiProviderService.js';
 
 export const PLANNER_LIMITS = Object.freeze({
   maxUrls: 25,
@@ -558,8 +560,355 @@ export const buildExecutionPlan = async (
   };
 };
 
+/**
+ * Resolves live per-service availability across Cloud, Android Nodes, and External providers
+ * from the authoritative service capability registry and platform configuration.
+ */
+export const getServiceAvailabilitySnapshot = ({
+  availSummary = {},
+  connectedNodesCount = 0,
+  isRestricted = false,
+} = {}) => {
+  const registry = getServiceCapabilityRegistry();
+  const extStatuses = getExternalProviderStatuses();
+  const cloudEnabled = Boolean(config.hybrid?.cloudExecutionEnabled);
+  const serverBrowserEnabled = Boolean(config.hybrid?.serverBrowserEnabled);
+  const eligibleNodesCount = Number(availSummary?.totalEligibleNodes || 0);
+  const onlineCountries = Array.isArray(availSummary?.countries)
+    ? availSummary.countries.filter((c) => c.available).map((c) => c.countryName || c.region).filter(Boolean)
+    : [];
+
+  const serviceDefinitions = [
+    {
+      id: 'performance_testing',
+      name: 'Performance Testing',
+      actionRoute: '/client/submit-task?serviceType=performance_testing',
+      enabled: true,
+    },
+    {
+      id: 'accessibility_testing',
+      name: 'Accessibility Testing',
+      actionRoute: '/client/submit-task?serviceType=accessibility_testing',
+      enabled: true,
+    },
+    {
+      id: 'localization_testing',
+      name: 'Localization Testing',
+      actionRoute: '/client/submit-task?serviceType=localization_testing',
+      enabled: true,
+    },
+    {
+      id: 'PUBLIC_DATA_FETCH',
+      name: 'Public Data Intelligence',
+      actionRoute: '/client/submit-task?serviceType=PUBLIC_DATA_FETCH',
+      enabled: config.publicDataFetchEnabled === true,
+      disabledStatus: 'temporarily_unavailable',
+      disabledLabel: 'Temporarily unavailable',
+      disabledDetail: 'Public data collection is currently disabled.',
+    },
+    {
+      id: 'REGIONAL_UPTIME_MONITOR',
+      name: 'Regional Uptime Monitoring',
+      actionRoute: '/client/uptime-monitors',
+      enabled: config.regionalUptimeMonitorEnabled === true,
+      disabledDetail: 'Regional uptime monitoring is not currently enabled.',
+    },
+    {
+      id: 'CONTENT_CHANGE_MONITOR',
+      name: 'Content Change Monitoring',
+      actionRoute: '/client/content-monitors',
+      enabled: config.contentChangeMonitorEnabled === true && config.publicDataFetchEnabled === true,
+      disabledDetail: 'Content change monitoring is not currently enabled.',
+    },
+    {
+      id: 'ECOMMERCE_MONITOR',
+      name: 'E-commerce Intelligence',
+      actionRoute: '/client/ecommerce-monitors',
+      enabled: config.ecommerceMonitorEnabled === true && config.publicDataFetchEnabled === true,
+      disabledDetail: 'E-commerce monitoring is not currently enabled.',
+    },
+    {
+      id: 'BROWSER_PAGE_INSPECT',
+      name: 'Browser Page Inspection',
+      actionRoute: '/client/submit-task?serviceType=BROWSER_PAGE_INSPECT',
+      enabled: isBrowserPageInspectAvailable(config.browserPageInspectEnabled),
+      disabledStatus: 'temporarily_unavailable',
+      disabledLabel: 'Temporarily unavailable',
+      disabledDetail: 'Browser page inspection feature flag is currently disabled.',
+    },
+    {
+      id: 'SSL_CERTIFICATE_MONITOR',
+      name: 'SSL Certificate Monitoring',
+      actionRoute: '/client/ssl-monitors',
+      enabled: config.sslCertificateMonitorEnabled === true,
+      disabledDetail: 'SSL certificate monitoring is not currently enabled.',
+    },
+  ];
+
+  const services = serviceDefinitions.map((def) => {
+    const bp = SERVICE_CAPABILITY_BLUEPRINTS[def.id] || {};
+    const reg = registry[def.id] || {};
+    const serviceEnabled = Boolean(def.enabled);
+
+    // 1. Cloud state
+    const cloudSupportedForService = Boolean(bp.cloud) || Boolean(bp.cloudRequiresServerBrowser);
+    const cloudConfigured = !bp.cloudRequiresServerBrowser ? cloudEnabled : (cloudEnabled && serverBrowserEnabled);
+    const cloudOperational = serviceEnabled && Boolean(reg.cloudSupported);
+    let cloudStatus = 'unsupported';
+    let cloudStatusLabel = 'Unsupported';
+    let cloudReason = 'This service requires a real device or external runtime.';
+    if (cloudOperational) {
+      cloudStatus = 'available';
+      cloudStatusLabel = 'Available';
+      cloudReason = 'Direct NetShare Cloud execution operational.';
+    } else if (!serviceEnabled && cloudSupportedForService) {
+      cloudStatus = 'disabled';
+      cloudStatusLabel = 'Disabled';
+      cloudReason = def.disabledDetail || 'Service feature flag is disabled.';
+    } else if (bp.cloudRequiresServerBrowser && !serverBrowserEnabled) {
+      cloudStatus = 'unavailable';
+      cloudStatusLabel = 'Unavailable';
+      cloudReason = 'Requires SERVER_BROWSER_ENABLED=true; currently disabled.';
+    } else if (cloudSupportedForService && !cloudEnabled) {
+      cloudStatus = 'disabled';
+      cloudStatusLabel = 'Disabled';
+      cloudReason = 'CLOUD_EXECUTION_ENABLED is false.';
+    }
+
+    // 2. Node state
+    const nodeSupported = Boolean(reg.nodeSupported);
+    const nodeOperational = serviceEnabled && nodeSupported && eligibleNodesCount > 0;
+    let nodeStatus = 'offline';
+    let nodeStatusLabel = 'Offline (0 ready)';
+    let nodeReason = connectedNodesCount > 0
+      ? 'Connected Android nodes are busy or completing region verification.'
+      : 'No eligible Android participant nodes currently online.';
+    if (!serviceEnabled) {
+      nodeStatus = 'disabled';
+      nodeStatusLabel = 'Disabled';
+      nodeReason = def.disabledDetail || 'Service feature flag is disabled.';
+    } else if (!nodeSupported) {
+      nodeStatus = 'unsupported';
+      nodeStatusLabel = 'Unsupported';
+      nodeReason = 'Service does not run on participant nodes.';
+    } else if (nodeOperational) {
+      nodeStatus = 'available';
+      nodeStatusLabel = `Available (${eligibleNodesCount} ready)`;
+      nodeReason = `${eligibleNodesCount} eligible regional node${eligibleNodesCount === 1 ? '' : 's'} ready.`;
+    }
+
+    // 3. External provider state
+    const declaredExtProviders = Array.isArray(bp.externalProviders) ? bp.externalProviders : [];
+    const activeExtProviders = Array.isArray(reg.externalProviders) ? reg.externalProviders : [];
+    const externalSupported = declaredExtProviders.length > 0;
+    const externalOperational = serviceEnabled && activeExtProviders.length > 0;
+    let externalStatus = externalSupported ? 'disabled' : 'unsupported';
+    let externalStatusLabel = externalSupported ? 'Disabled' : 'Not applicable';
+    let externalReason = externalSupported
+      ? `External providers (${declaredExtProviders.join(', ')}) are disabled in configuration.`
+      : 'No external measurement provider integrates this service.';
+    if (!serviceEnabled && externalSupported) {
+      externalReason = def.disabledDetail || 'Service feature flag is disabled.';
+    } else if (externalOperational) {
+      externalStatus = 'available';
+      externalStatusLabel = `Available (${activeExtProviders.join(', ')})`;
+      externalReason = `Active external network(s): ${activeExtProviders.join(', ')}.`;
+    } else if (externalSupported) {
+      const configuredStatuses = declaredExtProviders
+        .map((pid) => extStatuses[pid])
+        .filter(Boolean);
+      const anyEnabledNotConfigured = configuredStatuses.some((s) => s.enabled && !s.configured);
+      if (anyEnabledNotConfigured) {
+        externalStatus = 'not_configured';
+        externalStatusLabel = 'Not configured';
+        externalReason = `Provider API credentials required (${declaredExtProviders.join(', ')}).`;
+      }
+    }
+
+    const unavailableReasons = [];
+    if (!cloudOperational && cloudReason) unavailableReasons.push(`Cloud: ${cloudReason}`);
+    if (!nodeOperational && nodeReason) unavailableReasons.push(`Node: ${nodeReason}`);
+    if (externalSupported && !externalOperational && externalReason) unavailableReasons.push(`External: ${externalReason}`);
+
+    let recommendedMode = null;
+    if (nodeOperational && cloudOperational && reg.hybridSupported) recommendedMode = 'node';
+    else if (nodeOperational) recommendedMode = 'node';
+    else if (cloudOperational) recommendedMode = 'cloud';
+    else if (externalOperational) recommendedMode = 'external';
+
+    // Overall service status & label
+    let overall;
+    if (!serviceEnabled) {
+      overall = {
+        status: def.disabledStatus || 'configuration_required',
+        statusLabel: def.disabledLabel || 'Configuration required',
+        detail: def.disabledDetail || 'This service is disabled in platform settings.',
+      };
+    } else if (isRestricted) {
+      overall = {
+        status: 'restricted',
+        statusLabel: 'Restricted',
+        detail: 'Account is in read-only restricted mode.',
+      };
+    } else if (cloudOperational || nodeOperational || externalOperational) {
+      const activeSources = [
+        cloudOperational ? 'Cloud' : null,
+        nodeOperational ? `Nodes (${eligibleNodesCount})` : null,
+        externalOperational ? `External (${activeExtProviders.join(', ')})` : null,
+      ].filter(Boolean);
+      overall = {
+        status: 'available',
+        statusLabel: nodeOperational ? 'Available now' : 'Available (Cloud)',
+        detail: `Operational via ${activeSources.join(' + ')}. ${bp.description || ''}`.trim(),
+      };
+    } else {
+      overall = {
+        status: 'awaiting_node',
+        statusLabel: bp.cloudRequiresServerBrowser ? 'Node required (offline)' : 'Awaiting eligible node',
+        detail: unavailableReasons[0] || 'Requires an online eligible Android participant node.',
+      };
+    }
+
+    return {
+      id: def.id,
+      name: def.name,
+      description: reg.description || bp.description || '',
+      actionRoute: def.actionRoute,
+      status: overall.status,
+      statusLabel: overall.statusLabel,
+      detail: overall.detail,
+      summary: overall.detail,
+      limitation: unavailableReasons.length ? unavailableReasons.join(' | ') : '',
+      supportedModes: Array.isArray(reg.supportedModes) ? reg.supportedModes : ['node'],
+      recommendedMode,
+      availableRegions: [
+        ...(cloudOperational ? ['Cloud'] : []),
+        ...onlineCountries,
+      ],
+      unavailableReasons,
+      cloud: {
+        supported: cloudSupportedForService,
+        configured: cloudConfigured,
+        operational: cloudOperational,
+        status: cloudStatus,
+        statusLabel: cloudStatusLabel,
+        reason: cloudReason,
+      },
+      node: {
+        supported: nodeSupported,
+        configured: true,
+        operational: nodeOperational,
+        eligibleNodes: eligibleNodesCount,
+        connectedNodes: connectedNodesCount,
+        activeRegions: onlineCountries,
+        status: nodeStatus,
+        statusLabel: nodeStatusLabel,
+        reason: nodeReason,
+      },
+      external: {
+        supported: externalSupported,
+        configured: activeExtProviders.length > 0,
+        operational: externalOperational,
+        providers: declaredExtProviders,
+        activeProviders: activeExtProviders,
+        status: externalStatus,
+        statusLabel: externalStatusLabel,
+        reason: externalReason,
+      },
+    };
+  });
+
+  // 10. AI Research and Analysis (NetShare Intelligence)
+  const hasAiProvider = getAiProviderHealth().externalConfigured;
+  const liveCollectionOperational = Boolean(config.publicDataFetchEnabled === true) && (cloudEnabled || eligibleNodesCount > 0);
+  let aiOverall;
+  if (config.intelligenceEnabled !== true) {
+    aiOverall = {
+      status: 'configuration_required',
+      statusLabel: 'Configuration required',
+      detail: 'AI Research workspace is currently disabled.',
+    };
+  } else if (isRestricted) {
+    aiOverall = {
+      status: 'restricted',
+      statusLabel: 'Restricted',
+      detail: 'Account is in read-only restricted mode.',
+    };
+  } else if (liveCollectionOperational) {
+    const viaLabel = [cloudEnabled ? 'Cloud' : null, eligibleNodesCount > 0 ? `Nodes (${eligibleNodesCount})` : null].filter(Boolean).join(' + ');
+    aiOverall = {
+      status: 'available',
+      statusLabel: eligibleNodesCount > 0 ? 'Available now' : 'Available (Cloud)',
+      detail: `Live web collection via ${viaLabel}${hasAiProvider ? ', AI research assistant, and stored project analysis are active' : ' and stored project analysis are active'}.`,
+    };
+  } else {
+    aiOverall = {
+      status: 'stored_analysis',
+      statusLabel: 'Available for stored analysis',
+      detail: hasAiProvider
+        ? 'AI research assistant and saved project analysis are ready; new live web collection awaits an eligible node or Cloud enablement.'
+        : 'Saved project analysis and structured AI workspace are ready.',
+    };
+  }
+
+  services.push({
+    id: 'NETSHARE_INTELLIGENCE',
+    name: 'AI Research and Analysis',
+    description: 'Universal AI Agent and stored multi-page research projects.',
+    actionRoute: '/client/agent',
+    status: aiOverall.status,
+    statusLabel: aiOverall.statusLabel,
+    detail: aiOverall.detail,
+    summary: aiOverall.detail,
+    limitation: liveCollectionOperational ? '' : 'Live web collection unavailable without Cloud or online nodes.',
+    supportedModes: [
+      'auto',
+      ...(cloudEnabled ? ['cloud'] : []),
+      'node',
+      ...(cloudEnabled ? ['hybrid'] : []),
+    ],
+    recommendedMode: eligibleNodesCount > 0 ? 'node' : (cloudEnabled ? 'cloud' : 'stored_analysis'),
+    availableRegions: [...(cloudEnabled ? ['Cloud'] : []), ...onlineCountries],
+    unavailableReasons: liveCollectionOperational
+      ? (eligibleNodesCount === 0 ? ['Node: No online Android nodes; live collection executes via Cloud.'] : [])
+      : ['Live web collection unavailable; stored project analysis only.'],
+    cloud: {
+      supported: true,
+      configured: cloudEnabled,
+      operational: Boolean(config.intelligenceEnabled === true && config.publicDataFetchEnabled === true && cloudEnabled),
+      status: config.intelligenceEnabled === true && cloudEnabled ? 'available' : 'disabled',
+      statusLabel: config.intelligenceEnabled === true && cloudEnabled ? 'Available' : 'Disabled',
+      reason: cloudEnabled ? 'Cloud collection & AI synthesis ready.' : 'Cloud execution disabled.',
+    },
+    node: {
+      supported: true,
+      configured: true,
+      operational: Boolean(config.intelligenceEnabled === true && eligibleNodesCount > 0),
+      eligibleNodes: eligibleNodesCount,
+      connectedNodes: connectedNodesCount,
+      activeRegions: onlineCountries,
+      status: eligibleNodesCount > 0 ? 'available' : 'offline',
+      statusLabel: eligibleNodesCount > 0 ? `Available (${eligibleNodesCount} ready)` : 'Offline (0 ready)',
+      reason: eligibleNodesCount > 0 ? `${eligibleNodesCount} eligible regional node(s) online.` : 'No eligible Android nodes online.',
+    },
+    external: {
+      supported: true,
+      configured: hasAiProvider,
+      operational: Boolean(config.intelligenceEnabled === true && hasAiProvider),
+      providers: ['llm_providers'],
+      activeProviders: hasAiProvider ? ['llm_providers'] : [],
+      status: hasAiProvider ? 'available' : 'not_configured',
+      statusLabel: hasAiProvider ? 'AI providers ready' : 'Not configured',
+      reason: hasAiProvider ? 'External LLM provider(s) active for research synthesis.' : 'Configure AI provider key for external LLM synthesis.',
+    },
+  });
+
+  return services;
+};
+
 export default {
   PLANNER_LIMITS,
   getServiceCapabilityRegistry,
+  getServiceAvailabilitySnapshot,
   buildExecutionPlan,
 };

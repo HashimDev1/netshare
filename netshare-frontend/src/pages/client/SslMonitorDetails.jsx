@@ -9,6 +9,7 @@ import { EvidenceChart } from './ResultEvidence';
 import ServiceAiInsightCard from '../../components/client/ServiceAiInsightCard';
 import ServiceResultActionsBar from '../../components/client/ServiceResultActionsBar';
 import ServiceResultShell from '../../components/client/ServiceResultShell';
+import { ValidityGaugeBar } from '../../components/client/ResultVisuals';
 import './EcommerceMonitors.css';
 
 export default function SslMonitorDetails() {
@@ -181,15 +182,24 @@ export default function SslMonitorDetails() {
               : null;
           const changeEvents = runs.filter(r => r.fingerprintChanged || r.issuerChanged);
 
+          const monitorStateText = monitor.status
+            ? monitor.status.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase())
+            : 'Active';
+
           return (
             <ServiceResultShell
               backTo="/client/ssl-monitors"
               backLabel="SSL Monitors"
-              serviceTitle="SSL Certificate Intelligence"
+              serviceTitle="SSL Certificate Monitoring"
+              reportTitle={`SSL certificate report — ${monitor.hostname}`}
               targetTitle={monitor.hostname}
               targetUrl={monitor.targetUrl}
               statusLabel={obsStatus}
               statusTone={obsTone}
+              executiveHeadline={health?.headline || obsStatus}
+              executiveSummary={health?.summary || null}
+              sourceSummary={`${summary?.measuredChecks || 0} TLS check(s)`}
+              costSummary={`${monitor.spentCredits ?? 0} credits spent`}
               scheduleNotice={scheduleNotice}
               lastExecutedAt={monitor.lastRunAt ? displayTimestamp(monitor.lastRunAt) : 'Pending first check'}
               region={monitor.targetRegion}
@@ -211,8 +221,8 @@ export default function SslMonitorDetails() {
               metrics={[
                 { label: 'Certificate Status', value: obsStatus, tone: obsTone },
                 { label: 'Expires In', value: formatSslExpiration(monitor), tone: monitor.lastDaysRemaining != null && monitor.lastDaysRemaining <= (monitor.warningDays || 14) ? 'warn' : 'neutral' },
-                { label: 'Coverage', value: summary?.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}% (${summary.measuredChecks}/${summary.scheduledExpectedChecks})` : (summary?.measuredChecks ?? monitor.completedRuns ?? 0) },
-                { label: 'Monitor State', value: monitor.status?.replaceAll('_', ' ') || 'Active' },
+                { label: 'Coverage', value: summary?.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}% (${summary.measuredChecks}/${summary.scheduledExpectedChecks})` : `${summary?.measuredChecks ?? monitor.completedRuns ?? 0} checks` },
+                { label: 'Monitor State', value: monitorStateText },
               ]}
               actionsBar={
                 <ServiceResultActionsBar
@@ -221,9 +231,6 @@ export default function SslMonitorDetails() {
                   title={`SSL Security: ${monitor.hostname}`}
                   objective={`Inspect TLS/SSL certificate trust, expiry countdown, and remediation posture for ${monitor.hostname}.`}
                   askAiPrompt={`Explain the SSL certificate status and any expiration or trust warnings for ${monitor.hostname}.`}
-                  executedAt={monitor.lastRunAt || monitor.updatedAt}
-                  region={monitor.targetRegion}
-                  nodeEvidence={`${summary?.measuredChecks || 0} TLS check(s)`}
                   onExport={() => downloadJson(`ssl-monitor-${monitor._id}.json`, data)}
                   exportLabel="Export JSON"
                   limitations={[
@@ -233,36 +240,35 @@ export default function SslMonitorDetails() {
               }
             >
               {activeTab === 'overview' && (
-                <div style={{ display: 'grid', gap: 16 }}>
-                  {health && (
-                    <section className={`ec-health-banner is-${health.severity}`} role="status" style={{ marginBottom: 0 }}>
-                      <strong>{health.headline}</strong>
-                      <p>{health.summary}</p>
-                      <div className="ec-health-action">
-                        <strong>Recommended action:</strong> {health.action}
-                      </div>
+                <div>
+                  {health?.action && (
+                    <section className="ns-report-section" aria-label="Recommended next step">
+                      <div className="ns-report-kv-label">Recommended Next Step</div>
+                      <p style={{ margin: '4px 0 0', fontSize: 14, color: 'var(--ps-text-primary)', lineHeight: 1.55 }}>
+                        {health.action}
+                      </p>
                     </section>
                   )}
 
                   {summary?.missedIntervals > 0 && (
-                    <div className="ps-alert" role="status">
-                      <span>{summary.missedIntervals} scheduled SSL check(s) delayed or missed ({summary.monitoringCoveragePercent ?? 0}% coverage) due to offline node windows or infrastructure sleep.</span>
+                    <div className="ns-report-notice" role="status" style={{ marginBottom: 14 }}>
+                      {summary.missedIntervals} scheduled SSL check(s) delayed or missed ({summary.monitoringCoveragePercent ?? 0}% coverage) due to offline node windows or infrastructure sleep.
                     </div>
                   )}
 
-                  <section className="ec-panel">
-                    <div className="ec-panel-heading">
-                      <div><h2>Certificate Verification Posture</h2></div>
-                      <span>{monitor.lastTlsProtocol || 'TLS pending'}</span>
+                  <section className="ns-report-section" aria-label="Certificate Verification Posture">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
+                      <h2 className="ns-report-h2" style={{ margin: 0 }}>Certificate Verification Posture</h2>
+                      <span style={{ fontSize: 12.5, color: 'var(--ps-text-muted)' }}>{monitor.lastTlsProtocol || 'TLS pending'}</span>
                     </div>
-                    <div className="ec-progress-breakdown" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
-                      <div><span>Issuer</span><strong style={{ display: 'block' }}>{formatIssuerShort(monitor.lastIssuer)}</strong></div>
-                      <div><span>Hostname Match</span><strong style={{ display: 'block' }}>{monitor.lastHostnameMatch === true ? 'Matched' : monitor.lastHostnameMatch === false ? 'Mismatch' : 'Pending'}</strong></div>
-                      <div><span>Chain Trust</span><strong style={{ display: 'block' }}>{monitor.lastIsSelfSigned ? 'Self-signed' : monitor.lastChainTrusted === true ? 'CA Trusted' : monitor.lastChainTrusted === false ? 'Untrusted Chain' : 'Pending'}</strong></div>
-                      <div><span>Fingerprint Continuity</span><strong style={{ display: 'block' }}>{monitor.lastRenewalDetected ? 'Renewed (Valid)' : monitor.certificateChanged ? 'Fingerprint Changed' : 'Consistent'}</strong></div>
+                    <div className="ns-report-kv-grid">
+                      <div><span className="ns-report-kv-label">Issuer</span><span className="ns-report-kv-val">{formatIssuerShort(monitor.lastIssuer)}</span></div>
+                      <div><span className="ns-report-kv-label">Hostname Match</span><span className="ns-report-kv-val">{monitor.lastHostnameMatch === true ? 'Matched' : monitor.lastHostnameMatch === false ? 'Mismatch' : 'Pending'}</span></div>
+                      <div><span className="ns-report-kv-label">Chain Trust</span><span className="ns-report-kv-val">{monitor.lastIsSelfSigned ? 'Self-signed' : monitor.lastChainTrusted === true ? 'CA Trusted' : monitor.lastChainTrusted === false ? 'Untrusted Chain' : 'Pending'}</span></div>
+                      <div><span className="ns-report-kv-label">Fingerprint Continuity</span><span className="ns-report-kv-val">{monitor.lastRenewalDetected ? 'Renewed (Valid)' : monitor.certificateChanged ? 'Fingerprint Changed' : 'Consistent'}</span></div>
                     </div>
                     {Array.isArray(monitor.lastSubjectAltNames) && monitor.lastSubjectAltNames.length > 0 && (
-                      <div style={{ marginTop: 12, fontSize: 12, color: 'var(--ps-text-muted)' }}>
+                      <div style={{ marginTop: 14, fontSize: 12.5, color: 'var(--ps-text-muted)' }}>
                         <strong>Subject Alternative Names ({monitor.lastSubjectAltNames.length}):</strong>{' '}
                         {monitor.lastSubjectAltNames.slice(0, 10).join(', ')}
                         {monitor.lastSubjectAltNames.length > 10 ? ` (+${monitor.lastSubjectAltNames.length - 10} more)` : ''}
@@ -279,24 +285,17 @@ export default function SslMonitorDetails() {
                   {monitor.lastDaysRemaining != null && (() => {
                     const spanDays = (monitor.lastValidFrom && monitor.lastValidTo)
                       ? Math.max(1, Math.round((new Date(monitor.lastValidTo).getTime() - new Date(monitor.lastValidFrom).getTime()) / 86400000))
-                      : Math.max(90, Number(monitor.lastDaysRemaining) || 90);
+                      : Math.max(90, Math.abs(Number(monitor.lastDaysRemaining)) || 90);
                     return (
-                      <section className="ec-panel">
-                        <div className="ec-panel-heading">
-                          <div><h2>Expiration Window</h2></div>
-                          <strong style={{ color: monitor.lastDaysRemaining <= (monitor.warningDays || 14) ? '#fbbf24' : '#34d399' }}>
-                            {formatSslExpiration(monitor)}
-                          </strong>
-                        </div>
-                        <progress
-                          max={spanDays}
-                          value={Math.max(0, Math.min(spanDays, Number(monitor.lastDaysRemaining) || 0))}
-                          style={{ width: '100%' }}
+                      <section className="ns-report-section" aria-label="Expiration Window">
+                        <ValidityGaugeBar
+                          daysRemaining={Number(monitor.lastDaysRemaining)}
+                          totalDays={spanDays}
+                          warningDays={monitor.warningDays || 14}
+                          validFromLabel={displayTimestamp(monitor.lastValidFrom)}
+                          validToLabel={displayTimestamp(monitor.lastValidTo)}
+                          statusLabel={formatSslExpiration(monitor)}
                         />
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--ps-text-secondary)', marginTop: 6 }}>
-                          <span>Issued: {displayTimestamp(monitor.lastValidFrom)}</span>
-                          <span>Expires: {displayTimestamp(monitor.lastValidTo)}</span>
-                        </div>
                       </section>
                     );
                   })()}
@@ -403,8 +402,9 @@ export default function SslMonitorDetails() {
                 <div style={{ display: 'grid', gap: 16 }}>
                   <section className="ec-panel">
                     <div className="ec-panel-heading">
-                      <div><h2>Technical Certificate Signatures</h2></div>
-                      <div style={{ display: 'flex', gap: 8 }}>
+                      <div><h2>Probe History</h2></div>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                        <span>{runs.length} recorded check(s)</span>
                         <button
                           type="button"
                           className="ps-btn-dark"
@@ -417,19 +417,6 @@ export default function SslMonitorDetails() {
                           Export CSV
                         </button>
                       </div>
-                    </div>
-                    <code style={{ display: 'block', wordBreak: 'break-all', fontSize: 12, color: '#cbd5e1' }}>
-                      Current SHA-256: {monitor.lastFingerprintSha256 || 'Not recorded'}
-                      {monitor.baselineFingerprintSha256 && monitor.baselineFingerprintSha256 !== monitor.lastFingerprintSha256
-                        ? `\nBaseline SHA-256: ${monitor.baselineFingerprintSha256}`
-                        : ''}
-                    </code>
-                  </section>
-
-                  <section className="ec-panel">
-                    <div className="ec-panel-heading">
-                      <div><h2>Probe History</h2></div>
-                      <span>{runs.length} recorded check(s)</span>
                     </div>
                     {runs.length ? (
                       <>
@@ -479,7 +466,16 @@ export default function SslMonitorDetails() {
                     ) : (
                       <div className="ec-empty">No SSL probe runs have completed yet.</div>
                     )}
-                    <p className="ec-footnote">TLS inspection records the leaf X.509 certificate, issuer, validity window, and trust verdict observed by the exit node on port 443.</p>
+                    <details className="ns-report-advanced" style={{ marginTop: 14 }}>
+                      <summary>Technical certificate fingerprints &amp; inspection scope</summary>
+                      <code style={{ display: 'block', wordBreak: 'break-all', fontSize: 12, color: 'var(--ps-text-primary)', marginTop: 8 }}>
+                        Current SHA-256: {monitor.lastFingerprintSha256 || 'Not recorded'}
+                        {monitor.baselineFingerprintSha256 && monitor.baselineFingerprintSha256 !== monitor.lastFingerprintSha256
+                          ? `\nBaseline SHA-256: ${monitor.baselineFingerprintSha256}`
+                          : ''}
+                      </code>
+                      <p className="ec-footnote" style={{ marginTop: 8 }}>TLS inspection records the leaf X.509 certificate, issuer, validity window, and trust verdict observed by the exit node on port 443.</p>
+                    </details>
                   </section>
                 </div>
               )}

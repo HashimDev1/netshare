@@ -6,10 +6,12 @@ import { useSocket } from '../../context/socketState';
 import {
   MATCH_STATUS_META,
   actualRefundCredits,
+  buildEcommerceBusinessInsights,
   classifyEcommerceHealth,
   displayTimestamp,
   formatMinorUnits,
   formatPriceDelta,
+  getAvailabilityBadgeMeta,
   observedPrice,
   observedStock,
 } from './ecommerceMonitorView';
@@ -17,6 +19,7 @@ import { downloadCsv, downloadJson } from './monitorExport';
 import ServiceAiInsightCard from '../../components/client/ServiceAiInsightCard';
 import ServiceResultActionsBar from '../../components/client/ServiceResultActionsBar';
 import ServiceResultShell from '../../components/client/ServiceResultShell';
+import { PricePositionTrack } from '../../components/client/ResultVisuals';
 import './EcommerceMonitors.css';
 
 function PriceChart({ observations, currency, exponent }) {
@@ -171,18 +174,67 @@ export default function EcommerceMonitorDetails() {
         const currentPrice = monitor.currentPriceMinorUnits == null
           ? 'Not recorded'
           : formatMinorUnits(monitor.currentPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits);
-        const stockText = monitor.stockAvailable === true ? 'In Stock' : monitor.stockAvailable === false ? 'Out of Stock' : 'Unknown';
+        const availMeta = getAvailabilityBadgeMeta(monitor.stockAvailable);
+        const stockText = availMeta.label;
         const stockTone = monitor.stockAvailable === true ? 'good' : monitor.stockAvailable === false ? 'bad' : 'neutral';
+
+        const comparisonGroups = Array.isArray(data?.comparisons) && data.comparisons.length > 0
+          ? data.comparisons
+          : [{
+              bucketKey: `single-${monitor._id}`,
+              productGroupName: monitor.productGroupName || monitor.productName,
+              currency: monitor.currency,
+              currencyFractionDigits: monitor.currencyFractionDigits,
+              condition: monitor.condition || 'unknown',
+              variant: monitor.variant || 'default',
+              listings: [{
+                monitorId: String(monitor._id || id),
+                productName: monitor.productName,
+                extractedTitle: monitor.extractedTitle || monitor.productName,
+                seller: monitor.seller || monitor.websiteDomain || 'Store',
+                websiteDomain: monitor.websiteDomain || '',
+                listedPriceMinorUnits: monitor.currentPriceMinorUnits ?? null,
+                currency: monitor.currency,
+                currencyFractionDigits: monitor.currencyFractionDigits,
+                stockAvailable: typeof monitor.stockAvailable === 'boolean' ? monitor.stockAvailable : null,
+                matchStatus: monitor.matchStatus || 'verified',
+                matchConfidence: monitor.matchConfidence ?? 100,
+                lastObservedAt: monitor.lastObservedAt || null,
+                isStale: Boolean(monitor.isStale),
+              }],
+            }];
+
+        const primaryGroup = comparisonGroups[0];
+        const biz = buildEcommerceBusinessInsights(primaryGroup, comparisonGroups);
+        const executiveConclusion = diagnostic?.headline
+          || (monitor.currentPriceMinorUnits != null
+            ? `${monitor.extractedTitle || monitor.productName} — ${currentPrice} (${stockText})`
+            : `${monitor.productName} — awaiting first valid price observation`);
+        const executiveSummaryText = diagnostic?.detail
+          || (monitor.stockWarning
+            ? monitor.stockWarning
+            : (monitor.lastObservedAt
+              ? `Last checked ${displayTimestamp(monitor.lastObservedAt)} from ${monitor.targetRegion}.`
+              : `Configured for checks from ${monitor.targetRegion} in ${monitor.currency}.`));
+
+        const monitorStatusText = monitor.status
+          ? monitor.status.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase())
+          : 'Active';
 
         return (
           <ServiceResultShell
             backTo="/client/ecommerce-monitors"
             backLabel="E-commerce Monitors"
-            serviceTitle="E-commerce Intelligence"
+            serviceTitle="E-commerce Product Intelligence"
+            reportTitle={monitor.extractedTitle || monitor.productName}
             targetTitle={monitor.productName}
             targetUrl={monitor.productUrl}
-            statusLabel={monitor.status?.replaceAll('_', ' ') || 'Active'}
+            statusLabel={monitorStatusText}
             statusTone={monitor.status === 'active' ? 'good' : monitor.status === 'budget_exhausted' ? 'warn' : 'neutral'}
+            executiveHeadline={executiveConclusion}
+            executiveSummary={executiveSummaryText}
+            sourceSummary={`${summary?.completedObservations || 0} observation(s)`}
+            costSummary={`${monitor.spentCredits ?? 0} credits spent`}
             scheduleNotice={monitor.status === 'budget_exhausted' ? 'New checks are paused because the monitor credit budget has been exhausted.' : null}
             lastExecutedAt={monitor.lastObservedAt ? displayTimestamp(monitor.lastObservedAt) : 'Pending'}
             region={monitor.targetRegion}
@@ -214,9 +266,6 @@ export default function EcommerceMonitorDetails() {
                 title={`Product Intelligence: ${monitor.productName}`}
                 objective={`Analyze price history, stock availability, discounts, and competitor pricing for ${monitor.productName} (${monitor.productUrl}).`}
                 askAiPrompt={`Which competitor has better pricing for ${monitor.productName}, and what do the stored price trends show?`}
-                executedAt={monitor.lastObservedAt || monitor.updatedAt}
-                region={monitor.targetRegion}
-                nodeEvidence={`${summary?.completedObservations || 0} price observation(s)`}
                 onExport={() => downloadJson(`ecommerce-monitor-${monitor._id}.json`, data)}
                 exportLabel="Export JSON"
                 limitations={[
@@ -227,16 +276,221 @@ export default function EcommerceMonitorDetails() {
             }
           >
             {activeTab === 'overview' && (
-              <div style={{ display: 'grid', gap: 16 }}>
-                {diagnostic && (
-                  <section className={`ec-health-banner is-${diagnostic.severity}`} role="status" style={{ marginBottom: 0 }}>
-                    <strong>{diagnostic.headline}</strong>
-                    <p>{diagnostic.detail}</p>
-                    <div className="ec-health-action">
-                      <strong>Guidance:</strong> {diagnostic.action}
-                    </div>
+              <div>
+                {/* 2. Key findings */}
+                {biz && biz.insights.length > 0 && (
+                  <section className="ns-report-section" aria-label="Key findings">
+                    <h2 className="ns-report-h2">Key findings</h2>
+                    <ul className="ns-report-list">
+                      {biz.insights.map((line, i) => <li key={i}>{line}</li>)}
+                    </ul>
                   </section>
                 )}
+
+                {/* 3. Store comparison (Prisync-style positioning) */}
+                {biz && biz.rows.length > 0 && (() => {
+                  const comparableValues = (primaryGroup.listings || [])
+                    .filter(l => l.matchStatus !== 'different' && Number.isSafeInteger(l.listedPriceMinorUnits) && l.listedPriceMinorUnits >= 0)
+                    .map(l => l.listedPriceMinorUnits);
+                  const minMinor = comparableValues.length ? Math.min(...comparableValues) : null;
+                  const maxMinor = comparableValues.length ? Math.max(...comparableValues) : null;
+                  const spreadMinor = minMinor != null && maxMinor != null ? maxMinor - minMinor : null;
+                  const inStockCount = biz.rows.filter(r => r.availability.label === 'In Stock').length;
+                  const outOfStockCount = biz.rows.filter(r => r.availability.label === 'Out of Stock').length;
+                  const unverifiedCount = biz.rows.filter(r => r.availability.label === 'Unverified').length;
+                  const listingById = new Map((primaryGroup.listings || []).map(l => [String(l.monitorId), l]));
+
+                  return (
+                    <section className="ns-report-section" aria-label="Store comparison">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+                        <h2 className="ns-report-h2" style={{ margin: 0 }}>Store comparison</h2>
+                        <span style={{ fontSize: 12.5, color: 'var(--ps-text-muted)' }}>
+                          {primaryGroup.productGroupName || monitor.productName} · {primaryGroup.currency}
+                          {primaryGroup.condition && primaryGroup.condition !== 'unknown' ? ` · ${primaryGroup.condition}` : ''}
+                          {primaryGroup.variant && primaryGroup.variant !== 'default' ? ` · ${primaryGroup.variant}` : ''}
+                        </span>
+                      </div>
+
+                      {minMinor != null && (
+                        <div className="ns-vis-severity-strip" aria-label="Price position summary">
+                          <span className="ns-vis-sev-pill tone-good">
+                            Lowest: <strong>{formatMinorUnits(minMinor, primaryGroup.currency, primaryGroup.currencyFractionDigits)}</strong>
+                          </span>
+                          {maxMinor != null && maxMinor !== minMinor && (
+                            <>
+                              <span className="ns-vis-sev-pill tone-neutral">
+                                Highest: <strong>{formatMinorUnits(maxMinor, primaryGroup.currency, primaryGroup.currencyFractionDigits)}</strong>
+                              </span>
+                              <span className="ns-vis-sev-pill tone-warn">
+                                Spread: <strong>{formatMinorUnits(spreadMinor, primaryGroup.currency, primaryGroup.currencyFractionDigits)}</strong>
+                              </span>
+                            </>
+                          )}
+                          <span className="ns-vis-sev-pill tone-good"><strong>{inStockCount}</strong> In Stock</span>
+                          {outOfStockCount > 0 && <span className="ns-vis-sev-pill tone-bad"><strong>{outOfStockCount}</strong> Out of Stock</span>}
+                          {unverifiedCount > 0 && <span className="ns-vis-sev-pill tone-warn"><strong>{unverifiedCount}</strong> Unverified</span>}
+                        </div>
+                      )}
+
+                      <div className="ec-table-wrap">
+                        <table className="ec-table">
+                          <thead>
+                            <tr>
+                              <th>Store</th>
+                              <th>Product Title</th>
+                              <th>Price</th>
+                              <th>Price Position</th>
+                              <th>Currency</th>
+                              <th>Availability</th>
+                              <th>Match Confidence</th>
+                              <th>Last Checked</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {biz.rows.map(row => {
+                              const rawItem = listingById.get(String(row.monitorId));
+                              return (
+                                <tr key={row.monitorId} style={row.monitorId === id ? { background: 'rgba(16, 185, 129, 0.06)' } : undefined}>
+                                  <td>
+                                    <strong>{row.store}</strong>
+                                    {row.domain && row.domain !== row.store ? <small style={{ display: 'block', color: 'var(--ps-text-muted)' }}>{row.domain}</small> : null}
+                                  </td>
+                                  <td style={{ maxWidth: 220 }}>{row.productTitle}</td>
+                                  <td><strong>{row.priceFormatted}</strong></td>
+                                  <td>
+                                    <PricePositionTrack
+                                      value={rawItem?.listedPriceMinorUnits}
+                                      min={minMinor}
+                                      max={maxMinor}
+                                      excluded={row.excludedFromComparison}
+                                    />
+                                  </td>
+                                  <td>{row.currency}</td>
+                                  <td><span className={`ps-badge ${row.availability.tone}`}>{row.availability.label}</span></td>
+                                  <td>
+                                    <span className={`ps-badge ${row.matchTone === 'good' ? 'completed' : row.matchTone === 'bad' ? 'failed' : ''}`}>
+                                      {row.matchConfidence}
+                                    </span>
+                                    {row.excludedFromComparison && (
+                                      <small style={{ display: 'block', color: 'var(--ps-amber)', marginTop: 2 }}>Excluded from price comparison</small>
+                                    )}
+                                  </td>
+                                  <td>
+                                    <span>{row.lastChecked}</span>
+                                    {row.isStale && <small style={{ display: 'block', color: 'var(--ps-accent-rose)' }}>Stale</small>}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                      {comparisonGroups.length > 1 && (
+                        <p style={{ margin: '10px 0 0', fontSize: 12.5, color: 'var(--ps-text-muted)' }}>
+                          {comparisonGroups.length - 1} additional comparison bucket{comparisonGroups.length - 1 === 1 ? ' is' : 's are'} separated by currency, variant, or condition in the Details tab.
+                        </p>
+                      )}
+                    </section>
+                  );
+                })()}
+
+                {/* 4. Recommended next action */}
+                {biz?.recommendedAction && (
+                  <section className="ns-report-section" aria-label="Recommended next action">
+                    <h2 className="ns-report-h2">Recommended next action</h2>
+                    <p style={{ margin: 0, fontSize: 14, lineHeight: 1.55, color: 'var(--ps-text-primary)' }}>
+                      {diagnostic?.action || biz.recommendedAction}
+                    </p>
+                  </section>
+                )}
+
+                {/* 5. Technical evidence (expandable) */}
+                <details className="ns-report-advanced" style={{ marginTop: 14 }}>
+                  <summary>Technical evidence &amp; product details</summary>
+                  <div style={{ display: 'grid', gap: 14, marginTop: 12 }}>
+                    <div className="ec-product-heading" style={{ border: 'none', padding: 0, background: 'transparent', marginBottom: 0 }}>
+                      <div className="ec-product-identity">
+                        {monitor.productImageUrl && !imgBroken && (
+                          <img
+                            className="ec-product-thumb"
+                            src={monitor.productImageUrl}
+                            alt={monitor.extractedTitle || monitor.productName}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            onError={() => setImgBroken(true)}
+                          />
+                        )}
+                        <div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 13, color: 'var(--ps-text-secondary)', margin: '0 0 8px' }}>
+                            {monitor.brand && <span><strong>Brand:</strong> {monitor.brand}</span>}
+                            {monitor.model && <span><strong>Model:</strong> {monitor.model}</span>}
+                            {monitor.variant && <span><strong>Variant:</strong> {monitor.variant}</span>}
+                            {monitor.seller && <span><strong>Seller:</strong> {monitor.seller}</span>}
+                            {monitor.deliveryInfo && <span><strong>Delivery:</strong> {monitor.deliveryInfo}</span>}
+                            {monitor.warrantyInfo && <span><strong>Warranty:</strong> {monitor.warrantyInfo}</span>}
+                            {monitor.condition && monitor.condition !== 'unknown' && <span><strong>Condition:</strong> {monitor.condition}</span>}
+                            {monitor.identifiers?.sku && <span><strong>SKU:</strong> {monitor.identifiers.sku}</span>}
+                            {monitor.identifiers?.gtin && <span><strong>GTIN:</strong> {monitor.identifiers.gtin}</span>}
+                            {monitor.lowestObservedPriceMinorUnits != null && (
+                              <span><strong>Historical Low:</strong> {formatMinorUnits(monitor.lowestObservedPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}</span>
+                            )}
+                          </div>
+                          {monitor.latestPriceSource && (
+                            <p style={{ margin: '4px 0', fontSize: 12.5, color: 'var(--ps-text-muted)' }}>
+                              Price source: <code>{monitor.latestPriceSource}</code>
+                              {monitor.latestStockSource ? <> · Stock source: <code>{monitor.latestStockSource}</code></> : ' · Stock source: not verified'}
+                            </p>
+                          )}
+                          {monitor.stockWarning && (
+                            <p style={{ margin: '6px 0', fontSize: 12.5, color: 'var(--ps-amber)' }}>
+                              {monitor.stockWarning}
+                            </p>
+                          )}
+                          {monitor.matchStatus && (
+                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', margin: '8px 0' }}>
+                              <span className={`ps-badge ${(MATCH_STATUS_META[monitor.matchStatus]?.tone === 'good') ? 'completed' : (MATCH_STATUS_META[monitor.matchStatus]?.tone === 'bad') ? 'failed' : ''}`}>
+                                {MATCH_STATUS_META[monitor.matchStatus]?.label || monitor.matchStatus}
+                              </span>
+                              {monitor.isStale && <span className="ps-badge failed">Stale observation</span>}
+                              <button type="button" className="ps-btn-dark" style={{ height: 26, fontSize: 11, padding: '0 8px' }} disabled={stateBusy} onClick={() => handleMatchReview('verified')}>Verify Match</button>
+                              <button type="button" className="ps-btn-dark" style={{ height: 26, fontSize: 11, padding: '0 8px' }} disabled={stateBusy} onClick={() => handleMatchReview('different')}>Mark Different</button>
+                            </div>
+                          )}
+                          {monitor.productDescription && (
+                            <p className="ec-product-desc">{monitor.productDescription}</p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="ec-current-price">
+                        <small>LATEST VALID PRICE</small>
+                        <strong>{currentPrice}</strong>
+                        {monitor.originalPriceMinorUnits != null && (
+                          <span className="ec-compare-price">
+                            {formatMinorUnits(monitor.originalPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}
+                          </span>
+                        )}
+                        <span className={`ec-direction ${monitor.priceDirection || 'unknown'}`}>
+                          {monitor.priceDirection === 'increase' ? '↑ Price increased' : monitor.priceDirection === 'decrease' ? '↓ Price decreased' : monitor.priceDirection === 'unchanged' ? 'No change' : monitor.priceDirection === 'initial' ? 'Initial observation' : 'Pending change'}
+                          {monitor.previousPriceMinorUnits != null && monitor.priceDirection !== 'initial' ? ` (${formatPriceDelta(monitor.currentPriceMinorUnits, monitor.previousPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)})` : ''}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
+                {/* 6. Export report */}
+                <section className="ns-report-section" aria-label="Export report" style={{ marginTop: 14 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                    <h2 className="ns-report-h2" style={{ margin: 0 }}>Export report</h2>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      {['pdf', 'html', 'csv', 'json'].map(fmt => (
+                        <button key={fmt} type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={() => handleExportReport(fmt)}>
+                          Export {fmt.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </section>
 
                 <ServiceAiInsightCard
                   serviceType="ECOMMERCE_MONITOR"
@@ -246,69 +500,6 @@ export default function EcommerceMonitorDetails() {
                     if (Array.isArray(ins?.competitorComparison)) setCompetitorRows(ins.competitorComparison);
                   }}
                 />
-
-                <section className="ec-panel ec-product-heading" style={{ marginBottom: 0 }}>
-                  <div className="ec-product-identity">
-                    {monitor.productImageUrl && !imgBroken && (
-                      <img
-                        className="ec-product-thumb"
-                        src={monitor.productImageUrl}
-                        alt={monitor.extractedTitle || monitor.productName}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={() => setImgBroken(true)}
-                      />
-                    )}
-                    <div>
-                      <h2 style={{ marginTop: 0 }}>{monitor.productName}</h2>
-                      {monitor.extractedTitle && monitor.extractedTitle !== monitor.productName && (
-                        <p style={{ margin: '0 0 4px', color: 'var(--ps-text-primary)' }}>Listing title: {monitor.extractedTitle}</p>
-                      )}
-                      {(monitor.brand || monitor.model || monitor.variant || monitor.seller || monitor.deliveryInfo || monitor.warrantyInfo) && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 12.5, color: 'var(--ps-text-secondary)', margin: '4px 0 8px' }}>
-                          {monitor.brand && <span><strong>Brand:</strong> {monitor.brand}</span>}
-                          {monitor.model && <span><strong>Model/SKU:</strong> {monitor.model}</span>}
-                          {monitor.variant && <span><strong>Variant:</strong> {monitor.variant}</span>}
-                          {monitor.seller && <span><strong>Seller:</strong> {monitor.seller}</span>}
-                          {monitor.deliveryInfo && <span><strong>Delivery:</strong> {monitor.deliveryInfo}</span>}
-                          {monitor.warrantyInfo && <span><strong>Warranty:</strong> {monitor.warrantyInfo}</span>}
-                          {monitor.condition && monitor.condition !== 'unknown' && <span><strong>Condition:</strong> {monitor.condition}</span>}
-                          {monitor.identifiers?.sku && <span><strong>SKU:</strong> {monitor.identifiers.sku}</span>}
-                          {monitor.identifiers?.gtin && <span><strong>GTIN:</strong> {monitor.identifiers.gtin}</span>}
-                          {monitor.lowestObservedPriceMinorUnits != null && (
-                            <span><strong>Historical Low:</strong> {formatMinorUnits(monitor.lowestObservedPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}</span>
-                          )}
-                        </div>
-                      )}
-                      {monitor.matchStatus && (
-                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', margin: '6px 0' }}>
-                          <span className={`ps-badge ${(MATCH_STATUS_META[monitor.matchStatus]?.tone === 'good') ? 'completed' : (MATCH_STATUS_META[monitor.matchStatus]?.tone === 'bad') ? 'failed' : ''}`}>
-                            {MATCH_STATUS_META[monitor.matchStatus]?.label || monitor.matchStatus}
-                          </span>
-                          {monitor.isStale && <span className="ps-badge failed">Stale observation</span>}
-                          <button type="button" className="ps-btn-dark" style={{ height: 26, fontSize: 11, padding: '0 8px' }} disabled={stateBusy} onClick={() => handleMatchReview('verified')}>Verify Match</button>
-                          <button type="button" className="ps-btn-dark" style={{ height: 26, fontSize: 11, padding: '0 8px' }} disabled={stateBusy} onClick={() => handleMatchReview('different')}>Mark Different</button>
-                        </div>
-                      )}
-                      {monitor.productDescription && (
-                        <p className="ec-product-desc">{monitor.productDescription}</p>
-                      )}
-                    </div>
-                  </div>
-                  <div className="ec-current-price">
-                    <small>LATEST VALID PRICE</small>
-                    <strong>{currentPrice}</strong>
-                    {monitor.originalPriceMinorUnits != null && (
-                      <span className="ec-compare-price">
-                        {formatMinorUnits(monitor.originalPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}
-                      </span>
-                    )}
-                    <span className={`ec-direction ${monitor.priceDirection || 'unknown'}`}>
-                      {monitor.priceDirection === 'increase' ? '↑ Price increased' : monitor.priceDirection === 'decrease' ? '↓ Price decreased' : monitor.priceDirection === 'unchanged' ? 'No change' : monitor.priceDirection === 'initial' ? 'Initial observation' : 'Pending change'}
-                      {monitor.previousPriceMinorUnits != null && monitor.priceDirection !== 'initial' ? ` (${formatPriceDelta(monitor.currentPriceMinorUnits, monitor.previousPriceMinorUnits, monitor.currency, monitor.currencyFractionDigits)})` : ''}
-                    </span>
-                  </div>
-                </section>
               </div>
             )}
 
@@ -331,7 +522,7 @@ export default function EcommerceMonitorDetails() {
                         <span style={{ fontSize: 12, color: 'var(--ps-text-secondary)' }}>{grp.comparisonBasisLabel}</span>
                       </div>
                       {grp.bestAvailableOffer && (
-                        <strong style={{ fontSize: 13, color: '#34d399' }}>
+                        <strong style={{ fontSize: 13, color: 'var(--ps-emerald, #059669)' }}>
                           Lowest Observed: {grp.bestAvailableOffer.seller} ({formatMinorUnits(grp.bestAvailableOffer.priceMinorUnits, grp.currency, grp.currencyFractionDigits)})
                         </strong>
                       )}
@@ -346,7 +537,12 @@ export default function EcommerceMonitorDetails() {
                               <td>{MATCH_STATUS_META[row.matchStatus]?.label || row.matchStatus}</td>
                               <td><strong>{row.listedPriceMinorUnits != null ? formatMinorUnits(row.listedPriceMinorUnits, grp.currency, grp.currencyFractionDigits) : 'Pending'}</strong></td>
                               <td>{row.deliveredPriceMinorUnits != null ? formatMinorUnits(row.deliveredPriceMinorUnits, grp.currency, grp.currencyFractionDigits) : (row.deliveryInfo || 'Listed only')}</td>
-                              <td>{row.stockAvailable === true ? 'In Stock' : row.stockAvailable === false ? 'Out of Stock' : 'Unknown'}</td>
+                              <td>
+                                {(() => {
+                                  const meta = getAvailabilityBadgeMeta(row.stockAvailable);
+                                  return <span className={`ps-badge ${meta.tone}`}>{meta.label}</span>;
+                                })()}
+                              </td>
                               <td>{row.isStale ? 'Stale' : 'Fresh'}</td>
                             </tr>
                           ))}
@@ -367,12 +563,17 @@ export default function EcommerceMonitorDetails() {
                         <tbody>
                           {competitorRows.map(row => (
                             <tr key={row.monitorId} style={row.isCurrentTarget ? { background: 'rgba(16, 185, 129, 0.08)' } : undefined}>
-                              <td><strong>{row.productName}</strong>{row.currencyCompatible === false && <small style={{ color: '#fbbf24' }}> ({row.currency})</small>}</td>
+                              <td><strong>{row.productName}</strong>{row.currencyCompatible === false && <small style={{ color: 'var(--ps-amber, #d97706)' }}> ({row.currency})</small>}</td>
                               <td>{row.domain || '—'}</td>
                               <td><strong>{row.currentPriceFormatted || 'Pending'}</strong></td>
                               <td>{row.originalPriceFormatted || '—'}</td>
                               <td>{row.discountPercent != null ? `-${row.discountPercent}%` : '—'}</td>
-                              <td>{row.stockAvailable === true ? 'In Stock' : row.stockAvailable === false ? 'Out of Stock' : 'Unknown'}</td>
+                              <td>
+                                {(() => {
+                                  const meta = getAvailabilityBadgeMeta(row.stockAvailable);
+                                  return <span className={`ps-badge ${meta.tone}`}>{meta.label}</span>;
+                                })()}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -453,7 +654,7 @@ export default function EcommerceMonitorDetails() {
                     </div>
                     {stockRows.length ? (
                       <>
-                        <div style={{ display: 'flex', gap: 3, height: 10, borderRadius: 99, overflow: 'hidden', marginBottom: 12, background: '#18181b' }}>
+                        <div style={{ display: 'flex', gap: 3, height: 10, borderRadius: 99, overflow: 'hidden', marginBottom: 12, background: 'var(--ps-border-subtle, #18181b)' }}>
                           {stockRows.slice(-60).map(row => <span key={row.sequence} title={`Check #${row.sequence}: ${row.stockAvailable ? 'In stock' : 'Out of stock'}`} style={{ flex: 1, background: row.stockAvailable ? '#10b981' : '#ef4444' }} />)}
                         </div>
                         <div className="ec-stock-timeline">{stockRows.slice(-25).map(row => <div key={row.sequence} className="ec-stock-event"><i className={row.stockAvailable ? 'in' : 'out'} /><strong>{row.stockAvailable ? 'In stock' : 'Out of stock'}</strong><span>Check {row.sequence}</span><time>{displayTimestamp(row.completedAt)}</time></div>)}</div>

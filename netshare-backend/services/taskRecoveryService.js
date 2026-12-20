@@ -40,6 +40,22 @@ export const recoverPersistedTasks = async (now = new Date()) => {
 
   let failed = 0;
   for await (const task of TestingTask.find({ status: { $in: ['assigned', 'running'] } }).cursor()) {
+    const isNonNode = ['cloud', 'external'].includes(String(task.executionSource || '').toLowerCase());
+    if (isNonNode) {
+      const nonNodeDeadline = new Date(+task.updatedAt + Math.max(settings.maxPendingAgeMs, 60000));
+      if (nonNodeDeadline <= now) {
+        try {
+          await handleTaskFailure(null, task._id, 'cloud_execution_timeout', 'Cloud or external task timed out during processing');
+        } catch (err) {
+          logger.warn({ err: err?.message, taskId: String(task._id) }, 'handleTaskFailure failed during non-node running cleanup');
+          continue;
+        }
+        pendingRecoveryState.delete(String(task._id));
+        markTaskSettledInQueue(task._id);
+        failed++;
+      }
+      continue;
+    }
     const route = await RoutingSession.findOne({ taskId: task._id, nodeId: task.assignedNodeId }).sort({ createdAt: -1 });
     const deadline = route
       ? (route.status === 'active'
@@ -85,12 +101,17 @@ export const recoverPersistedTasks = async (now = new Date()) => {
     const ownerUser = await User.findById(task.clientId).select('status').lean();
     const ownerMissingOrBlocked = !ownerUser || ownerUser.status === 'blocked';
 
+    const isNonNode = ['cloud', 'external'].includes(String(task.executionSource || '').toLowerCase());
     if (ownerMissingOrBlocked || exceededMaxAge || exceededMaxAttempts) {
       const isHistoricalBacklog = (nowMs - createdMs) > 60 * 60 * 1000;
-      const reasonCode = ownerMissingOrBlocked ? 'owner_unavailable' : 'pending_allocation_timeout';
+      const reasonCode = ownerMissingOrBlocked
+        ? 'owner_unavailable'
+        : (isNonNode ? 'cloud_execution_timeout' : 'pending_allocation_timeout');
       const detailText = ownerMissingOrBlocked
         ? 'Task owner account no longer exists or is blocked'
-        : 'No eligible active node became available before allocation deadline';
+        : (isNonNode
+          ? 'Cloud or external execution exceeded its processing deadline'
+          : 'No eligible active node became available before allocation deadline');
       try {
         if (ownerMissingOrBlocked) {
           await TestingTask.updateOne(
@@ -98,7 +119,7 @@ export const recoverPersistedTasks = async (now = new Date()) => {
             { $set: { status: 'failed', resultSummary: { message: `Task failed: ${reasonCode}. ${detailText}` } } }
           );
         } else {
-          await handleTaskFailure(null, task._id, 'pending_allocation_timeout', detailText, {
+          await handleTaskFailure(null, task._id, reasonCode, detailText, {
             suppressNotifications: isHistoricalBacklog,
           });
         }

@@ -243,7 +243,7 @@ function ContentChangeMonitors() {
         {projects.length > 0 && (
           <section className="ps-card" style={{ padding: 14, marginBottom: 14 }} aria-label="Monitoring projects">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
-              <strong style={{ fontSize: 13.5, color: "#fff" }}>Monitoring Projects ({projects.length})</strong>
+              <strong style={{ fontSize: 13.5, color: "var(--ps-text-primary, #fff)" }}>Monitoring Projects ({projects.length})</strong>
               {selectedProjectId !== "all" && (
                 <button type="button" className="ps-btn-dark" style={{ height: 28, fontSize: 12 }} onClick={() => setSelectedProjectId("all")}>
                   Show All Monitors
@@ -452,7 +452,7 @@ function ContentChangeMonitors() {
         {confirmCancel && (
           <div className="ps-help-backdrop" role="dialog" aria-modal="true" onClick={() => setConfirmCancel(null)}>
             <div className="ps-help-dialog" onClick={(e) => e.stopPropagation()}>
-              <h2 style={{ margin: 0, fontSize: 17, color: "#ffffff" }}>Cancel content monitor?</h2>
+              <h2 style={{ margin: 0, fontSize: 17, color: "var(--ps-text-primary, #ffffff)" }}>Cancel content monitor?</h2>
               <p style={{ margin: 0, fontSize: 13, color: "var(--ps-text-muted)" }}>
                 Stop scheduled change checks on <strong>{confirmCancel.targetUrl}</strong> and refund unused reserved credits to your wallet.
               </p>

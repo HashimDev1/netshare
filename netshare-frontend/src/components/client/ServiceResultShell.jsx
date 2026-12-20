@@ -1,25 +1,31 @@
 import { Link } from "react-router-dom";
-import { ArrowLeft } from "lucide-react";
+import { AlertCircle, AlertTriangle, ArrowLeft, CheckCircle2, Clock, ExternalLink } from "lucide-react";
+import "./ServiceResultShell.css";
 
 /**
- * Unified 4-tab layout shell for all NetShare service result pages:
- * - Consistent header with target title, service title, status, last execution & region
- * - 3-4 primary metrics strip
- * - Clean tab bar: Overview | Detailed Results | History | Sources & Evidence
+ * Unified Editorial Report Shell for all NetShare service result and monitor pages:
+ * - Clean document header (breadcrumb, status indicator, report title, target URL, 1-line attribution)
+ * - Borderless key metrics strip integrated under optional executive verdict
+ * - Underline tab bar: Overview | Detailed Results | History | Sources & Evidence
  */
 export default function ServiceResultShell({
   backTo,
   backLabel = "Back",
+  reportTitle = null,
   targetTitle,
   targetUrl,
   serviceTitle,
   statusLabel,
   statusTone = "neutral", // good | warn | bad | neutral
+  executiveHeadline = null,
+  executiveSummary = null,
+  sourceSummary = null,
+  costSummary = null,
   scheduleNotice = null,
   lastExecutedAt,
   lastExecutedLabel = "Last executed",
   region,
-  regionLabel = "Verified region",
+  regionLabel = "Verified exit",
   headerActions = null,
   metrics = [],
   actionsBar = null,
@@ -33,154 +39,84 @@ export default function ServiceResultShell({
   ],
   children,
 }) {
-  const toneColors = {
-    good: { bg: "rgba(16, 185, 129, 0.12)", border: "rgba(16, 185, 129, 0.3)", color: "#6ee7b7" },
-    warn: { bg: "rgba(245, 158, 11, 0.12)", border: "rgba(245, 158, 11, 0.3)", color: "#fcd34d" },
-    bad: { bg: "rgba(239, 68, 68, 0.12)", border: "rgba(239, 68, 68, 0.3)", color: "#fca5a5" },
-    neutral: { bg: "rgba(255, 255, 255, 0.05)", border: "rgba(255, 255, 255, 0.12)", color: "#cbd5e1" },
+  const renderStatusIcon = () => {
+    if (statusTone === "good") return <CheckCircle2 size={14} />;
+    if (statusTone === "bad") return <AlertCircle size={14} />;
+    if (statusTone === "warn") return <AlertTriangle size={14} />;
+    return <Clock size={14} />;
   };
-  const pill = toneColors[statusTone] || toneColors.neutral;
+
+  const normalizedUrl = targetUrl || (
+    typeof targetTitle === "string" && /^https?:\/\//i.test(targetTitle) ? targetTitle : null
+  );
+  const headingText = reportTitle || targetTitle || serviceTitle;
+  const subParts = [
+    lastExecutedAt ? `${lastExecutedLabel}: ${lastExecutedAt}` : null,
+    region ? `${regionLabel}: ${region}` : null,
+    sourceSummary || null,
+    costSummary || null,
+  ].filter(Boolean);
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
-      {/* Clean Header */}
-      <div
-        style={{
-          background: "var(--ps-surface-card, rgba(255,255,255,0.02))",
-          border: "1px solid var(--ps-border-subtle, rgba(255,255,255,0.08))",
-          borderRadius: 12,
-          padding: "16px 20px",
-          display: "grid",
-          gap: 12,
-        }}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
-              {backTo && (
-                <Link
-                  to={backTo}
-                  className="ps-btn-dark"
-                  style={{ fontSize: 12, padding: "4px 10px", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5 }}
-                >
-                  <ArrowLeft size={13} /> {backLabel}
-                </Link>
-              )}
-              <span style={{ fontSize: 12, color: "var(--ps-text-secondary, #94a3b8)", fontWeight: 550 }}>
-                {serviceTitle}
-              </span>
-              {statusLabel && (
-                <span
-                  style={{
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    padding: "2px 9px",
-                    borderRadius: 6,
-                    background: pill.bg,
-                    border: `1px solid ${pill.border}`,
-                    color: pill.color,
-                  }}
-                >
-                  {statusLabel}
-                </span>
-              )}
-            </div>
+    <div className="ns-report-shell">
+      <div className="ns-report-topbar">
+        <nav className="ns-report-breadcrumb" aria-label="Breadcrumb">
+          {backTo && (
+            <>
+              <Link to={backTo} className="ns-report-back-link">
+                <ArrowLeft size={13} /> {backLabel}
+              </Link>
+              <span aria-hidden="true">/</span>
+            </>
+          )}
+          <span>{serviceTitle}</span>
+        </nav>
 
-            <h1 style={{ margin: 0, fontSize: "1.22rem", fontWeight: 650, color: "var(--ps-text-primary, #f8fafc)", wordBreak: "break-word" }}>
-              {targetTitle}
-            </h1>
-            {targetUrl && targetUrl !== targetTitle && (
-              <div style={{ fontSize: 12.5, color: "var(--ps-text-secondary, #94a3b8)", marginTop: 3, wordBreak: "break-all" }}>
-                {targetUrl}
-              </div>
-            )}
-            <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12, color: "var(--ps-text-muted, #94a3b8)", marginTop: 6 }}>
-              {lastExecutedAt && <span>{lastExecutedLabel}: {lastExecutedAt}</span>}
-              {region && <span>{regionLabel}: {region}</span>}
-            </div>
-          </div>
+        <div className="ns-report-header-right">
+          {statusLabel && (
+            <span className={`ns-report-status ${statusTone}`}>
+              {renderStatusIcon()}
+              <span>{statusLabel}</span>
+            </span>
+          )}
+        </div>
+      </div>
 
-          {headerActions && (
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              {headerActions}
-            </div>
+      <div className="ns-report-title-row">
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <h1 className="ns-report-title">{headingText}</h1>
+          {normalizedUrl && (
+            <a
+              className="ns-report-url"
+              href={normalizedUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <span>{normalizedUrl}</span>
+              <ExternalLink size={12} />
+            </a>
+          )}
+          {subParts.length > 0 && (
+            <p className="ns-report-meta">{subParts.join(" · ")}</p>
           )}
         </div>
 
-        {scheduleNotice && (
-          <div
-            role="note"
-            style={{
-              padding: "9px 12px",
-              borderRadius: 8,
-              background: "rgba(245, 158, 11, 0.1)",
-              border: "1px solid rgba(245, 158, 11, 0.28)",
-              color: "#fde68a",
-              fontSize: 12.5,
-            }}
-          >
-            {scheduleNotice}
-          </div>
+        {headerActions && (
+          <div className="ns-report-toolbar">{headerActions}</div>
         )}
       </div>
 
-      {/* 3-4 Primary Metrics Strip */}
-      {metrics.length > 0 && (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-            gap: 12,
-          }}
-        >
-          {metrics.slice(0, 4).map((m, idx) => (
-            <div
-              key={idx}
-              style={{
-                background: "var(--ps-surface-card, rgba(255,255,255,0.02))",
-                border: "1px solid var(--ps-border-subtle, rgba(255,255,255,0.08))",
-                borderRadius: 10,
-                padding: "12px 14px",
-              }}
-            >
-              <div style={{ fontSize: 11.5, color: "var(--ps-text-muted, #94a3b8)", fontWeight: 550 }}>
-                {m.label}
-              </div>
-              <div
-                style={{
-                  fontSize: "1.15rem",
-                  fontWeight: 650,
-                  marginTop: 4,
-                  color:
-                    m.tone === "good"
-                      ? "#6ee7b7"
-                      : m.tone === "warn"
-                        ? "#fcd34d"
-                        : m.tone === "bad"
-                          ? "#fca5a5"
-                          : "var(--ps-text-primary, #f8fafc)",
-                }}
-              >
-                {m.value}
-              </div>
-            </div>
-          ))}
+      {scheduleNotice && (
+        <div className="ns-report-notice" role="note">
+          {scheduleNotice}
         </div>
       )}
 
-      {/* Save / Export / Ask AI Bar */}
-      {actionsBar}
-
-      {/* Clean Tab Navigation */}
+      {/* Clean Underline Tab Navigation */}
       <div
         role="tablist"
         aria-label={`${serviceTitle} views`}
-        style={{
-          display: "flex",
-          gap: 4,
-          borderBottom: "1px solid var(--ps-border-subtle, rgba(255,255,255,0.08))",
-          overflowX: "auto",
-        }}
+        className="ns-report-tabs"
       >
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
@@ -191,17 +127,7 @@ export default function ServiceResultShell({
               role="tab"
               aria-selected={active}
               onClick={() => onTabChange?.(tab.id)}
-              style={{
-                background: "transparent",
-                border: "none",
-                borderBottom: active ? "2px solid #10b981" : "2px solid transparent",
-                color: active ? "var(--ps-text-primary, #f8fafc)" : "var(--ps-text-secondary, #94a3b8)",
-                fontWeight: active ? 650 : 500,
-                fontSize: 13.5,
-                padding: "10px 14px",
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-              }}
+              className={`ns-report-tab ${active ? "is-active" : ""}`}
             >
               {tab.label}
             </button>
@@ -209,8 +135,39 @@ export default function ServiceResultShell({
         })}
       </div>
 
+      {/* Editorial Executive Verdict & Key Metrics Strip on Overview */}
+      {activeTab === "overview" && (executiveHeadline || executiveSummary || metrics.length > 0) && (
+        <section className="ns-report-section" aria-label="Report summary">
+          {executiveHeadline && (
+            <h2 className="ns-report-headline">{executiveHeadline}</h2>
+          )}
+          {executiveSummary && (
+            <p className="ns-report-lead" style={!metrics.length ? { marginBottom: 0 } : undefined}>
+              {executiveSummary}
+            </p>
+          )}
+          {metrics.length > 0 && (
+            <div className="ns-report-kpis">
+              {metrics.slice(0, 4).map((m, idx) => (
+                <div key={idx} className="ns-report-kpi">
+                  <span className="ns-report-kpi-label">{m.label}</span>
+                  <strong className={`ns-report-kpi-val ${m.tone || "neutral"}`}>
+                    {m.value}
+                  </strong>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Tab Content */}
       <div>{children}</div>
+
+      {/* Compact Result Action Bar (Save / Export / Ask AI) */}
+      {actionsBar && (
+        <div style={{ marginTop: 4 }}>{actionsBar}</div>
+      )}
     </div>
   );
 }
