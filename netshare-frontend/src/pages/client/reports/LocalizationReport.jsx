@@ -1,110 +1,209 @@
-/** localization_testing task report (Track A). Moved unchanged from TaskDetails.jsx. */
+/** localization_testing task report (Track A). Matches <section data-s="l10n"> in mockup. */
+import { useMemo } from "react";
+import { Link } from "react-router-dom";
+import ServiceResultShell from "../../../components/client/ServiceResultShell";
+import ServiceAiInsightCard from "../../../components/client/ServiceAiInsightCard";
+import ResultVerdict from "../../../components/client/results/ResultVerdict";
+import CheckList from "../../../components/client/results/CheckList";
+import { downloadJson } from "../monitorExport.js";
 import { ResultEvidence } from "../ResultEvidence";
-import StandardTaskShell from "./shared/StandardTaskShell";
-import { REPORT_TITLES, presentationBasics } from "./shared/reportContext";
+import {
+  LOCALIZATION_FOOTNOTE,
+  LOCALIZATION_TABS,
+  buildLocalizationChecks,
+  buildLocalizationVerdict,
+  extractLocalizationSignals,
+  localeMatchesRegion,
+} from "../localizationReport.js";
+import ExecutionProgress from "./shared/ExecutionProgress";
+import ReportHeaderActions from "./shared/ReportHeaderActions";
+import { REPORT_TITLES, formatService, presentationBasics } from "./shared/reportContext";
 import "./LocalizationReport.css";
 
-const buildLocalizationPresentation = ({ ctx, data }) => {
+export default function LocalizationReport({
+  data,
+  id,
+  ctx,
+  activeTab,
+  setActiveTab,
+  onReload,
+  onDownloadReport,
+}) {
+  const { task, result, verifiedExitRegion, requestedRegion, executedTimestamp, executionSourceLabel } = ctx;
   const { ev, isDone, isFailed, regionDisplay } = presentationBasics({ ctx, data });
-  const l10n = ev.localizationSummary || {};
-  const rows = ev.executions || [];
-  const latestL10n = [...rows].reverse().find((r) => r.serviceEvidence)?.serviceEvidence || {};
-  const htmlLang = latestL10n?.htmlLanguage || l10n.htmlLanguages?.[0] || "Not declared";
-  const contentLang = latestL10n?.contentLanguage || l10n.contentLanguages?.[0] || "Not set";
-  const textDir = (latestL10n?.textDirection || l10n.textDirection || "Unspecified").toUpperCase();
-  const hreflangCount = l10n.hreflangCount ?? latestL10n?.hreflangCount ?? 0;
-  const warnings = l10n.warnings || [];
-  const tone = !isDone ? (isFailed ? "bad" : "warn") : warnings.length > 0 ? "warn" : "good";
-  return {
-    reportTitle: REPORT_TITLES.localization_testing,
-    statusLabel: isDone ? (warnings.length > 0 ? "Needs review" : "Verified") : isFailed ? "Failed" : "Running",
-    statusTone: tone,
-    executiveHeadline: warnings.length > 0
-      ? "Locale signal discrepancy or missing language metadata detected"
-      : isDone
-        ? `Locale signals inspected from ${regionDisplay}`
-        : "Localization verification in progress",
-    executiveSummary: warnings[0] || `HTML declares "${htmlLang}" while HTTP Content-Language is "${contentLang}".`,
-    metrics: [
-      { label: "HTML lang", value: htmlLang, tone: htmlLang === "Not declared" ? "warn" : "good" },
-      { label: "Content-Language", value: contentLang },
-      { label: "Text direction", value: textDir },
-      { label: "Hreflang alternates", value: String(hreflangCount) },
-    ],
-  };
-};
 
-function LocaleComparison({ data, ctx }) {
-  const { verifiedExitRegion, requestedRegion } = ctx;
-  const l10n = data?.evidence?.localizationSummary || {};
-  const evRows = data?.evidence?.executions || [];
-  const warnings = Array.isArray(l10n.warnings) ? l10n.warnings : [];
+  const signals = useMemo(() => extractLocalizationSignals({ evidence: ev }), [ev]);
+  const checks = useMemo(() => buildLocalizationChecks({ signals, region: regionDisplay }), [signals, regionDisplay]);
+  const verdict = useMemo(() => buildLocalizationVerdict({ checks, signals, region: regionDisplay }), [checks, signals, regionDisplay]);
+
+  const currentTab = activeTab === "details" ? "runs" : (LOCALIZATION_TABS.some((t) => t.id === activeTab) ? activeTab : "report");
+  const service = formatService(task.serviceType);
+  const compareHref = `/client/submit-task?targetUrl=${encodeURIComponent(task.targetUrl || "")}&serviceType=localization_testing&multiRegion=1`;
+
+  const otherCountryRuns = Array.isArray(data?.groupComparison?.regions)
+    ? data.groupComparison.regions.filter((r) => r?.language || r?.htmlLanguage || r?.servedLanguage)
+    : [];
+
   return (
-    <section className="ns-report-section" aria-label="Language and locale comparison">
-      <h2 className="ns-report-h2">Language &amp; locale comparison</h2>
-      {warnings.length > 0 && (
-        <div className="ns-vis-issue-list" style={{ marginBottom: 14 }}>
-          {warnings.map((w, i) => (
-            <div className="ns-vis-issue-row" key={i}>
-              <span className="ns-vis-issue-badge med">Review</span>
-              <div className="ns-vis-issue-body">
-                <span className="ns-vis-issue-title">Locale signal issue</span>
-                <span className="ns-vis-issue-detail">{w}</span>
+    <ServiceResultShell
+      backTo="/client/tasks"
+      backLabel="My Tasks"
+      serviceTitle={service}
+      reportTitle={REPORT_TITLES.localization_testing}
+      targetTitle={task.targetUrl}
+      targetUrl={task.targetUrl}
+      statusLabel={isDone ? (verdict.tone === "good" ? "Verified" : "Needs review") : isFailed ? "Failed" : "Running"}
+      statusTone={isDone ? verdict.tone : isFailed ? "bad" : "warn"}
+      lastExecutedLabel={executedTimestamp ? "Executed" : "Submitted"}
+      lastExecutedAt={executedTimestamp ? new Date(executedTimestamp).toLocaleString() : new Date(task.createdAt).toLocaleString()}
+      region={verifiedExitRegion || requestedRegion}
+      regionLabel={verifiedExitRegion ? "Verified exit" : "Target region"}
+      sourceSummary={executionSourceLabel}
+      activeTab={currentTab}
+      onTabChange={setActiveTab}
+      tabs={LOCALIZATION_TABS}
+      headerActions={
+        <ReportHeaderActions
+          task={task}
+          id={id}
+          ctx={ctx}
+          onReload={onReload}
+          onDownloadReport={onDownloadReport}
+          extraFormats={["html", "md"]}
+          showAssistantActions={ctx.hasCompletedResult}
+          title={`${service}: ${task.targetUrl}`}
+          objective={`Analyze ${service} findings for ${task.targetUrl} from ${regionDisplay}.`}
+          askAiPrompt={`Explain the localization signals for ${task.targetUrl} from ${regionDisplay} and recommend fixes.`}
+          onExport={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
+        />
+      }
+      footnote={LOCALIZATION_FOOTNOTE}
+    >
+      {!ctx.isTerminal && currentTab === "report" && (
+        <ExecutionProgress task={task} data={data} stages={ctx.executionStages} />
+      )}
+
+      {currentTab === "report" && (
+        <div className="rp-l10n-stack">
+          <ResultVerdict
+            tone={verdict.tone}
+            grade={verdict.badge}
+            headline={verdict.headline}
+            explanation={verdict.explanation}
+            chips={[
+              verifiedExitRegion ? `Tested from ${verifiedExitRegion}` : (requestedRegion ? `Target region: ${requestedRegion}` : null),
+              signals.runs.length > 0 ? `${signals.runs.length} ${signals.runs.length === 1 ? "run" : "runs"}` : null,
+            ].filter(Boolean)}
+          />
+
+          <section className="rp-l10n-card" aria-label="Language signals">
+            <h3 className="rp-l10n-card-title">Language signals the page sent</h3>
+            <div className="rp-l10n-cmp">
+              <div>
+                <span>HTTP Content-Language header</span>
+                <strong className={!signals.contentLanguage ? "is-missing" : undefined}>
+                  {signals.contentLanguage || "Not set"}
+                </strong>
+              </div>
+              <div>
+                <span>&lt;html lang&gt;</span>
+                <strong className={!signals.htmlLanguage ? "is-missing" : undefined}>
+                  {signals.htmlLanguage || "Not declared"}
+                </strong>
+              </div>
+              <div>
+                <span>&lt;meta&gt; language</span>
+                <strong className={!signals.metaLanguage ? "is-missing" : undefined}>
+                  {signals.metaLanguage || "Not declared"}
+                </strong>
               </div>
             </div>
-          ))}
-        </div>
-      )}
-      {evRows.length > 0 && (
-        <div style={{ overflowX: "auto" }}>
-          <table className="ev-table">
-            <thead>
-              <tr>
-                <th>Run</th>
-                <th>Region</th>
-                <th>HTML lang</th>
-                <th>Content-Language</th>
-                <th>Meta lang</th>
-                <th>Direction</th>
-                <th>Hreflang alternates</th>
-              </tr>
-            </thead>
-            <tbody>
-              {evRows.map((row, idx) => (
-                <tr key={idx}>
-                  <td>#{row.execution ?? idx + 1}</td>
-                  <td>{verifiedExitRegion || requestedRegion || "—"}</td>
-                  <td>{row.serviceEvidence?.htmlLanguage || "Not declared"}</td>
-                  <td>{row.serviceEvidence?.contentLanguage || "Not set"}</td>
-                  <td>{row.serviceEvidence?.metaLanguage || "Not set"}</td>
-                  <td>{(row.serviceEvidence?.textDirection || "Not declared").toUpperCase()}</td>
-                  <td>
-                    {row.serviceEvidence?.hreflangCount ?? 0}
-                    {Array.isArray(row.serviceEvidence?.hreflangLocales) && row.serviceEvidence.hreflangLocales.length > 0
-                      ? ` (${row.serviceEvidence.hreflangLocales.slice(0, 6).join(", ")})`
-                      : ""}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <p className="ns-vis-note" style={{ marginTop: 10 }}>
-        Static HTTP header and HTML inspection only — does not verify client-side i18n translation bundles, currency formatting, or untranslated UI strings rendered by JavaScript.
-      </p>
-    </section>
-  );
-}
 
-export default function LocalizationReport(props) {
-  const { ctx, data } = props;
-  return (
-    <StandardTaskShell
-      {...props}
-      presentation={buildLocalizationPresentation({ ctx, data })}
-      overview={ctx.hasCompletedResult ? <LocaleComparison data={data} ctx={ctx} /> : null}
-      details={<ResultEvidence task={ctx.task} evidence={data?.evidence} hideSummaryStrip />}
-    />
+            {signals.hreflangLocales.length > 0 && (
+              <>
+                <p className="rp-l10n-muted" style={{ marginTop: 14 }}>
+                  Alternate versions (hreflang), {signals.hreflangLocales.length} found:
+                </p>
+                <ul className="rp-l10n-chips">
+                  {signals.hreflangLocales.map((locale) => {
+                    const matched = localeMatchesRegion(locale, regionDisplay);
+                    return (
+                      <li key={locale} className={`rp-l10n-chip${matched ? " is-hi" : ""}`}>
+                        {locale}{matched ? ` · matches ${regionDisplay}` : ""}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+          </section>
+
+          <div className="rp-l10n-two">
+            <section className="rp-l10n-card" aria-label="Localization checks">
+              <CheckList title="Checks" checks={checks} />
+            </section>
+
+            <div style={{ display: "grid", gap: 16 }}>
+              <section className="rp-l10n-card" aria-label="Same page, other countries">
+                <h3 className="rp-l10n-card-title">Same page, other countries</h3>
+                {otherCountryRuns.length > 0 ? (
+                  <div style={{ overflowX: "auto" }}>
+                    <table className="ev-table">
+                      <thead>
+                        <tr><th>Country</th><th>Served</th><th>Match</th></tr>
+                      </thead>
+                      <tbody>
+                        {otherCountryRuns.map((row, idx) => {
+                          const served = row.servedLanguage || row.htmlLanguage || row.language || "Not declared";
+                          const ok = localeMatchesRegion(served, row.displayRegion || row.region);
+                          return (
+                            <tr key={row.taskId || idx}>
+                              <td>{row.displayRegion || row.region || "Unknown"}</td>
+                              <td>{served}</td>
+                              <td>{ok ? "Yes" : "No"}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <>
+                    <p className="rp-l10n-muted" style={{ marginBottom: 12 }}>
+                      No earlier runs from other countries were included in this response.
+                    </p>
+                    <Link className="ps-btn-dark" to={compareHref}>Compare another country</Link>
+                  </>
+                )}
+              </section>
+
+              <section className="rp-l10n-card">
+                <ServiceAiInsightCard
+                  compact
+                  title="AI summary"
+                  serviceType={String(task.serviceType || "").toUpperCase()}
+                  targetId={id}
+                  targetLabel={task.targetUrl}
+                  enabled={ctx.hasCompletedResult}
+                  disabledMessage={ctx.insightDisabledMessage}
+                />
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {currentTab === "runs" && (
+        <div className="rp-l10n-stack">
+          <ResultEvidence task={task} evidence={data?.evidence} hideSummaryStrip />
+        </div>
+      )}
+
+      {currentTab === "evidence" && (
+        <div className="rp-l10n-stack">
+          <ResultEvidence task={task} evidence={data?.evidence} />
+        </div>
+      )}
+    </ServiceResultShell>
   );
 }

@@ -1,6 +1,98 @@
-/*
- * LocalizationReport styles (see docs/polish/OWNERSHIP.md for who owns this file).
- * Prefix every class with .rp-l10n- so service styles never collide.
- * Shared report styles stay in ../TaskDetails.css and
- * components/client/ServiceResultShell.css (frozen).
- */
+/* LocalizationReport styles (Track A, see docs/polish/OWNERSHIP.md). Tokens only (--ps-*). */
+.rp-l10n-stack {
+  display: grid;
+  gap: 16px;
+  padding-top: 16px;
+  width: 100%;
+  min-width: 0;
+}
+
+.rp-l10n-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.rp-l10n-card {
+  background: var(--ps-card-bg);
+  border: 1px solid var(--ps-card-border, var(--ps-border-subtle));
+  border-radius: 14px;
+  padding: 20px;
+  min-width: 0;
+}
+
+.rp-l10n-card-title {
+  margin: 0 0 12px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ps-text-primary);
+}
+
+.rp-l10n-cmp {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.rp-l10n-cmp > div {
+  border: 1px solid var(--ps-border-subtle);
+  border-radius: 10px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.rp-l10n-cmp span {
+  display: block;
+  font-size: 12px;
+  color: var(--ps-text-muted);
+}
+
+.rp-l10n-cmp strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 17px;
+  color: var(--ps-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.rp-l10n-cmp strong.is-missing {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ps-text-muted);
+}
+
+.rp-l10n-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rp-l10n-chip {
+  display: inline-flex;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ps-surface-card-hover);
+  color: var(--ps-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rp-l10n-chip.is-hi {
+  background: color-mix(in srgb, var(--ps-emerald) 14%, transparent);
+  color: var(--ps-emerald);
+}
+
+.rp-l10n-muted {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ps-text-muted);
+}
+
+@media (max-width: 800px) {
+  .rp-l10n-two { grid-template-columns: minmax(0, 1fr); }
+  .rp-l10n-cmp { grid-template-columns: minmax(0, 1fr); }
+}
