@@ -1,0 +1,287 @@
+/* Shared SSL result presentation styles (Track B). Tokens only (--ps-*). */
+.rp-ssl-stack {
+  display: grid;
+  gap: 16px;
+}
+
+.rp-ssl-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.rp-ssl-card {
+  background: var(--ps-card-bg);
+  border: 1px solid var(--ps-card-border, var(--ps-border-subtle));
+  border-radius: 14px;
+  padding: 20px;
+  min-width: 0;
+}
+
+.rp-ssl-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.rp-ssl-card-title {
+  margin: 0 0 12px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ps-text-primary);
+}
+
+.rp-ssl-card-head .rp-ssl-card-title {
+  margin-bottom: 0;
+}
+
+.rp-ssl-card-meta {
+  font-size: 12.5px;
+  color: var(--ps-text-muted);
+}
+
+/* Certificate lifetime bar with today marker */
+.rp-ssl-life {
+  position: relative;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--ps-surface-card-hover);
+  overflow: visible;
+}
+
+.rp-ssl-life-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 8px;
+  background: var(--ps-emerald);
+}
+
+.rp-ssl-life-fill.is-warn {
+  background: var(--ps-amber);
+}
+
+.rp-ssl-life-fill.is-bad {
+  background: var(--ps-accent-rose);
+}
+
+.rp-ssl-life-marker {
+  position: absolute;
+  top: -6px;
+  width: 3px;
+  height: 28px;
+  transform: translateX(-50%);
+  background: var(--ps-text-primary);
+  border-radius: 2px;
+}
+
+.rp-ssl-life-labels {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--ps-text-muted);
+}
+
+.rp-ssl-life-labels strong {
+  color: var(--ps-text-primary);
+  font-weight: 600;
+}
+
+/* Certificate key/value list */
+.rp-ssl-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  font-size: 14px;
+}
+
+.rp-ssl-dl dt {
+  color: var(--ps-text-muted);
+}
+
+.rp-ssl-dl dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ps-text-primary);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.rp-ssl-fp-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+
+.rp-ssl-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--ps-border-subtle);
+  background: var(--ps-card-bg-elevated, var(--ps-card-bg));
+  color: var(--ps-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rp-ssl-copy-btn:hover {
+  background: var(--ps-surface-card-hover);
+  color: var(--ps-text-primary);
+}
+
+.rp-ssl-san-label {
+  margin: 14px 0 6px;
+  font-size: 12.5px;
+  color: var(--ps-text-muted);
+}
+
+.rp-ssl-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rp-ssl-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ps-surface-card-hover);
+  color: var(--ps-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.rp-ssl-chip.is-hi {
+  background: color-mix(in srgb, var(--ps-emerald) 14%, transparent);
+  color: var(--ps-emerald);
+}
+
+/* History table */
+.rp-ssl-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.rp-ssl-table {
+  width: 100%;
+  min-width: 780px;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  text-align: left;
+}
+
+.rp-ssl-table th {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--ps-border-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ps-text-muted);
+  white-space: nowrap;
+}
+
+.rp-ssl-table td {
+  padding: 10px;
+  border-bottom: 1px solid var(--ps-border-subtle);
+  color: var(--ps-text-primary);
+  vertical-align: top;
+}
+
+.rp-ssl-table tr.is-failed td {
+  background: color-mix(in srgb, var(--ps-accent-rose) 8%, transparent);
+}
+
+.rp-ssl-table-notes {
+  min-width: 180px;
+  max-width: 300px;
+  overflow-wrap: anywhere;
+}
+
+.rp-ssl-error-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ps-accent-rose);
+}
+
+.rp-ssl-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--ps-surface-card-hover);
+  color: var(--ps-text-secondary);
+}
+
+.rp-ssl-pill.is-good {
+  background: color-mix(in srgb, var(--ps-emerald) 14%, transparent);
+  color: var(--ps-emerald);
+}
+
+.rp-ssl-pill.is-warn {
+  background: color-mix(in srgb, var(--ps-amber) 14%, transparent);
+  color: var(--ps-amber);
+}
+
+.rp-ssl-pill.is-bad {
+  background: color-mix(in srgb, var(--ps-accent-rose) 14%, transparent);
+  color: var(--ps-accent-rose);
+}
+
+.rp-ssl-raw-details {
+  margin-top: 12px;
+  border-top: 1px solid var(--ps-border-subtle);
+  padding-top: 12px;
+}
+
+.rp-ssl-raw-details summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ps-text-primary);
+}
+
+.rp-ssl-raw-code {
+  display: block;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ps-surface-card-hover);
+  color: var(--ps-text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+
+.rp-ssl-empty {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ps-text-muted);
+}
+
+@media (max-width: 850px) {
+  .rp-ssl-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

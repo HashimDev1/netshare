@@ -12,3 +12,11 @@
   // (using existing linePaths gap behavior), and show a compact inline legend below the header.
   // Existing `values` prop remains unchanged for backwards compatibility.
   ```
+
+## 2. Accept Unicode minus (`−`) in `normalizeGrade` (for B4 SSL `A−`)
+
+- **File:** `netshare-frontend/src/pages/client/resultScoring.js`
+- **What we need:** Accept typographic minus `−` (`\u2212`) as equivalent to ASCII `-` in `normalizeGrade` (returning normalized `'A-'` or displaying `A−`).
+- **Why:** `ScoreBadge` only matches `/^[ABCDF][+-]?$/`. Track B currently passes ASCII `'A-'` from `gradeCertificate()` so `ScoreBadge` renders properly without showing `"Score unavailable"`.
+- **Smallest API:** Normalize `grade.replace(/\u2212/g, '-')` before testing `/^[ABCDF][+-]?$/`.
+
