@@ -2,6 +2,12 @@ export { decodeHtmlEntities, extractStructuredHtmlDocument, inspectPreviewHtml, 
 import { extractStructuredHtmlDocument, inspectPreviewHtml, resolveSafeHttpUrl } from "./readerHtmlParser.js";
 
 export const PUBLIC_FETCH_MAX_BYTES = 1024 * 1024; // 1 MiB
+export const PUBLIC_FETCH_TABS = Object.freeze([
+  { id: "data", label: "Data" },
+  { id: "page", label: "Page content" },
+  { id: "evidence", label: "Evidence" },
+]);
+
 const acceptedTypes = new Set([
   "application/json",
   "text/html",
@@ -138,4 +144,221 @@ export function extractPublicDocument(content, contentType = "", finalUrl = "") 
   }
 
   return extractStructuredHtmlDocument(content, finalUrl);
+}
+
+/** Extracts verifiable metadata facts directly from raw HTML (never invents missing values). */
+export function extractHtmlPageMeta(rawHtml = "", baseUrl = "") {
+  const html = String(rawHtml || "");
+  const langMatch = /<html\b[^>]*\blang\s*=\s*["']?([^"'\s>]+)/i.exec(html);
+  const canonicalMatch = /<link\b[^>]*\brel\s*=\s*["'][^"']*\bcanonical\b[^"']*["'][^>]*\bhref\s*=\s*["']([^"']+)["']/i.exec(html)
+    || /<link\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*\brel\s*=\s*["'][^"']*\bcanonical\b[^"']*["']/i.exec(html);
+  const schemaTypes = new Set();
+  const ldRe = /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let match;
+  const collectTypes = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach(collectTypes);
+      return;
+    }
+    const t = node["@type"];
+    if (typeof t === "string" && t.trim()) schemaTypes.add(t.trim());
+    else if (Array.isArray(t)) t.forEach((x) => typeof x === "string" && x.trim() && schemaTypes.add(x.trim()));
+    if (Array.isArray(node["@graph"])) node["@graph"].forEach(collectTypes);
+  };
+  while ((match = ldRe.exec(html)) !== null) {
+    try {
+      collectTypes(JSON.parse(match[1]));
+    } catch { /* ignore malformed ld+json */ }
+  }
+  return {
+    language: langMatch ? langMatch[1].trim() : null,
+    canonicalUrl: canonicalMatch ? resolveSafeHttpUrl(canonicalMatch[1], baseUrl) : null,
+    schemaTypes: [...schemaTypes],
+  };
+}
+
+const hostnameOf = (url) => {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * Builds the clickable dataset list for the Public Data Fetch Data tab.
+ * Every row comes directly from parsed HTML / JSON — nothing fabricated.
+ */
+export function buildFetchDatasets({ doc, rawContent = "", mediaType = "", finalUrl = "", targetUrl = "" } = {}) {
+  const baseHost = hostnameOf(finalUrl || targetUrl);
+  const datasets = [];
+
+  if (mediaType === "application/json" && doc?.kind === "json") {
+    let jsonRows = null;
+    let label = "JSON records";
+    const parsed = doc.parsed;
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((r) => r && typeof r === "object" && !Array.isArray(r))) {
+      jsonRows = parsed;
+    } else if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (Array.isArray(v) && v.length > 0 && v.every((r) => r && typeof r === "object" && !Array.isArray(r))) {
+          jsonRows = v;
+          label = k;
+          break;
+        }
+      }
+    }
+    if (jsonRows) {
+      const colSet = new Set();
+      jsonRows.slice(0, 200).forEach((r) => Object.keys(r).forEach((k) => colSet.add(k)));
+      const columns = [...colSet].slice(0, 12);
+      datasets.push({
+        id: "list",
+        label,
+        badge: "JSON array",
+        count: jsonRows.length,
+        columns,
+        rows: jsonRows.map((r) => {
+          const out = {};
+          for (const c of columns) {
+            const v = r[c];
+            out[c] = v === null || v === undefined ? "" : (typeof v === "object" ? JSON.stringify(v) : String(v));
+          }
+          return out;
+        }),
+      });
+    } else {
+      const kvRows = doc.parsed && typeof doc.parsed === "object"
+        ? Object.entries(doc.parsed).map(([Key, Value]) => ({
+            Key,
+            Value: typeof Value === "object" && Value !== null ? JSON.stringify(Value) : String(Value ?? ""),
+          }))
+        : [];
+      datasets.push({
+        id: "facts",
+        label: "JSON fields",
+        badge: "JSON object",
+        count: kvRows.length,
+        columns: ["Key", "Value"],
+        rows: kvRows,
+      });
+    }
+    return { datasets, pageFacts: null };
+  }
+
+  if (doc?.kind === "html") {
+    const meta = extractHtmlPageMeta(rawContent, finalUrl || targetUrl);
+    const blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
+    const cards = blocks.filter((b) => b.type === "card");
+    const images = blocks.filter((b) => b.type === "image");
+    const tableBlocks = blocks.filter((b) => b.type === "table");
+    const headings = Array.isArray(doc.toc) ? doc.toc : [];
+    const links = Array.isArray(doc.links) ? doc.links : [];
+
+    if (cards.length > 0) {
+      datasets.push({
+        id: "list",
+        label: "Detected items",
+        badge: "Repeating list",
+        count: cards.length,
+        columns: ["Title", "Meta", "Excerpt", "Link"],
+        rows: cards.map((c) => ({
+          Title: c.title || "",
+          Meta: c.meta || "",
+          Excerpt: c.excerpt || "",
+          Link: c.href || "",
+        })),
+      });
+    }
+
+    const pageFacts = [
+      { label: "Title", value: doc.title || null },
+      { label: "Site", value: doc.siteName || baseHost || null },
+      { label: "Description", value: doc.description || null },
+      { label: "Language", value: meta.language },
+      { label: "Canonical URL", value: meta.canonicalUrl },
+      { label: "Size", value: doc.wordCount > 0 ? `${doc.wordCount.toLocaleString("en-US")} words · about ${doc.readingMinutes} min read` : null },
+      { label: "Structured data", value: meta.schemaTypes.length > 0 ? meta.schemaTypes.join(", ") : null },
+    ].filter((f) => f.value);
+
+    datasets.push({
+      id: "facts",
+      label: "Page facts",
+      badge: "Metadata",
+      count: pageFacts.length > 0 ? 1 : 0,
+      columns: ["Fact", "Value"],
+      rows: pageFacts.map((f) => ({ Fact: f.label, Value: f.value })),
+    });
+
+    datasets.push({
+      id: "links",
+      label: "Links",
+      badge: "Extracted links",
+      count: links.length,
+      columns: ["Text", "URL", "Type"],
+      rows: links.map((l) => ({
+        Text: l.label || l.text || l.url || "",
+        URL: l.url || "",
+        Type: baseHost && hostnameOf(l.url) === baseHost ? "Same site" : "External",
+      })),
+    });
+
+    datasets.push({
+      id: "images",
+      label: "Images",
+      badge: "Media",
+      count: images.length,
+      columns: ["Alt", "Caption", "URL"],
+      rows: images.map((im) => ({ Alt: im.alt || "", Caption: im.caption || "", URL: im.src || "" })),
+    });
+
+    datasets.push({
+      id: "headings",
+      label: "Headings",
+      badge: "Outline",
+      count: headings.length,
+      columns: ["Level", "Heading"],
+      rows: headings.map((h) => ({ Level: String(h.level || "").toUpperCase(), Heading: h.text || "" })),
+    });
+
+    const tableRows = [];
+    let tableColumns = [];
+    if (tableBlocks.length > 0) {
+      const first = tableBlocks[0];
+      const headerRow = first.headers?.[0] || [];
+      tableColumns = headerRow.length > 0
+        ? headerRow.map((cell, i) => cell.text || `Column ${i + 1}`)
+        : (first.rows?.[0] || []).map((_, i) => `Column ${i + 1}`);
+      for (const r of first.rows || []) {
+        const obj = {};
+        tableColumns.forEach((col, i) => {
+          obj[col] = r[i]?.text || "";
+        });
+        tableRows.push(obj);
+      }
+    }
+    datasets.push({
+      id: "tables",
+      label: "Tables",
+      badge: "HTML table",
+      count: tableBlocks.length,
+      columns: tableColumns.length ? tableColumns : ["Row"],
+      rows: tableRows,
+    });
+
+    return { datasets, pageFacts };
+  }
+
+  // Plain text
+  const textLines = Array.isArray(doc?.paragraphs) ? doc.paragraphs : (Array.isArray(doc?.lines) ? doc.lines : []);
+  datasets.push({
+    id: "text",
+    label: "Text blocks",
+    badge: "Plain text",
+    count: textLines.length,
+    columns: ["Text"],
+    rows: textLines.map((t) => ({ Text: t })),
+  });
+  return { datasets, pageFacts: null };
 }

@@ -227,3 +227,128 @@ export function buildBrowserInspectionSummary(view, detail, task) {
     ],
   };
 }
+
+export const BROWSER_INSPECT_TABS = Object.freeze([
+  { id: "overview", label: "Overview" },
+  { id: "content", label: "Content & SEO" },
+  { id: "network", label: "Network" },
+  { id: "evidence", label: "Evidence" },
+]);
+
+/** Builds SEO & page-health CheckList items strictly from fields present in pageInspection / browser. */
+export function buildBrowserHealthChecks({ browser = {}, metrics = {}, pageInspection = null } = {}) {
+  const checks = [];
+  const pi = pageInspection && typeof pageInspection === "object" ? pageInspection : null;
+  const seo = pi?.seo || {};
+  const lm = browser?.layoutMetrics || pi?.layoutMetrics || {};
+  const images = pi?.content?.images || pi?.structure?.images || null;
+
+  if (pi?.seo && Object.prototype.hasOwnProperty.call(seo, "metaDescription")) {
+    const desc = String(seo.metaDescription || "").trim();
+    checks.push({
+      id: "meta-description",
+      label: "Meta description",
+      status: desc ? "pass" : "fail",
+      detail: desc ? `${desc.length} characters` : "Missing. Search engines may pick unrelated snippet text.",
+      recommendation: desc ? undefined : 'Add a concise <meta name="description" content="..."> summarizing this page.',
+    });
+  }
+
+  if (Array.isArray(images) && images.length > 0) {
+    const missingAlt = images.filter((im) => !im?.alt || !String(im.alt).trim()).length;
+    checks.push({
+      id: "image-alt",
+      label: "Image alt text",
+      status: missingAlt === 0 ? "pass" : "warn",
+      detail: missingAlt === 0
+        ? `All ${images.length} images have alt text`
+        : `${missingAlt} of ${images.length} images missing alt`,
+      recommendation: missingAlt > 0 ? "Add descriptive alt text to informative images." : undefined,
+    });
+  }
+
+  const title = String(seo.title || browser?.pageTitle || "").trim();
+  if (title) {
+    checks.push({
+      id: "title-length",
+      label: "Title length",
+      status: title.length >= 10 && title.length <= 70 ? "pass" : "warn",
+      detail: `"${title.slice(0, 60)}" (${title.length} chars)`,
+    });
+  }
+
+  if (typeof seo.h1Count === "number") {
+    checks.push({
+      id: "single-h1",
+      label: "Exactly one h1",
+      status: seo.h1Count === 1 ? "pass" : "warn",
+      detail: seo.h1Count === 1 ? undefined : `${seo.h1Count} h1 headings detected.`,
+    });
+  }
+
+  if (pi?.seo && Object.prototype.hasOwnProperty.call(seo, "canonicalUrl")) {
+    const canonical = String(seo.canonicalUrl || "").trim();
+    checks.push({
+      id: "canonical",
+      label: "Canonical URL set",
+      status: canonical ? "pass" : "warn",
+      detail: canonical || "Not specified",
+    });
+  }
+
+  if (pi?.seo && Object.prototype.hasOwnProperty.call(seo, "robotsMeta")) {
+    const robots = String(seo.robotsMeta || "").toLowerCase();
+    const noindex = robots.includes("noindex");
+    checks.push({
+      id: "indexable",
+      label: "Indexable",
+      status: noindex ? "warn" : "pass",
+      detail: noindex ? `robots directive: ${seo.robotsMeta}` : "No noindex found",
+    });
+  }
+
+  if (lm && (lm.horizontalOverflowDetected !== undefined || lm.horizontalOverflowPx !== undefined)) {
+    const px = Number(lm.horizontalOverflowPx || 0);
+    const hasOverflow = Boolean(lm.horizontalOverflowDetected || px > 2);
+    checks.push({
+      id: "overflow",
+      label: "No horizontal overflow",
+      status: hasOverflow ? "fail" : "pass",
+      detail: hasOverflow ? `Overflows viewport by ${px}px` : undefined,
+    });
+  }
+
+  if (Number.isInteger(metrics?.httpStatus)) {
+    checks.push({
+      id: "http-status",
+      label: "HTTP response OK",
+      status: metrics.httpStatus >= 200 && metrics.httpStatus < 400 ? "pass" : "fail",
+      detail: `HTTP ${metrics.httpStatus}`,
+    });
+  }
+
+  return checks;
+}
+
+export function gradeBrowserHealth(checks = []) {
+  const evaluated = (Array.isArray(checks) ? checks : []).filter((c) => c && c.status !== "unknown");
+  if (evaluated.length === 0) return { grade: null, passed: 0, evaluated: 0, tone: "neutral" };
+  const passed = evaluated.filter((c) => c.status === "pass").length;
+  const pct = (passed / evaluated.length) * 100;
+  const grade = pct >= 90 ? "A" : pct >= 75 ? "B" : pct >= 55 ? "C" : pct >= 35 ? "D" : "F";
+  const tone = grade === "A" || grade === "B" ? "good" : grade === "C" ? "warn" : "bad";
+  return { grade, passed, evaluated: evaluated.length, tone };
+}
+
+export function formatComparisonDelta(delta, { lowerIsBetter = true, unit = "" } = {}) {
+  if (typeof delta !== "number" || !Number.isFinite(delta) || delta === 0) {
+    return { text: "Unchanged", tone: "neutral" };
+  }
+  const better = lowerIsBetter ? delta < 0 : delta > 0;
+  const arrow = delta < 0 ? "▼" : "▲";
+  const word = better ? "better" : "worse";
+  return {
+    text: `${arrow} ${Math.abs(delta)}${unit ? ` ${unit}` : ""} ${word}`,
+    tone: better ? "good" : "bad",
+  };
+}

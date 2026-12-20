@@ -1,14 +1,17 @@
-/** performance_testing task report (Track A): Report / Measurements / Evidence. Moved unchanged from TaskDetails.jsx. */
+/** performance_testing task report (Track A): Report / Details / History / Evidence. */
 import ServiceResultShell from "../../../components/client/ServiceResultShell";
 import ServiceAiInsightCard from "../../../components/client/ServiceAiInsightCard";
 import PerformanceTaskReport from "../PerformanceTaskReport";
-import { PERFORMANCE_TABS } from "../performanceReport";
+import {
+  PERFORMANCE_TABS,
+  buildPerformanceLimitsLine,
+  detectAvailableModes,
+} from "../performanceReport";
 import ExecutionProgress from "./shared/ExecutionProgress";
 import ReportHeaderActions from "./shared/ReportHeaderActions";
 import { formatService, presentationBasics } from "./shared/reportContext";
 import "./PerformanceReport.css";
 
-/** Header tone for the shell's status dot (moved from buildTaskPresentation). */
 const performanceStatusTone = ({ ctx, data }) => {
   const { result, evMetrics, isDone, isFailed, httpStatus } = presentationBasics({ ctx, data });
   const avgMs = evMetrics.averageLatencyMs != null ? Math.round(evMetrics.averageLatencyMs) : result?.latencyMs;
@@ -17,9 +20,14 @@ const performanceStatusTone = ({ ctx, data }) => {
 };
 
 export default function PerformanceReport({ data, id, ctx, activeTab, setActiveTab, onReload, onDownloadReport }) {
-  const { task, verifiedExitRegion, requestedRegion, executedTimestamp, isTerminal, hasCompletedResult } = ctx;
-  const shellTab = PERFORMANCE_TABS.some((t) => t.id === activeTab) ? activeTab : "report";
+  const { task, verifiedExitRegion, requestedRegion, executedTimestamp, isTerminal, hasCompletedResult, executionSource } = ctx;
+  const shellTab = activeTab === "measurements"
+    ? "details"
+    : PERFORMANCE_TABS.some((t) => t.id === activeTab) ? activeTab : "report";
   const where = verifiedExitRegion || requestedRegion || "verified exit";
+  const modes = detectAvailableModes(data);
+  const limitsLine = buildPerformanceLimitsLine({ mode: modes[0]?.id || "net", executionSource });
+
   return (
     <ServiceResultShell
       backTo="/client/tasks"
@@ -54,6 +62,7 @@ export default function PerformanceReport({ data, id, ctx, activeTab, setActiveT
         />
       }
       metrics={[]}
+      footnote={limitsLine}
     >
       {!isTerminal && shellTab === "report" && (
         <ExecutionProgress task={task} data={data} stages={ctx.executionStages} />

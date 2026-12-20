@@ -54,4 +54,34 @@ describe("Accessibility Result View Helpers", () => {
     assert.equal(formatTestingMethod("browser_axe_core"), "Browser DOM + axe-core Audit");
     assert.equal(formatDisplayUrl("https://reactnative.dev/blog"), "reactnative.dev/blog");
   });
+
+  it("maps WCAG rules accurately and returns null pass percent when fewer than 3 checks evaluated", async () => {
+    const {
+      ACCESSIBILITY_RULES,
+      computeAccessibilityPassPercent,
+      mapFindingToIssue,
+      buildAccessibilityVerdict,
+    } = await import("./accessibilityRules.js");
+
+    assert.equal(ACCESSIBILITY_RULES["image-alt"].wcag, "WCAG 1.1.1");
+    assert.equal(ACCESSIBILITY_RULES.label.wcag, "WCAG 1.3.1 · 4.1.2");
+    assert.equal(ACCESSIBILITY_RULES["html-has-lang"].wcag, "WCAG 3.1.1");
+    assert.equal(ACCESSIBILITY_RULES["meta-viewport"].wcag, "WCAG 1.4.4");
+
+    assert.equal(computeAccessibilityPassPercent([{ outcome: "passed" }, { outcome: "failed" }]), null);
+    assert.equal(computeAccessibilityPassPercent([{ outcome: "passed" }, { outcome: "passed" }, { outcome: "failed" }]), 67);
+
+    const issue = mapFindingToIssue({ ruleId: "image-alt", title: "Images without alt text", outcome: "failed", affectedCount: 7, explanation: "7 images lack alt." });
+    assert.equal(issue.severity, "serious");
+    assert.ok(issue.tags.includes("WCAG 1.1.1"));
+    assert.ok(issue.fix.includes("alt="));
+
+    const verdict = buildAccessibilityVerdict({
+      isCompleted: true,
+      checks: [{ outcome: "passed" }, { outcome: "passed" }, { outcome: "failed" }, { outcome: "needs_review" }],
+      findings: [{ ruleId: "image-alt", outcome: "failed" }, { ruleId: "skip-link", outcome: "needs_review" }],
+    });
+    assert.equal(verdict.passPct, 50);
+    assert.equal(verdict.headline, "2 accessibility problems found, 1 of them serious");
+  });
 });

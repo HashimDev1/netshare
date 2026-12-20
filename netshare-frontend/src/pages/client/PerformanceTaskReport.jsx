@@ -1,35 +1,48 @@
 /**
  * Performance report body for serviceType === "performance_testing"
- * (rendered inside ServiceResultShell by TaskDetails, and by the dev demo).
+ * (rendered inside ServiceResultShell by PerformanceReport and ResultsDemo).
  *
  * Props:
- *   activeTab   'report' | 'measurements' | 'evidence'
- *   data        the GET /tasks/:id response (task, result, evidence, performanceAnalysis,
- *               groupComparison, regionAttribution, timeline, billing)
- *   aiInsight   optional node for the AI summary column (TaskDetails passes the compact
- *               ServiceAiInsightCard; the demo passes a static sample)
- *
- * Each number appears once per view. Missing values render "Not measured". NetShare
- * measures HTTP/socket timings only: no LCP/CLS/INP or browser paint metrics.
+ *   activeTab     'report' | 'details' | 'history' | 'evidence' (also accepts legacy 'measurements')
+ *   mode          optional controlled mode ('both' | 'dev' | 'lab' | 'net')
+ *   onModeChange  optional mode setter
+ *   data          the GET /tasks/:id response
+ *   aiInsight     optional compact AI summary node
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, CheckCircle2, Copy, Info } from "lucide-react";
+import axiosInstance from "../../api/axiosInstance";
 import ResultVerdict from "../../components/client/results/ResultVerdict";
-import TimingBreakdownBar from "../../components/client/results/TimingBreakdownBar";
+import ModeSwitch from "../../components/client/results/ModeSwitch";
+import KpiRow from "../../components/client/results/KpiRow";
+import IssueList from "../../components/client/results/IssueList";
+import StackedBar from "../../components/client/results/StackedBar";
+import HBarList from "../../components/client/results/HBarList";
+import LineChart from "../../components/client/results/LineChart";
+import EvidenceDetails from "../../components/client/results/EvidenceDetails";
 import { toneColor, toneStyle } from "../../components/client/results/tones";
-import JsonStructuredViewer from "../../components/client/JsonStructuredViewer";
-import EvidenceChart from "./EvidenceChart";
+import { formatBytes } from "../../components/client/results/helpers";
 import { formatMs, isMeasured } from "./resultScoring";
 import {
   GRADE_RULES,
-  buildKpiTiles,
+  availablePerformanceModes,
+  buildBrowserVerdict,
+  buildDeviceChip,
+  buildFilmstripFrames,
+  buildLabChip,
+  buildLabVsDeviceRows,
   buildLatencyStats,
-  buildPerformanceFindings,
+  buildNetworkKpiItems,
+  buildPerformanceIssues,
+  buildPerformanceScopeNote,
+  buildRealNetworkBars,
   buildRegionComparison,
+  buildResourceSegments,
   buildVerdict,
-  derivePerformanceTimings,
+  buildWaterfallRows,
   derivePerformanceContext,
+  derivePerformanceTimings,
   describeFailureCategory,
   gradePerformance,
   summarizeClientCharge,
@@ -37,235 +50,549 @@ import {
 } from "./performanceReport";
 import "./PerformanceTaskReport.css";
 
-const SEVERITY_TONE = { HIGH: "bad", MEDIUM: "warn", LOW: "neutral" };
-
 const fmtDateTime = (value) => {
   if (!value) return null;
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? null : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 };
+
+const fmtShortDate = (value) => {
+  if (!value) return "";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+};
+
 const fmtTime = (value) => {
   if (!value) return "Not recorded";
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? "Not recorded" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 };
-const fmtBytes = (value) => {
-  if (!isMeasured(value) || value < 0) return "Not measured";
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / (1024 * 1024)).toFixed(2)} MB`;
-};
+
 const fmtCredits = (value) => `${Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 })} credits`;
 
 const submitLink = (task, region, extra = "") =>
-  `/client/submit-task?targetUrl=${encodeURIComponent(task.targetUrl || "")}&serviceType=performance_testing${region ? `&targetRegion=${encodeURIComponent(region)}` : ""}${extra}`;
+  `/client/submit-task?targetUrl=${encodeURIComponent(task?.targetUrl || "")}&serviceType=performance_testing${region ? `&targetRegion=${encodeURIComponent(region)}` : ""}${extra}`;
+
+const TIMING_SEGMENTS = [
+  { key: "dns", label: "DNS", color: "var(--ps-text-muted)" },
+  { key: "tcp", label: "TCP", color: "var(--ps-cyan)" },
+  { key: "tls", label: "TLS", color: "var(--ps-purple)" },
+  { key: "ttfb", label: "Server wait", color: "var(--ps-emerald)" },
+  { key: "download", label: "Download", color: "var(--ps-amber)" },
+];
+
+const timingSegmentsFrom = (timings) =>
+  TIMING_SEGMENTS
+    .filter((s) => isMeasured(timings?.[s.key]) && timings[s.key] >= 0)
+    .map((s) => ({ ...s, value: timings[s.key] }));
+
+// Authenticated blob loader for real-device filmstrip frames stored as artifacts
+function FilmstripImage({ taskId, frame }) {
+  const [blobUrl, setBlobUrl] = useState(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (frame.dataUri || !frame.artifactId || !taskId) return undefined;
+    if (!/^[a-f\d]{24}$/i.test(String(taskId)) || !/^[a-f0-9]{32}$/.test(String(frame.artifactId))) {
+      return undefined;
+    }
+    let active = true;
+    let objectUrl = null;
+    axiosInstance
+      .get(`/tasks/${encodeURIComponent(taskId)}/browser-artifacts/${encodeURIComponent(frame.artifactId)}`, { responseType: "blob" })
+      .then((res) => {
+        if (!active || !(res.data instanceof Blob)) return;
+        objectUrl = URL.createObjectURL(res.data);
+        setBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [taskId, frame.artifactId, frame.dataUri]);
+
+  const src = frame.dataUri || blobUrl;
+  if (src) return <img src={src} alt={`Page capture at ${frame.label}`} loading="lazy" />;
+  return <span className="rp-perf-frame-placeholder">{failed ? "Unavailable" : "Loading…"}</span>;
+}
 
 // ── Report tab ─────────────────────────────────────────────────────────────────
 
-function ReportTab({ data, ctx, aiInsight }) {
-  const { task, metrics, executions, httpStatus, requestedRegion } = ctx;
-  const graded = gradePerformance(withMedianTtfb(metrics, executions), httpStatus);
-  const verdict = buildVerdict({
-    metrics, httpStatus, grade: graded.grade,
-    conclusion: data?.performanceAnalysis?.conclusion,
-    region: ctx.locationLabel,
-    taskStatus: task.status,
-  });
-  const tiles = buildKpiTiles({ metrics, httpStatus, executions });
-  const findings = buildPerformanceFindings({ metrics, httpStatus, executions, performanceAnalysis: data?.performanceAnalysis });
-  const executedAt = fmtDateTime(data?.timeline?.executionCompletedAt || data?.result?.completedAt);
+function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
+  const { task, metrics, executions, httpStatus, requestedRegion, pageLoad, cloudPerformance, pageLoadAnalysis, exitCountry } = ctx;
+  const isBrowserMode = mode === "both" || mode === "dev" || mode === "lab";
+  const executedAt = fmtDateTime(data?.timeline?.executionCompletedAt || data?.result?.completedAt || cloudPerformance?.fetchTime);
   const recorded = Number.isInteger(metrics.recordedExecutions) ? metrics.recordedExecutions : 0;
-  const chips = [
-    `Tested from ${ctx.testedFrom}`,
-    executedAt ? `Executed ${executedAt}` : null,
-    recorded > 0 ? `${recorded} ${recorded === 1 ? "request" : "requests"}` : null,
-  ].filter(Boolean);
+
+  // Verdict
+  let verdictTone = "neutral";
+  let verdictHeadline = "";
+  let verdictExplanation = "";
+  let scoreProps = null;
+  let chips = [];
+
+  if (isBrowserMode) {
+    const bv = buildBrowserVerdict({ mode, pageLoad, cloudPerformance, pageLoadAnalysis, exitCountry });
+    verdictTone = bv.tone;
+    verdictHeadline = bv.headline;
+    verdictExplanation = bv.explanation;
+    scoreProps = { value: bv.grade, label: bv.scoreLabel, tone: bv.tone };
+    chips = [
+      (mode === "both" || mode === "dev") ? buildDeviceChip(pageLoad, exitCountry) : null,
+      (mode === "both" || mode === "lab") ? buildLabChip(cloudPerformance) : null,
+      executedAt || null,
+    ].filter(Boolean);
+  } else {
+    const graded = gradePerformance(withMedianTtfb(metrics, executions), httpStatus);
+    const nv = buildVerdict({
+      metrics, httpStatus, grade: graded.grade,
+      conclusion: data?.performanceAnalysis?.conclusion,
+      region: ctx.locationLabel,
+      taskStatus: task.status,
+    });
+    verdictTone = nv.tone;
+    verdictHeadline = nv.headline;
+    verdictExplanation = nv.explanation;
+    scoreProps = { value: graded.grade, label: "Grade", tone: nv.tone };
+    chips = [
+      `Tested from ${ctx.testedFrom}`,
+      executedAt ? `Executed ${executedAt}` : null,
+      recorded > 0 ? `${recorded} ${recorded === 1 ? "request" : "requests"}` : null,
+    ].filter(Boolean);
+  }
+
+  const labVsDevRows = mode === "both" ? buildLabVsDeviceRows({ pageLoad, cloudPerformance }) : [];
+  const kpiItems = mode === "net"
+    ? buildNetworkKpiItems({ metrics, httpStatus, executions })
+    : (mode === "dev" || mode === "lab")
+      ? buildBrowserKpiList(mode, pageLoad, cloudPerformance)
+      : [];
+
+  const filmstrip = isBrowserMode ? buildFilmstripFrames({ mode, pageLoad, cloudPerformance }) : { sourceLabel: null, frames: [] };
+  const resources = isBrowserMode ? buildResourceSegments({ mode, pageLoad, cloudPerformance }) : { segments: [], totalBytes: null, totalRequests: null };
+  const issues = buildPerformanceIssues({
+    mode,
+    cloudPerformance,
+    pageLoadAnalysis,
+    metrics,
+    httpStatus,
+    executions,
+    performanceAnalysis: data?.performanceAnalysis,
+  });
+
+  const { timings, measuredCount } = derivePerformanceTimings(metrics);
+  const netTimingSegs = mode === "net" && measuredCount >= 2 ? timingSegmentsFrom(timings) : [];
+  const networkBars = buildRealNetworkBars(data?.groupComparison);
 
   return (
-    <div className="ns-pr-tab">
+    <div className="rp-perf-tab">
+      {modes.length >= 2 && (
+        <div className="rp-perf-mode-row">
+          <span className="rp-perf-mode-label">Test type:</span>
+          <ModeSwitch options={modes} value={mode} onChange={onModeChange} label="Test type" />
+        </div>
+      )}
+
       <ResultVerdict
-        tone={verdict.tone}
-        headline={verdict.headline}
-        explanation={verdict.explanation}
-        score={{ value: graded.grade, label: "Grade", tone: verdict.tone }}
+        tone={verdictTone}
+        headline={verdictHeadline}
+        explanation={verdictExplanation}
+        score={scoreProps}
+        chips={chips}
       >
-        <ul className="ns-pr-chips" aria-label="Test context">
-          {chips.map((chip) => <li key={chip}>{chip}</li>)}
-        </ul>
-        <details className="ns-pr-grade-rules">
-          <summary><Info size={12} aria-hidden="true" /> How the grade works</summary>
-          <ul>{GRADE_RULES.map((rule) => <li key={rule}>{rule}</li>)}</ul>
-        </details>
+        {mode === "net" && (
+          <details className="rp-perf-grade-rules">
+            <summary><Info size={12} aria-hidden="true" /> How the grade works</summary>
+            <ul>{GRADE_RULES.map((rule) => <li key={rule}>{rule}</li>)}</ul>
+          </details>
+        )}
       </ResultVerdict>
 
-      <div className="ns-pr-kpis" role="list" aria-label="Key results">
-        {tiles.map((tile) => (
-          <div key={tile.key} className="ns-pr-kpi" role="listitem">
-            <span className="ns-pr-kpi-label">{tile.label}</span>
-            <strong className="ns-pr-kpi-value" style={tile.tone !== "neutral" ? { color: toneColor(tile.tone) } : undefined}>{tile.value}</strong>
-            <span className="ns-pr-kpi-sub">{tile.sub}</span>
-          </div>
-        ))}
-      </div>
-
-      <div className="ns-pr-columns">
-        <section className="ns-pr-card" aria-label="What went wrong and how to fix it">
-          <h3 className="ns-pr-h3">What went wrong and how to fix it</h3>
-          {findings.length === 0 ? (
-            <p className="ns-pr-ok" style={{ color: toneColor("good") }}>
-              <CheckCircle2 size={16} aria-hidden="true" /> No problems found
-            </p>
-          ) : (
-            <ol className="ns-pr-findings">
-              {findings.map((f) => (
-                <li key={f.cause} className="ns-pr-finding">
-                  <span className="ns-pr-sev" style={toneStyle(SEVERITY_TONE[f.severity], 14)}>{f.severity}</span>
-                  <div>
-                    <p className="ns-pr-finding-title">{f.title}</p>
-                    {f.observed && <p className="ns-pr-finding-line"><strong>We observed:</strong> {f.observed}</p>}
-                    {f.fix && <p className="ns-pr-finding-line"><strong>Fix:</strong> {f.fix}</p>}
-                  </div>
-                </li>
-              ))}
-            </ol>
-          )}
-          <div className="ns-pr-actions">
-            <Link className="ps-btn-dark" to={submitLink(task, requestedRegion)}>Run again</Link>
-            <Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>Compare regions</Link>
-            <Link className="ps-btn-dark" to={`/client/uptime-monitors/new?targetUrl=${encodeURIComponent(task.targetUrl || "")}${requestedRegion ? `&targetRegion=${encodeURIComponent(requestedRegion)}` : ""}`}>Monitor uptime</Link>
-          </div>
-        </section>
-        <aside className="ns-pr-card ns-pr-ai" aria-label="AI summary">
-          {aiInsight}
-        </aside>
-      </div>
-    </div>
-  );
-}
-
-// ── Measurements tab ───────────────────────────────────────────────────────────
-
-function Placeholder({ title, text, action }) {
-  return (
-    <div className="ns-pr-placeholder">
-      <p className="ns-pr-placeholder-title">{title}</p>
-      <p className="ns-pr-muted">{text}</p>
-      {action}
-    </div>
-  );
-}
-
-function MeasurementsTab({ data, ctx }) {
-  const { task, metrics, executions, requestedRegion } = ctx;
-  const { timings, measuredCount, rawTtfbMeasured } = derivePerformanceTimings(metrics);
-  const latencyMeasured = isMeasured(metrics.averageLatencyMs);
-  const stats = buildLatencyStats(metrics);
-  const regions = buildRegionComparison(data?.groupComparison);
-
-  return (
-    <div className="ns-pr-tab">
-      <section className="ns-pr-section" aria-label="Where the time went">
-        {measuredCount >= 2 ? (
-          <TimingBreakdownBar timings={timings} title="Where the time went" />
-        ) : (
-          <>
-            <h3 className="ns-pr-h3">Where the time went</h3>
-            <p className="ns-pr-muted">
-              {rawTtfbMeasured && latencyMeasured
-                ? "Only total time and TTFB were measured on this run."
-                : latencyMeasured
-                  ? "Only total time was measured on this run."
-                  : "No request timing was measured on this run."}
-            </p>
-          </>
-        )}
-      </section>
-
-      <section className="ns-pr-section" aria-label="Requests">
-        <h3 className="ns-pr-h3">Requests</h3>
-        {executions.length === 0 ? (
-          <p className="ns-pr-muted">No individual requests were recorded.</p>
-        ) : (
-          <div className="ev-table-scroll">
-            <table className="ev-table ns-pr-requests">
-              <thead><tr><th>#</th><th>Result</th><th>HTTP</th><th>Total</th><th>TTFB</th><th>Body size</th><th>Time</th></tr></thead>
+      {mode === "both" ? (
+        <section className="rp-perf-card" aria-label="Lab vs real device">
+          <h3 className="rp-perf-h3">Lab vs real device</h3>
+          <p className="rp-perf-sub">Google&apos;s thresholds: green is good, amber needs improvement, red is poor.</p>
+          <div className="rp-perf-scroll">
+            <table className="rp-perf-table">
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th>Lab (cloud)</th>
+                  <th>Real device{exitCountry ? `, ${exitCountry}` : ""}</th>
+                  <th>Good is under</th>
+                </tr>
+              </thead>
               <tbody>
-                {executions.map((row, index) => {
-                  const failed = row.success === false;
-                  return (
-                    <tr key={index} className={failed ? "is-failed" : undefined}>
-                      <td>{row.execution ?? index + 1}</td>
-                      <td>
-                        <span className="ns-pr-pill" style={toneStyle(row.success === true ? "good" : failed ? "bad" : "neutral", 14)}>
-                          {row.success === true ? "OK" : failed ? "Failed" : "Unknown"}
-                        </span>
-                        {failed && row.failureCategory && <span className="ns-pr-fail-reason">{describeFailureCategory(row.failureCategory).row}</span>}
-                      </td>
-                      <td>{isMeasured(row.statusCode) && row.statusCode > 0 ? row.statusCode : "No response"}</td>
-                      <td>{formatMs(row.latencyMs)}</td>
-                      <td>{formatMs(row.ttfbMs)}</td>
-                      <td>{fmtBytes(row.responseSizeBytes)}</td>
-                      <td>{fmtTime(row.completedAt || row.startedAt)}</td>
-                    </tr>
-                  );
-                })}
+                {labVsDevRows.map((row) => (
+                  <tr key={row.id}>
+                    <td>{row.label}</td>
+                    <td className={row.labTone !== "neutral" ? `rp-perf-tone-${row.labTone}` : "rp-perf-muted"}>
+                      {row.labDisplay}
+                    </td>
+                    <td className={row.labOnly ? "rp-perf-muted" : (row.devTone !== "neutral" ? `rp-perf-tone-${row.devTone}` : "rp-perf-muted")}>
+                      {row.devDisplay}
+                      {row.devApprox && <span className="rp-perf-tag">approx.</span>}
+                    </td>
+                    <td>{row.goodUnder}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
-        )}
-      </section>
+        </section>
+      ) : (
+        <KpiRow items={kpiItems} label="Key performance results" />
+      )}
 
-      <section className="ns-pr-section" aria-label="Response time trend">
-        <h3 className="ns-pr-h3">Response time trend</h3>
-        {stats.show ? (
+      {isBrowserMode && filmstrip.frames.length > 0 && (
+        <section className="rp-perf-card" aria-label="How the page loaded">
+          <h3 className="rp-perf-h3">
+            How the page loaded
+            {filmstrip.sourceLabel && <span className="rp-perf-tag">{filmstrip.sourceLabel}</span>}
+          </h3>
+          <div className="rp-perf-film">
+            {filmstrip.frames.map((frame) => (
+              <figure key={frame.key} className="rp-perf-frame">
+                <div className="rp-perf-frame-box">
+                  <FilmstripImage taskId={task?._id} frame={frame} />
+                </div>
+                <figcaption>{frame.label}</figcaption>
+              </figure>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {mode === "net" && (
+        <section className="rp-perf-card" aria-label="Where the time went">
+          {netTimingSegs.length >= 2 ? (
+            <StackedBar
+              segments={netTimingSegs}
+              title="Where the time went"
+              formatValue={(v) => formatMs(v)}
+              totalLabel="Measured"
+            />
+          ) : (
+            <>
+              <h3 className="rp-perf-h3">Where the time went</h3>
+              <p className="rp-perf-muted">Only summary timing was measured on this network run.</p>
+            </>
+          )}
+          <div className="rp-perf-cta-box">
+            <span>
+              Want LCP, a filmstrip and a waterfall? <strong>Run a real-device page load</strong> from an Android node.
+            </span>
+            <Link className="ps-btn-dark" to={submitLink(task, requestedRegion, "&performanceProfile=pageload")}>
+              Run page load
+            </Link>
+          </div>
+        </section>
+      )}
+
+      <div className="rp-perf-two">
+        <section className="rp-perf-card" aria-label="Top issues">
+          <IssueList
+            issues={issues}
+            title="Top issues"
+            emptyText="No problems found"
+          />
+          <div className="rp-perf-actions">
+            <Link className="ps-btn-dark" to={submitLink(task, requestedRegion)}>Run again</Link>
+            <Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>Compare regions</Link>
+            <Link
+              className="ps-btn-dark"
+              to={`/client/uptime-monitors/new?targetUrl=${encodeURIComponent(task?.targetUrl || "")}${requestedRegion ? `&targetRegion=${encodeURIComponent(requestedRegion)}` : ""}`}
+            >
+              Monitor uptime
+            </Link>
+          </div>
+        </section>
+
+        <div className="rp-perf-stack">
+          {isBrowserMode && resources.segments.length > 0 && (
+            <section className="rp-perf-card" aria-label="Page size breakdown">
+              <StackedBar
+                segments={resources.segments}
+                title={`Page size${resources.totalRequests != null ? ` · ${resources.totalRequests} requests` : ""}`}
+                formatValue={(v) => formatBytes(v)}
+                totalLabel="Total"
+              />
+            </section>
+          )}
+
+          {networkBars.length >= 2 && (
+            <section className="rp-perf-card" aria-label="From real networks">
+              <HBarList rows={networkBars} title="From real networks" />
+              <div style={{ marginTop: 10 }}>
+                <Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>
+                  Test from another country
+                </Link>
+              </div>
+            </section>
+          )}
+
+          {aiInsight && (
+            <aside className="rp-perf-card" aria-label="AI summary">
+              {aiInsight}
+            </aside>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Local helper calling the pure builder cleanly
+import { buildVitalKpiItems } from "./performanceReport";
+const buildBrowserKpiList = (mode, pageLoad, cloudPerformance) =>
+  buildVitalKpiItems({ mode, pageLoad, cloudPerformance });
+
+// ── Details tab ────────────────────────────────────────────────────────────────
+
+function DetailsTab({ ctx, mode }) {
+  const { task, metrics, executions, requestedRegion, pageLoad, cloudPerformance } = ctx;
+  const waterfall = buildWaterfallRows({ mode, pageLoad, cloudPerformance });
+  const { timings, measuredCount, rawTtfbMeasured } = derivePerformanceTimings(metrics);
+  const netTimingSegs = measuredCount >= 2 ? timingSegmentsFrom(timings) : [];
+  const latencyMeasured = isMeasured(metrics.averageLatencyMs);
+
+  return (
+    <div className="rp-perf-tab">
+      {waterfall.rows.length > 0 ? (
+        <>
+          {waterfall.maxEndMs > 0 && (
+            <section className="rp-perf-card" aria-label="Request waterfall">
+              <div className="rp-perf-card-head">
+                <h3 className="rp-perf-h3">Waterfall {waterfall.sourceLabel && <span className="rp-perf-tag">{waterfall.sourceLabel}</span>}</h3>
+                <span className="rp-perf-muted">0 ms → {formatMs(waterfall.maxEndMs)}</span>
+              </div>
+              <div className="rp-perf-wf">
+                {waterfall.rows.slice(0, 80).map((row) => {
+                  const leftPct = row.startMs !== null ? Math.min(100, (row.startMs / waterfall.maxEndMs) * 100) : 0;
+                  const widthPct = row.durationMs !== null ? Math.max(0.8, Math.min(100 - leftPct, (row.durationMs / waterfall.maxEndMs) * 100)) : 0;
+                  return (
+                    <div key={row.id} className="rp-perf-wf-row" title={row.url}>
+                      <span className="rp-perf-wf-name">{row.shortName}</span>
+                      <span className="rp-perf-wf-track">
+                        {row.durationMs !== null && (
+                          <i
+                            className={`rp-perf-wf-bar${row.failed ? " is-failed" : ""}`}
+                            style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                          />
+                        )}
+                      </span>
+                      <span className="rp-perf-wf-dur">{row.durationMs !== null ? formatMs(row.durationMs) : "—"}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              {waterfall.rows.length > 80 && (
+                <p className="rp-perf-muted" style={{ marginTop: 10 }}>
+                  Showing first 80 of {waterfall.rows.length} requests in waterfall.
+                </p>
+              )}
+            </section>
+          )}
+
+          <section className="rp-perf-card" aria-label="Requests">
+            <h3 className="rp-perf-h3">Requests ({waterfall.rows.length})</h3>
+            <div className="rp-perf-scroll">
+              <table className="rp-perf-table">
+                <thead>
+                  <tr>
+                    <th>Resource</th>
+                    <th>Type</th>
+                    <th>Status</th>
+                    <th>Size</th>
+                    <th>Duration</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {waterfall.rows.map((row) => (
+                    <tr key={row.id} className={row.failed ? "is-failed" : undefined}>
+                      <td style={{ maxWidth: 320, overflowWrap: "anywhere" }} title={row.url}>{row.shortName}</td>
+                      <td>{row.resourceType}</td>
+                      <td>{row.blocked ? "Blocked" : (row.statusCode ?? "Not measured")}</td>
+                      <td>{row.bytes !== null ? formatBytes(row.bytes) : "Not measured"}</td>
+                      <td>{row.durationMs !== null ? formatMs(row.durationMs) : "Not measured"}</td>
+                      <td>{row.blocked ? (row.reason || "Blocked") : row.fromCache ? "Cache" : ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : (
+        <>
+          <section className="rp-perf-card" aria-label="Timing breakdown">
+            {netTimingSegs.length >= 2 ? (
+              <StackedBar
+                segments={netTimingSegs}
+                title="Where the time went"
+                formatValue={(v) => formatMs(v)}
+                totalLabel="Measured"
+              />
+            ) : (
+              <>
+                <h3 className="rp-perf-h3">Where the time went</h3>
+                <p className="rp-perf-muted">
+                  {rawTtfbMeasured && latencyMeasured
+                    ? "Only total time and TTFB were measured on this run."
+                    : latencyMeasured
+                      ? "Only total time was measured on this run."
+                      : "No request timing was measured on this run."}
+                </p>
+              </>
+            )}
+          </section>
+
+          <section className="rp-perf-card" aria-label="Requests">
+            <h3 className="rp-perf-h3">Requests</h3>
+            {executions.length === 0 ? (
+              <p className="rp-perf-muted">No individual requests were recorded.</p>
+            ) : (
+              <div className="rp-perf-scroll">
+                <table className="rp-perf-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Result</th>
+                      <th>HTTP</th>
+                      <th>Total</th>
+                      <th>TTFB</th>
+                      <th>Body size</th>
+                      <th>Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {executions.map((row, index) => {
+                      const failed = row.success === false;
+                      return (
+                        <tr key={index} className={failed ? "is-failed" : undefined}>
+                          <td>{row.execution ?? index + 1}</td>
+                          <td>
+                            <span className="rp-perf-pill" style={toneStyle(row.success === true ? "good" : failed ? "bad" : "neutral", 14)}>
+                              {row.success === true ? "OK" : failed ? "Failed" : "Unknown"}
+                            </span>
+                            {failed && row.failureCategory && (
+                              <span className="rp-perf-fail-reason">{describeFailureCategory(row.failureCategory).row}</span>
+                            )}
+                          </td>
+                          <td>{isMeasured(row.statusCode) && row.statusCode > 0 ? row.statusCode : "No response"}</td>
+                          <td>{formatMs(row.latencyMs)}</td>
+                          <td>{formatMs(row.ttfbMs)}</td>
+                          <td>{isMeasured(row.responseSizeBytes) ? formatBytes(row.responseSizeBytes) : "Not measured"}</td>
+                          <td>{fmtTime(row.completedAt || row.startedAt)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <div style={{ marginTop: 12 }}>
+              <Link className="ps-btn-dark" to={submitLink(task, requestedRegion, "&performanceProfile=pageload")}>
+                Run page load for waterfall
+              </Link>
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── History tab ────────────────────────────────────────────────────────────────
+
+function HistoryTab({ data, ctx }) {
+  const { task, metrics, executions, requestedRegion, performanceHistory } = ctx;
+  const stats = buildLatencyStats(metrics);
+  const regions = buildRegionComparison(data?.groupComparison);
+  const networkBars = buildRealNetworkBars(data?.groupComparison);
+  const labScores = performanceHistory.map((h) => (isMeasured(h?.performanceScore) ? h.performanceScore : null));
+  const labLabels = performanceHistory.map((h, i) => fmtShortDate(h?.executedAt) || `#${i + 1}`);
+  const labLcp = performanceHistory.map((h) => (isMeasured(h?.lcpMs) ? h.lcpMs : null));
+  const execLatencies = executions.map((r) => (isMeasured(r?.latencyMs) ? r.latencyMs : null));
+  const execLabels = executions.map((r, i) => fmtTime(r?.completedAt || r?.startedAt) || `#${i + 1}`);
+  const hasLabTrend = labScores.filter((v) => v !== null).length >= 2;
+  const hasLcpTrend = labLcp.filter((v) => v !== null).length >= 2;
+  const hasExecTrend = execLatencies.filter((v) => v !== null).length >= 2;
+
+  return (
+    <div className="rp-perf-tab">
+      {hasLabTrend && (
+        <section className="rp-perf-card" aria-label="Performance score history">
+          <LineChart
+            title="Lab performance score over time"
+            values={labScores}
+            labels={labLabels}
+            formatValue={(v) => `${Math.round(v)}`}
+          />
+        </section>
+      )}
+
+      {hasLcpTrend && (
+        <section className="rp-perf-card" aria-label="LCP history">
+          <LineChart
+            title="Lab LCP over time"
+            values={labLcp}
+            labels={labLabels}
+            formatValue={(v) => `${(v / 1000).toFixed(1)} s`}
+          />
+        </section>
+      )}
+
+      <section className="rp-perf-card" aria-label="Response time trend">
+        <h3 className="rp-perf-h3">Response time trend</h3>
+        {stats.show && hasExecTrend ? (
           <>
-            <dl className="ns-pr-stats">
+            <dl className="rp-perf-stats">
               {stats.stats.map((s) => (
-                <div key={s.key}><dt>{s.label}</dt><dd>{s.value}</dd>{s.sub && <small>{s.sub}</small>}</div>
+                <div key={s.key}>
+                  <dt>{s.label}</dt>
+                  <dd>{s.value}</dd>
+                  {s.sub && <small>{s.sub}</small>}
+                </div>
               ))}
             </dl>
-            <EvidenceChart rows={executions} />
+            <LineChart
+              values={execLatencies}
+              labels={execLabels}
+              formatValue={(v) => formatMs(v)}
+            />
           </>
         ) : (
-          <Placeholder
-            title="Not enough requests for a trend"
-            text={`${stats.reason} A trend, p50 and consistency need at least 2 requests; p95 and p99 need 5.`}
-            action={<Link className="ps-btn-dark" to={submitLink(task, requestedRegion, "&executionLimit=5")}>Run 5 requests</Link>}
-          />
+          <div className="rp-perf-placeholder">
+            <p className="rp-perf-placeholder-title">Not enough requests for a trend</p>
+            <p className="rp-perf-muted">
+              {stats.reason} A trend, p50 and consistency need at least 2 requests; p95 and p99 need 5.
+            </p>
+            <Link className="ps-btn-dark" to={submitLink(task, requestedRegion, "&executionLimit=5")}>
+              Run 5 requests
+            </Link>
+          </div>
         )}
       </section>
 
-      <section className="ns-pr-section" aria-label="Region comparison">
-        <h3 className="ns-pr-h3">Region comparison</h3>
-        {regions ? (
-          <div className="ns-pr-regions" role="img" aria-label={`Average response time by region: ${regions.rows.map((r) => `${r.displayRegion} ${r.latencyLabel}`).join(", ")}`}>
-            {regions.rows.map((row) => {
-              const current = String(row.taskId) === String(task._id);
-              const fill = row.isFastest ? toneColor("good") : row.isSlowest ? toneColor("bad") : "color-mix(in srgb, var(--ps-text-secondary) 45%, transparent)";
-              return (
-                <div key={row.taskId} className={`ns-pr-region${current ? " is-current" : ""}`}>
-                  <span className="ns-pr-region-name">
-                    {current ? row.displayRegion : <Link to={`/client/tasks/${row.taskId}`}>{row.displayRegion}</Link>}
-                    {current && <em> (this test)</em>}
-                  </span>
-                  <span className="ns-pr-region-track">
-                    {row.barPercent !== null && <span style={{ width: `${Math.max(row.barPercent, 1.5)}%`, background: fill }} />}
-                  </span>
-                  <span className="ns-pr-region-value">
-                    {row.latencyLabel}
-                    {row.isFastest && <em style={{ color: toneColor("good") }}> fastest</em>}
-                    {row.isSlowest && <em style={{ color: toneColor("bad") }}> slowest</em>}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+      <section className="rp-perf-card" aria-label="Region comparison">
+        <h3 className="rp-perf-h3">Region comparison</h3>
+        {regions && networkBars.length >= 2 ? (
+          <HBarList rows={networkBars} />
         ) : (
-          <Placeholder
-            title="Only one region was tested"
-            text="Run the same test from several countries to see which visitors get the slowest response."
-            action={<Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>Compare regions</Link>}
-          />
+          <div className="rp-perf-placeholder">
+            <p className="rp-perf-placeholder-title">Only one region was tested</p>
+            <p className="rp-perf-muted">
+              Run the same test from several countries to see which visitors get the slowest response.
+            </p>
+            <Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>
+              Compare regions
+            </Link>
+          </div>
         )}
       </section>
     </div>
@@ -274,8 +601,8 @@ function MeasurementsTab({ data, ctx }) {
 
 // ── Evidence tab ───────────────────────────────────────────────────────────────
 
-function EvidenceTab({ data, ctx }) {
-  const { task, evidence, executions, requestedRegion, exitCountry, exitCountryCode, device, executionSource } = ctx;
+function EvidenceTab({ data, ctx, mode }) {
+  const { task, evidence, executions, requestedRegion, exitCountry, exitCountryCode, device, executionSource, pageLoad, cloudPerformance } = ctx;
   const [copied, setCopied] = useState(false);
   const timeline = data?.timeline || {};
   const billing = data?.billing || null;
@@ -300,104 +627,108 @@ function EvidenceTab({ data, ctx }) {
   const rows = [
     ["Requested region", requestedRegion || "Automatic"],
     ["Verified exit country", executionSource !== "node" ? "Not applicable (not run from a device)" : exitCountry ? `${exitCountry}${exitCountryCode ? ` (${exitCountryCode})` : ""}` : "Not verified"],
-    ["Device", device],
+    ["Execution source", device],
     ["Submitted", fmtDateTime(timeline.taskCreatedAt || task.createdAt) || "Not recorded"],
-    ["Completed", fmtDateTime(timeline.executionCompletedAt) || "Not completed"],
+    ["Completed", fmtDateTime(timeline.executionCompletedAt || cloudPerformance?.fetchTime) || "Not completed"],
+  ];
+
+  const methodNotes = [
+    executionSource === "node"
+      ? `Executed from an Android device${requestedRegion ? ` (${requestedRegion})` : ""}.`
+      : executionSource === "cloud"
+        ? "Executed from NetShare Cloud / Google PageSpeed Insights."
+        : "Executed from an external measurement probe.",
+    ...(executionSource === "node" && exitCountry ? [`Verified network exit country: ${exitCountry}.`] : []),
+    ...(pageLoad ? ["Real-device TBT is approximated from WebView Long Tasks; Speed Index requires a lab test."] : []),
+  ];
+
+  const limitations = [
+    buildPerformanceScopeNote({ mode, executionSource }),
   ];
 
   return (
-    <div className="ns-pr-tab">
-      <section className="ns-pr-section" aria-label="Where and how this was measured">
-        <h3 className="ns-pr-h3">Where and how this was measured</h3>
-        <dl className="ns-pr-kv">
+    <div className="rp-perf-tab">
+      <section className="rp-perf-card" aria-label="Provenance">
+        <h3 className="rp-perf-h3">Where and how this was measured</h3>
+        <dl className="rp-perf-kv">
           {rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
           <div>
             <dt>Task ID</dt>
             <dd>
               <code>{task._id}</code>{" "}
-              <button type="button" className="ns-pr-icon-btn" onClick={copyId} aria-label="Copy task ID">
-                {copied ? <Check size={13} color="var(--ps-emerald)" /> : <Copy size={13} />}
+              <button type="button" className="rp-perf-icon-btn" onClick={copyId} aria-label="Copy task ID">
+                {copied ? <Check size={13} color={toneColor("good")} /> : <Copy size={13} />}
               </button>
             </dd>
           </div>
         </dl>
       </section>
 
-      <section className="ns-pr-section" aria-label="Cost">
-        <div className="ns-pr-section-head">
-          <h3 className="ns-pr-h3">Cost</h3>
-          <Link to="/client/wallet" className="ns-pr-link">View wallet</Link>
+      <section className="rp-perf-card" aria-label="Cost">
+        <div className="rp-perf-card-head">
+          <h3 className="rp-perf-h3">Cost</h3>
+          <Link to="/client/wallet" className="rp-perf-link">View wallet</Link>
         </div>
         {!charge ? (
-          <p className="ns-pr-muted">Billing details are visible to the account that ran this test.</p>
+          <p className="rp-perf-muted">Billing details are visible to the account that ran this test.</p>
         ) : charge.source === "ledger" ? (
-          <dl className="ns-pr-kv">
+          <dl className="rp-perf-kv">
             <div><dt>Charged for this test</dt><dd>{fmtCredits(charge.charged)}</dd></div>
             {charge.refunded > 0 && <div><dt>Refunded</dt><dd>{fmtCredits(charge.refunded)}</dd></div>}
             {charge.refunded > 0 && <div><dt>Net cost</dt><dd>{fmtCredits(charge.net)}</dd></div>}
           </dl>
         ) : (
-          <dl className="ns-pr-kv">
+          <dl className="rp-perf-kv">
             <div><dt>Estimated cost</dt><dd>{charge.net === null ? "Not available" : `${fmtCredits(charge.net)} (not charged yet)`}</dd></div>
           </dl>
         )}
       </section>
 
-      <section className="ns-pr-section" aria-label="Method and limits">
-        <h3 className="ns-pr-h3">Method and limits</h3>
-        <ul className="ns-pr-checks">
-          <li style={toneStyle("good")}>
-            <CheckCircle2 size={14} aria-hidden="true" />
-            {executionSource === "node"
-              ? `Real HTTP requests sent from an Android device${requestedRegion ? ` in the requested country (${requestedRegion})` : ""}.`
-              : executionSource === "cloud"
-                ? "Real HTTP requests sent from a NetShare Cloud server."
-                : "Real HTTP requests sent from an external measurement probe."}
-          </li>
-          {executionSource === "node" && (
-            <li style={toneStyle(exitCountry ? "good" : "neutral")}>
-              {exitCountry ? <CheckCircle2 size={14} aria-hidden="true" /> : <Info size={14} aria-hidden="true" />}
-              {exitCountry ? `The network exit country was verified as ${exitCountry}.` : "The network exit country was not verified for this run."}
-            </li>
-          )}
-        </ul>
-        <p className="ns-pr-muted">This measures server and network response, not browser rendering or Core Web Vitals.</p>
-      </section>
-
-      <details className="ns-pr-raw">
-        <summary>Raw execution records and diagnostics</summary>
-        <div className="ns-pr-raw-body">
-          {executions.length > 0
-            ? <JsonStructuredViewer title="Execution records" data={executions} advancedLabel="Raw JSON" />
-            : <p className="ns-pr-muted">No execution records were stored.</p>}
+      <EvidenceDetails
+        title="Raw execution records & technical details"
+        dataTitle="Performance record"
+        data={{ executions, pageLoad, cloudPerformance, networkCounters: counters.length ? Object.fromEntries(counters) : null }}
+        methodNotes={methodNotes}
+        limitations={limitations}
+      >
+        {stateHistory.length > 0 && (
           <div>
-            <h4 className="ns-pr-h4">Network interface counters</h4>
-            {counters.length
-              ? <dl className="ns-pr-kv">{counters.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{Number(v).toLocaleString()}</dd></div>)}</dl>
-              : <p className="ns-pr-muted">Not measured on this run.</p>}
+            <h4 className="rp-perf-h4">State history</h4>
+            <ol className="rp-perf-history">
+              {stateHistory.map((step, idx) => (
+                <li key={idx}>
+                  <span>{step.from || "start"} → <strong>{step.to}</strong>{step.reason ? ` · ${String(step.reason).replace(/_/g, " ")}` : ""}</span>
+                  <time>{fmtTime(step.timestamp)}</time>
+                </li>
+              ))}
+            </ol>
           </div>
-          <div>
-            <h4 className="ns-pr-h4">State history</h4>
-            {stateHistory.length ? (
-              <ol className="ns-pr-history">
-                {stateHistory.map((step, idx) => (
-                  <li key={idx}>
-                    <span>{step.from || "start"} → <strong>{step.to}</strong>{step.reason ? ` · ${String(step.reason).replace(/_/g, " ")}` : ""}</span>
-                    <time>{fmtTime(step.timestamp)}</time>
-                  </li>
-                ))}
-              </ol>
-            ) : <p className="ns-pr-muted">No state transitions were recorded.</p>}
-          </div>
-        </div>
-      </details>
+        )}
+      </EvidenceDetails>
     </div>
   );
 }
 
-export default function PerformanceTaskReport({ activeTab = "report", data, aiInsight = null }) {
+export default function PerformanceTaskReport({
+  activeTab = "report",
+  mode: controlledMode = null,
+  onModeChange = null,
+  data,
+  aiInsight = null,
+}) {
   const ctx = derivePerformanceContext(data);
-  if (activeTab === "measurements") return <MeasurementsTab data={data} ctx={ctx} />;
-  if (activeTab === "evidence") return <EvidenceTab data={data} ctx={ctx} />;
-  return <ReportTab data={data} ctx={ctx} aiInsight={aiInsight} />;
+  const modes = availablePerformanceModes(data);
+  const [internalMode, setInternalMode] = useState(null);
+  const rawMode = controlledMode ?? internalMode;
+  const mode = modes.some((m) => m.id === rawMode) ? rawMode : (modes[0]?.id || "net");
+  const handleModeChange = (next) => {
+    setInternalMode(next);
+    onModeChange?.(next);
+  };
+  const tab = activeTab === "measurements" ? "details" : activeTab;
+
+  if (tab === "details") return <DetailsTab ctx={ctx} mode={mode} />;
+  if (tab === "history") return <HistoryTab data={data} ctx={ctx} />;
+  if (tab === "evidence") return <EvidenceTab data={data} ctx={ctx} mode={mode} />;
+  return <ReportTab data={data} ctx={ctx} mode={mode} modes={modes} onModeChange={handleModeChange} aiInsight={aiInsight} />;
 }

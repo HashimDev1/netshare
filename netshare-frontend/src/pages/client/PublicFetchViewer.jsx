@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import {
   AlertTriangle,
   BookOpen,
@@ -504,157 +503,124 @@ export default function PublicFetchViewer({
 
   return (
     <section className="ps-card ps-public-fetch-card" aria-labelledby="public-fetch-title">
-      <div className="ps-card-header-clean">
-        <div>
-          <h2 className="ps-card-title" id="public-fetch-title">
-            {isHtml ? "Rendered Page & Blog Content" : isJson ? "Structured JSON Response" : "Public Response Content"}
-          </h2>
-          <span className="ps-meta-label">
-            STORED NODE RESPONSE · UP TO 1 MiB · SANITIZED READER &amp; SOURCE
-          </span>
-        </div>
-        {publicFetch.state === "ready" && (
-          <div className="ps-public-fetch-actions">
-            {isHtml && doc?.plainText && (
+      <div className="ps-pf-toolbar" style={{ marginTop: 0, flexWrap: "wrap", gap: 10, justifyContent: "space-between" }}>
+        <div className="ps-pf-tabs" role="tablist" aria-label="Content presentation mode">
+          {isHtml ? (
+            <>
               <button
                 type="button"
-                className="ps-btn-dark"
-                onClick={() => handleCopy(doc.plainText, "reader")}
+                role="tab"
+                aria-selected={activeMode === "reader"}
+                className={`ps-pf-tab ${activeMode === "reader" ? "is-active" : ""}`}
+                onClick={() => setViewMode("reader")}
               >
-                {copiedMode === "reader" ? <Check size={14} style={{ color: "#10b981" }} /> : <Copy size={14} />}
-                <span>{copiedMode === "reader" ? "Copied text" : "Copy article text"}</span>
+                <BookOpen size={14} /> <span>Reader</span>
               </button>
-            )}
-            <button
-              type="button"
-              className="ps-btn-dark"
-              onClick={() => handleCopy(publicFetch.content, "raw")}
-            >
-              {copiedMode === "raw" ? <Check size={14} style={{ color: "#10b981" }} /> : <Copy size={14} />}
-              <span>{copiedMode === "raw" ? "Copied raw" : isHtml ? "Copy HTML" : "Copy content"}</span>
-            </button>
-            <button type="button" className="ps-btn-accent" onClick={handleDownload}>
-              <Download size={14} /> <span>{isHtml ? "Download HTML" : "Download"}</span>
-            </button>
-            {isHtml && doc?.plainText && (
-              <button type="button" className="ps-btn-dark" onClick={handleDownloadText}>
-                <Download size={14} /> <span>Reader .txt</span>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === "preview"}
+                className={`ps-pf-tab ${activeMode === "preview" ? "is-active" : ""}`}
+                onClick={() => setViewMode("preview")}
+              >
+                <Eye size={14} /> <span>Visual preview</span>
               </button>
-            )}
-            <button type="button" className="ps-btn-dark" onClick={handleDownloadMarkdown}>
-              <FileText size={14} /> <span>Export .md</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      <details className="ns-report-advanced" style={{ marginTop: 14 }}>
-        <summary>Fetch timing &amp; connection metadata</summary>
-        <div className="ps-public-fetch-metadata" style={{ marginTop: 10 }}>
-          <div><span>HTTP status</span><strong>{val(publicFetch.httpStatus)}</strong></div>
-          <div><span>Content type</span><strong>{val(publicFetch.contentType)}</strong></div>
-          <div><span>Response size</span><strong>{formatBytesHuman(publicFetch.responseSizeBytes)}</strong></div>
-          <div><span>Target region</span><strong>{val(task.targetRegion)}</strong></div>
-          <div><span>Node region</span><strong>{val(publicFetch.nodeRegion || detail.nodeRegion || task.assignedNodeId?.region)}</strong></div>
-          <div><span>Executed</span><strong>{val(publicFetch.executedAt)}</strong></div>
-          <div><span>Time to first byte</span><strong>{publicFetch.ttfbMs == null ? "Not measured" : `${publicFetch.ttfbMs} ms`}</strong></div>
-          <div><span>Total response time</span><strong>{publicFetch.totalTimeMs == null ? "Not measured" : `${publicFetch.totalTimeMs} ms`}</strong></div>
-          <div className="ps-public-fetch-url"><span>Final URL</span><strong>{val(publicFetch.finalUrl)}</strong></div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === "source"}
+                className={`ps-pf-tab ${activeMode === "source" ? "is-active" : ""}`}
+                onClick={() => setViewMode("source")}
+              >
+                <Code2 size={14} /> <span>HTML source</span>
+              </button>
+            </>
+          ) : isJson ? (
+            <>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === "formatted"}
+                className={`ps-pf-tab ${activeMode === "formatted" ? "is-active" : ""}`}
+                onClick={() => setViewMode("formatted")}
+              >
+                <FileText size={14} /> <span>Formatted JSON</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === "source"}
+                className={`ps-pf-tab ${activeMode === "source" ? "is-active" : ""}`}
+                onClick={() => setViewMode("source")}
+              >
+                <Code2 size={14} /> <span>Raw source</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === "reader"}
+                className={`ps-pf-tab ${activeMode === "reader" ? "is-active" : ""}`}
+                onClick={() => setViewMode("reader")}
+              >
+                <BookOpen size={14} /> <span>Readable view</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === "source"}
+                className={`ps-pf-tab ${activeMode === "source" ? "is-active" : ""}`}
+                onClick={() => setViewMode("source")}
+              >
+                <Code2 size={14} /> <span>Raw source</span>
+              </button>
+            </>
+          )}
         </div>
-      </details>
 
-      {publicFetch.state === "ready" ? (
-        <>
-          <div className="ps-pf-toolbar">
-            <div className="ps-pf-tabs" role="tablist" aria-label="Content presentation mode">
-              {isHtml ? (
-                <>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeMode === "reader"}
-                    className={`ps-pf-tab ${activeMode === "reader" ? "is-active" : ""}`}
-                    onClick={() => setViewMode("reader")}
-                  >
-                    <BookOpen size={14} /> <span>Reader View</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeMode === "preview"}
-                    className={`ps-pf-tab ${activeMode === "preview" ? "is-active" : ""}`}
-                    onClick={() => setViewMode("preview")}
-                  >
-                    <Eye size={14} /> <span>Visual Preview</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeMode === "source"}
-                    className={`ps-pf-tab ${activeMode === "source" ? "is-active" : ""}`}
-                    onClick={() => setViewMode("source")}
-                  >
-                    <Code2 size={14} /> <span>HTML Source</span>
-                  </button>
-                </>
-              ) : isJson ? (
-                <>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeMode === "formatted"}
-                    className={`ps-pf-tab ${activeMode === "formatted" ? "is-active" : ""}`}
-                    onClick={() => setViewMode("formatted")}
-                  >
-                    <FileText size={14} /> <span>Formatted JSON</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeMode === "source"}
-                    className={`ps-pf-tab ${activeMode === "source" ? "is-active" : ""}`}
-                    onClick={() => setViewMode("source")}
-                  >
-                    <Code2 size={14} /> <span>Raw Source</span>
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeMode === "reader"}
-                    className={`ps-pf-tab ${activeMode === "reader" ? "is-active" : ""}`}
-                    onClick={() => setViewMode("reader")}
-                  >
-                    <BookOpen size={14} /> <span>Readable View</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeMode === "source"}
-                    className={`ps-pf-tab ${activeMode === "source" ? "is-active" : ""}`}
-                    onClick={() => setViewMode("source")}
-                  >
-                    <Code2 size={14} /> <span>Raw Source</span>
-                  </button>
-                </>
-              )}
-            </div>
-
+        {publicFetch.state === "ready" && (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
             {activeMode !== "preview" && (
               <div className="ps-pf-search">
                 <Search size={14} />
                 <input
                   type="search"
-                  placeholder="Filter content by keyword..."
+                  placeholder="Filter content..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   aria-label="Filter fetched response"
                 />
               </div>
             )}
+            {isHtml && doc?.plainText && (
+              <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={() => handleCopy(doc.plainText, "reader")}>
+                {copiedMode === "reader" ? <Check size={13} style={{ color: "var(--ps-emerald)" }} /> : <Copy size={13} />}
+                <span>{copiedMode === "reader" ? "Copied" : "Copy text"}</span>
+              </button>
+            )}
+            <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={() => handleCopy(publicFetch.content, "raw")}>
+              {copiedMode === "raw" ? <Check size={13} style={{ color: "var(--ps-emerald)" }} /> : <Copy size={13} />}
+              <span>{copiedMode === "raw" ? "Copied" : isHtml ? "Copy HTML" : "Copy"}</span>
+            </button>
+            <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={handleDownload}>
+              <Download size={13} /> <span>{isHtml ? "HTML" : "Download"}</span>
+            </button>
+            {isHtml && doc?.plainText && (
+              <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={handleDownloadText}>
+                <Download size={13} /> <span>.txt</span>
+              </button>
+            )}
+            <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={handleDownloadMarkdown}>
+              <FileText size={13} /> <span>.md</span>
+            </button>
           </div>
+        )}
+      </div>
+
+      {publicFetch.state === "ready" ? (
+        <>
 
           {isHtml && activeMode === "reader" && doc && (
             <div className="ps-pf-reader-controls" aria-label="Reader appearance settings">
@@ -775,39 +741,6 @@ export default function PublicFetchViewer({
                   ))
                 )}
               </article>
-
-              {doc.links.length > 0 && (
-                <details className="ps-pf-links-box">
-                  <summary>Extracted Page Links ({doc.links.length})</summary>
-                  <ul>
-                    {doc.links.map((item, idx) => (
-                      <li key={`${item.url}-${idx}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                        <a href={item.url} target="_blank" rel="noopener noreferrer">
-                          <ExternalLink size={12} />
-                          <span>{item.label}</span>
-                          <small>{item.url}</small>
-                        </a>
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <Link
-                            to={`/client/submit-task?targetUrl=${encodeURIComponent(item.url)}&serviceType=PUBLIC_DATA_FETCH`}
-                            className="ps-pf-btn"
-                            style={{ fontSize: 11, textDecoration: "none" }}
-                          >
-                            Fetch via NetShare
-                          </Link>
-                          <Link
-                            to={`/client/intelligence/new?startUrl=${encodeURIComponent(item.url)}`}
-                            className="ps-pf-btn"
-                            style={{ fontSize: 11, textDecoration: "none" }}
-                          >
-                            Open in AI
-                          </Link>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
             </div>
           )}
 
