@@ -196,7 +196,8 @@ class PageLoadExecutor {
       'success': success,
       'successRate': success ? 100 : 0,
       'statusCode': httpStatus,
-      'latencyMs': pageFinishedMs,
+      // Summary field must be numeric; the true value (or null) stays in pageLoad.pageFinishedMs.
+      'latencyMs': pageFinishedMs ?? 0,
       'bandwidthUsedMB': totalBytes / (1024 * 1024),
       'uploadBandwidthMB': 0,
       'packetLoss': null,

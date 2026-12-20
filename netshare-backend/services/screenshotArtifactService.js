@@ -10,6 +10,7 @@ import TaskResult from '../models/TaskResult.js';
 import RoutingSession from '../models/RoutingSession.js';
 import NodeDevice from '../models/NodeDevice.js';
 import { BROWSER_PAGE_INSPECT, BROWSER_PAGE_INSPECT_MAX_SCREENSHOT_BYTES } from './browserPageInspectService.js';
+import { isPageLoadTask } from './pageLoadService.js';
 
 const ACTIVE_STATUSES = ['pending', 'uploading', 'stored', 'registered'];
 export const PAGE_LOAD_MAX_FRAMES = 10;
@@ -22,9 +23,7 @@ const RESULT_ARTIFACT_PATHS = [
   'pageLoad.filmstrip.artifactId',
 ];
 const resultReferencesArtifact = artifactId => ({ $or: RESULT_ARTIFACT_PATHS.map(field => ({ [field]: artifactId })) });
-export const isPageLoadTask = task => task?.serviceType === 'performance_testing' &&
-  task?.performanceProfile === 'pageload' && (task?.executionSource ?? 'node') !== 'cloud' &&
-  task?.executionSource !== 'external';
+
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const artifactError = (message, status = 400, code = 'INVALID_SCREENSHOT_ARTIFACT') =>

@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { analysePageLoad } from './pageLoadAnalysis.js';
 import { summarizeResult } from './resultEvidenceService.js';
 
 const escapeHtml = (value) =>
@@ -337,8 +338,72 @@ const stripCloudImages = (cloud) => ({
   filmstrip: (cloud.filmstrip || []).map((f) => ({ timingMs: f.timingMs, data: '[omitted from export]' })),
 });
 
-const buildCloudPerformanceExport = async ({ task, cloud, analysis, fmt, baseName }) => {
-  const sections = buildCloudReportSections(cloud);
+// ── Real-device page load export sections ─────────────────────────────────────
+// Values come only from result.pageLoad (validated at settlement) and analysePageLoad.
+export const buildPageLoadReportSections = (pageLoad, pageAnalysis) => {
+  const m = pageLoad?.metrics || {};
+  const estimate = pageAnalysis?.estimatedScore || null;
+  const device = pageLoad?.device || {};
+  const summary = pageLoad?.resourceSummary || {};
+  const severityRank = { high: 0, medium: 1, low: 2 };
+  const failing = (pageAnalysis?.checks || []).filter((c) => c.status === 'fail')
+    .sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+  return [
+    {
+      title: 'Estimated score and metrics',
+      rows: [
+        ['Estimated performance score', estimate ? `${estimate.score} / 100 (estimate, Lighthouse mobile curves without Speed Index)` : `${NM} (FCP or LCP not reported by this WebView)`],
+        ['Largest Contentful Paint', fmtMsCell(m.lcpMs)],
+        ['First Contentful Paint', fmtMsCell(m.fcpMs)],
+        ['Total Blocking Time (approx.)', fmtMsCell(m.tbtApproxMs)],
+        ['Cumulative Layout Shift', typeof m.cls === 'number' ? String(m.cls) : NM],
+        ['Server response time (TTFB)', fmtMsCell(m.ttfbMs)],
+        ['DOMContentLoaded', fmtMsCell(m.domContentLoadedMs)],
+        ['Load event', fmtMsCell(m.loadMs)],
+        ['DOM elements', typeof m.domElements === 'number' ? m.domElements.toLocaleString('en-US') : NM],
+        ['LCP element', m.lcpElement?.tag ? [m.lcpElement.tag, m.lcpElement.id ? `#${m.lcpElement.id}` : null].filter(Boolean).join('') : NM],
+      ],
+    },
+    {
+      title: 'Findings',
+      rows: failing.length
+        ? failing.map((c) => [`[${String(c.severity).toUpperCase()}] ${c.title}`, `${c.observed}. ${c.fix}`])
+        : [['No structural issues found', '—']],
+    },
+    {
+      title: 'Page size',
+      rows: [
+        ['Total transfer size', fmtBytesCell(pageLoad?.totalBytes)],
+        ['Total requests', typeof pageLoad?.totalRequests === 'number' ? String(pageLoad.totalRequests) : NM],
+        ['Third-party requests', typeof summary.thirdPartyRequests === 'number' ? String(summary.thirdPartyRequests) : NM],
+        ['Blocked requests', typeof summary.blockedRequests === 'number' ? String(summary.blockedRequests) : NM],
+        ...Object.entries(summary.byType || {}).map(([type, v]) => [type, `${v.count} requests · ${fmtBytesCell(v.bytes)}`]),
+        ['Limits reached', (pageLoad?.limitsHit || []).length ? pageLoad.limitsHit.join(', ') : 'None'],
+      ],
+    },
+    {
+      title: 'Evidence',
+      rows: [
+        ['Source', 'Real Android device (NetShare node WebView)'],
+        ['Device', device.model || NM],
+        ['Android', device.androidVersion ? `${device.androidVersion} (SDK ${device.sdkInt ?? 'n/a'})` : NM],
+        ['WebView version', device.webViewVersion || NM],
+        ['CPU cores / RAM', `${device.cpuCores ?? NM} / ${device.ramClass || NM}`],
+        ['Network', device.networkType || NM],
+        ['Viewport', device.widthCssPx ? `${device.widthCssPx}×${device.heightCssPx} CSS px @ ${device.devicePixelRatio}x` : NM],
+        ['Metrics script injection', pageLoad?.injectionMethod || NM],
+        ['Tested at', pageLoad?.executedAt ? new Date(pageLoad.executedAt).toISOString() : NM],
+        ['Final URL', pageLoad?.finalUrl || NM],
+        ['Main document status', typeof pageLoad?.httpStatus === 'number' ? String(pageLoad.httpStatus) : NM],
+        ['Filmstrip frames', String((pageLoad?.filmstrip || []).length)],
+        ['Scoring reference', estimate?.reference || 'https://developer.chrome.com/docs/lighthouse/performance/performance-scoring'],
+        ['Method note', 'Cold load on one real device and network; no throttling. TBT is approximated from Long Tasks; Speed Index is not measured.'],
+      ],
+    },
+  ];
+};
+
+const buildSectionedPerformanceExport = async ({ task, sections, sourceLabel, regionLabel, analysis, fmt, baseName }) => {
   if (fmt === 'csv') {
     const lines = [['section', 'item', 'value'].map(csvCell).join(',')];
     for (const s of sections) for (const [k, v] of s.rows) lines.push([s.title, k, v].map(csvCell).join(','));
@@ -355,7 +420,7 @@ const buildCloudPerformanceExport = async ({ task, cloud, analysis, fmt, baseNam
   th { background: #f3f4f6; width: 40%; }
 </style></head><body>
   <h1>NetShare Performance Intelligence Report</h1>
-  <div class="meta">Target: ${escapeHtml(task.targetUrl)} | Source: PageSpeed Insights / Lighthouse ${escapeHtml(cloud.lighthouseVersion || '')} | Region: Cloud (Google) | Generated: ${escapeHtml(new Date().toISOString())}</div>
+  <div class="meta">Target: ${escapeHtml(task.targetUrl)} | Source: ${escapeHtml(sourceLabel)} | Region: ${escapeHtml(regionLabel)} | Generated: ${escapeHtml(new Date().toISOString())}</div>
   ${sections.map((s) => `<h2>${escapeHtml(s.title)}</h2><table>${s.rows.map(([k, v]) => `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`).join('')}</table>`).join('\n  ')}
   <h2>Methodological Disclosures</h2><ul>${(analysis?.disclosures || []).map((d) => `<li>${escapeHtml(d)}</li>`).join('')}</ul>
 </body></html>`;
@@ -365,7 +430,7 @@ const buildCloudPerformanceExport = async ({ task, cloud, analysis, fmt, baseNam
     doc.fontSize(18).text('NetShare Performance Intelligence Report');
     doc.moveDown(0.4);
     doc.fontSize(10).fillColor('#555555').text(`Target: ${task.targetUrl}`);
-    doc.text(`Source: PageSpeed Insights / Lighthouse ${cloud.lighthouseVersion || ''} | Region: Cloud (Google)`);
+    doc.text(`Source: ${sourceLabel} | Region: ${regionLabel}`);
     for (const s of sections) {
       doc.moveDown(0.8);
       doc.fillColor('#111111').fontSize(12).text(s.title);
@@ -378,6 +443,13 @@ const buildCloudPerformanceExport = async ({ task, cloud, analysis, fmt, baseNam
   });
   return { contentType: 'application/pdf', filename: `${baseName}.pdf`, body: buffer };
 };
+
+const buildCloudPerformanceExport = ({ task, cloud, analysis, fmt, baseName }) => buildSectionedPerformanceExport({
+  task, analysis, fmt, baseName,
+  sections: buildCloudReportSections(cloud),
+  sourceLabel: `PageSpeed Insights / Lighthouse ${cloud.lighthouseVersion || ''}`.trim(),
+  regionLabel: 'Cloud (Google)',
+});
 
 export const buildPerformanceReportExport = async ({
   task,
@@ -395,6 +467,16 @@ export const buildPerformanceReportExport = async ({
   const cloud = result?.cloudPerformance?.source === 'pagespeed_insights' ? result.cloudPerformance : null;
   if (cloud && ['html', 'pdf', 'csv'].includes(fmt)) {
     return buildCloudPerformanceExport({ task, cloud, analysis, fmt, baseName });
+  }
+  const pageLoad = result?.pageLoad || null;
+  const pageLoadAnalysis = pageLoad ? analysePageLoad(pageLoad) : null;
+  if (pageLoad && ['html', 'pdf', 'csv'].includes(fmt)) {
+    return buildSectionedPerformanceExport({
+      task, analysis, fmt, baseName,
+      sections: buildPageLoadReportSections(pageLoad, pageLoadAnalysis),
+      sourceLabel: `Real Android device${pageLoad.device?.model ? ` (${pageLoad.device.model})` : ''}`,
+      regionLabel: evidence?.observedExitCountry || task.targetRegion || NM,
+    });
   }
 
   if (fmt === 'json') {
@@ -420,6 +502,7 @@ export const buildPerformanceReportExport = async ({
           executions,
           groupComparison,
           ...(cloud ? { cloudPerformance: stripCloudImages(cloud) } : {}),
+          ...(pageLoad ? { pageLoad, pageLoadAnalysis } : {}),
         },
         null,
         2

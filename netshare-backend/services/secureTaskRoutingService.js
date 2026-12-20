@@ -14,6 +14,7 @@
  */
 
 import { URL } from 'url';
+import { assertPageLoadDispatchable, buildPageLoadRequest, isPageLoadTask } from './pageLoadService.js';
 import TestingTask from '../models/TestingTask.js';
 import TaskResult from '../models/TaskResult.js';
 import TaskSession from '../models/TaskSession.js';
@@ -245,6 +246,8 @@ export const prepareAuthorizedTaskSession = async ({ taskId, clientId, nodeId })
     }
     await validateIntelligenceDocumentTarget(task.targetUrl);
     if (task.executionLimit !== 1) throw Object.assign(new Error('Intelligence document fetch requires one execution'), { code: 'INVALID_TASK' });
+  } else if (isPageLoadTask(task)) {
+    assertPageLoadDispatchable(task);
   } else if (!['accessibility_testing', 'performance_testing', 'localization_testing'].includes(task.serviceType)) {
     throw Object.assign(new Error(`Unsupported test behavior: ${task.serviceType}`), { code: 'UNSUPPORTED_SERVICE' });
   }
@@ -284,6 +287,7 @@ export const prepareAuthorizedTaskSession = async ({ taskId, clientId, nodeId })
     ...(task.serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: buildBrowserPageInspectRequest(task, session) } : {}),
     ...(task.serviceType === SSL_CERTIFICATE_CHECK ? { sslCheck: buildSslCheckRequest(task, session) } : {}),
     ...(task.serviceType === INTELLIGENCE_DOCUMENT_FETCH ? { intelligenceDocumentFetch: buildIntelligenceDocumentFetchRequest(task, session) } : {}),
+    ...(isPageLoadTask(task) ? { pageLoad: buildPageLoadRequest(task) } : {}),
   };
 
   return { task, session, authToken, taskEnvelope };

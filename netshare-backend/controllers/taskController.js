@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { analysePageLoad } from '../services/pageLoadAnalysis.js';
 import mongoose from "mongoose";
 import TestingTask from "../models/TestingTask.js";
 import TaskSession from "../models/TaskSession.js";
@@ -1153,6 +1154,10 @@ export const getTaskById = async (req, res) => {
       });
     }
 
+    // Real-device page load: estimated score + structure checks, recomputed on read.
+    const pageLoadAnalysis = task.serviceType === 'performance_testing' && result?.pageLoad
+      ? analysePageLoad(result.pageLoad) : null;
+
     let peerBrowserInspections = null;
     if (task.serviceType === BROWSER_PAGE_INSPECT && result?.browserPageInspect) {
       const peerTasks = await TestingTask.find({
@@ -1227,6 +1232,7 @@ export const getTaskById = async (req, res) => {
       ...(performanceAnalysis ? { performanceAnalysis } : {}),
       ...(groupComparison ? { groupComparison } : {}),
       ...(performanceHistory ? { performanceHistory } : {}),
+      ...(pageLoadAnalysis ? { pageLoadAnalysis } : {}),
       ...(peerBrowserInspections ? { peerBrowserInspections } : {}),
       ...(accessibilityReport ? { accessibilityReport } : {}),
       ...(accessibilityHistory ? { accessibilityHistory } : {}),
@@ -1363,7 +1369,7 @@ export const downloadTaskReport = async (req, res) => {
       res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
       return res.status(200).send(exported.body);
     }
-    if (task.serviceType === 'performance_testing' && (['pdf', 'html', 'json'].includes(requestedFormat) || (requestedFormat === 'csv' && result?.cloudPerformance))) {
+    if (task.serviceType === 'performance_testing' && (['pdf', 'html', 'json'].includes(requestedFormat) || (requestedFormat === 'csv' && (result?.cloudPerformance || result?.pageLoad)))) {
       const evidence = summarizeResult(task, result, { includeObservedNodeIp: isOwner || req.user.role === 'admin' });
       const analysis = analyzeSinglePerformanceTask(task, result, evidence);
       let groupComparison = null;

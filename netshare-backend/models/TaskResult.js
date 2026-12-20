@@ -276,6 +276,14 @@ const taskResultSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: null,
     },
+
+    // Real-device page load (performance_testing, performanceProfile 'pageload').
+    // Shape and bounds are enforced by pageLoadService.validatePageLoadResult before
+    // storage; unsupported metrics are stored as null.
+    pageLoad: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
   },
   { timestamps: true, autoIndex: false }
 );

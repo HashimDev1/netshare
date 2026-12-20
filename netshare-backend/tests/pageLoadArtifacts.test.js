@@ -19,6 +19,11 @@ import NodeDevice from '../models/NodeDevice.js';
 import TestingTask from '../models/TestingTask.js';
 import RoutingSession from '../models/RoutingSession.js';
 import ScreenshotArtifact from '../models/ScreenshotArtifact.js';
+import TaskResult from '../models/TaskResult.js';
+import Wallet from '../models/Wallet.js';
+import CreditTransaction from '../models/CreditTransaction.js';
+import BandwidthUsage from '../models/BandwidthUsage.js';
+import { settleTaskResult } from '../services/taskSettlementService.js';
 import { ensureScreenshotArtifactIndexes } from '../services/indexMigrationService.js';
 import {
   LocalPrivateScreenshotStore,
@@ -69,6 +74,7 @@ let client;
 let contributor;
 let node;
 let nodeToken;
+let clientToken;
 let privateRoot;
 const taskIds = [];
 const bearer = token => ({ Authorization: `Bearer ${token}` });
@@ -136,10 +142,17 @@ beforeAll(async () => {
     bandwidthLimitMB: 100, usedBandwidthMB: 0, maxConcurrentTasks: 20, currentActiveTasks: 1,
   });
   nodeToken = jwt.sign({ id: contributor._id }, config.jwt.secret, { expiresIn: '1h' });
+  clientToken = jwt.sign({ id: client._id }, config.jwt.secret, { expiresIn: '1h' });
+  await Wallet.create([{ userId: client._id, balance: 100 }, { userId: contributor._id, balance: 0 }]);
+  await Promise.all([TaskResult.init(), CreditTransaction.init()]);
 });
 
 afterAll(async () => {
   await ScreenshotArtifact.deleteMany({ taskId: { $in: taskIds } });
+  await TaskResult.deleteMany({ taskId: { $in: taskIds } });
+  await BandwidthUsage.deleteMany({ taskId: { $in: taskIds } });
+  await CreditTransaction.deleteMany({ taskId: { $in: taskIds } });
+  await Wallet.deleteMany({ userId: { $in: [client?._id, contributor?._id].filter(Boolean) } });
   await RoutingSession.deleteMany({ taskId: { $in: taskIds } });
   await TestingTask.deleteMany({ _id: { $in: taskIds } });
   await NodeDevice.deleteOne({ _id: node?._id });
@@ -239,5 +252,66 @@ describe('Page-load filmstrip and final screenshot artifacts', () => {
     expect(await cleanupScreenshotArtifactsForTask(task._id, 'task_terminal', ids.slice(0, 2))).toBe(1);
     const active = await ScreenshotArtifact.find({ taskId: task._id, status: 'stored' });
     expect(active.map(row => row.artifactId).sort()).toEqual(ids.slice(0, 2).sort());
+  });
+
+  it('settles a page-load result, registers its images, exposes analysis and serves frames to the owner', async () => {
+    const { task, route } = await createFixture();
+    const finalGrant = await requestGrant(task, route, {
+      contentType: 'image/png', sizeBytes: png.length, sha256: sha(png), role: 'final', timestampMs: 2100,
+    });
+    expect((await upload(task, finalGrant.body, png, 'image/png')).status).toBe(201);
+    const frame = await frameGrant(task, route, 0);
+    expect((await upload(task, frame.body, jpeg, 'image/jpeg')).status).toBe(201);
+    const stray = await frameGrant(task, route, 1);
+    expect((await upload(task, stray.body, jpeg, 'image/jpeg')).status).toBe(201);
+
+    const payload = {
+      contractVersion: 1, serviceType: 'performance_testing', performanceProfile: 'pageload',
+      taskId: String(task._id), routingSessionId: String(route._id), nodeId: String(node._id),
+      executedAt: new Date().toISOString(), success: true, successRate: 100, statusCode: 200,
+      latencyMs: 2100, bandwidthUsedMB: 0.2, uploadBandwidthMB: 0, packetLoss: null, targetRegion: 'PLART',
+      resultData: {
+        pageLoad: {
+          contractVersion: 1, finalUrl: 'https://example.com/', httpStatus: 200, injectionMethod: 'document_start',
+          metrics: { ttfbMs: 80, fcpMs: 700, lcpMs: 1300, cls: 0, tbtApproxMs: null, domElements: 320 },
+          requests: [{ url: 'https://example.com/', method: 'GET', statusCode: 200, resourceType: 'document',
+            mimeType: 'text/html', encodedBytes: 200000, contentEncoding: null, viaTunnel: true }],
+          totalRequests: 1, totalBytes: 200000, limitsHit: [], pageFinishedMs: 2100,
+          device: { model: 'Test device', sdkInt: 34, networkType: 'wifi' },
+          finalScreenshotArtifact: finalGrant.body.artifact,
+          filmstrip: [{ ...frame.body.artifact, frameIndex: 0, timingMs: 0 }],
+          artifactError: null, error: null,
+        },
+        executions: [{ execution: 1, success: true, statusCode: 200, latencyMs: 2100 }],
+      },
+    };
+    expect((await settleTaskResult(route._id, payload)).settled).toBe(true);
+    const result = await TaskResult.findOne({ taskId: task._id }).lean();
+    expect(result.pageLoad.metrics.tbtApproxMs).toBeNull();
+    expect(result.pageLoad.filmstrip).toHaveLength(1);
+    expect(result.resultData).toMatchObject({ performanceProfile: 'pageload', httpStatus: 200, totalTimeMs: 2100 });
+
+    const rows = await ScreenshotArtifact.find({ taskId: task._id });
+    const statusOf = id => rows.find(row => row.artifactId === id)?.status;
+    expect(statusOf(finalGrant.body.artifact.artifactId)).toBe('registered');
+    expect(statusOf(frame.body.artifact.artifactId)).toBe('registered');
+    expect(statusOf(stray.body.artifact.artifactId)).toBe('deleted');
+
+    const detail = await request(api).get(`/api/tasks/${task._id}`).set(bearer(clientToken));
+    expect(detail.status).toBe(200);
+    expect(detail.body.pageLoadAnalysis.estimatedScore.score).toBeGreaterThan(80);
+    expect(detail.body.pageLoadAnalysis.checks.find(c => c.id === 'text-compression').status).toBe('fail');
+
+    const download = await request(api)
+      .get(`/api/tasks/${task._id}/browser-artifacts/${frame.body.artifact.artifactId}`)
+      .set(bearer(clientToken));
+    expect(download.status).toBe(200);
+    expect(download.headers['content-type']).toMatch(/^image\/jpeg/);
+    expect(download.headers['content-disposition']).toMatch(/\.jpg"$/);
+
+    const csv = await request(api).get(`/api/tasks/${task._id}/report?format=csv`).set(bearer(clientToken));
+    expect(csv.status).toBe(200);
+    expect(csv.text).toContain('Estimated performance score');
+    expect(csv.text).toContain('Text resources are compressed');
   });
 });
