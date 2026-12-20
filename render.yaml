@@ -87,6 +87,10 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: PAGESPEED_API_KEY
+        sync: false
+      - key: PAGESPEED_ENABLED
+        value: "true"
       - key: GROQ_API_KEY
         sync: false
       - key: CLOUDFLARE_AI_ENABLED

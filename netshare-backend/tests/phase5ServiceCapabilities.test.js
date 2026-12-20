@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import mongoose from 'mongoose';
 
@@ -19,6 +20,15 @@ import ContentChangeRun from '../models/ContentChangeRun.js';
 import { executeCloudTask } from '../services/cloudExecutionService.js';
 import { executeNonNodeTask } from '../services/unifiedExecutionService.js';
 import { executeGlobalpingMeasurement, executeExternalProviderTask, resetExternalProviderCooldownsForTesting } from '../services/externalExecutionProviders.js';
+
+// Cloud performance_testing runs Lighthouse via PageSpeed Insights (cloudPerformanceService).
+// PSI cannot reach this local mock server, so tests inject the real Lighthouse fixture.
+const psiFixture = JSON.parse(readFileSync(new URL('./fixtures/psi-sample.json', import.meta.url), 'utf8'));
+const mockPsiOptions = {
+  apiKey: 'test-key',
+  enabled: true,
+  fetchFn: async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => psiFixture }),
+};
 
 describe('NetShare 3.0 Phase 5 — Service Execution Capabilities', () => {
   let localServer;
@@ -132,15 +142,17 @@ describe('NetShare 3.0 Phase 5 — Service Execution Capabilities', () => {
   });
 
   it('executes performance_testing, REGIONAL_UPTIME_MONITOR, ECOMMERCE_MONITOR, accessibility_testing, and localization_testing in cloud mode', async () => {
+    // Cloud performance_testing is a single Lighthouse run via PageSpeed Insights.
     const perfOut = await executeCloudTask({
-      task: { serviceType: 'performance_testing', targetUrl: `${baseUrl}/l10n`, executionLimit: 3 },
+      task: { serviceType: 'performance_testing', targetUrl: `${baseUrl}/l10n`, executionLimit: 1 },
       allowLocalTestTarget: true,
+      cloudPerformanceOptions: mockPsiOptions,
     });
     expect(perfOut.success).toBe(true);
     expect(perfOut.executionSource).toBe('cloud');
-    expect(perfOut.resultData.completedExecutions).toBe(3);
-    expect(perfOut.resultData.performanceAnalysis.sampleCount).toBe(3);
-    expect(perfOut.resultData.performanceAnalysis.minLatencyMs).toBeLessThanOrEqual(perfOut.resultData.performanceAnalysis.maxLatencyMs);
+    expect(perfOut.resultData.attemptedExecutions).toBe(1);
+    expect(perfOut.cloudPerformance.metrics.lcpMs).toBeGreaterThan(0);
+    expect(perfOut.resultData.dataSource).toMatch(/^Cloud \(PageSpeed Insights \/ Lighthouse /);
 
     const uptimeOut = await executeCloudTask({
       task: { serviceType: 'REGIONAL_UPTIME_MONITOR', targetUrl: `${baseUrl}/change`, executionLimit: 1 },

@@ -51,15 +51,21 @@ function SubmitTask() {
   const prefillRegion = searchParams.get("targetRegion") || "";
   const prefillMultiRegion = searchParams.get("multiRegion") === "1";
   const prefillRunA11yAudit = searchParams.get("runAccessibilityAudit") === "1";
+  // Optional ?executionLimit=N prefill (e.g. "Run 5 requests" on the performance report);
+  // only an integer within the form's own 1–100 range is accepted.
+  const rawPrefillLimit = Number(searchParams.get("executionLimit"));
+  const prefillExecutionLimit =
+    Number.isInteger(rawPrefillLimit) && rawPrefillLimit >= 1 && rawPrefillLimit <= 100 ? rawPrefillLimit : null;
 
   const [form, setForm] = useState({
     targetUrl: prefillUrl,
     method: "GET",
     serviceType: prefillService,
     targetRegion: prefillRegion,
-    executionLimit: ["PUBLIC_DATA_FETCH", "BROWSER_PAGE_INSPECT", "SSL_CERTIFICATE_CHECK", "accessibility_testing"].includes(prefillService)
-      ? 1
-      : 5,
+    executionLimit: prefillExecutionLimit
+      ?? (["PUBLIC_DATA_FETCH", "BROWSER_PAGE_INSPECT", "SSL_CERTIFICATE_CHECK", "accessibility_testing"].includes(prefillService)
+        ? 1
+        : 5),
     timeoutMs: 25000,
     repeatIntervalMs: 0,
     maxCreditBudget: "",

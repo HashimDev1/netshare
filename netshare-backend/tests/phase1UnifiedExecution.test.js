@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
 import User from '../models/User.js';
@@ -31,6 +32,15 @@ let mockHttpServer;
 let mockBaseUrl;
 let clientUser;
 const createdTaskIds = [];
+
+// Cloud performance_testing runs Lighthouse via PageSpeed Insights (cloudPerformanceService).
+// PSI cannot reach this local mock server, so tests inject the real Lighthouse fixture.
+const psiFixture = JSON.parse(readFileSync(new URL('./fixtures/psi-sample.json', import.meta.url), 'utf8'));
+const mockPsiOptions = {
+  apiKey: 'test-key',
+  enabled: true,
+  fetchFn: async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => psiFixture }),
+};
 
 describe('NetShare 3.0 Phase 1 — Unified Execution Architecture', () => {
   beforeAll(async () => {
@@ -107,13 +117,20 @@ describe('NetShare 3.0 Phase 1 — Unified Execution Architecture', () => {
 
   it('executes supported Cloud services safely and refuses BROWSER_PAGE_INSPECT without a server browser runtime', async () => {
     const perfOut = await executeCloudTask({
-      task: { targetUrl: `${mockBaseUrl}/`, serviceType: 'performance_testing', executionLimit: 2 },
+      task: { targetUrl: `${mockBaseUrl}/`, serviceType: 'performance_testing', executionLimit: 1 },
       allowLocalTestTarget: true,
+      cloudPerformanceOptions: mockPsiOptions,
     });
     expect(perfOut.success).toBe(true);
     expect(perfOut.statusCode).toBe(200);
     expect(perfOut.executionSource).toBe('cloud');
-    expect(perfOut.resultData.executions.length).toBe(2);
+    expect(perfOut.resultData.executions.length).toBe(1); // one Lighthouse run
+    expect(perfOut.cloudPerformance.source).toBe('pagespeed_insights');
+    // Without a PageSpeed key the cloud run fails clearly instead of producing data.
+    await expect(executeCloudTask({
+      task: { targetUrl: `${mockBaseUrl}/`, serviceType: 'performance_testing', executionLimit: 1 },
+      cloudPerformanceOptions: { apiKey: '', enabled: true },
+    })).rejects.toMatchObject({ code: 'PAGESPEED_KEY_MISSING' });
 
     const a11yOut = await executeCloudTask({
       task: { targetUrl: `${mockBaseUrl}/`, serviceType: 'accessibility_testing', executionLimit: 1 },
@@ -255,7 +272,9 @@ describe('NetShare 3.0 Phase 1 — Unified Execution Architecture', () => {
       })
     );
 
-    const cloudOutcome = await executeNonNodeTask(cloudTask, { allowLocalTestTarget: true });
+    const cloudOutcome = await executeNonNodeTask(cloudTask, { allowLocalTestTarget: true, cloudPerformanceOptions: mockPsiOptions });
+    expect(cloudOutcome.result.cloudPerformance.performanceScore).toBe(32);
+    expect(cloudOutcome.result.observedExitCountry).toBe('Cloud (Google)');
     expect(cloudOutcome.result.executionSource).toBe('cloud');
     expect(cloudOutcome.result.nodeId).toBeNull();
     expect(cloudOutcome.result.nodeUserId).toBeNull();
@@ -287,8 +306,10 @@ describe('NetShare 3.0 Phase 1 — Unified Execution Architecture', () => {
       })
     );
     const balBeforeFail = (await Wallet.findOne({ userId: clientUser._id }).lean()).balance;
-    const failedOutcome = await executeNonNodeTask(failingCloudTask, { allowLocalTestTarget: true });
+    // Missing PageSpeed key: the cloud performance run fails clearly and is refunded.
+    const failedOutcome = await executeNonNodeTask(failingCloudTask, { allowLocalTestTarget: true, cloudPerformanceOptions: { apiKey: '', enabled: true } });
     expect(failedOutcome.task.status).toBe('failed');
+    expect(failedOutcome.result.resultData.error || failedOutcome.task.resultSummary?.message || '').toMatch(/PAGESPEED_API_KEY is missing/);
     expect(failedOutcome.task.settlementStatus).toBe('refunded');
     const balAfterFail = (await Wallet.findOne({ userId: clientUser._id }).lean()).balance;
     expect(balAfterFail).toBe(balBeforeFail + 8);

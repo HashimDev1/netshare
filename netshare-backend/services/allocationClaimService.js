@@ -156,7 +156,7 @@ export const claimTaskOnNode = async (taskId, nodeId, region, options = {}) => {
             },
           },
         }],
-        { new: true, session }
+        { returnDocument: 'after', session, updatePipeline: true }
       );
       if (!node) throw Object.assign(new Error('Node capacity unavailable'), { code: 'NO_CAPACITY' });
 
@@ -261,7 +261,7 @@ export const releaseUnstartedAssignment = async (
       currentActiveTasks: { $max: [0, { $subtract: ['$currentActiveTasks', 1] }] },
       status: { $cond: [{ $in: ['$status', ['active', 'busy']] },
         { $cond: [{ $gte: [{ $subtract: ['$currentActiveTasks', 1] }, '$maxConcurrentTasks'] }, 'busy', 'active'] }, '$status'] },
-    } }], { new: true, session });
+    } }], { returnDocument: 'after', session, updatePipeline: true });
     return { task, releasedNode };
   });
   if (released?.releasedNode) {

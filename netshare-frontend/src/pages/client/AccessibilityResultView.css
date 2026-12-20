@@ -2,7 +2,8 @@
 
 .ns-a11y-wrap {
   width: 100%;
-  max-width: 920px;
+  max-width: none;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 0;

@@ -7,6 +7,10 @@ import { saveServiceResultToProject } from "../../api/intelligenceApi";
  * Clean editorial action bar for service reports:
  * - Save to Project / Open Project, Export, Ask AI
  * - Subtle scope/limitations footnote
+ *
+ * compact (default false): a single inline header row (no section, export button
+ * or footnote) rendering `leadingActions` first, then "Ask AI" and "Save to project".
+ * Used by the performance report header; other services keep the full bar.
  */
 export default function ServiceResultActionsBar({
   serviceType,
@@ -18,6 +22,8 @@ export default function ServiceResultActionsBar({
   existingProjectId = null,
   onExport = null,
   exportLabel = "Export JSON",
+  compact = false,
+  leadingActions = null,
 }) {
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
@@ -60,6 +66,28 @@ export default function ServiceResultActionsBar({
     if (askAiPrompt) params.set("prompt", askAiPrompt);
     navigate(`/client/agent?${params.toString()}`);
   };
+
+  if (compact) {
+    const btn = { height: 32, fontSize: 12 };
+    return (
+      <div className="ns-report-actions-inline" role="group" aria-label="Report actions" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        {leadingActions}
+        <button type="button" className="ps-btn-dark ps-no-print" onClick={handleAskAi} style={btn}>
+          <Sparkles size={13} /> Ask AI
+        </button>
+        {savedProject?._id ? (
+          <Link to={`/client/intelligence/projects/${encodeURIComponent(savedProject._id)}`} className="ps-btn-dark ps-no-print" style={{ ...btn, textDecoration: "none" }}>
+            <CheckCircle2 size={13} color="var(--ps-emerald, #10b981)" /> Open project
+          </Link>
+        ) : (
+          <button type="button" className="ps-btn-dark ps-no-print" disabled={saving} onClick={handleSaveToProject} style={btn}>
+            <FolderPlus size={13} /> {saving ? "Saving…" : "Save to project"}
+          </button>
+        )}
+        {error && <span role="alert" style={{ fontSize: 12, color: "var(--ps-accent-rose, #f43f5e)" }}>{error}</span>}
+      </div>
+    );
+  }
 
   return (
     <section aria-label="Report actions" className="ns-report-actions-bar">

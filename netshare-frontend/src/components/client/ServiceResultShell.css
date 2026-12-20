@@ -2,7 +2,9 @@
 
 .ns-report-shell {
   width: 100%;
-  max-width: 960px;
+  /* Fill the content area like the rest of the client portal (no centred column cap). */
+  max-width: none;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -52,22 +54,6 @@
   gap: 6px;
   font-size: 13px;
   font-weight: 600;
-}
-
-.ns-report-status.good {
-  color: var(--ps-emerald, #10b981);
-}
-
-.ns-report-status.bad {
-  color: var(--ps-accent-rose, #f43f5e);
-}
-
-.ns-report-status.warn {
-  color: var(--ps-amber, #f59e0b);
-}
-
-.ns-report-status.neutral {
-  color: var(--ps-text-secondary, #cbd5e1);
 }
 
 .ns-report-title-row {
@@ -135,6 +121,9 @@
   gap: 20px;
   flex-wrap: nowrap;
   overflow-x: auto;
+  /* overflow-x:auto implies overflow-y:auto; the 2px active underline then shows a stray vertical scrollbar. */
+  overflow-y: hidden;
+  scrollbar-width: thin;
   margin-top: 20px;
   border-bottom: 1px solid var(--ps-border-subtle, rgba(255, 255, 255, 0.1));
 }
@@ -213,18 +202,6 @@
   color: var(--ps-text-primary, #f8fafc);
   font-variant-numeric: tabular-nums;
   word-break: break-word;
-}
-
-.ns-report-kpi-val.good {
-  color: var(--ps-emerald, #10b981);
-}
-
-.ns-report-kpi-val.warn {
-  color: var(--ps-amber, #f59e0b);
-}
-
-.ns-report-kpi-val.bad {
-  color: var(--ps-accent-rose, #f43f5e);
 }
 
 .ns-report-h2 {

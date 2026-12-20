@@ -2,11 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AlertTriangle, ExternalLink, RefreshCw, Sparkles } from "lucide-react";
 import { generateServiceInsight } from "../../api/intelligenceApi";
+import { compactInsightParagraphs } from "./aiInsightCompact";
 
 /**
  * Editorial Analysis section operating over persisted client evidence.
  * Presents executive summary, Key Findings, What This Means, Recommended Actions,
  * and clean scope limitations without dashboard-box clutter or raw JSON echoes.
+ *
+ * compact (default false): render at most two short paragraphs (key takeaway +
+ * what to do next) with no fact lists, tables, actions or limitations, for report
+ * pages that already show the measurements. Other services keep the full layout.
  */
 export default function ServiceAiInsightCard({
   serviceType,
@@ -17,6 +22,7 @@ export default function ServiceAiInsightCard({
   onInsightLoaded = null,
   enabled = true,
   disabledMessage = "Analysis will be available after execution completes.",
+  compact = false,
 }) {
   const navigate = useNavigate();
   const [insight, setInsight] = useState(initialInsight);
@@ -88,6 +94,49 @@ export default function ServiceAiInsightCard({
     title === "AI Evidence Summary & Analysis" || title === "AI Insights"
       ? "Analysis & Recommendations"
       : title;
+
+  if (compact) {
+    const { takeaway, nextStep } = compactInsightParagraphs(insight);
+    const muted = { margin: 0, fontSize: 13.5, lineHeight: 1.6, color: "var(--ps-text-secondary, #94a3b8)" };
+    return (
+      <section aria-label={resolvedHeading} className="ns-ai-compact" style={{ display: "grid", gap: 10, minWidth: 0 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+            <Sparkles size={14} color="var(--ps-emerald, #10b981)" />
+            <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "var(--ps-text-primary)" }}>{resolvedHeading}</h3>
+          </div>
+          {enabled && insight && (
+            <button
+              type="button"
+              className="ps-btn-dark"
+              disabled={loading}
+              onClick={() => loadInsight(true)}
+              aria-label="Refresh AI summary"
+              style={{ fontSize: 11.5, padding: "3px 8px", height: 26 }}
+            >
+              <RefreshCw size={11} /> {loading ? "…" : "Refresh"}
+            </button>
+          )}
+        </div>
+        {!enabled ? (
+          <p role="status" style={muted}>{disabledMessage}</p>
+        ) : error ? (
+          <p role="status" style={muted}>{error}</p>
+        ) : loading && !insight ? (
+          <p style={muted}>Preparing a short summary…</p>
+        ) : pendingNotice && !insight ? (
+          <p role="status" style={muted}>{pendingNotice}</p>
+        ) : takeaway || nextStep ? (
+          <>
+            {takeaway && <p style={{ ...muted, color: "var(--ps-text-primary, #e2e8f0)" }}>{takeaway}</p>}
+            {nextStep && <p style={muted}><strong style={{ color: "var(--ps-text-primary)" }}>What to do next: </strong>{nextStep}</p>}
+          </>
+        ) : (
+          <p style={muted}>No AI summary is available for this result yet.</p>
+        )}
+      </section>
+    );
+  }
 
   return (
     <section aria-label={resolvedHeading} className="ns-report-section" style={{ display: "grid", gap: 14 }}>

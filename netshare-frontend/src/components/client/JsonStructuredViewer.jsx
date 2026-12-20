@@ -73,7 +73,7 @@ export default function JsonStructuredViewer({ data, title = "Structured Data", 
       const scalars = entries.filter(([, v]) => v === null || typeof v !== "object");
       const nested = entries.filter(([, v]) => v !== null && typeof v === "object");
       return (
-        <div style={{ display: "grid", gap: 12 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, minWidth: 0 }}>
           {scalars.length > 0 && (
             <div className="ev-table-scroll">
               <table className="ev-table">
@@ -104,7 +104,7 @@ export default function JsonStructuredViewer({ data, title = "Structured Data", 
   const fallbackRaw = rawText || (parsed !== undefined ? JSON.stringify(parsed, null, 2) : "");
 
   return (
-    <div style={{ display: "grid", gap: 12 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, minWidth: 0 }}>
       {title && <strong style={{ fontSize: 13.5, color: "#e2e8f0" }}>{title}</strong>}
       {parsed !== null && parsed !== undefined ? renderStructuredNode(parsed) : (
         <div className="ps-public-fetch-state" style={{ padding: 10, borderRadius: 8, background: "rgba(15,23,42,0.5)", fontSize: 13, color: "#94a3b8" }}>

@@ -265,6 +265,13 @@ const taskResultSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Cloud performance_testing: normalized PageSpeed Insights / Lighthouse report
+    // (cloudPerformanceService.normalizeLighthouse, carries its own contractVersion).
+    cloudPerformance: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
     accessibilityInsight: {
       type: mongoose.Schema.Types.Mixed,
       default: null,
@@ -285,5 +292,7 @@ taskResultSchema.index(
 );
 taskResultSchema.index({ taskId: 1, executionSource: 1, providerIdentity: 1 });
 taskResultSchema.index({ provenance: 1, completedAt: -1 });
+// Cloud Lighthouse history per client + URL (GET /tasks/:id performanceHistory).
+taskResultSchema.index({ clientId: 1, serviceType: 1, targetUrl: 1, completedAt: -1 });
 
 export default mongoose.model("TaskResult", taskResultSchema);

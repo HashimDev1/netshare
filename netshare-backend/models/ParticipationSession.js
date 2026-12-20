@@ -99,7 +99,8 @@ const participationSessionSchema = new mongoose.Schema(
 );
 
 // Pre-save hook to synchronize aliases
-participationSessionSchema.pre("save", function (next) {
+// Mongoose 9 no longer passes next() to pre middleware; a synchronous body is enough.
+participationSessionSchema.pre("save", function () {
   if (!this.nodeId && this.deviceId) {
     this.nodeId = this.deviceId;
   }
@@ -115,7 +116,6 @@ participationSessionSchema.pre("save", function (next) {
   if (this.bandwidthUsed !== undefined && !this.bandwidthUsedMB) {
     this.bandwidthUsedMB = this.bandwidthUsed;
   }
-  next();
 });
 
 export default mongoose.model("ParticipationSession", participationSessionSchema);

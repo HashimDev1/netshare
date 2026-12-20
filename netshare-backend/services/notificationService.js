@@ -218,6 +218,7 @@ export const emitNodeAvailabilityUpdate = (node) => {
     if (typeof io.to === 'function') {
       io.to('admin_room')?.emit?.('node_status_change', payload);
       io.to(`node_${nodeId}`)?.emit?.('node_status_change', payload);
+      io.to(`node_watch_${nodeId}`)?.emit?.('node_status_change', payload);
     }
     if (typeof io.emit === 'function') {
       io.emit('global_node_status', payload);

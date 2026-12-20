@@ -258,6 +258,127 @@ const renderPdfBuffer = (buildFn) =>
 /**
  * Generates exportable performance intelligence report in pdf, html, csv, or json.
  */
+// ── Cloud (PageSpeed Insights / Lighthouse) export sections ───────────────────
+// Same order as the report page: grade & metrics → top issues → page size → evidence.
+// Only values present in result.cloudPerformance are printed; missing ones read "Not measured".
+
+const NM = 'Not measured';
+const fmtMsCell = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v).toLocaleString('en-US')} ms` : NM);
+const fmtBytesCell = (v) => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return NM;
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${(v / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+export const buildCloudReportSections = (cloud) => {
+  const m = cloud?.metrics || {};
+  const issues = [...(cloud?.opportunities || []), ...(cloud?.diagnostics || [])]
+    .sort((a, b) => ({ HIGH: 0, MED: 1, LOW: 2 }[a.severity] - { HIGH: 0, MED: 1, LOW: 2 }[b.severity]) || (b.savingsMs || 0) - (a.savingsMs || 0))
+    .slice(0, 10);
+  const crux = cloud?.crux;
+  const cruxText = (k, unit) => (crux?.[k] ? `${unit === 'ms' ? fmtMsCell(crux[k].percentile) : crux[k].percentile} (${crux[k].category || 'n/a'})` : NM);
+  return [
+    {
+      title: 'Performance score and metrics',
+      rows: [
+        ['Performance score', typeof cloud?.performanceScore === 'number' ? `${cloud.performanceScore} / 100` : NM],
+        ['Largest Contentful Paint', fmtMsCell(m.lcpMs)],
+        ['Total Blocking Time', fmtMsCell(m.tbtMs)],
+        ['Cumulative Layout Shift', typeof m.cls === 'number' ? String(m.cls) : NM],
+        ['First Contentful Paint', fmtMsCell(m.fcpMs)],
+        ['Speed Index', fmtMsCell(m.speedIndexMs)],
+        ['Time to Interactive', fmtMsCell(m.ttiMs)],
+        ['Server response time (TTFB)', fmtMsCell(m.ttfbMs)],
+      ],
+    },
+    {
+      title: 'Top issues',
+      rows: issues.length
+        ? issues.map((i) => [
+          `[${i.severity}] ${i.title || i.id}`,
+          [i.savingsMs > 0 ? `saves ~${fmtMsCell(i.savingsMs)}` : null, i.savingsBytes > 0 ? `${fmtBytesCell(i.savingsBytes)} smaller` : null, i.displayValue || null]
+            .filter(Boolean).join(' · ') || '—',
+        ])
+        : [['No failing performance audits', '—']],
+    },
+    {
+      title: 'Page size',
+      rows: [
+        ['Total transfer size', fmtBytesCell(cloud?.totalBytes)],
+        ['Total requests', typeof cloud?.totalRequests === 'number' ? String(cloud.totalRequests) : NM],
+        ...(cloud?.resourceSummary || []).map((r) => [
+          `${r.resourceType}`,
+          `${typeof r.requestCount === 'number' ? r.requestCount : NM} requests · ${fmtBytesCell(r.transferSize)}`,
+        ]),
+      ],
+    },
+    {
+      title: 'Evidence',
+      rows: [
+        ['Source', `PageSpeed Insights / Lighthouse ${cloud?.lighthouseVersion || 'version not reported'}`],
+        ['Region', 'Cloud (Google)'],
+        ['Device strategy', cloud?.strategy || NM],
+        ['Tested at', cloud?.fetchTime || NM],
+        ['Final URL', cloud?.finalUrl || NM],
+        ['Passed audits', typeof cloud?.passedAuditCount === 'number' ? String(cloud.passedAuditCount) : NM],
+        ['Field data (CrUX) LCP p75', cruxText('lcp', 'ms')],
+        ['Field data (CrUX) INP p75', cruxText('inp', 'ms')],
+        ['Field data (CrUX) CLS p75', cruxText('cls')],
+        ['Lab data note', 'Lighthouse lab run on Google servers with simulated throttling; real visitors may differ.'],
+      ],
+    },
+  ];
+};
+
+const stripCloudImages = (cloud) => ({
+  ...cloud,
+  finalScreenshot: cloud.finalScreenshot ? '[omitted from export]' : null,
+  filmstrip: (cloud.filmstrip || []).map((f) => ({ timingMs: f.timingMs, data: '[omitted from export]' })),
+});
+
+const buildCloudPerformanceExport = async ({ task, cloud, analysis, fmt, baseName }) => {
+  const sections = buildCloudReportSections(cloud);
+  if (fmt === 'csv') {
+    const lines = [['section', 'item', 'value'].map(csvCell).join(',')];
+    for (const s of sections) for (const [k, v] of s.rows) lines.push([s.title, k, v].map(csvCell).join(','));
+    return { contentType: 'text/csv; charset=utf-8', filename: `${baseName}.csv`, body: `\ufeff${lines.join('\n')}\n` };
+  }
+  if (fmt === 'html') {
+    const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>NetShare Performance Report</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111; margin: 32px; line-height: 1.5; }
+  .meta { color: #555; font-size: 13px; margin-bottom: 18px; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0 22px; font-size: 13px; }
+  th, td { border: 1px solid #ddd; padding: 8px; text-align: left; vertical-align: top; }
+  th { background: #f3f4f6; width: 40%; }
+</style></head><body>
+  <h1>NetShare Performance Intelligence Report</h1>
+  <div class="meta">Target: ${escapeHtml(task.targetUrl)} | Source: PageSpeed Insights / Lighthouse ${escapeHtml(cloud.lighthouseVersion || '')} | Region: Cloud (Google) | Generated: ${escapeHtml(new Date().toISOString())}</div>
+  ${sections.map((s) => `<h2>${escapeHtml(s.title)}</h2><table>${s.rows.map(([k, v]) => `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`).join('')}</table>`).join('\n  ')}
+  <h2>Methodological Disclosures</h2><ul>${(analysis?.disclosures || []).map((d) => `<li>${escapeHtml(d)}</li>`).join('')}</ul>
+</body></html>`;
+    return { contentType: 'text/html; charset=utf-8', filename: `${baseName}.html`, body: html };
+  }
+  const buffer = await renderPdfBuffer((doc) => {
+    doc.fontSize(18).text('NetShare Performance Intelligence Report');
+    doc.moveDown(0.4);
+    doc.fontSize(10).fillColor('#555555').text(`Target: ${task.targetUrl}`);
+    doc.text(`Source: PageSpeed Insights / Lighthouse ${cloud.lighthouseVersion || ''} | Region: Cloud (Google)`);
+    for (const s of sections) {
+      doc.moveDown(0.8);
+      doc.fillColor('#111111').fontSize(12).text(s.title);
+      doc.fontSize(10);
+      for (const [k, v] of s.rows) doc.text(`${k}: ${v}`);
+    }
+    doc.moveDown(0.6);
+    doc.fontSize(9).fillColor('#666666').text('Evidence & Disclosures:');
+    (analysis?.disclosures || []).forEach((d) => doc.text(`- ${d}`));
+  });
+  return { contentType: 'application/pdf', filename: `${baseName}.pdf`, body: buffer };
+};
+
 export const buildPerformanceReportExport = async ({
   task,
   result,
@@ -270,6 +391,11 @@ export const buildPerformanceReportExport = async ({
   const baseName = `netshare-performance-${task._id}`;
   const metrics = evidence?.metrics || {};
   const executions = evidence?.executions || [];
+
+  const cloud = result?.cloudPerformance?.source === 'pagespeed_insights' ? result.cloudPerformance : null;
+  if (cloud && ['html', 'pdf', 'csv'].includes(fmt)) {
+    return buildCloudPerformanceExport({ task, cloud, analysis, fmt, baseName });
+  }
 
   if (fmt === 'json') {
     return {
@@ -293,6 +419,7 @@ export const buildPerformanceReportExport = async ({
           metrics,
           executions,
           groupComparison,
+          ...(cloud ? { cloudPerformance: stripCloudImages(cloud) } : {}),
         },
         null,
         2
@@ -316,17 +443,22 @@ export const buildPerformanceReportExport = async ({
   <h1>NetShare Performance Intelligence Report</h1>
   <div class="meta">Target: ${escapeHtml(task.targetUrl)} | Method: ${escapeHtml(task.method || 'GET')} | Region: ${escapeHtml(evidence?.observedExitCountry || task.targetRegion)} | Generated: ${escapeHtml(new Date().toISOString())}</div>
   <div class="summary"><strong>Conclusion:</strong> ${escapeHtml(analysis?.conclusion || 'N/A')}</div>
-  <h2>Summary Metrics</h2>
+  <h2>Key Results</h2>
   <table>
     <tr><th>Metric</th><th>Value</th><th>Metric</th><th>Value</th></tr>
-    <tr><td>Average Latency</td><td>${escapeHtml(metrics.averageLatencyMs != null ? `${Math.round(metrics.averageLatencyMs)} ms` : 'N/A')}</td><td>Success Rate</td><td>${escapeHtml(metrics.successRatePercent != null ? `${metrics.successRatePercent}%` : 'N/A')}</td></tr>
-    <tr><td>Median Latency</td><td>${escapeHtml(metrics.medianLatencyMs != null ? `${metrics.medianLatencyMs} ms` : 'N/A (requires >= 2 samples)')}</td><td>p95 Latency</td><td>${escapeHtml(metrics.p95LatencyMs != null ? `${metrics.p95LatencyMs} ms` : 'N/A (requires >= 5 samples)')}</td></tr>
-    <tr><td>DNS Lookup Avg</td><td>${escapeHtml(metrics.averageDnsLookupMs != null ? `${Math.round(metrics.averageDnsLookupMs)} ms` : 'Not isolated')}</td><td>TCP Connect Avg</td><td>${escapeHtml(metrics.averageTcpConnectMs != null ? `${Math.round(metrics.averageTcpConnectMs)} ms` : 'Not isolated')}</td></tr>
-    <tr><td>TLS Handshake Avg</td><td>${escapeHtml(metrics.averageTlsHandshakeMs != null ? `${Math.round(metrics.averageTlsHandshakeMs)} ms` : 'Not isolated')}</td><td>TTFB Avg</td><td>${escapeHtml(metrics.averageTtfbMs != null ? `${Math.round(metrics.averageTtfbMs)} ms` : 'N/A')}</td></tr>
+    <tr><td>Success Rate</td><td>${escapeHtml(metrics.successRatePercent != null ? `${metrics.successRatePercent}%` : 'N/A')}</td><td>Average Latency</td><td>${escapeHtml(metrics.averageLatencyMs != null ? `${Math.round(metrics.averageLatencyMs)} ms` : 'N/A')}</td></tr>
+    <tr><td>TTFB Avg</td><td>${escapeHtml(metrics.averageTtfbMs != null ? `${Math.round(metrics.averageTtfbMs)} ms` : 'N/A')}</td><td></td><td></td></tr>
   </table>
-  ${groupComparison?.regions?.length ? `<h2>Regional Comparison</h2><table><tr><th>Region</th><th>HTTP</th><th>Avg Latency</th><th>Success Rate</th><th>TTFB</th></tr>${groupComparison.regions.map((r) => `<tr><td>${escapeHtml(r.displayRegion)}</td><td>${escapeHtml(r.httpStatus ?? 'N/A')}</td><td>${escapeHtml(r.averageLatencyMs != null ? `${r.averageLatencyMs} ms` : 'Failed')}</td><td>${escapeHtml(r.successRatePercent != null ? `${r.successRatePercent}%` : 'N/A')}</td><td>${escapeHtml(r.averageTtfbMs != null ? `${r.averageTtfbMs} ms` : 'N/A')}</td></tr>`).join('')}</table>` : ''}
   <h2>Important Findings</h2><ul>${(analysis?.findings || []).map((f) => `<li>${escapeHtml(f)}</li>`).join('') || '<li>No additional findings recorded.</li>'}</ul>
   <h2>Recommendations</h2><ul>${(analysis?.recommendations || []).map((r) => `<li>${escapeHtml(r)}</li>`).join('') || '<li>None.</li>'}</ul>
+  <h2>Measurements</h2>
+  <table>
+    <tr><th>Metric</th><th>Value</th><th>Metric</th><th>Value</th></tr>
+    <tr><td>Median Latency</td><td>${escapeHtml(metrics.medianLatencyMs != null ? `${metrics.medianLatencyMs} ms` : 'N/A (requires >= 2 samples)')}</td><td>p95 Latency</td><td>${escapeHtml(metrics.p95LatencyMs != null ? `${metrics.p95LatencyMs} ms` : 'N/A (requires >= 5 samples)')}</td></tr>
+    <tr><td>DNS Lookup Avg</td><td>${escapeHtml(metrics.averageDnsLookupMs != null ? `${Math.round(metrics.averageDnsLookupMs)} ms` : 'Not isolated')}</td><td>TCP Connect Avg</td><td>${escapeHtml(metrics.averageTcpConnectMs != null ? `${Math.round(metrics.averageTcpConnectMs)} ms` : 'Not isolated')}</td></tr>
+    <tr><td>TLS Handshake Avg</td><td>${escapeHtml(metrics.averageTlsHandshakeMs != null ? `${Math.round(metrics.averageTlsHandshakeMs)} ms` : 'Not isolated')}</td><td></td><td></td></tr>
+  </table>
+  ${groupComparison?.regions?.length ? `<h2>Regional Comparison</h2><table><tr><th>Region</th><th>HTTP</th><th>Avg Latency</th><th>Success Rate</th><th>TTFB</th></tr>${groupComparison.regions.map((r) => `<tr><td>${escapeHtml(r.displayRegion)}</td><td>${escapeHtml(r.httpStatus ?? 'N/A')}</td><td>${escapeHtml(r.averageLatencyMs != null ? `${r.averageLatencyMs} ms` : 'Failed')}</td><td>${escapeHtml(r.successRatePercent != null ? `${r.successRatePercent}%` : 'N/A')}</td><td>${escapeHtml(r.averageTtfbMs != null ? `${r.averageTtfbMs} ms` : 'N/A')}</td></tr>`).join('')}</table>` : ''}
   <h2>Methodological Disclosures</h2><ul>${(analysis?.disclosures || []).map((d) => `<li>${escapeHtml(d)}</li>`).join('')}</ul>
 </body></html>`;
     return { contentType: 'text/html; charset=utf-8', filename: `${baseName}.html`, body: html };
@@ -340,30 +472,17 @@ export const buildPerformanceReportExport = async ({
       doc.text(`Method: ${task.method || 'GET'} | Region: ${evidence?.observedExitCountry || task.targetRegion} | Status: ${task.status}`);
       doc.moveDown(0.8);
 
+      // Section order mirrors the client Report tab: verdict → key results →
+      // findings with fixes → measurements → evidence/disclosures. Same data as before.
       doc.fillColor('#111111').fontSize(12).text('Conclusion');
       doc.fontSize(10).text(analysis?.conclusion || 'N/A');
       doc.moveDown(0.8);
 
-      doc.fontSize(12).text('Measured Performance Metrics');
+      doc.fontSize(12).text('Key Results');
       doc.fontSize(10);
-      doc.text(`Average Latency: ${metrics.averageLatencyMs != null ? `${Math.round(metrics.averageLatencyMs)} ms` : 'N/A'}`);
       doc.text(`Success Rate: ${metrics.successRatePercent != null ? `${metrics.successRatePercent}%` : 'N/A'} (${metrics.successfulExecutions || 0}/${metrics.recordedExecutions || 0})`);
-      doc.text(`Min / Median / Max: ${metrics.minLatencyMs ?? 'N/A'} ms / ${metrics.medianLatencyMs ?? 'N/A'} ms / ${metrics.maxLatencyMs ?? 'N/A'} ms`);
-      doc.text(`p95 Latency: ${metrics.p95LatencyMs != null ? `${metrics.p95LatencyMs} ms` : 'N/A (requires >= 5 samples)'}`);
-      if (metrics.averageDnsLookupMs != null) doc.text(`DNS Lookup Avg: ${Math.round(metrics.averageDnsLookupMs)} ms`);
-      if (metrics.averageTcpConnectMs != null) doc.text(`TCP Connect Avg: ${Math.round(metrics.averageTcpConnectMs)} ms`);
-      if (metrics.averageTlsHandshakeMs != null) doc.text(`TLS Handshake Avg: ${Math.round(metrics.averageTlsHandshakeMs)} ms`);
+      doc.text(`Average Latency: ${metrics.averageLatencyMs != null ? `${Math.round(metrics.averageLatencyMs)} ms` : 'N/A'}`);
       if (metrics.averageTtfbMs != null) doc.text(`TTFB Avg: ${Math.round(metrics.averageTtfbMs)} ms`);
-      if (metrics.averageContentDownloadMs != null) doc.text(`Content Download Avg: ${Math.round(metrics.averageContentDownloadMs)} ms`);
-
-      if (groupComparison?.regions?.length > 1) {
-        doc.moveDown(0.8);
-        doc.fontSize(12).text('Regional Comparison');
-        doc.fontSize(10).text(groupComparison.conclusion);
-        groupComparison.regions.forEach((r) => {
-          doc.text(`- ${r.displayRegion}: HTTP ${r.httpStatus ?? 'N/A'}, Avg ${r.averageLatencyMs != null ? `${r.averageLatencyMs} ms` : 'Failed'}, Success ${r.successRatePercent ?? 0}%`);
-        });
-      }
 
       doc.moveDown(0.8);
       doc.fontSize(12).text('Findings & Recommendations');
@@ -371,8 +490,27 @@ export const buildPerformanceReportExport = async ({
       (analysis?.findings || []).forEach((f) => doc.text(`- ${f}`));
       (analysis?.recommendations || []).forEach((r) => doc.text(`* ${r}`));
 
+      doc.moveDown(0.8);
+      doc.fontSize(12).text('Measurements');
+      doc.fontSize(10);
+      doc.text(`Min / Median / Max: ${metrics.minLatencyMs ?? 'N/A'} ms / ${metrics.medianLatencyMs ?? 'N/A'} ms / ${metrics.maxLatencyMs ?? 'N/A'} ms`);
+      doc.text(`p95 Latency: ${metrics.p95LatencyMs != null ? `${metrics.p95LatencyMs} ms` : 'N/A (requires >= 5 samples)'}`);
+      if (metrics.averageDnsLookupMs != null) doc.text(`DNS Lookup Avg: ${Math.round(metrics.averageDnsLookupMs)} ms`);
+      if (metrics.averageTcpConnectMs != null) doc.text(`TCP Connect Avg: ${Math.round(metrics.averageTcpConnectMs)} ms`);
+      if (metrics.averageTlsHandshakeMs != null) doc.text(`TLS Handshake Avg: ${Math.round(metrics.averageTlsHandshakeMs)} ms`);
+      if (metrics.averageContentDownloadMs != null) doc.text(`Content Download Avg: ${Math.round(metrics.averageContentDownloadMs)} ms`);
+
+      if (groupComparison?.regions?.length > 1) {
+        doc.moveDown(0.8);
+        doc.fontSize(12).text('Regional Comparison');
+        doc.fontSize(10).text(groupComparison.conclusion);
+        groupComparison.regions.forEach((r) => {
+          doc.text(`- ${r.displayRegion}: HTTP ${r.httpStatus ?? 'N/A'}, Avg ${r.averageLatencyMs != null ? `${r.averageLatencyMs} ms` : 'Failed'}, Success ${r.successRatePercent != null ? `${r.successRatePercent}%` : 'N/A'}`);
+        });
+      }
+
       doc.moveDown(0.6);
-      doc.fontSize(9).fillColor('#666666').text('Disclosures:');
+      doc.fontSize(9).fillColor('#666666').text('Evidence & Disclosures:');
       (analysis?.disclosures || []).forEach((d) => doc.text(`- ${d}`));
     });
     return { contentType: 'application/pdf', filename: `${baseName}.pdf`, body: buffer };

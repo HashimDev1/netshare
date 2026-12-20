@@ -29,11 +29,9 @@ import ServiceResultActionsBar from "../../components/client/ServiceResultAction
 import ServiceResultShell from "../../components/client/ServiceResultShell";
 import ConsolidatedReportCard from "../../components/client/ConsolidatedReportCard";
 import ServiceDomainResultPanels from "../../components/client/ServiceDomainResultPanels";
-import {
-  ResponseAreaChart,
-  TimingBreakdownBar,
-  ValidityGaugeBar,
-} from "../../components/client/ResultVisuals";
+import { ValidityGaugeBar } from "../../components/client/ResultVisuals";
+import PerformanceTaskReport from "./PerformanceTaskReport";
+import { PERFORMANCE_TABS } from "./performanceReport";
 import { useSocket } from "../../context/socketState";
 import "./TaskDetails.css";
 
@@ -59,14 +57,6 @@ const formatBytesShort = (bytes) => {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-};
-
-const formatRateShort = (bps) => {
-  const n = Number(bps);
-  if (!Number.isFinite(n) || n <= 0) return "Not measured";
-  if (n < 1024) return `${Math.round(n)} B/s`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB/s`;
-  return `${(n / (1024 * 1024)).toFixed(2)} MB/s`;
 };
 
 const formatContentTypeShort = (ct) => {
@@ -493,6 +483,14 @@ export default function TaskDetails() {
     (data?.consolidatedReport?.executiveSummary?.sourcesUsed?.length || 0) > 1
   );
 
+  // performance_testing uses its own three-tab report (Report / Measurements / Evidence);
+  // every other service keeps the existing Overview / Details / History / Evidence layout.
+  const isPerformance = task?.serviceType === "performance_testing";
+  const shellTab = isPerformance
+    ? (PERFORMANCE_TABS.some((t) => t.id === activeTab) ? activeTab : "report")
+    : activeTab;
+  const canDownload = ["completed", "settled", "failed"].includes(task?.status);
+
   const sslData = presentation?.ssl || null;
   const sslLimitations =
     task?.serviceType === "SSL_CERTIFICATE_CHECK"
@@ -501,101 +499,8 @@ export default function TaskDetails() {
           : ["Certificate inspection checks leaf validity, expiry, issuer, SANs, and chain trust on port 443."])
       : [];
 
-  return (
-    <ClientLayout pageTitle="Service Report" pageSubtitle="">
-      <div className="ps-details-page">
-        <ReviewDataBanner />
-        {error && <div className="ps-alert error">{error}</div>}
-        {loading && <div className="ps-loading-state">Loading report...</div>}
-        {!loading && !error && !task && (
-          <div className="ps-card" style={{ padding: 22 }}>
-            <p style={{ margin: "0 0 12px", color: "#94a3b8" }}>Report not found or not available to this account.</p>
-            <Link to="/client/tasks" className="ps-btn-dark">Back to Tasks</Link>
-          </div>
-        )}
-
-        {task && isAccessibility && (
-          <AccessibilityResultView
-            task={task}
-            result={result}
-            evidence={data?.evidence}
-            report={data?.accessibilityReport}
-            history={data?.accessibilityHistory || null}
-            cachedInsight={data?.accessibilityInsight || null}
-            regionAttribution={regionAttribution}
-            timeline={data?.timeline || null}
-            billing={data?.billing || null}
-            onDownloadReport={downloadReport}
-            onReload={load}
-          />
-        )}
-
-        {task && !isAccessibility && presentation && (
-          <ServiceResultShell
-            backTo="/client/tasks"
-            backLabel="My Tasks"
-            serviceTitle={formatService(task.serviceType)}
-            reportTitle={presentation.reportTitle}
-            targetTitle={task.targetUrl}
-            targetUrl={task.targetUrl}
-            statusLabel={presentation.statusLabel}
-            statusTone={presentation.statusTone}
-            executiveHeadline={presentation.executiveHeadline}
-            executiveSummary={presentation.executiveSummary}
-            lastExecutedLabel={executedTimestamp ? "Executed" : "Submitted"}
-            lastExecutedAt={executedTimestamp ? new Date(executedTimestamp).toLocaleString() : new Date(task.createdAt).toLocaleString()}
-            region={verifiedExitRegion || requestedRegion}
-            regionLabel={verifiedExitRegion ? "Verified exit" : "Target region"}
-            sourceSummary={executionSourceLabel}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            headerActions={
-              <>
-                {!isTerminal && (
-                  <button type="button" onClick={load} className="ps-btn-dark" style={{ height: 32, fontSize: 12 }}>
-                    <RefreshCcw size={13} /> Refresh
-                  </button>
-                )}
-                {["completed", "settled", "failed"].includes(task?.status) && (
-                  <>
-                    <button type="button" onClick={() => downloadReport("pdf")} className="ps-btn-white ps-no-print" style={{ height: 32, fontSize: 12 }}>
-                      <Download size={13} /> PDF Report
-                    </button>
-                    <button type="button" onClick={() => downloadReport("html")} className="ps-btn-dark ps-no-print" style={{ height: 32, fontSize: 12 }}>
-                      HTML
-                    </button>
-                    <button type="button" onClick={() => downloadReport("md")} className="ps-btn-dark ps-no-print" style={{ height: 32, fontSize: 12 }}>
-                      MD
-                    </button>
-                    <button type="button" onClick={() => downloadReport("csv")} className="ps-btn-dark ps-no-print" style={{ height: 32, fontSize: 12 }}>
-                      CSV
-                    </button>
-                  </>
-                )}
-              </>
-            }
-            metrics={presentation.metrics}
-            actionsBar={
-              hasCompletedResult ? (
-                <ServiceResultActionsBar
-                  serviceType={String(task.serviceType || "").toUpperCase()}
-                  targetId={id}
-                  title={`${formatService(task.serviceType)}: ${task.targetUrl}`}
-                  objective={`Analyze ${formatService(task.serviceType)} findings for ${task.targetUrl} from ${verifiedExitRegion || requestedRegion || "verified exit"}.`}
-                  askAiPrompt={`Explain the ${formatService(task.serviceType)} findings for ${task.targetUrl} (${verifiedExitRegion || requestedRegion || "verified exit"}) and recommend next steps.`}
-                  existingProjectId={task.intelligenceProjectId || null}
-                  onExport={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
-                  exportLabel="Export JSON"
-                  limitations={sslLimitations}
-                />
-              ) : null
-            }
-          >
-            {activeTab === "overview" && (
-              <div>
-                {/* Execution Progress — shown prominently only while active or failed */}
-                {(!isTerminal || task.status === "failed") && (
-                  <section className="ns-report-section" aria-label="Execution status">
+  const executionProgressSection = task ? (
+    <section className="ns-report-section" aria-label="Execution status">
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                       <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ps-text-secondary)" }}>
                         Execution Progress
@@ -633,7 +538,152 @@ export default function TaskDetails() {
                       </p>
                     )}
                   </section>
+  ) : null;
+
+  return (
+    <ClientLayout pageTitle="Service Report" pageSubtitle="">
+      <div className="ps-details-page">
+        <ReviewDataBanner />
+        {error && <div className="ps-alert error">{error}</div>}
+        {loading && <div className="ps-loading-state">Loading report...</div>}
+        {!loading && !error && !task && (
+          <div className="ps-card" style={{ padding: 22 }}>
+            <p style={{ margin: "0 0 12px", color: "#94a3b8" }}>Report not found or not available to this account.</p>
+            <Link to="/client/tasks" className="ps-btn-dark">Back to Tasks</Link>
+          </div>
+        )}
+
+        {task && isAccessibility && (
+          <AccessibilityResultView
+            task={task}
+            result={result}
+            evidence={data?.evidence}
+            report={data?.accessibilityReport}
+            history={data?.accessibilityHistory || null}
+            cachedInsight={data?.accessibilityInsight || null}
+            regionAttribution={regionAttribution}
+            timeline={data?.timeline || null}
+            billing={data?.billing || null}
+            onDownloadReport={downloadReport}
+            onReload={load}
+          />
+        )}
+
+        {task && !isAccessibility && presentation && (
+          <ServiceResultShell
+            backTo="/client/tasks"
+            backLabel="My Tasks"
+            serviceTitle={formatService(task.serviceType)}
+            reportTitle={isPerformance ? "Performance report" : presentation.reportTitle}
+            targetTitle={task.targetUrl}
+            targetUrl={task.targetUrl}
+            statusLabel={isPerformance ? null : presentation.statusLabel}
+            statusTone={presentation.statusTone}
+            executiveHeadline={isPerformance ? null : presentation.executiveHeadline}
+            executiveSummary={isPerformance ? null : presentation.executiveSummary}
+            lastExecutedLabel={executedTimestamp ? "Executed" : "Submitted"}
+            lastExecutedAt={isPerformance ? null : executedTimestamp ? new Date(executedTimestamp).toLocaleString() : new Date(task.createdAt).toLocaleString()}
+            region={isPerformance ? null : verifiedExitRegion || requestedRegion}
+            regionLabel={verifiedExitRegion ? "Verified exit" : "Target region"}
+            sourceSummary={isPerformance ? null : executionSourceLabel}
+            activeTab={shellTab}
+            onTabChange={setActiveTab}
+            tabs={isPerformance ? PERFORMANCE_TABS : undefined}
+            headerActions={isPerformance ? (
+              <>
+                {!isTerminal && (
+                  <button type="button" onClick={load} className="ps-btn-dark" style={{ height: 32, fontSize: 12 }}>
+                    <RefreshCcw size={13} /> Refresh
+                  </button>
                 )}
+                {canDownload && (
+                  <ServiceResultActionsBar
+                    compact
+                    serviceType={String(task.serviceType || "").toUpperCase()}
+                    targetId={id}
+                    title={`Performance report: ${task.targetUrl}`}
+                    objective={`Analyze performance findings for ${task.targetUrl} from ${verifiedExitRegion || requestedRegion || "verified exit"}.`}
+                    askAiPrompt={`Explain the performance findings for ${task.targetUrl} (${verifiedExitRegion || requestedRegion || "verified exit"}) and recommend next steps.`}
+                    existingProjectId={task.intelligenceProjectId || null}
+                    leadingActions={
+                      <>
+                        <button type="button" onClick={() => downloadReport("pdf")} className="ps-btn-white ps-no-print" style={{ height: 32, fontSize: 12 }}>
+                          <Download size={13} /> Download PDF
+                        </button>
+                        <button type="button" onClick={() => downloadReport("csv")} className="ps-btn-dark ps-no-print" style={{ height: 32, fontSize: 12 }}>
+                          CSV
+                        </button>
+                      </>
+                    }
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                {!isTerminal && (
+                  <button type="button" onClick={load} className="ps-btn-dark" style={{ height: 32, fontSize: 12 }}>
+                    <RefreshCcw size={13} /> Refresh
+                  </button>
+                )}
+                {["completed", "settled", "failed"].includes(task?.status) && (
+                  <>
+                    <button type="button" onClick={() => downloadReport("pdf")} className="ps-btn-white ps-no-print" style={{ height: 32, fontSize: 12 }}>
+                      <Download size={13} /> PDF Report
+                    </button>
+                    <button type="button" onClick={() => downloadReport("html")} className="ps-btn-dark ps-no-print" style={{ height: 32, fontSize: 12 }}>
+                      HTML
+                    </button>
+                    <button type="button" onClick={() => downloadReport("md")} className="ps-btn-dark ps-no-print" style={{ height: 32, fontSize: 12 }}>
+                      MD
+                    </button>
+                    <button type="button" onClick={() => downloadReport("csv")} className="ps-btn-dark ps-no-print" style={{ height: 32, fontSize: 12 }}>
+                      CSV
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+            metrics={isPerformance ? [] : presentation.metrics}
+            actionsBar={
+              !isPerformance && hasCompletedResult ? (
+                <ServiceResultActionsBar
+                  serviceType={String(task.serviceType || "").toUpperCase()}
+                  targetId={id}
+                  title={`${formatService(task.serviceType)}: ${task.targetUrl}`}
+                  objective={`Analyze ${formatService(task.serviceType)} findings for ${task.targetUrl} from ${verifiedExitRegion || requestedRegion || "verified exit"}.`}
+                  askAiPrompt={`Explain the ${formatService(task.serviceType)} findings for ${task.targetUrl} (${verifiedExitRegion || requestedRegion || "verified exit"}) and recommend next steps.`}
+                  existingProjectId={task.intelligenceProjectId || null}
+                  onExport={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
+                  exportLabel="Export JSON"
+                  limitations={sslLimitations}
+                />
+              ) : null
+            }
+          >
+            {isPerformance && (
+              <>
+                {!isTerminal && shellTab === "report" && executionProgressSection}
+                <PerformanceTaskReport
+                  activeTab={shellTab}
+                  data={data}
+                  aiInsight={
+                    <ServiceAiInsightCard
+                      compact
+                      title="AI summary"
+                      serviceType={String(task.serviceType || "").toUpperCase()}
+                      targetId={id}
+                      targetLabel={task.targetUrl}
+                      enabled={hasCompletedResult}
+                      disabledMessage={insightDisabledMessage}
+                    />
+                  }
+                />
+              </>
+            )}
+
+            {!isPerformance && activeTab === "overview" && (
+              <div>
+                {(!isTerminal || task.status === "failed") && executionProgressSection}
 
                 {/* SSL Certificate Verification Details directly on Overview */}
                 {task.serviceType === "SSL_CERTIFICATE_CHECK" && sslData && (
@@ -720,192 +770,6 @@ export default function TaskDetails() {
                   </section>
                 )}
 
-                {/* Performance GTmetrix-style timing breakdown, top issues & latency trend */}
-                {task.serviceType === "performance_testing" && hasCompletedResult && (() => {
-                  const evMetrics = data?.evidence?.metrics || {};
-                  const evRows = data?.evidence?.executions || [];
-                  const totalMs = evMetrics.averageLatencyMs ?? result?.latencyMs ?? null;
-                  const dns = evMetrics.averageDnsLookupMs;
-                  const tcp = evMetrics.averageTcpConnectMs;
-                  const tls = evMetrics.averageTlsHandshakeMs;
-                  const ttfb = evMetrics.averageTtfbMs;
-                  const dl = evMetrics.averageContentDownloadMs;
-                  const phases = [];
-                  if (Number.isFinite(dns) && dns > 0) phases.push({ key: "dns", label: "DNS Lookup", ms: dns });
-                  if (Number.isFinite(tcp) && tcp > 0) phases.push({ key: "tcp", label: "TCP Connect", ms: tcp });
-                  if (Number.isFinite(tls) && tls > 0) phases.push({ key: "tls", label: "TLS Handshake", ms: tls });
-                  if (Number.isFinite(ttfb) && ttfb > 0) {
-                    const pre = (dns || 0) + (tcp || 0) + (tls || 0);
-                    const waitMs = pre > 0 && ttfb > pre ? ttfb - pre : ttfb;
-                    phases.push({ key: "ttfb", label: pre > 0 ? "Server Wait" : "TTFB", ms: waitMs });
-                  }
-                  if (Number.isFinite(dl) && dl > 0) {
-                    phases.push({ key: "download", label: "Content Download", ms: dl });
-                  } else if (phases.length > 0 && Number.isFinite(totalMs) && totalMs > phases.reduce((s, p) => s + p.ms, 0)) {
-                    phases.push({ key: "download", label: "Transfer / Remaining", ms: totalMs - phases.reduce((s, p) => s + p.ms, 0) });
-                  }
-
-                  const issues = [];
-                  const httpCode = result?.statusCode ?? data?.evidence?.httpStatus;
-                  if (httpCode >= 400) {
-                    issues.push({ severity: "high", tag: "HTTP", title: `Target returned HTTP ${httpCode}`, detail: "Server returned an error response; inspect application logs or firewall/rate-limit rules." });
-                  }
-                  if (evMetrics.successRatePercent != null && evMetrics.successRatePercent < 100) {
-                    issues.push({ severity: evMetrics.successRatePercent < 80 ? "high" : "med", tag: "RELIABILITY", title: `${100 - evMetrics.successRatePercent}% of requests failed`, detail: "Repeat checks or compare across regions to separate transient blips from server errors." });
-                  }
-                  if (Number.isFinite(ttfb) && ttfb > 600) {
-                    issues.push({ severity: ttfb > 1200 ? "high" : "med", tag: "TTFB", title: `Slow initial server response (${Math.round(ttfb)} ms TTFB)`, detail: "Reduce backend processing time, enable HTTP caching/CDN edge caching, or optimize database queries." });
-                  } else if (Number.isFinite(totalMs) && totalMs > 1500) {
-                    issues.push({ severity: totalMs > 3000 ? "high" : "med", tag: "LATENCY", title: `High total response time (${Math.round(totalMs)} ms)`, detail: "Investigate server latency, payload size, or network distance from the tested region." });
-                  }
-                  if (Number.isFinite(evMetrics.transferredBytes) && evMetrics.transferredBytes > 1024 * 1024) {
-                    issues.push({ severity: "med", tag: "PAYLOAD", title: `Large response payload (${formatBytesShort(evMetrics.transferredBytes)})`, detail: "Enable gzip/Brotli compression and trim unnecessary HTML or JSON fields." });
-                  }
-                  if (evMetrics.consistencyScorePercent != null && evMetrics.consistencyScorePercent < 75 && evRows.length >= 2) {
-                    issues.push({ severity: "low", tag: "VARIANCE", title: `Variable response times (${evMetrics.consistencyScorePercent}% consistency)`, detail: `Latency ranged from ${evMetrics.minLatencyMs ?? "—"} ms to ${evMetrics.maxLatencyMs ?? "—"} ms across ${evRows.length} requests.` });
-                  }
-                  if (issues.length === 0) {
-                    issues.push({ severity: "low", tag: "OK", title: "No major HTTP timing bottlenecks detected", detail: `Measured ${totalMs != null ? `${Math.round(totalMs)} ms` : "response"} with HTTP ${httpCode ?? "OK"} from ${verifiedExitRegion || requestedRegion || "selected source"}.` });
-                  }
-
-                  const trendPoints = evRows
-                    .filter((r) => typeof r.latencyMs === "number" && Number.isFinite(r.latencyMs))
-                    .map((r, i) => ({
-                      key: r.execution ?? i,
-                      value: r.latencyMs,
-                      label: `Run #${r.execution ?? i + 1}`,
-                      shortTime: r.completedAt ? new Date(r.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : `#${r.execution ?? i + 1}`,
-                      failed: r.success === false,
-                    }));
-
-                  return (
-                    <>
-                      <section className="ns-report-section" aria-label="Timing phase breakdown">
-                        <TimingBreakdownBar
-                          phases={phases}
-                          totalMs={totalMs}
-                          note={
-                            phases.length > 0
-                              ? "Network HTTP/socket timings measured by NetShare — does not represent browser Core Web Vitals (FCP/LCP/CLS) unless an external Lighthouse/PageSpeed audit is run."
-                              : "Only total HTTP latency was reported by this probe; DNS/TCP/TLS sub-phases were not measured separately."
-                          }
-                        />
-                        {trendPoints.length >= 2 && (
-                          <div style={{ marginTop: 18 }}>
-                            <ResponseAreaChart points={trendPoints} label="Request latency across repeated runs" />
-                          </div>
-                        )}
-                      </section>
-
-                      <section className="ns-report-section" aria-label="Top performance issues and response details">
-                        <div className="ns-vis-perf-split">
-                          <div>
-                            <h2 className="ns-report-h2">Top issues &amp; bottlenecks</h2>
-                            <div className="ns-vis-issue-list">
-                              {issues.map((item, idx) => (
-                                <div className="ns-vis-issue-row" key={idx}>
-                                  <span className={`ns-vis-issue-badge ${item.severity}`}>
-                                    {item.severity === "high" ? "High" : item.severity === "med" ? "Med" : "Low"}
-                                  </span>
-                                  <div className="ns-vis-issue-body">
-                                    <span className="ns-vis-issue-title">
-                                      {item.title}
-                                      <span className="ns-vis-issue-tag">{item.tag}</span>
-                                    </span>
-                                    <span className="ns-vis-issue-detail">{item.detail}</span>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                            <div className="ns-vis-perf-actions">
-                              <Link
-                                className="ps-btn-dark"
-                                to={`/client/submit-task?targetUrl=${encodeURIComponent(task.targetUrl)}&serviceType=performance_testing&targetRegion=${encodeURIComponent(requestedRegion || "")}`}
-                              >
-                                Repeat test
-                              </Link>
-                              <Link
-                                className="ps-btn-dark"
-                                to={`/client/submit-task?targetUrl=${encodeURIComponent(task.targetUrl)}&serviceType=performance_testing&multiRegion=1`}
-                              >
-                                Compare regions
-                              </Link>
-                              <Link
-                                className="ps-btn-dark"
-                                to={`/client/uptime-monitors/new?targetUrl=${encodeURIComponent(task.targetUrl)}&targetRegion=${encodeURIComponent(requestedRegion || "")}`}
-                              >
-                                Monitor uptime
-                              </Link>
-                            </div>
-                          </div>
-
-                          <aside className="ns-vis-perf-details" aria-label="Response details">
-                            <div className="ns-vis-perf-details-head">
-                              <h3>Response Details</h3>
-                              <span>{evRows.length || 1} request{(evRows.length || 1) === 1 ? "" : "s"}</span>
-                            </div>
-
-                            {Number.isFinite(totalMs) && Number.isFinite(ttfb) && totalMs > 0 && (() => {
-                              const ttfbPct = Math.min(100, Math.max(0, Math.round((ttfb / totalMs) * 100)));
-                              const dlPct = Math.max(0, 100 - ttfbPct);
-                              return (
-                                <div className="ns-vis-perf-metric">
-                                  <div className="ns-vis-perf-metric-row">
-                                    <span>Time to First Byte vs Transfer</span>
-                                    <strong>{ttfbPct}% / {dlPct}%</strong>
-                                  </div>
-                                  <div className="ns-vis-perf-bar" role="img" aria-label={`TTFB ${ttfbPct} percent, transfer ${dlPct} percent`}>
-                                    <span className="ns-vis-perf-bar-fill is-ttfb" style={{ width: `${ttfbPct}%` }} />
-                                    <span className="ns-vis-perf-bar-fill is-download" style={{ width: `${dlPct}%` }} />
-                                  </div>
-                                </div>
-                              );
-                            })()}
-
-                            {Number.isFinite(evMetrics.transferredBytes) && (
-                              <div className="ns-vis-perf-metric">
-                                <div className="ns-vis-perf-metric-row">
-                                  <span>Total Response Size</span>
-                                  <strong>{formatBytesShort(evMetrics.transferredBytes)}</strong>
-                                </div>
-                                <div className="ns-vis-perf-bar">
-                                  <span
-                                    className="ns-vis-perf-bar-fill is-rate"
-                                    style={{ width: `${Math.min(100, Math.max(6, Math.round((evMetrics.transferredBytes / (1024 * 1024)) * 100)))}%` }}
-                                  />
-                                </div>
-                              </div>
-                            )}
-
-                            <div className="ns-vis-perf-meta">
-                              <div>
-                                <span>Throughput</span>
-                                <strong>{formatRateShort(evMetrics.throughputBytesPerSec)}</strong>
-                              </div>
-                              <div>
-                                <span>Total Latency</span>
-                                <strong>{totalMs != null ? `${Math.round(totalMs)} ms` : "Not measured"}</strong>
-                              </div>
-                              <div>
-                                <span>Consistency</span>
-                                <strong>
-                                  {evMetrics.consistencyScorePercent != null && evRows.length >= 2
-                                    ? `${evMetrics.consistencyScorePercent}%`
-                                    : "Single sample"}
-                                </strong>
-                              </div>
-                              <div>
-                                <span>Origin Source</span>
-                                <strong>{executionSource === "cloud" ? "NetShare Cloud" : executionSource === "external" ? "External Probe" : "Android Node"}</strong>
-                              </div>
-                            </div>
-                          </aside>
-                        </div>
-                      </section>
-                    </>
-                  );
-                })()}
-
                 {/* Localization Testing comparison table directly on Overview */}
                 {task.serviceType === "localization_testing" && hasCompletedResult && (() => {
                   const l10n = data?.evidence?.localizationSummary || {};
@@ -968,53 +832,6 @@ export default function TaskDetails() {
                     </section>
                   );
                 })()}
-
-                {task.serviceType === "performance_testing" && data?.groupComparison?.regions?.length > 1 && (
-                  <section className="ns-report-section" aria-label="Regional Latency Comparison">
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 8 }}>
-                      <h2 className="ns-report-h2" style={{ margin: 0 }}>Regional Latency Comparison</h2>
-                      <span style={{ fontSize: 12, color: "var(--ps-text-muted)" }}>
-                        {data.groupComparison.completedRegions}/{data.groupComparison.totalRegions} regions completed
-                      </span>
-                    </div>
-                    <p className="ns-report-lead" style={{ marginBottom: 8 }}>{data.groupComparison.conclusion}</p>
-                    <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--ps-text-muted)" }}>
-                      {data.groupComparison.conditionDisclosure}
-                    </p>
-                    <div style={{ overflowX: "auto" }}>
-                      <table className="ev-table">
-                        <thead>
-                          <tr>
-                            <th>Region</th>
-                            <th>Status</th>
-                            <th>HTTP</th>
-                            <th>Avg Latency</th>
-                            <th>Success</th>
-                            <th>TTFB</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {data.groupComparison.regions.map((r) => (
-                            <tr key={r.taskId}>
-                              <td>
-                                {r.taskId === id ? (
-                                  <strong>{r.displayRegion} (Current)</strong>
-                                ) : (
-                                  <Link to={`/client/tasks/${r.taskId}`} style={{ color: "var(--ps-cyan)" }}>{r.displayRegion}</Link>
-                                )}
-                              </td>
-                              <td>{r.status}</td>
-                              <td>{r.httpStatus ?? "—"}</td>
-                              <td>{r.averageLatencyMs != null ? `${r.averageLatencyMs} ms` : "—"}</td>
-                              <td>{r.successRatePercent != null ? `${r.successRatePercent}%` : "—"}</td>
-                              <td>{r.averageTtfbMs != null ? `${r.averageTtfbMs} ms` : "—"}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                )}
 
                 {isPublicFetch && hasCompletedResult && (
                   <section className="ns-report-section" aria-label="Content summary">
@@ -1116,7 +933,7 @@ export default function TaskDetails() {
               </div>
             )}
 
-            {activeTab === "details" && (
+            {!isPerformance && activeTab === "details" && (
               <div style={{ display: "grid", gap: 16, paddingTop: 16 }}>
                 <ServiceDomainResultPanels task={task} result={result} />
                 {isPublicFetch && result && (
@@ -1144,7 +961,7 @@ export default function TaskDetails() {
               </div>
             )}
 
-            {activeTab === "history" && (
+            {!isPerformance && activeTab === "history" && (
               <div className="ns-report-cols" style={{ paddingTop: 18 }}>
                 <section aria-label="Execution timeline">
                   <h2 className="ns-report-h2">Execution Timeline</h2>
@@ -1204,7 +1021,7 @@ export default function TaskDetails() {
               </div>
             )}
 
-            {activeTab === "evidence" && (
+            {!isPerformance && activeTab === "evidence" && (
               <div style={{ display: "grid", gap: 16, paddingTop: 16 }}>
                 <ResultEvidence task={task} evidence={data?.evidence} />
               </div>

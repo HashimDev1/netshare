@@ -60,6 +60,7 @@ import {
   getExecutionArchitectureCapabilities,
   normalizeExecutionSource,
 } from "../services/unifiedExecutionService.js";
+import { isCloudLighthouseRun } from "../services/cloudPerformanceService.js";
 import {
   buildExecutionPlan,
   getServiceAvailabilitySnapshot,
@@ -270,7 +271,7 @@ export const createTask = async (req, res) => {
       serviceType,
       targetRegion,
       targetRegions,
-      executionLimit,
+      executionLimit: requestedExecutionLimit,
       nodeCount = 1,
       allocationStrategy: rawAllocationStrategy = null,
       distributionMode = null,
@@ -285,6 +286,8 @@ export const createTask = async (req, res) => {
       repeatIntervalMs = 0,
       maxCreditBudget = null,
     } = req.body;
+    // Reassigned below: cloud performance tasks are a single Lighthouse run (see cloudPerformanceService).
+    let executionLimit = requestedExecutionLimit;
     const rawExecutionSource = rawExecutionMode ?? rawExecutionSourceLegacy ?? EXECUTION_MODES.NODE;
     const cleanedUrlsList = Array.isArray(targetUrls) && targetUrls.length > 0
       ? [...new Set(targetUrls.map((u) => String(u || "").trim()).filter(Boolean))].slice(0, 25)
@@ -317,6 +320,9 @@ export const createTask = async (req, res) => {
     }
 
     const requestedExecutionSource = normalizeExecutionSource(requestedMode);
+    if (isCloudLighthouseRun({ serviceType, executionSource: requestedExecutionSource }) && executionLimit) {
+      executionLimit = 1; // one PageSpeed Insights / Lighthouse run per task, quoted and charged as one execution
+    }
     const normalizedExternalProvider =
       plannedExecution?.coverageSummary?.externalProvider || normalizedExternalProviderInitial;
     const registryEntry = getServiceCapabilityRegistry()[serviceType];
@@ -977,7 +983,8 @@ export const estimateTaskCost = async (req, res) => {
 
     const pricing = await estimateTaskPrice({
       targetRegion: targetRegion.trim(),
-      executionLimit: limit,
+      // Cloud performance = one Lighthouse run, so it is quoted as a single execution.
+      executionLimit: isCloudLighthouseRun({ serviceType, executionSource: executionMode }) ? 1 : limit,
       serviceType: typeof serviceType === "string" && serviceType.trim() ? serviceType.trim() : null,
       estimatedBandwidthMB: Number(estimatedBandwidthMB || 0),
       executionMode: typeof executionMode === "string" ? executionMode : "node",
@@ -1029,6 +1036,29 @@ export const getMyTasks = async (req, res) => {
       error: error.message,
     });
   }
+};
+
+const loadCloudPerformanceHistory = async ({ clientId, targetUrl, strategy }) => {
+  const rows = await TaskResult.find({
+    clientId,
+    targetUrl,
+    serviceType: 'performance_testing',
+    executionSource: 'cloud',
+    'cloudPerformance.source': 'pagespeed_insights',
+    ...(strategy ? { 'cloudPerformance.strategy': strategy } : {}),
+  })
+    .sort({ completedAt: -1 })
+    .limit(20)
+    .select('taskId completedAt cloudPerformance.fetchTime cloudPerformance.performanceScore cloudPerformance.metrics.lcpMs cloudPerformance.metrics.tbtMs cloudPerformance.metrics.cls')
+    .lean();
+  return rows.reverse().map((r) => ({
+    taskId: String(r.taskId),
+    executedAt: r.cloudPerformance?.fetchTime || r.completedAt || null,
+    performanceScore: r.cloudPerformance?.performanceScore ?? null,
+    lcpMs: r.cloudPerformance?.metrics?.lcpMs ?? null,
+    tbtMs: r.cloudPerformance?.metrics?.tbtMs ?? null,
+    cls: r.cloudPerformance?.metrics?.cls ?? null,
+  }));
 };
 
 export const getTaskById = async (req, res) => {
@@ -1113,6 +1143,16 @@ export const getTaskById = async (req, res) => {
       }
     }
 
+    // Cloud Lighthouse trend: last 20 runs for this client + URL + strategy (oldest first).
+    let performanceHistory = null;
+    if (task.serviceType === 'performance_testing' && result?.cloudPerformance) {
+      performanceHistory = await loadCloudPerformanceHistory({
+        clientId: task.clientId._id,
+        targetUrl: task.targetUrl,
+        strategy: result.cloudPerformance.strategy,
+      });
+    }
+
     let peerBrowserInspections = null;
     if (task.serviceType === BROWSER_PAGE_INSPECT && result?.browserPageInspect) {
       const peerTasks = await TestingTask.find({
@@ -1186,6 +1226,7 @@ export const getTaskById = async (req, res) => {
       consolidatedReport,
       ...(performanceAnalysis ? { performanceAnalysis } : {}),
       ...(groupComparison ? { groupComparison } : {}),
+      ...(performanceHistory ? { performanceHistory } : {}),
       ...(peerBrowserInspections ? { peerBrowserInspections } : {}),
       ...(accessibilityReport ? { accessibilityReport } : {}),
       ...(accessibilityHistory ? { accessibilityHistory } : {}),
@@ -1322,22 +1363,7 @@ export const downloadTaskReport = async (req, res) => {
       res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
       return res.status(200).send(exported.body);
     }
-    if (["pdf", "html", "md", "markdown", "json"].includes(requestedFormat)) {
-      const sanitizedRes = result?.toObject ? result.toObject() : result;
-      if (sanitizedRes && !isOwner && req.user.role !== "admin") {
-        delete sanitizedRes.observedNodeIp;
-      }
-      const report = buildConsolidatedReport({ task, result: sanitizedRes });
-      const exported = await buildConsolidatedReportExport({
-        report,
-        format: requestedFormat,
-        filenameBase: `netshare-task-${task._id}`,
-      });
-      res.setHeader("Content-Type", exported.contentType);
-      res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
-      return res.status(200).send(exported.body);
-    }
-    if (task.serviceType === 'performance_testing' && ['pdf', 'html', 'json'].includes(requestedFormat)) {
+    if (task.serviceType === 'performance_testing' && (['pdf', 'html', 'json'].includes(requestedFormat) || (requestedFormat === 'csv' && result?.cloudPerformance))) {
       const evidence = summarizeResult(task, result, { includeObservedNodeIp: isOwner || req.user.role === 'admin' });
       const analysis = analyzeSinglePerformanceTask(task, result, evidence);
       let groupComparison = null;
@@ -1625,7 +1651,7 @@ export const rateTaskNode = async (req, res) => {
           },
         },
       ],
-      { new: true }
+      { returnDocument: 'after', updatePipeline: true }
     );
 
     if (!node) {

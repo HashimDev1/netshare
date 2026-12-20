@@ -3,29 +3,16 @@ import './ResultEvidence.css';
 import { displayMetric, displayDate } from './resultFormatting';
 import { formatSslExpiration } from './sslMonitorView';
 import JsonStructuredViewer from '../../components/client/JsonStructuredViewer';
+import EvidenceChart from './EvidenceChart';
+import { PerformanceDetails } from './PerformanceDetails';
 
 export function Metric({ label, value, note }) {
   return <div className="ev-metric"><span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}</div>;
 }
 
-export function EvidenceChart({ rows = [], valueKey = 'latencyMs', label = 'Response latency', unit = 'ms', demo = false }) {
-  const valid = rows.filter(row => typeof row[valueKey] === 'number' && Number.isFinite(row[valueKey]) && row[valueKey] >= 0);
-  if (!valid.length) return <div className="ev-chart-empty">No recorded {label.toLowerCase()} samples. A chart will appear after measurements are stored.</div>;
-  const max = Math.max(...valid.map(row => row[valueKey]), 1);
-  const points = rows.map((row, index) => typeof row[valueKey] === 'number' && Number.isFinite(row[valueKey]) && row[valueKey] >= 0
-    ? { x: 48 + index * 710 / Math.max(rows.length - 1, 1), y: 145 - row[valueKey] / max * 115, row } : null);
-  const segments = []; let segment = [];
-  for (const point of points) { if (point) segment.push(point); else if (segment.length) { segments.push(segment); segment = []; } }
-  if (segment.length) segments.push(segment);
-  return <figure className="ev-chart"><figcaption><strong>{label}</strong><span>{valid.length} {demo ? 'sample' : 'recorded'} {valid.length === 1 ? 'observation' : 'observations'} / {unit}</span></figcaption>
-    <svg viewBox="0 0 800 180" role="img" aria-label={`${label}, ${valid.length} stored samples, maximum ${max} ${unit}`}>
-      {[0, 0.5, 1].map(ratio => <g key={ratio}><line x1="48" x2="770" y1={145 - ratio * 115} y2={145 - ratio * 115} className="ev-gridline" /><text x="37" y={149 - ratio * 115} textAnchor="end">{Math.round(ratio * max)}</text></g>)}
-      {segments.map((group, index) => <polyline key={index} points={group.map(point => `${point.x},${point.y}`).join(' ')} className="ev-chart-line" />)}
-      {points.filter(Boolean).map((point, index) => <circle key={index} cx={point.x} cy={point.y} r="4" className="ev-chart-point"><title>{`Run ${point.row.execution ?? point.row.sequence ?? index + 1}: ${point.row[valueKey]} ${unit} · ${displayDate(point.row.completedAt)}`}</title></circle>)}
-      <text x="48" y="172">First recorded run</text><text x="770" y="172" textAnchor="end">Latest recorded run</text>
-    </svg><p>Missing samples are left as gaps. The line follows recorded run order.</p>
-  </figure>;
-}
+// Moved to its own module so PerformanceReport can use it without a circular import;
+// re-exported here so existing imports keep working.
+export { EvidenceChart };
 
 export function ResultEvidence({ task, evidence, hideSummaryStrip = false }) {
   if (!evidence) return <section className="ev-panel">No normalized result evidence was returned by the API. Refresh after updating the backend.</section>;
@@ -34,6 +21,8 @@ export function ResultEvidence({ task, evidence, hideSummaryStrip = false }) {
   const rows = evidence.executions || [];
   const tun = evidence.tun || {};
   const code = evidence.httpStatus;
+  // Performance renders its own per-run table and technical evidence (PerformanceDetails).
+  const isPerformance = task.serviceType === 'performance_testing';
   return <div className="ev-stack">
     {!hideSummaryStrip && (
       <div className="ev-source"><span className="ev-source-dot" />{evidence.origin?.label || 'Persisted execution record'}<span>{evidence.recordedAt ? `${isDemo ? 'Sample timestamp' : 'Recorded'} ${displayDate(evidence.recordedAt)}` : 'No result recorded'}</span></div>
@@ -50,75 +39,7 @@ export function ResultEvidence({ task, evidence, hideSummaryStrip = false }) {
         </section>
       )}
       {evidence.error && <div className="ev-notice" role="status">{evidence.error}</div>}
-      {task.serviceType === 'performance_testing' && (() => {
-        const hasSocketPhases =
-          metrics.averageDnsLookupMs != null ||
-          metrics.averageTcpConnectMs != null ||
-          metrics.averageTlsHandshakeMs != null ||
-          metrics.averageContentDownloadMs != null;
-        const failureEntries = Object.entries(metrics.failureBreakdown || {});
-        const sampleCount = metrics.latencySamples || 0;
-        return (
-          <section className="ev-panel">
-            <div className="ev-panel-heading">
-              <h2>Execution performance</h2>
-              <span>
-                {metrics.successRatePercent != null ? `Success rate: ${metrics.successRatePercent}% · ` : ''}
-                TTFB: {displayMetric(metrics.averageTtfbMs, 'ms')} · Node exit: {evidence.observedExitCountry || 'Unspecified'}
-              </span>
-            </div>
-            <div className="ev-metrics" style={{ marginBottom: 14 }}>
-              <Metric label="Success rate" value={metrics.successRatePercent != null ? `${metrics.successRatePercent}%` : 'Not recorded'} note={`${metrics.successfulExecutions || 0}/${metrics.recordedExecutions || 0} requests`} />
-              {metrics.medianLatencyMs != null && <Metric label="Median latency" value={displayMetric(metrics.medianLatencyMs, 'ms')} />}
-              {metrics.consistencyScorePercent != null && <Metric label="Consistency" value={`${metrics.consistencyScorePercent}%`} note={metrics.stdDevLatencyMs != null ? `σ ${metrics.stdDevLatencyMs} ms` : undefined} />}
-              {metrics.percentilesMeaningful && metrics.p95LatencyMs != null ? <Metric label="p95 Latency" value={displayMetric(metrics.p95LatencyMs, 'ms')} /> : null}
-              {metrics.percentilesMeaningful && metrics.p99LatencyMs != null ? <Metric label="p99 Latency" value={displayMetric(metrics.p99LatencyMs, 'ms')} /> : null}
-              <Metric label="Throughput" value={metrics.throughputBytesPerSec != null ? `${Math.round(metrics.throughputBytesPerSec).toLocaleString()} B/s` : 'Not recorded'} />
-            </div>
-            {hasSocketPhases && (
-              <div className="ev-metrics" style={{ marginBottom: 14 }}>
-                {metrics.averageDnsLookupMs != null && <Metric label="DNS lookup (avg)" value={displayMetric(metrics.averageDnsLookupMs, 'ms')} />}
-                {metrics.averageTcpConnectMs != null && <Metric label="TCP connect (avg)" value={displayMetric(metrics.averageTcpConnectMs, 'ms')} />}
-                {metrics.averageTlsHandshakeMs != null && <Metric label="TLS handshake (avg)" value={displayMetric(metrics.averageTlsHandshakeMs, 'ms')} />}
-                {metrics.averageTtfbMs != null && <Metric label="TTFB (avg)" value={displayMetric(metrics.averageTtfbMs, 'ms')} />}
-                {metrics.averageContentDownloadMs != null && <Metric label="Content download (avg)" value={displayMetric(metrics.averageContentDownloadMs, 'ms')} />}
-              </div>
-            )}
-            {failureEntries.length > 0 && (
-              <div className="ev-notice" role="status" style={{ marginBottom: 12 }}>
-                <strong>Failure categories:</strong>{' '}
-                {failureEntries.map(([cat, n]) => `${cat.replaceAll('_', ' ')} (${n})`).join(' · ')}
-              </div>
-            )}
-            <p className="ev-note" style={{ marginBottom: 12 }}>
-              {(() => {
-                const src = evidence.executionSource || task?.executionSource || 'node';
-                const runtime = src === 'cloud' ? 'NetShare Cloud' : (src === 'external' ? 'external probe' : 'Android');
-                return hasSocketPhases
-                  ? `Measures ${runtime} HTTP/socket timings (DNS, TCP, TLS, TTFB, download) — does not represent browser page load or Web Vitals.`
-                  : `Measures ${runtime} HTTP request timings — does not isolate DNS/TCP/TLS sockets separately or browser Web Vitals (LCP/CLS/INP).`;
-              })()}
-            </p>
-            {sampleCount >= 2 ? (
-              <>
-                {!metrics.percentilesMeaningful && (
-                  <p className="ev-note" style={{ marginBottom: 10 }}>
-                    Percentiles (p95/p99) require at least 5 repeated observations (currently {sampleCount}).
-                  </p>
-                )}
-                <EvidenceChart rows={rows} demo={isDemo} />
-                {metrics.ttfbSamples >= 2 && (
-                  <div style={{ marginTop: 14 }}>
-                    <EvidenceChart rows={rows} valueKey="ttfbMs" label="Time to first byte (TTFB)" demo={isDemo} />
-                  </div>
-                )}
-              </>
-            ) : (
-              <p className="ev-note">Trend charts and latency percentiles require at least 2 repeated requests (5+ for p95/p99).</p>
-            )}
-          </section>
-        );
-      })()}
+      {task.serviceType === 'performance_testing' && <PerformanceDetails task={task} evidence={evidence} demo={isDemo} />}
       {task.serviceType === 'accessibility_testing' && (() => {
         const latestAcc = [...rows].reverse().find(r => r.serviceEvidence)?.serviceEvidence || null;
         const a11ySummary = evidence.accessibilitySummary || {};
@@ -283,8 +204,8 @@ export function ResultEvidence({ task, evidence, hideSummaryStrip = false }) {
           </div>
         </details>
       </section>}
-      <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution history</h2><span>{rows.length} {isDemo ? 'sample' : 'recorded'} {rows.length === 1 ? 'run' : 'runs'}</span></div>{!rows.length ? <p>No individual execution records were stored for this result.</p> : <div className="ev-table-scroll"><table className="ev-table"><thead><tr><th>Run</th><th>Outcome</th><th>HTTP</th><th>Latency</th><th>TTFB</th><th>Bytes</th><th>Recorded time</th></tr></thead><tbody>{rows.map((row, index) => <tr key={index}><td>#{row.execution}</td><td><span className={`ps-badge ${row.success === true ? 'completed' : row.success === false ? 'failed' : ''}`}>{row.success === true ? 'Succeeded' : row.success === false ? 'Failed' : 'Unknown'}</span></td><td>{row.statusCode === 0 ? 'No response' : row.statusCode ?? 'Not recorded'}</td><td>{displayMetric(row.latencyMs, 'ms')}</td><td>{displayMetric(row.ttfbMs, 'ms')}</td><td>{displayMetric(row.responseSizeBytes)}</td><td>{displayDate(row.completedAt || row.startedAt)}</td></tr>)}</tbody></table></div>}</section>
-      {(Boolean(tun.samples) || rows.length > 0) && (
+      {!isPerformance && <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution history</h2><span>{rows.length} {isDemo ? 'sample' : 'recorded'} {rows.length === 1 ? 'run' : 'runs'}</span></div>{!rows.length ? <p>No individual execution records were stored for this result.</p> : <div className="ev-table-scroll"><table className="ev-table"><thead><tr><th>Run</th><th>Outcome</th><th>HTTP</th><th>Latency</th><th>TTFB</th><th>Bytes</th><th>Recorded time</th></tr></thead><tbody>{rows.map((row, index) => <tr key={index}><td>#{row.execution}</td><td><span className={`ps-badge ${row.success === true ? 'completed' : row.success === false ? 'failed' : ''}`}>{row.success === true ? 'Succeeded' : row.success === false ? 'Failed' : 'Unknown'}</span></td><td>{row.statusCode === 0 ? 'No response' : row.statusCode ?? 'Not recorded'}</td><td>{displayMetric(row.latencyMs, 'ms')}</td><td>{displayMetric(row.ttfbMs, 'ms')}</td><td>{displayMetric(row.responseSizeBytes)}</td><td>{displayDate(row.completedAt || row.startedAt)}</td></tr>)}</tbody></table></div>}</section>}
+      {!isPerformance && (Boolean(tun.samples) || rows.length > 0) && (
         <details className="ev-panel">
           <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13.5, color: 'var(--ps-text-secondary)' }}>Advanced network &amp; raw execution diagnostics</summary>
           <div style={{ marginTop: 12, display: 'grid', gap: 14 }}>

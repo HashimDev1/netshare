@@ -1,5 +1,7 @@
 import { Link } from "react-router-dom";
-import { AlertCircle, AlertTriangle, ArrowLeft, CheckCircle2, Clock, ExternalLink } from "lucide-react";
+import { ArrowLeft, ExternalLink } from "lucide-react";
+import ToneIcon from "./results/ToneIcon";
+import { normalizeTone, toneColor } from "./results/tones";
 import "./ServiceResultShell.css";
 
 /**
@@ -39,12 +41,9 @@ export default function ServiceResultShell({
   ],
   children,
 }) {
-  const renderStatusIcon = () => {
-    if (statusTone === "good") return <CheckCircle2 size={14} />;
-    if (statusTone === "bad") return <AlertCircle size={14} />;
-    if (statusTone === "warn") return <AlertTriangle size={14} />;
-    return <Clock size={14} />;
-  };
+  // KPI values stay in the inherited text colour unless they carry a real tone.
+  const kpiToneStyle = (tone) =>
+    normalizeTone(tone) === "neutral" ? undefined : { color: toneColor(tone) };
 
   const normalizedUrl = targetUrl || (
     typeof targetTitle === "string" && /^https?:\/\//i.test(targetTitle) ? targetTitle : null
@@ -74,8 +73,8 @@ export default function ServiceResultShell({
 
         <div className="ns-report-header-right">
           {statusLabel && (
-            <span className={`ns-report-status ${statusTone}`}>
-              {renderStatusIcon()}
+            <span className={`ns-report-status ${statusTone}`} style={{ color: toneColor(statusTone) }}>
+              <ToneIcon tone={statusTone} size={14} />
               <span>{statusLabel}</span>
             </span>
           )}
@@ -151,7 +150,7 @@ export default function ServiceResultShell({
               {metrics.slice(0, 4).map((m, idx) => (
                 <div key={idx} className="ns-report-kpi">
                   <span className="ns-report-kpi-label">{m.label}</span>
-                  <strong className={`ns-report-kpi-val ${m.tone || "neutral"}`}>
+                  <strong className={`ns-report-kpi-val ${m.tone || "neutral"}`} style={kpiToneStyle(m.tone)}>
                     {m.value}
                   </strong>
                 </div>
