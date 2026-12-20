@@ -1,8 +1,8 @@
 /* SslMonitorDetails styles (Track B, see docs/polish/OWNERSHIP.md). Tokens only (--ps-*). */
 .rp-ssl-page {
   width: 100%;
-  max-width: 1400px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   padding: 20px 24px 40px;
   color: var(--ps-text-primary);
 }
