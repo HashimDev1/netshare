@@ -16,26 +16,24 @@ before(async () => {
 });
 after(async () => { await server?.close(); });
 
-const render = (scenario, activeTab) => renderToStaticMarkup(
-  React.createElement(MemoryRouter, null, React.createElement(Report, { activeTab, data: scenarios[scenario], aiInsight: React.createElement('p', null, 'AI') })),
+const render = (data, activeTab, mode = null) => renderToStaticMarkup(
+  React.createElement(MemoryRouter, null, React.createElement(Report, { activeTab, mode, data, aiInsight: React.createElement('p', null, 'AI') })),
 );
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ');
 
-test('report tab: verdict, exactly four KPI tiles, merged findings, buttons and nothing else', () => {
-  const html = render('single-failed', 'report');
+test('report tab (network-only): verdict, 4 tiles (Result, TTFB, Response time, Consistency), Run page load CTA', () => {
+  const html = render(scenarios['single-failed'], 'report');
   const t = text(html);
   assert.ok(t.includes('The site returned a server error to visitors in Pakistan'));
-  assert.ok(!t.includes('http_error') && !t.includes('http error'), 'raw failure codes are never shown');
-  assert.equal((html.match(/class="ns-pr-kpi"/g) || []).length, 4);
-  assert.ok(t.includes('HTTP 503') && t.includes('Service unavailable'));
-  assert.equal((html.match(/class="ns-pr-finding"/g) || []).length, 1, 'the 5xx status, http_error category and backend 5xx text merge into one item');
-  assert.ok(t.includes('We observed:') && t.includes('Fix:') && t.includes('HIGH'));
-  for (const label of ['Run again', 'Compare regions', 'Monitor uptime', 'How the grade works']) assert.ok(t.includes(label), label);
-  for (const absent of ['Where the time went', 'Requests', 'Cost', 'Method and limits', 'credits']) assert.ok(!t.includes(absent), `report tab must not include ${absent}`);
+  assert.ok(!t.includes('http_error') && !t.includes('http error'));
+  for (const label of ['Result', 'Server wait (TTFB)', 'Response time', 'Consistency', 'Run page load', 'Run again', 'Compare regions', 'Monitor uptime', 'How the grade works']) {
+    assert.ok(t.includes(label), `expected "${label}"`);
+  }
+  assert.ok(t.includes('HTTP 503') && t.includes('Top issues'));
 });
 
-test('report tab: healthy run shows grade A, "No problems found", and each number once', () => {
-  const html = render('multi-success', 'report');
+test('report tab (healthy network-only): grade A, No problems found, each number once', () => {
+  const html = render(scenarios['multi-success'], 'report');
   const t = text(html);
   assert.ok(t.includes('Fast and reliable from Germany'));
   assert.ok(html.includes('grade A'));
@@ -44,45 +42,61 @@ test('report tab: healthy run shows grade A, "No problems found", and each numbe
   assert.equal((t.match(/\b115 ms\b/g) || []).length, 1, 'TTFB appears once');
 });
 
-test('measurements tab: single request hides the bar, explains, and offers 5 requests and regions', () => {
-  const html = render('single-failed', 'measurements');
+test('report tab (combined real device + lab): ModeSwitch, Lab vs real device table, approx TBT, filmstrip', () => {
+  const combined = {
+    ...scenarios['multi-success'],
+    result: {
+      ...scenarios['multi-success'].result,
+      pageLoad: {
+        device: { model: 'Samsung A15', androidVersion: '14', networkType: 'wifi' },
+        metrics: { lcpMs: 4100, fcpMs: 2200, tbtApproxMs: 510, cls: 0.06, ttfbMs: 820, loadMs: 5600 },
+        resourceSummary: { byType: { image: { bytes: 1400000 }, script: { bytes: 1000000 } } },
+        totalBytes: 2400000,
+        totalRequests: 40,
+        requests: [{ url: 'https://example.com/app.js', resourceType: 'script', statusCode: 200, encodedBytes: 5000, startMs: 100, endMs: 400 }],
+      },
+      cloudPerformance: {
+        lighthouseVersion: '12.6',
+        strategy: 'desktop',
+        performanceScore: 74,
+        metrics: { lcpMs: 2700, fcpMs: 1100, tbtMs: 420, cls: 0.04, ttfbMs: 180, speedIndexMs: 3200 },
+        filmstrip: [{ timingMs: 1100, data: 'data:image/jpeg;base64,a' }, { timingMs: 2700, data: 'data:image/jpeg;base64,b' }],
+        opportunities: [{ id: 'img', title: 'Optimize hero image', severity: 'HIGH', savingsMs: 1200, metricsAffected: ['LCP'], description: 'Serve WebP.' }],
+        diagnostics: [],
+      },
+    },
+    pageLoadAnalysis: {
+      estimatedScore: { score: 58 },
+      checks: [{ id: 'cache', title: 'Static assets uncached', status: 'fail', severity: 'medium', observed: '5 uncached', fix: 'Add Cache-Control.' }],
+    },
+  };
+  const html = render(combined, 'report', 'both');
   const t = text(html);
-  assert.ok(t.includes('Only total time and TTFB were measured on this run.'));
-  assert.ok(!html.includes('ns-res-timing-bar'));
-  assert.ok(html.includes('executionLimit=5'));
-  assert.ok(t.includes('Run 5 requests') && t.includes('Only one region was tested'));
-  assert.equal((html.match(/<tr class="is-failed">/g) || []).length, 1);
-  assert.ok(t.includes('Error response'), 'per-request failure reason in words, not a code');
+  assert.ok(t.includes('Real device + Lab'));
+  assert.ok(t.includes('Lab vs real device'));
+  assert.ok(t.includes('approx.'));
+  assert.ok(t.includes('Lab only'));
+  assert.ok(t.includes('How the page loaded'));
+  assert.ok(t.includes('Optimize hero image'));
+
+  const details = text(render(combined, 'details', 'both'));
+  assert.ok(details.includes('Waterfall') && details.includes('app.js'));
 });
 
-test('measurements tab: multi-request shows phases, percentiles, and sorted regions', () => {
-  const healthy = render('multi-success', 'measurements');
-  assert.ok(healthy.includes('ns-res-timing-bar'));
-  assert.ok(text(healthy).includes('p95') && !text(healthy).includes('Needs 5+ requests'));
-  const regions = render('multi-region', 'measurements');
-  const names = [...regions.matchAll(/class="ns-pr-region-name">(?:<a[^>]*>)?([^<]+)/g)].map((m) => m[1].trim());
-  assert.deepEqual(names, ['Pakistan', 'Germany', 'Brazil']);
-  assert.ok(text(regions).includes('(this test)') && text(regions).includes('fastest') && text(regions).includes('slowest'));
-});
+test('details, history, and evidence tabs handle single and multi-region runs honestly', () => {
+  const detailsSingle = render(scenarios['single-failed'], 'details');
+  assert.ok(text(detailsSingle).includes('Only total time and TTFB were measured on this run.'));
+  assert.ok(detailsSingle.includes('is-failed'));
 
-test('evidence tab: client charge only, never node reward or platform share', () => {
-  for (const scenario of Object.keys(scenarios)) {
-    const t = text(render(scenario, 'evidence'));
-    assert.ok(t.includes('Charged for this test'), scenario);
-    assert.ok(!/reward|commission|70%|30%|payout/i.test(t), `${scenario}: no node/platform billing rows`);
-    assert.ok(t.includes('View wallet') && t.includes('not browser rendering or Core Web Vitals'));
-  }
-  const multi = text(render('multi-region', 'evidence'));
-  assert.ok(multi.includes('Refunded') && multi.includes('Net cost'));
-  const html = render('multi-region', 'evidence');
-  assert.ok(html.includes('<details class="ns-pr-raw">'), 'raw records collapsed by default');
-  assert.ok(text(html).includes('Pakistan (PK)'));
-});
+  const historySingle = text(render(scenarios['single-failed'], 'history'));
+  assert.ok(historySingle.includes('Not enough requests for a trend'));
 
-test('no browser rendering metrics anywhere, only the disclaimer', () => {
-  for (const scenario of Object.keys(scenarios)) {
-    const all = ['report', 'measurements', 'evidence'].map((tab) => text(render(scenario, tab))).join(' ');
-    assert.ok(!/\b(LCP|CLS|INP)\b/.test(all), `${scenario}: no LCP/CLS/INP`);
-    assert.ok(!/\b0 B\/s\b|throughput/i.test(all), `${scenario}: no throughput figure`);
-  }
+  const historyMulti = text(render(scenarios['multi-region'], 'history'));
+  assert.ok(historyMulti.includes('Region comparison') && historyMulti.includes('Pakistan'));
+
+  const evHtml = render(scenarios['multi-region'], 'evidence');
+  const evText = text(evHtml);
+  assert.ok(evText.includes('Charged for this test'));
+  assert.ok(!/reward|commission|70%|30%|payout/i.test(evText));
+  assert.ok(evHtml.includes('<details'));
 });

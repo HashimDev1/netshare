@@ -2,9 +2,12 @@
  * Pure helpers for the performance_testing report (no React, no I/O).
  *
  * Inputs are only what GET /tasks/:id returns (evidence.metrics, evidence.executions,
- * performanceAnalysis, groupComparison, billing). Rules:
+ * performanceAnalysis, groupComparison, billing, result.pageLoad, pageLoadAnalysis,
+ * result.cloudPerformance, performanceHistory). Rules:
  *   - Missing values stay null and render as "Not measured"; never 0.
- *   - NetShare measures HTTP/socket timings, not browser rendering: no LCP/CLS/INP.
+ *   - Browser metrics (LCP/FCP/TBT/CLS/Speed Index) are shown ONLY when measured by
+ *     a real-device page-load run or Google Lighthouse / PageSpeed Insights lab run.
+ *   - Real-device TBT is always marked as "approx." (estimated from WebView Long Tasks).
  *   - Raw backend codes (e.g. "http_error") are never shown; they map to words here.
  */
 import { NOT_MEASURED, formatMs, isMeasured, summarizeSeries } from './resultScoring.js';
@@ -34,12 +37,6 @@ export const describeHttpStatus = (code) => {
   return 'Informational';
 };
 
-/**
- * evidence.metrics.failureBreakdown keys (node evidence + cloud classification)
- * mapped to words (a sentence title, a short per-request `row` label), a fix, and a
- * de-duplication cause. Unknown keys fall back to a
- * generic phrase: the raw key is never displayed.
- */
 export const FAILURE_WORDS = Object.freeze({
   timeout: { cause: 'timeout', row: 'Timed out', title: 'Requests timed out', verb: 'timed out', fix: 'Check how long the server takes under load, and any firewall or rate limit that may drop requests.' },
   dns_failure: { cause: 'dns', row: 'DNS lookup failed', title: 'The domain name could not be resolved', verb: 'failed at the DNS lookup', fix: 'Check the DNS records for this domain and that they have propagated to this region.' },
@@ -63,27 +60,90 @@ const topFailure = (breakdown) => {
   return entries.length ? describeFailureCategory(entries[0][0]) : null;
 };
 
-// ── Grade ──────────────────────────────────────────────────────────────────────
+// ── Google Web Vitals thresholds ───────────────────────────────────────────────
 
-/**
- * Response grade rules (shown on the page under "How the grade works"):
- *   null  no request was recorded (or the needed values were not measured)
- *   F     success rate under 50%, or the server returned any 5xx status
- *   D     success rate under 90%, or the server returned a 4xx status
- *   else  by server wait (TTFB): median when 2+ samples, otherwise the single /
- *         average value: A < 200 ms, B < 500 ms, C < 1000 ms, D otherwise.
- */
+export const GOOGLE_THRESHOLDS = Object.freeze({
+  lcpMs: { label: 'Largest Contentful Paint (LCP)', shortLabel: 'LCP', good: 2500, warn: 4000, goodText: '2.5 s', format: 's' },
+  fcpMs: { label: 'First Contentful Paint (FCP)', shortLabel: 'FCP', good: 1800, warn: 3000, goodText: '1.8 s', format: 's' },
+  tbtMs: { label: 'Total Blocking Time (TBT)', shortLabel: 'TBT', good: 200, warn: 600, goodText: '200 ms', format: 'ms' },
+  cls: { label: 'Cumulative Layout Shift (CLS)', shortLabel: 'CLS', good: 0.1, warn: 0.25, goodText: '0.1', format: 'cls' },
+  ttfbMs: { label: 'Server wait (TTFB)', shortLabel: 'TTFB', good: 800, warn: 1800, goodText: '800 ms', format: 'ms' },
+  speedIndexMs: { label: 'Speed Index', shortLabel: 'Speed Index', good: 3400, warn: 5800, goodText: '3.4 s', format: 's' },
+});
+
+export const toneForVital = (key, value) => {
+  const v = nonNegative(value);
+  const t = GOOGLE_THRESHOLDS[key];
+  if (v === null || !t) return 'neutral';
+  if (v <= t.good) return 'good';
+  if (v <= t.warn) return 'warn';
+  return 'bad';
+};
+
+export const formatVital = (key, value, { approx = false } = {}) => {
+  const v = nonNegative(value);
+  if (v === null) return NOT_MEASURED;
+  const t = GOOGLE_THRESHOLDS[key];
+  const prefix = approx ? '~' : '';
+  if (!t || t.format === 'ms') return `${prefix}${Math.round(v).toLocaleString('en-US')} ms`;
+  if (t.format === 's') return `${prefix}${(v / 1000).toFixed(1)} s`;
+  if (t.format === 'cls') return `${prefix}${Number(v.toFixed(3))}`;
+  return `${prefix}${v}`;
+};
+
+export const formatBytesCompact = (bytes) => {
+  const v = nonNegative(bytes);
+  if (v === null) return NOT_MEASURED;
+  if (v < 1024) return `${Math.round(v)} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${(v / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+export const gradeFromScore = (score) => {
+  if (!isMeasured(score) || score < 0 || score > 100) return null;
+  if (score >= 90) return 'A';
+  if (score >= 80) return 'B';
+  if (score >= 50) return 'C';
+  if (score >= 25) return 'D';
+  return 'F';
+};
+
+export const performanceArtifactPath = (taskId, artifactId) => {
+  if (!/^[a-f\d]{24}$/i.test(String(taskId || '')) || !/^[a-f0-9]{32}$/.test(String(artifactId || ''))) {
+    return null;
+  }
+  return `/tasks/${encodeURIComponent(String(taskId))}/browser-artifacts/${encodeURIComponent(String(artifactId))}`;
+};
+
+// ── Mode detection (show ONLY modes this task actually has data for) ───────────
+
+export const detectAvailableModes = (data) => {
+  const pageLoad = data?.result?.pageLoad || null;
+  const cloudPerf = data?.result?.cloudPerformance || null;
+  const executions = Array.isArray(data?.evidence?.executions) ? data.evidence.executions : [];
+  const hasDev = Boolean(pageLoad && typeof pageLoad === 'object');
+  const hasLab = Boolean(cloudPerf && typeof cloudPerf === 'object');
+  const hasSocketPhases = executions.some(
+    (r) => nonNegative(r?.dnsLookupMs) !== null || nonNegative(r?.tcpConnectMs) !== null || nonNegative(r?.tlsHandshakeMs) !== null
+  );
+  const hasNet = (!hasDev && !hasLab && executions.length > 0) || hasSocketPhases;
+
+  const modes = [];
+  if (hasDev && hasLab) modes.push({ id: 'both', label: 'Real device + Lab' });
+  if (hasDev) modes.push({ id: 'dev', label: 'Real device' });
+  if (hasLab) modes.push({ id: 'lab', label: 'Lab (cloud)' });
+  if (hasNet) modes.push({ id: 'net', label: 'Network only' });
+  return modes;
+};
+
+// ── Grade (network-only runs) ──────────────────────────────────────────────────
+
 export const GRADE_RULES = Object.freeze([
   'F: fewer than half of requests succeeded, or the server returned a 5xx error.',
   'D: fewer than 9 in 10 requests succeeded, or the server returned a 4xx error.',
   'Otherwise graded by server wait (TTFB): A under 200 ms · B under 500 ms · C under 1000 ms · D 1000 ms or more.',
 ]);
 
-/**
- * @param {object} metrics evidence.metrics, optionally with medianTtfbMs (see withMedianTtfb)
- * @param {number|null} httpStatus evidence.httpStatus
- * @returns {{ grade: 'A'|'B'|'C'|'D'|'F'|null, basis: string }}
- */
 export const gradePerformance = (metrics = {}, httpStatus = null) => {
   const m = metrics && typeof metrics === 'object' ? metrics : {};
   const recorded = Number.isInteger(m.recordedExecutions) ? m.recordedExecutions : 0;
@@ -105,10 +165,6 @@ export const gradePerformance = (metrics = {}, httpStatus = null) => {
 
 export const GRADE_TONE = Object.freeze({ A: 'good', B: 'good', C: 'warn', D: 'bad', F: 'bad' });
 
-/**
- * Server-wait value used for grading and the TTFB tile: median of per-request
- * TTFB when 2+ were measured, the single value when 1, else the API average.
- */
 export const resolveTtfb = (metrics = {}, executions = []) => {
   const series = summarizeSeries(Array.isArray(executions) ? executions.map((r) => r?.ttfbMs) : []);
   if (series.count >= 2) return { value: series.median, basis: 'median', samples: series.count };
@@ -117,7 +173,6 @@ export const resolveTtfb = (metrics = {}, executions = []) => {
   return avg === null ? { value: null, basis: null, samples: 0 } : { value: avg, basis: 'average', samples: Number(metrics?.ttfbSamples) || 0 };
 };
 
-/** metrics + medianTtfbMs (when 2+ TTFB samples), so gradePerformance can use the median. */
 export const withMedianTtfb = (metrics = {}, executions = []) => {
   const t = resolveTtfb(metrics, executions);
   return { ...(metrics || {}), medianTtfbMs: t.basis === 'median' || t.basis === 'single' ? t.value : null };
@@ -125,11 +180,6 @@ export const withMedianTtfb = (metrics = {}, executions = []) => {
 
 // ── Verdict ────────────────────────────────────────────────────────────────────
 
-/**
- * performanceAnalysis.conclusion is used only if it reads as plain English for a
- * client: no raw snake_case codes, no placeholder words, and no digits (numbers are
- * shown once, in the KPI tiles, so the headline does not repeat them).
- */
 export const isPlainEnglishConclusion = (text) =>
   typeof text === 'string'
   && text.trim().length >= 10
@@ -138,9 +188,6 @@ export const isPlainEnglishConclusion = (text) =>
   && !/\b(N\/A|undefined|null|NaN)\b/.test(text)
   && !/\d/.test(text);
 
-/**
- * @returns {{ headline: string, explanation: string, tone: string, usedConclusion: boolean }}
- */
 export const buildVerdict = ({ metrics = {}, httpStatus = null, grade = null, conclusion = null, region = null, taskStatus = null } = {}) => {
   const m = metrics || {};
   const place = region || 'the tested region';
@@ -189,6 +236,99 @@ export const buildVerdict = ({ metrics = {}, httpStatus = null, grade = null, co
     return { headline: conclusion.trim(), explanation, tone, usedConclusion: true };
   }
   return { headline, explanation, tone, usedConclusion: false };
+};
+
+export const buildBrowserVerdict = ({ mode, pageLoad, pageLoadAnalysis, cloudPerformance, locationLabel }) => {
+  const devScore = pageLoadAnalysis?.estimatedScore?.score ?? null;
+  const labScore = isMeasured(cloudPerformance?.performanceScore) ? cloudPerformance.performanceScore : null;
+  const score = mode === 'lab' ? labScore : (devScore ?? labScore);
+  const grade = gradeFromScore(score);
+  const tone = grade ? GRADE_TONE[grade] : 'neutral';
+  const place = locationLabel || 'the tested region';
+
+  if (mode === 'both') {
+    const devLcp = nonNegative(pageLoad?.metrics?.lcpMs);
+    const labLcp = nonNegative(cloudPerformance?.metrics?.lcpMs);
+    let headline = `Real-device and lab results compared from ${place}`;
+    let explanation = 'Compare how the page behaves on an actual phone versus Google’s lab test.';
+    if (devLcp !== null && labLcp !== null) {
+      const diff = devLcp - labLcp;
+      if (diff >= 500) {
+        headline = `Slower for real visitors in ${place} than the lab test suggests`;
+        explanation = `Main content appeared ${(diff / 1000).toFixed(1)} s later on the real device than in the cloud lab test.`;
+      } else if (diff <= -500) {
+        headline = `Faster on the real device in ${place} than in the lab test`;
+        explanation = `Main content appeared ${(Math.abs(diff) / 1000).toFixed(1)} s sooner on the real device than in the cloud lab test.`;
+      } else {
+        headline = `Real-device and lab loading times are similar from ${place}`;
+        explanation = 'The real phone and the cloud lab test observed closely matched main-content timing.';
+      }
+    }
+    return { grade, score, tone, headline, explanation };
+  }
+
+  if (mode === 'dev') {
+    const lcpTone = toneForVital('lcpMs', pageLoad?.metrics?.lcpMs);
+    const headline = lcpTone === 'good'
+      ? `Main content loaded quickly on a real device in ${place}`
+      : lcpTone === 'bad'
+        ? `Main content loaded slowly on a real device in ${place}`
+        : `Page load measured on a real device in ${place}`;
+    return {
+      grade,
+      score,
+      tone,
+      headline,
+      explanation: score !== null
+        ? 'Estimated score using Lighthouse’s published mobile formula from on-device timings.'
+        : 'On-device browser timings were recorded, but not enough paint metrics were present for a score.',
+    };
+  }
+
+  // lab
+  const lcpTone = toneForVital('lcpMs', cloudPerformance?.metrics?.lcpMs);
+  const strategy = cloudPerformance?.strategy ? `${cloudPerformance.strategy} ` : '';
+  const headline = lcpTone === 'good'
+    ? `Lab ${strategy}test loaded quickly`
+    : lcpTone === 'bad'
+      ? `Lab ${strategy}test loaded slowly`
+      : `Lab ${strategy}test completed`;
+  return {
+    grade,
+    score,
+    tone,
+    headline,
+    explanation: 'Measured by Lighthouse in Google’s cloud environment.',
+  };
+};
+
+// ── Lab vs real device comparison table ────────────────────────────────────────
+
+export const buildComparisonRows = ({ pageLoad = null, cloudPerformance = null } = {}) => {
+  const dev = pageLoad?.metrics || {};
+  const lab = cloudPerformance?.metrics || {};
+  const rows = [
+    { key: 'lcpMs', lab: lab.lcpMs, dev: dev.lcpMs },
+    { key: 'fcpMs', lab: lab.fcpMs, dev: dev.fcpMs },
+    { key: 'tbtMs', lab: lab.tbtMs, dev: dev.tbtApproxMs, devApprox: true },
+    { key: 'cls', lab: lab.cls, dev: dev.cls },
+    { key: 'ttfbMs', lab: lab.ttfbMs, dev: dev.ttfbMs },
+    { key: 'speedIndexMs', lab: lab.speedIndexMs, dev: null, labOnly: true },
+  ];
+  return rows.map((row) => {
+    const meta = GOOGLE_THRESHOLDS[row.key];
+    return {
+      key: row.key,
+      label: meta.label,
+      goodText: meta.goodText,
+      labDisplay: formatVital(row.key, row.lab),
+      labTone: toneForVital(row.key, row.lab),
+      devDisplay: row.labOnly ? 'Lab only' : formatVital(row.key, row.dev, { approx: row.devApprox }),
+      devTone: row.labOnly ? 'neutral' : toneForVital(row.key, row.dev),
+      devApprox: Boolean(row.devApprox && nonNegative(row.dev) !== null),
+      labOnly: Boolean(row.labOnly),
+    };
+  });
 };
 
 // ── KPI tiles (exactly four) ───────────────────────────────────────────────────
@@ -241,16 +381,203 @@ export const buildKpiTiles = ({ metrics = {}, httpStatus = null, executions = []
   return [result, successTile, response, ttfbTile];
 };
 
+/** 4 KPI tiles for single-mode Real-device (`dev`) or Lab (`lab`). */
+export const buildVitalKpiTiles = ({ mode, pageLoad = null, cloudPerformance = null } = {}) => {
+  const isDev = mode === 'dev';
+  const m = isDev ? (pageLoad?.metrics || {}) : (cloudPerformance?.metrics || {});
+  const tbtRaw = isDev ? m.tbtApproxMs : m.tbtMs;
+  return [
+    {
+      id: 'lcp',
+      label: 'LCP',
+      value: nonNegative(m.lcpMs) !== null ? formatVital('lcpMs', m.lcpMs) : null,
+      hint: `Good under ${GOOGLE_THRESHOLDS.lcpMs.goodText}`,
+      tone: toneForVital('lcpMs', m.lcpMs),
+    },
+    {
+      id: 'fcp',
+      label: 'FCP',
+      value: nonNegative(m.fcpMs) !== null ? formatVital('fcpMs', m.fcpMs) : null,
+      hint: `Good under ${GOOGLE_THRESHOLDS.fcpMs.goodText}`,
+      tone: toneForVital('fcpMs', m.fcpMs),
+    },
+    {
+      id: 'tbt',
+      label: 'TBT',
+      value: nonNegative(tbtRaw) !== null ? formatVital('tbtMs', tbtRaw, { approx: isDev }) : null,
+      hint: isDev && nonNegative(tbtRaw) !== null ? `approx. · Good under ${GOOGLE_THRESHOLDS.tbtMs.goodText}` : `Good under ${GOOGLE_THRESHOLDS.tbtMs.goodText}`,
+      tone: toneForVital('tbtMs', tbtRaw),
+    },
+    {
+      id: 'cls',
+      label: 'CLS',
+      value: nonNegative(m.cls) !== null ? formatVital('cls', m.cls) : null,
+      hint: `Good under ${GOOGLE_THRESHOLDS.cls.goodText}`,
+      tone: toneForVital('cls', m.cls),
+    },
+  ];
+};
+
+/** 4 KPI tiles matching the network-only mock-up: Result, TTFB, Response time, Consistency. */
+export const buildNetworkOnlyKpiTiles = ({ metrics = {}, httpStatus = null, executions = [] } = {}) => {
+  const m = metrics || {};
+  const recorded = Number.isInteger(m.recordedExecutions) ? m.recordedExecutions : 0;
+  const status = isMeasured(httpStatus) && httpStatus > 0 ? httpStatus : null;
+  const failure = topFailure(m.failureBreakdown);
+  const ttfb = resolveTtfb(m, executions);
+  const samples = Number.isInteger(m.latencySamples) ? m.latencySamples : 0;
+  const responseMs = samples >= 2 ? nonNegative(m.medianLatencyMs) : nonNegative(m.averageLatencyMs);
+  const consistency = isMeasured(m.consistencyScorePercent) ? m.consistencyScorePercent : null;
+
+  return [
+    {
+      id: 'result',
+      label: 'Result',
+      value: recorded <= 0 ? null : status !== null ? `HTTP ${status}` : 'No response',
+      hint: recorded <= 0
+        ? 'No request recorded'
+        : Number.isInteger(m.successfulExecutions)
+          ? `${m.successfulExecutions} of ${plural(recorded, 'request')} succeeded`
+          : (failure ? failure.title : describeHttpStatus(status)),
+      tone: recorded <= 0 ? 'neutral' : status !== null && status < 400 ? 'good' : 'bad',
+    },
+    {
+      id: 'ttfb',
+      label: 'Server wait (TTFB)',
+      value: ttfb.value !== null ? formatMs(ttfb.value) : null,
+      hint: ttfb.value === null ? 'Not recorded on this run' : ttfb.basis === 'median' ? `Median of ${ttfb.samples}` : ttfb.basis === 'single' ? 'Single request' : 'Average',
+      tone: toneForVital('ttfbMs', ttfb.value),
+    },
+    {
+      id: 'response',
+      label: 'Response time',
+      value: responseMs !== null ? formatMs(responseMs) : null,
+      hint: samples >= 2 ? `Median of ${samples}` : samples === 1 ? 'Single request' : 'No completed request',
+      tone: 'neutral',
+    },
+    {
+      id: 'consistency',
+      label: 'Consistency',
+      value: consistency !== null ? `${consistency}%` : null,
+      hint: consistency === null ? 'Needs 2+ requests' : consistency >= 80 ? 'Low variation' : consistency >= 60 ? 'Moderate variation' : 'High variation',
+      tone: consistency === null ? 'neutral' : consistency >= 80 ? 'good' : consistency >= 60 ? 'warn' : 'bad',
+    },
+  ];
+};
+
+// ── Resource breakdown StackedBar ──────────────────────────────────────────────
+
+const RESOURCE_META = [
+  { key: 'image', label: 'Images', color: 'var(--ps-purple)' },
+  { key: 'script', label: 'JS', color: 'var(--ps-amber)' },
+  { key: 'stylesheet', label: 'CSS', color: 'var(--ps-cyan)' },
+  { key: 'font', label: 'Fonts', color: 'color-mix(in srgb, var(--ps-cyan) 55%, var(--ps-purple))' },
+  { key: 'document', label: 'HTML', color: 'var(--ps-emerald)' },
+  { key: 'other', label: 'Other', color: 'var(--ps-text-muted)' },
+];
+
+const normalizeResourceTypeKey = (raw) => {
+  const s = String(raw || '').toLowerCase();
+  if (s === 'image') return 'image';
+  if (s === 'script') return 'script';
+  if (s === 'stylesheet') return 'stylesheet';
+  if (s === 'font') return 'font';
+  if (s === 'document') return 'document';
+  return 'other';
+};
+
+export const buildResourceSegments = ({ mode, pageLoad = null, cloudPerformance = null } = {}) => {
+  const buckets = new Map();
+  let totalBytes = null;
+  let totalRequests = null;
+
+  const useDev = (mode === 'dev' || mode === 'both') && pageLoad?.resourceSummary?.byType;
+  if (useDev) {
+    for (const [rawType, entry] of Object.entries(pageLoad.resourceSummary.byType)) {
+      const k = normalizeResourceTypeKey(rawType);
+      const b = nonNegative(entry?.bytes);
+      if (b !== null) buckets.set(k, (buckets.get(k) || 0) + b);
+    }
+    totalBytes = nonNegative(pageLoad.totalBytes);
+    totalRequests = nonNegative(pageLoad.totalRequests);
+  } else if (Array.isArray(cloudPerformance?.resourceSummary) && cloudPerformance.resourceSummary.length > 0) {
+    for (const row of cloudPerformance.resourceSummary) {
+      const k = normalizeResourceTypeKey(row?.resourceType);
+      const b = nonNegative(row?.transferSize);
+      if (b !== null) buckets.set(k, (buckets.get(k) || 0) + b);
+    }
+    totalBytes = nonNegative(cloudPerformance.totalBytes);
+    totalRequests = nonNegative(cloudPerformance.totalRequests);
+  }
+
+  const segments = RESOURCE_META
+    .map((m) => ({ key: m.key, label: m.label, value: buckets.has(m.key) ? buckets.get(m.key) : null, color: m.color }))
+    .filter((s) => s.value !== null && s.value > 0);
+  return { segments, totalBytes, totalRequests };
+};
+
+// ── Filmstrip ──────────────────────────────────────────────────────────────────
+
+const nearestFrameIndex = (frames, targetMs) => {
+  if (!isMeasured(targetMs) || !frames.length) return -1;
+  let best = -1;
+  let bestDist = Infinity;
+  frames.forEach((f, idx) => {
+    if (!isMeasured(f.timingMs)) return;
+    const dist = Math.abs(f.timingMs - targetMs);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = idx;
+    }
+  });
+  return best;
+};
+
+export const buildFilmstripFrames = ({ mode, pageLoad = null, cloudPerformance = null } = {}) => {
+  const useDev = (mode === 'dev' || mode === 'both') && Array.isArray(pageLoad?.filmstrip) && pageLoad.filmstrip.length > 0;
+  const source = useDev ? 'dev' : (Array.isArray(cloudPerformance?.filmstrip) && cloudPerformance.filmstrip.length > 0 ? 'lab' : null);
+  if (!source) return { source: null, sourceLabel: null, frames: [] };
+
+  const raw = source === 'dev' ? pageLoad.filmstrip : cloudPerformance.filmstrip;
+  const metrics = source === 'dev' ? (pageLoad.metrics || {}) : (cloudPerformance.metrics || {});
+  const frames = raw.map((f, idx) => ({
+    key: f.artifactId || `frame-${idx}`,
+    timingMs: nonNegative(f.timingMs),
+    dataUri: typeof f.data === 'string' ? f.data : null,
+    artifactId: typeof f.artifactId === 'string' ? f.artifactId : null,
+    contentType: f.contentType || null,
+    sizeBytes: nonNegative(f.sizeBytes),
+    milestones: [],
+  }));
+
+  const fcpIdx = nearestFrameIndex(frames, metrics.fcpMs);
+  const lcpIdx = nearestFrameIndex(frames, metrics.lcpMs);
+  const loadIdx = nearestFrameIndex(frames, source === 'dev' ? metrics.loadMs : metrics.ttiMs);
+  if (fcpIdx >= 0) frames[fcpIdx].milestones.push('FCP');
+  if (lcpIdx >= 0) frames[lcpIdx].milestones.push('LCP');
+  if (loadIdx >= 0) frames[loadIdx].milestones.push('loaded');
+
+  const annotated = frames.map((f) => {
+    const timeText = f.timingMs !== null ? `${(f.timingMs / 1000).toFixed(1)} s` : null;
+    const msText = f.milestones.join(' · ');
+    return {
+      ...f,
+      label: [timeText, msText].filter(Boolean).join(' · ') || 'Frame',
+    };
+  });
+
+  return {
+    source,
+    sourceLabel: source === 'dev' ? 'Real device' : 'Lab',
+    frames: annotated,
+  };
+};
+
 // ── Findings: rule-based + backend analysis, merged and de-duplicated ─────────
 
 export const FINDING_RULES = Object.freeze({ slowTtfbMs: 600, verySlowTtfbMs: 1200, slowTlsMs: 300, lowConsistencyPercent: 75 });
 const SEVERITY_RANK = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
-/**
- * Classifies backend performanceAnalysis text into a cause. 'restatement' means the
- * text only repeats measurements already shown on the page; 'next-step' duplicates the
- * Run again / Compare regions / Monitor uptime buttons. Both are dropped.
- */
 export const classifyAnalysisText = (text) => {
   const t = String(text || '');
   if (/^(Measured \d|Single execution latency|Measured timing phases|Observed failures)/i.test(t)) return 'restatement';
@@ -262,10 +589,6 @@ export const classifyAnalysisText = (text) => {
   return null;
 };
 
-/**
- * @returns {Array<{ cause, severity: 'HIGH'|'MEDIUM'|'LOW', title, observed: string|null, fix }>}
- *   sorted HIGH → LOW, at most one item per cause.
- */
 export const buildPerformanceFindings = ({ metrics = {}, httpStatus = null, executions = [], performanceAnalysis = null } = {}) => {
   const m = metrics || {};
   const R = FINDING_RULES;
@@ -331,7 +654,7 @@ export const buildPerformanceFindings = ({ metrics = {}, httpStatus = null, exec
   for (const text of texts) {
     const cause = classifyAnalysisText(text);
     if (cause === 'restatement' || cause === 'next-step') continue;
-    if (cause && items.some((i) => i.cause === cause)) continue; // same cause already covered
+    if (cause && items.some((i) => i.cause === cause)) continue;
     if (cause === 'slow-server' && ttfb !== null) {
       items.push({ cause, severity: 'MEDIUM', title: 'Most of the response time is server wait', observed: `Server wait (TTFB) was ${formatMs(ttfb)}.`, fix: 'Cache pages at the server or a CDN, and look for slow database queries or backend calls.' });
     } else if (!/[a-z]+_[a-z_]+/i.test(text)) {
@@ -347,13 +670,139 @@ export const buildPerformanceFindings = ({ metrics = {}, httpStatus = null, exec
     .filter((item) => (seen.has(item.cause) ? false : seen.add(item.cause)));
 };
 
-// ── Measurements ───────────────────────────────────────────────────────────────
+const normSev = (s) => {
+  const up = String(s || '').toUpperCase();
+  if (up === 'HIGH' || up === 'CRITICAL') return 'high';
+  if (up === 'MED' || up === 'MEDIUM' || up === 'MODERATE') return 'medium';
+  return 'low';
+};
 
-/**
- * Phases for the "Where the time went" bar. The backend's TTFB is measured from the
- * start of the request (it includes DNS/TCP/TLS), so server wait = TTFB − measured
- * connection phases; a negative result is left unmeasured, never clamped.
- */
+/** Unified IssueList items across Lab, Real-device, and Network-only modes. */
+export const buildUnifiedIssues = ({
+  mode,
+  pageLoadAnalysis = null,
+  cloudPerformance = null,
+  metrics = {},
+  httpStatus = null,
+  executions = [],
+  performanceAnalysis = null,
+} = {}) => {
+  if (mode === 'net') {
+    return buildPerformanceFindings({ metrics, httpStatus, executions, performanceAnalysis }).map((f) => ({
+      id: f.cause,
+      severity: normSev(f.severity),
+      title: f.title,
+      tags: f.cause === 'slow-server' ? ['TTFB'] : f.cause === 'slow-tls' ? ['TLS'] : [],
+      observed: f.observed,
+      fix: f.fix,
+    }));
+  }
+
+  const issues = [];
+  const seen = new Set();
+
+  if (mode === 'both' || mode === 'lab') {
+    const labAudits = [
+      ...(Array.isArray(cloudPerformance?.opportunities) ? cloudPerformance.opportunities : []),
+      ...(Array.isArray(cloudPerformance?.diagnostics) ? cloudPerformance.diagnostics : []),
+    ];
+    for (const a of labAudits) {
+      if (!a?.id || seen.has(`lab:${a.id}`)) continue;
+      seen.add(`lab:${a.id}`);
+      const tags = [...(Array.isArray(a.metricsAffected) ? a.metricsAffected : [])];
+      if (mode === 'both') tags.push('Lab');
+      const obsParts = [];
+      if (a.displayValue) obsParts.push(a.displayValue);
+      if (nonNegative(a.savingsMs) > 0) obsParts.push(`potential savings ~${Math.round(a.savingsMs)} ms`);
+      issues.push({
+        id: `lab:${a.id}`,
+        severity: normSev(a.severity),
+        title: a.title || 'Performance opportunity',
+        tags,
+        observed: obsParts.join(' · ') || null,
+        fix: typeof a.description === 'string' ? a.description.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim() : null,
+      });
+    }
+  }
+
+  if (mode === 'both' || mode === 'dev') {
+    const checks = Array.isArray(pageLoadAnalysis?.checks) ? pageLoadAnalysis.checks : [];
+    for (const c of checks) {
+      if (c?.status !== 'fail' || seen.has(`dev:${c.id}`)) continue;
+      seen.add(`dev:${c.id}`);
+      issues.push({
+        id: `dev:${c.id}`,
+        severity: normSev(c.severity),
+        title: c.title || 'Page check failed',
+        tags: ['Structure', ...(mode === 'both' ? ['Real device'] : [])],
+        observed: c.observed || null,
+        fix: c.fix || null,
+      });
+    }
+  }
+
+  return issues;
+};
+
+// ── Waterfall & Details ────────────────────────────────────────────────────────
+
+const shortReqName = (url) => {
+  if (!url || typeof url !== 'string') return 'Unknown resource';
+  try {
+    const u = new URL(url);
+    const seg = u.pathname.split('/').filter(Boolean).pop();
+    return seg ? `${seg}${u.search ? '?…' : ''}` : u.hostname;
+  } catch {
+    return url.slice(0, 48);
+  }
+};
+
+export const buildWaterfallRows = ({ mode, pageLoad = null, cloudPerformance = null } = {}) => {
+  const useDev = (mode === 'dev' || mode === 'both') && Array.isArray(pageLoad?.requests) && pageLoad.requests.length > 0;
+  const raw = useDev
+    ? pageLoad.requests
+    : (Array.isArray(cloudPerformance?.requests) ? cloudPerformance.requests : []);
+
+  if (!raw.length) return { rows: [], maxEndMs: null, source: null };
+
+  const rawStart = raw
+    .map((r) => nonNegative(useDev ? r.startMs : r.startTimeMs))
+    .filter((v) => v !== null);
+  const origin = rawStart.length ? Math.min(...rawStart) : 0;
+
+  let maxEndMs = 0;
+  const rows = raw.map((r, idx) => {
+    const s = nonNegative(useDev ? r.startMs : r.startTimeMs);
+    const e = nonNegative(useDev ? r.endMs : r.endTimeMs);
+    const startRel = s !== null ? Math.max(0, s - origin) : null;
+    const endRel = e !== null ? Math.max(0, e - origin) : null;
+    const durationMs = startRel !== null && endRel !== null && endRel >= startRel ? Math.round(endRel - startRel) : null;
+    if (endRel !== null && endRel > maxEndMs) maxEndMs = endRel;
+    return {
+      id: `${idx}-${r.url || ''}`,
+      name: shortReqName(r.url),
+      url: r.url || '',
+      resourceType: String(r.resourceType || 'other').toLowerCase(),
+      statusCode: isMeasured(r.statusCode) ? r.statusCode : null,
+      bytes: nonNegative(useDev ? r.encodedBytes : r.transferSize),
+      startMs: startRel !== null ? Math.round(startRel) : null,
+      durationMs,
+      fromCache: r.fromCache === true,
+      blocked: r.blocked === true,
+      reason: r.reason || null,
+    };
+  });
+
+  const rawEnd = raw
+    .map((r) => nonNegative(useDev ? r.endMs : r.endTimeMs))
+    .filter((v) => v !== null);
+  const absMaxEnd = rawEnd.length ? Math.max(...rawEnd) : null;
+
+  return { rows, maxEndMs: absMaxEnd !== null && absMaxEnd > 0 ? absMaxEnd : (maxEndMs > 0 ? maxEndMs : null), source: useDev ? 'dev' : 'lab' };
+};
+
+// ── Network timing phases ──────────────────────────────────────────────────────
+
 export const derivePerformanceTimings = (metrics = {}) => {
   const m = metrics || {};
   const dns = nonNegative(m.averageDnsLookupMs);
@@ -372,7 +821,18 @@ export const derivePerformanceTimings = (metrics = {}) => {
   return { timings, measuredCount, rawTtfbMeasured: rawTtfb !== null };
 };
 
-/** Latency statistics block: hidden below 2 samples; p95/p99 need 5+ (percentilesMeaningful). */
+export const buildTimingStackSegments = (metrics = {}) => {
+  const { timings, measuredCount, rawTtfbMeasured } = derivePerformanceTimings(metrics);
+  const segments = [
+    { key: 'dns', label: 'DNS', value: timings.dns, color: 'var(--ps-text-muted)' },
+    { key: 'tcp', label: 'TCP', value: timings.tcp, color: 'var(--ps-cyan)' },
+    { key: 'tls', label: 'TLS', value: timings.tls, color: 'var(--ps-purple)' },
+    { key: 'ttfb', label: 'Server wait', value: timings.ttfb, color: 'var(--ps-accent-rose)' },
+    { key: 'download', label: 'Download', value: timings.download, color: 'var(--ps-emerald)' },
+  ];
+  return { segments, measuredCount, rawTtfbMeasured };
+};
+
 export const buildLatencyStats = (metrics = {}) => {
   const m = metrics || {};
   const samples = Number.isInteger(m.latencySamples) ? m.latencySamples : 0;
@@ -390,7 +850,6 @@ export const buildLatencyStats = (metrics = {}) => {
   };
 };
 
-/** Regions sorted fastest → slowest (unmeasured last); fastest/slowest from the backend. */
 export const buildRegionComparison = (groupComparison) => {
   const regions = Array.isArray(groupComparison?.regions) ? groupComparison.regions : [];
   if (regions.length < 2) return null;
@@ -422,6 +881,53 @@ export const buildRegionComparison = (groupComparison) => {
   return { rows, measuredCount: measured.length };
 };
 
+export const buildRealNetworkBars = (groupComparison) => {
+  const cmp = buildRegionComparison(groupComparison);
+  if (!cmp) return null;
+  return cmp.rows.map((r) => ({
+    key: r.taskId,
+    label: r.displayRegion || 'Unknown',
+    value: nonNegative(r.averageLatencyMs),
+    display: r.latencyLabel,
+    tone: r.isFastest ? 'good' : r.isSlowest ? 'bad' : 'warn',
+  }));
+};
+
+// ── Chips & limits line ────────────────────────────────────────────────────────
+
+export const formatDeviceChip = (pageLoad, exitCountry) => {
+  const d = pageLoad?.device || {};
+  const parts = [
+    d.model || null,
+    d.androidVersion ? `Android ${d.androidVersion}` : null,
+    d.networkType ? (d.networkType === 'wifi' ? 'Wi-Fi' : d.networkType) : null,
+    exitCountry || null,
+  ].filter(Boolean);
+  return parts.length ? `Real device: ${parts.join(' · ')}` : null;
+};
+
+export const formatLabChip = (cloudPerformance) => {
+  if (!cloudPerformance) return null;
+  const parts = [
+    cloudPerformance.lighthouseVersion ? `Lighthouse ${cloudPerformance.lighthouseVersion}` : 'Lighthouse',
+    'Google cloud',
+    cloudPerformance.strategy || null,
+  ].filter(Boolean);
+  return `Lab: ${parts.join(' · ')}`;
+};
+
+export const buildPerformanceLimitsLine = ({ mode, executionSource = 'node' } = {}) => {
+  if (mode === 'both' || mode === 'dev') {
+    return "Real-device numbers are measured in the phone's browser over the node's own connection. TBT is approximate, and Speed Index needs the lab test. The score is estimated with Lighthouse's published formula.";
+  }
+  if (mode === 'lab') {
+    return "Lab numbers come from Lighthouse in Google's cloud environment and may differ from real visitor devices and mobile networks.";
+  }
+  return executionSource === 'node'
+    ? "Measures HTTP/socket timings from a real Android node — does not measure browser rendering or Core Web Vitals (LCP/CLS/INP)."
+    : "Measures server and network HTTP/socket timings — does not measure browser rendering or Core Web Vitals (LCP/CLS/INP).";
+};
+
 // ── Evidence: device label & client billing ────────────────────────────────────
 
 export const describeDevice = ({ executionSource = 'node', providerIdentity = null } = {}) => {
@@ -430,13 +936,8 @@ export const describeDevice = ({ executionSource = 'node', providerIdentity = nu
   return 'Android device';
 };
 
-/**
- * Client-side billing filter: the client's own wallet entries only (task charges,
- * refunds, adjustments). Shared with every report via clientBillingRows().
- */
 export const filterClientBillingTransactions = (transactions) => clientBillingRows(transactions);
 
-/** Net client charge in credits (charges − refunds), computed in hundredths to avoid float drift. */
 export const summarizeClientCharge = (transactions, estimatedCost = null) => {
   const own = filterClientBillingTransactions(transactions);
   const cents = (v) => Math.round(v * 100);
@@ -454,7 +955,6 @@ export const summarizeClientCharge = (transactions, estimatedCost = null) => {
 
 // ── Page context & tabs ───────────────────────────────────────────────────────
 
-/** Shared context derived once from the API response. */
 export function derivePerformanceContext(data) {
   const task = data?.task || {};
   const evidence = data?.evidence || {};
@@ -463,30 +963,84 @@ export function derivePerformanceContext(data) {
   const httpStatus = isMeasured(evidence.httpStatus) ? evidence.httpStatus : null;
   const attribution = data?.regionAttribution || {};
   const requestedRegion = attribution.requestedRegion || task.targetRegion || null;
-  const exitCountry = evidence.observedExitCountry && evidence.observedExitCountry !== "Unknown"
+  const exitCountry = evidence.observedExitCountry && evidence.observedExitCountry !== 'Unknown'
     ? evidence.observedExitCountry
     : attribution.verifiedExitRegion || null;
-  const executionSource = evidence.executionSource || data?.result?.executionSource || task.executionSource || "node";
+  const executionSource = evidence.executionSource || data?.result?.executionSource || task.executionSource || 'node';
   const device = describeDevice({ executionSource, providerIdentity: data?.result?.providerIdentity || task.externalProvider || null });
-  // Where the request came from, in words. Cloud/external runs have no country: the
-  // requested "region" is a mode keyword (e.g. "Cloud"), so it is never shown as a place.
-  const isNode = executionSource === "node";
-  const locationLabel = executionSource === "cloud"
-    ? "NetShare Cloud"
-    : executionSource === "external"
-      ? "an external probe"
+  const isNode = executionSource === 'node';
+  const locationLabel = executionSource === 'cloud'
+    ? 'NetShare Cloud'
+    : executionSource === 'external'
+      ? 'an external probe'
       : exitCountry || requestedRegion || null;
   return {
-    task, evidence, metrics, executions, httpStatus, requestedRegion, exitCountry: isNode ? exitCountry : null,
+    task,
+    evidence,
+    metrics,
+    executions,
+    httpStatus,
+    requestedRegion,
+    exitCountry: isNode ? exitCountry : null,
     exitCountryCode: isNode ? evidence.observedExitCountryCode || null : null,
-    device, executionSource, locationLabel,
-    // Chip text: "Pakistan · Android device" for nodes; the source alone otherwise.
-    testedFrom: isNode ? `${locationLabel || "an unverified location"} · ${device}` : device,
+    device,
+    executionSource,
+    locationLabel,
+    testedFrom: isNode ? `${locationLabel || 'an unverified location'} · ${device}` : device,
   };
 }
 
 export const PERFORMANCE_TABS = [
-  { id: "report", label: "Report" },
-  { id: "measurements", label: "Measurements" },
-  { id: "evidence", label: "Evidence" },
+  { id: 'report', label: 'Report' },
+  { id: 'details', label: 'Details' },
+  { id: 'history', label: 'History' },
+  { id: 'evidence', label: 'Evidence' },
 ];
+
+// ── Compatibility aliases & unified helpers for PerformanceTaskReport.jsx ────
+
+const VITAL_KEY_MAP = { lcp: 'lcpMs', fcp: 'fcpMs', tbt: 'tbtMs', cls: 'cls', ttfb: 'ttfbMs', speedIndex: 'speedIndexMs' };
+
+export const toneForWebVital = (key, value) => toneForVital(VITAL_KEY_MAP[key] || key, value);
+
+export const formatWebVital = (key, value, options) => formatVital(VITAL_KEY_MAP[key] || key, value, options);
+
+export const availablePerformanceModes = (data) => {
+  const pageLoad = data?.result?.pageLoad || null;
+  const cloudPerf = data?.result?.cloudPerformance || null;
+  const executions = Array.isArray(data?.evidence?.executions) ? data.evidence.executions : [];
+  const hasDev = Boolean(pageLoad && typeof pageLoad === 'object');
+  const hasLab = Boolean(cloudPerf && typeof cloudPerf === 'object');
+  const hasNet = executions.length > 0;
+  const modes = [];
+  if (hasDev && hasLab) modes.push({ id: 'both', label: 'Real device + Lab' });
+  if (hasDev) modes.push({ id: 'dev', label: 'Real device' });
+  if (hasLab) modes.push({ id: 'lab', label: 'Lab (cloud)' });
+  if (hasNet) modes.push({ id: 'net', label: 'Network only' });
+  return modes;
+};
+
+export const buildLabVsDeviceRows = ({ pageLoad = null, cloudPerformance = null } = {}) =>
+  buildComparisonRows({ pageLoad, cloudPerformance }).map((row) => ({
+    ...row,
+    id: row.key.replace(/Ms$/, ''),
+  }));
+
+export const buildVitalKpiItems = (args) => buildVitalKpiTiles(args);
+
+export const buildNetworkKpiItems = (args) => buildNetworkOnlyKpiTiles(args);
+
+export const buildPerformanceIssues = (args) => buildUnifiedIssues(args);
+
+export const buildDeviceChip = (pageLoad, exitCountry) => formatDeviceChip(pageLoad, exitCountry);
+
+export const buildLabChip = (cloudPerformance) => formatLabChip(cloudPerformance);
+
+export const buildPerformanceScopeNote = ({ mode, executionSource = 'node' } = {}) => {
+  if (mode === 'net') {
+    return executionSource === 'node'
+      ? 'Network-only measurement from a real Android node — does not measure browser rendering or Core Web Vitals.'
+      : 'Network-only HTTP/socket measurement — does not measure browser rendering or Core Web Vitals.';
+  }
+  return buildPerformanceLimitsLine({ mode, executionSource });
+};
