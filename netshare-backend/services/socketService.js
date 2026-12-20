@@ -522,6 +522,7 @@ export const sanitizeTelemetryPayload = (data) => {
   const supportedServices = Array.isArray(data.supportedServices)
     ? data.supportedServices.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 20)
     : null;
+  const pageLoadCapability = sanitizePageLoadCapability(data.pageLoadCapability);
 
   return {
     isValid: true,
@@ -543,7 +544,25 @@ export const sanitizeTelemetryPayload = (data) => {
       allowBackgroundParticipation,
       appVersion,
       supportedServices,
+      pageLoadCapability,
     },
+  };
+};
+
+/**
+ * Heartbeat `pageLoadCapability` from the node app: { optedIn, wifiOnly, webViewVersion }.
+ * Returns null when absent or malformed so the stored capability is left untouched.
+ */
+export const sanitizePageLoadCapability = (raw) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.optedIn !== "boolean") return null;
+  const version = typeof raw.webViewVersion === "string" && /^\d{1,5}(\.\d{1,6}){0,4}$/.test(raw.webViewVersion.trim())
+    ? raw.webViewVersion.trim()
+    : null;
+  return {
+    optedIn: raw.optedIn,
+    wifiOnly: raw.wifiOnly !== false,
+    webViewVersion: version,
+    webViewMajor: version ? Number(version.split(".")[0]) : null,
   };
 };
 
@@ -611,6 +630,10 @@ export const receiveNodeTelemetry = async (nodeId, telemetryData) => {
     if (clean.allowBackgroundParticipation !== null) snapshotSet.allowBackgroundParticipation = clean.allowBackgroundParticipation;
     if (clean.appVersion !== null) snapshotSet.appVersion = clean.appVersion;
     if (clean.supportedServices !== null) snapshotSet.supportedServices = clean.supportedServices;
+    // $literal: values come from the device and must never be read as aggregation expressions.
+    if (clean.pageLoadCapability !== null) {
+      snapshotSet.pageLoadCapability = { $literal: { ...clean.pageLoadCapability, reportedAt: new Date() } };
+    }
 
     await NodeDevice.findByIdAndUpdate(nodeId, [
       {
@@ -1106,6 +1129,7 @@ export const initSocketServer = async (httpServer) => {
           allowBackgroundParticipation: data?.allowBackgroundParticipation,
           appVersion: data?.appVersion,
           supportedServices: data?.supportedServices,
+          pageLoadCapability: data?.pageLoadCapability,
         });
 
         // Expire stale or outdated-GeoIP egress verification automatically during session heartbeats

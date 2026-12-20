@@ -331,6 +331,16 @@ const nodeDeviceSchema = new mongoose.Schema(
       default: false,
     },
 
+    // Owner consent for real-device page-load tests ("Allow full page-load tests"),
+    // reported in each heartbeat. Allocation requires a fresh report (reportedAt).
+    pageLoadCapability: {
+      optedIn: { type: Boolean, default: false },
+      wifiOnly: { type: Boolean, default: true },
+      webViewVersion: { type: String, default: null, maxlength: 40 },
+      webViewMajor: { type: Number, default: null, min: 0, max: 10000 },
+      reportedAt: { type: Date, default: null },
+    },
+
     allowBackgroundParticipation: {
       type: Boolean,
       default: true,

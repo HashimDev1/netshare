@@ -10,6 +10,7 @@ import { isCountryVerificationFresh, normalizeCountry, getGeoIpMetadata, resolve
 import { getDevLocalhostDeviceRegion, isDevLocalhostDeviceEligibleEnabled } from '../config/localhostDevHelper.js';
 import {
   passesEgressPolicy,
+  passesPageLoadCapability,
   matchesCountry,
   nodeSupportsService,
   passesParticipationRestrictions,
@@ -176,6 +177,10 @@ export const claimTaskOnNode = async (taskId, nodeId, region, options = {}) => {
       }
       if (!matchesCountry(node, region)) {
         throw Object.assign(new Error('Node country mismatch'), { code: 'NO_CAPACITY' });
+      }
+      if (task.serviceType === 'performance_testing' && task.performanceProfile === 'pageload' &&
+          !passesPageLoadCapability(node, now.getTime())) {
+        throw Object.assign(new Error('Node has not opted in to page-load tests'), { code: 'NO_CAPACITY' });
       }
       if (node.egressVerified === true && !isCountryVerificationFresh(node, now, config.egressCountryMaxAgeMs)) {
         throw Object.assign(new Error('Node egress verification stale'), { code: 'NO_CAPACITY' });

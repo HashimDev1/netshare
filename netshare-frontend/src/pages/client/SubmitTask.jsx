@@ -86,6 +86,7 @@ function SubmitTask() {
   const [sslCheckEnabled, setSslCheckEnabled] = useState(false);
   const [capabilitiesPayload, setCapabilitiesPayload] = useState(null);
   const [executionMode, setExecutionMode] = useState("auto");
+  const [performanceProfile, setPerformanceProfile] = useState("network");
   const [externalProvider, setExternalProvider] = useState("");
   const [allocationStrategy, setAllocationStrategy] = useState("single_node");
   const [additionalUrlsText, setAdditionalUrlsText] = useState("");
@@ -163,19 +164,22 @@ function SubmitTask() {
     Number(form.executionLimit) <= 100;
 
   const isPerformance = form.serviceType === "performance_testing";
+  // Real-device page load runs only on an Android node (or node + cloud in hybrid): one cold load, GET.
+  const canUsePageLoad = isPerformance && ["node", "hybrid"].includes(effectiveExecutionMode);
+  const isPageLoad = canUsePageLoad && performanceProfile === "pageload";
   const parsedAdditionalUrls = useMemo(
     () => additionalUrlsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
     [additionalUrlsText]
   );
   const effectiveRegionsList = useMemo(() => {
-    if (!multiRegionMode || (!isPerformance && allocationStrategy !== "multi_node_verification")) {
+    if (isPageLoad || !multiRegionMode || (!isPerformance && allocationStrategy !== "multi_node_verification")) {
       return activeRegion ? [activeRegion] : [];
     }
     const availableSet = new Set(availableCountries.map((c) => c.countryName || c.region));
     const filtered = selectedRegions.filter((r) => availableSet.has(r));
     if (filtered.length > 0) return filtered;
     return activeRegion ? [activeRegion] : [];
-  }, [isPerformance, allocationStrategy, multiRegionMode, selectedRegions, availableCountries, activeRegion]);
+  }, [isPerformance, isPageLoad, allocationStrategy, multiRegionMode, selectedRegions, availableCountries, activeRegion]);
 
   const effectivePricing = effectiveRegionsList.length > 0 && hasValidExecutionLimit ? pricing : null;
   const effectiveQuoteLoading = effectiveRegionsList.length > 0 && hasValidExecutionLimit ? quoteLoading : false;
@@ -198,13 +202,21 @@ function SubmitTask() {
                 "/tasks/estimate",
                 {
                   targetRegion: reg,
-                  executionLimit: limit,
+                  executionLimit: isPageLoad ? 1 : limit,
                   serviceType: form.serviceType,
-                  executionMode: effectiveExecutionMode,
+                  executionMode: isPageLoad ? "node" : effectiveExecutionMode,
+                  ...(isPageLoad ? { performanceProfile: "pageload" } : {}),
                 },
                 { signal: controller.signal }
               )
-            )
+            ).concat(isPageLoad && effectiveExecutionMode === "hybrid"
+              // Hybrid page load also runs one cloud Lighthouse branch, charged separately.
+              ? [axiosInstance.post(
+                "/tasks/estimate",
+                { targetRegion: "Cloud", executionLimit: 1, serviceType: form.serviceType, executionMode: "cloud" },
+                { signal: controller.signal }
+              )]
+              : [])
           ),
           axiosInstance.post(
             "/tasks/plan",
@@ -225,7 +237,9 @@ function SubmitTask() {
         ]);
         const plan = planRes?.data?.plan || null;
         if (!controller.signal.aborted) setExecutionPlan(plan);
-        const totalCredits = plan?.budgetSummary?.estimatedTotalCredits ?? quotes.reduce((sum, r) => sum + Number(r.data?.quote?.totalCredits || 0), 0);
+        const quotedTotal = quotes.reduce((sum, r) => sum + Number(r.data?.quote?.totalCredits || 0), 0);
+        // The planner does not price page-load runs, so use the page-load quotes directly.
+        const totalCredits = isPageLoad ? quotedTotal : (plan?.budgetSummary?.estimatedTotalCredits ?? quotedTotal);
         if (!Number.isFinite(totalCredits) || totalCredits < 1) {
           throw new Error("Invalid price estimate");
         }
@@ -257,6 +271,7 @@ function SubmitTask() {
     form.serviceType,
     form.targetUrl,
     form.maxCreditBudget,
+    isPageLoad,
     effectiveRegionsList,
     effectiveExecutionMode,
     effectiveExternalProvider,
@@ -361,8 +376,9 @@ function SubmitTask() {
           ? { externalProvider: effectiveExternalProvider }
           : {}),
         ...(allocationStrategy !== "single_node" ? { allocationStrategy } : {}),
-        executionLimit: Number(form.executionLimit),
-        ...(!isRestrictedService ? { method: isPerformance ? form.method : "GET" } : {}),
+        executionLimit: isPageLoad ? 1 : Number(form.executionLimit),
+        ...(!isRestrictedService ? { method: isPerformance && !isPageLoad ? form.method : "GET" } : {}),
+        ...(isPageLoad ? { performanceProfile: "pageload" } : {}),
         ...(isPerformance ? {
           timeoutMs: Number(form.timeoutMs),
           repeatIntervalMs: Number(form.executionLimit) > 1 ? Number(form.repeatIntervalMs) : 0,
@@ -670,15 +686,35 @@ function SubmitTask() {
                   name="executionLimit"
                   min={1}
                   max={100}
-                  value={form.executionLimit}
-                  disabled={isSingleRunService}
+                  value={isPageLoad ? 1 : form.executionLimit}
+                  disabled={isSingleRunService || isPageLoad}
                   onChange={handleChange}
                   required
                 />
-                {isSingleRunService && <small>Single run per submission for this service.</small>}
+                {(isSingleRunService || isPageLoad) && <small>Single run per submission for this service.</small>}
               </label>
 
-              {isPerformance && (
+              {canUsePageLoad && (
+                <label className="ec-field">
+                  <span>Test type</span>
+                  <select
+                    id="task-performance-profile"
+                    value={performanceProfile}
+                    onChange={(event) => setPerformanceProfile(event.target.value)}
+                  >
+                    <option value="network">Network timing (HTTP request)</option>
+                    <option value="pageload">Real-device page load (Android browser)</option>
+                  </select>
+                  {isPageLoad && (
+                    <small>
+                      Loads the full page once in an isolated browser on an Android phone whose owner allows page-load
+                      tests. Reports paint metrics, layout shift, requests and a filmstrip.
+                    </small>
+                  )}
+                </label>
+              )}
+
+              {isPerformance && !isPageLoad && (
                 <>
                   <label className="ec-field">
                     <span>HTTP method</span>

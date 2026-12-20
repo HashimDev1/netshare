@@ -17,6 +17,8 @@ export const PRICING_VERSION = "rule-v1";
 export const DEFAULT_SERVICE_BASE_CREDITS = Object.freeze({
   PUBLIC_DATA_FETCH: 8,
   performance_testing: 8,
+  // Real-device page load on an opted-in Android node (performanceProfile 'pageload').
+  performance_testing_pageload: 14,
   accessibility_testing: 9,
   localization_testing: 9,
   SSL_CERTIFICATE_CHECK: 6,
@@ -27,6 +29,9 @@ export const DEFAULT_SERVICE_BASE_CREDITS = Object.freeze({
   CONTENT_CHANGE_MONITOR: 9,
   SSL_CERTIFICATE_MONITOR: 6,
 });
+
+export const PAGE_LOAD_PRICE_KEY = 'performance_testing_pageload';
+export const PAGE_LOAD_DEFAULT_BANDWIDTH_MB = 3;
 
 export const PRICING_CONFIG = Object.freeze({
   baseCreditsPerExecution: 8,
@@ -195,6 +200,7 @@ export const calculatePrice = ({
   serviceType = null,
   estimatedBandwidthMB = 0,
   executionMode = 'node',
+  performanceProfile = null,
   policy = null,
 }) => {
   const activePolicy = policy || buildDefaultPolicySnapshot();
@@ -205,11 +211,16 @@ export const calculatePrice = ({
   }
 
   const serviceBaseMap = activePolicy.serviceBaseCredits || DEFAULT_SERVICE_BASE_CREDITS;
-  const serviceKey = serviceType ? String(serviceType).trim() : "";
+  const modeKey = String(executionMode || 'node').trim().toLowerCase();
+  const isPageLoad = String(serviceType || '').trim() === 'performance_testing' &&
+    performanceProfile === 'pageload' && !['cloud', 'external'].includes(modeKey);
+  const serviceKey = isPageLoad ? PAGE_LOAD_PRICE_KEY : (serviceType ? String(serviceType).trim() : "");
   const baseCreditsPerExecution = Number(
     (serviceKey && serviceBaseMap[serviceKey] !== undefined
       ? serviceBaseMap[serviceKey]
-      : activePolicy.baseCreditsPerExecution ?? PRICING_CONFIG.baseCreditsPerExecution)
+      // Policies saved before the page-load line existed fall back to its default, not the generic base.
+      : (isPageLoad ? DEFAULT_SERVICE_BASE_CREDITS[PAGE_LOAD_PRICE_KEY]
+        : activePolicy.baseCreditsPerExecution ?? PRICING_CONFIG.baseCreditsPerExecution))
   );
 
   const availableNodes = Number(availability?.eligibleNodes || 0);
@@ -254,7 +265,11 @@ export const calculatePrice = ({
       PRICING_CONFIG.defaultRegionMultiplier
   );
 
-  const safeEstBandwidthMB = Math.max(0, Math.min(50, Number(estimatedBandwidthMB) || 0));
+  // A full page load transfers the whole page (capped at 15 MiB on the device); unless the
+  // caller has a better estimate, price it at a typical mobile page weight.
+  const requestedBandwidthMB = Number(estimatedBandwidthMB) || 0;
+  const safeEstBandwidthMB = Math.max(0, Math.min(50,
+    isPageLoad ? Math.max(requestedBandwidthMB, PAGE_LOAD_DEFAULT_BANDWIDTH_MB) : requestedBandwidthMB));
   const bwRate = Math.max(0, Number(activePolicy.bandwidthCreditsPerMB ?? PRICING_CONFIG.bandwidthCreditsPerMB));
   const boundedBandwidthCredits = round(safeEstBandwidthMB * bwRate, 2);
 
@@ -311,6 +326,7 @@ export const calculatePrice = ({
     },
     factors: {
       serviceType: serviceKey || null,
+      ...(isPageLoad ? { performanceProfile: 'pageload' } : {}),
       baseCreditsPerExecution,
       boundedBandwidthCredits,
       availabilityMultiplier: round(availabilityMultiplier),
@@ -340,6 +356,7 @@ export const estimateTaskPrice = async ({
   serviceType = null,
   estimatedBandwidthMB = 0,
   executionMode = 'node',
+  performanceProfile = null,
 }) => {
   const [availabilityList, policy] = await Promise.all([
     getRegionAvailability([targetRegion]),
@@ -362,6 +379,7 @@ export const estimateTaskPrice = async ({
       serviceType,
       estimatedBandwidthMB,
       executionMode,
+      performanceProfile,
       policy,
     }),
   };

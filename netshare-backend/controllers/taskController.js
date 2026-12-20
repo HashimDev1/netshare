@@ -286,6 +286,7 @@ export const createTask = async (req, res) => {
       timeoutMs = 25000,
       repeatIntervalMs = 0,
       maxCreditBudget = null,
+      performanceProfile: rawPerformanceProfile = null,
     } = req.body;
     // Reassigned below: cloud performance tasks are a single Lighthouse run (see cloudPerformanceService).
     let executionLimit = requestedExecutionLimit;
@@ -324,6 +325,29 @@ export const createTask = async (req, res) => {
     if (isCloudLighthouseRun({ serviceType, executionSource: requestedExecutionSource }) && executionLimit) {
       executionLimit = 1; // one PageSpeed Insights / Lighthouse run per task, quoted and charged as one execution
     }
+    // Real-device page load is a node sub-option of performance_testing ('network' stays the default).
+    if (rawPerformanceProfile !== null && rawPerformanceProfile !== undefined &&
+        !['network', 'pageload'].includes(rawPerformanceProfile)) {
+      return res.status(400).json({ message: "performanceProfile must be 'network' or 'pageload'" });
+    }
+    const isPageLoadRequest = serviceType === 'performance_testing' && rawPerformanceProfile === 'pageload';
+    if (rawPerformanceProfile === 'pageload' && !isPageLoadRequest) {
+      return res.status(400).json({ message: 'Page-load mode is only available for performance testing' });
+    }
+    if (isPageLoadRequest) {
+      if (![EXECUTION_MODES.NODE, EXECUTION_MODES.HYBRID].includes(requestedExecutionSource)) {
+        return res.status(400).json({ message: 'Real-device page load runs on an Android node (or hybrid with cloud)' });
+      }
+      if ((Array.isArray(targetRegions) && new Set(targetRegions).size > 1) || cleanedUrlsList.length > 1 ||
+          Number(nodeCount || 1) > 1 || distributionMode === 'multi_node' || rawExternalProvider) {
+        return res.status(400).json({ message: 'Real-device page load supports one URL, one region and one node per task' });
+      }
+      if (String(method || 'GET').toUpperCase() !== 'GET') {
+        return res.status(400).json({ message: 'Real-device page load only supports GET' });
+      }
+      executionLimit = 1; // one cold page load per task
+    }
+    const performanceProfile = isPageLoadRequest ? 'pageload' : (serviceType === 'performance_testing' ? 'network' : undefined);
     const normalizedExternalProvider =
       plannedExecution?.coverageSummary?.externalProvider || normalizedExternalProviderInitial;
     const registryEntry = getServiceCapabilityRegistry()[serviceType];
@@ -367,6 +391,7 @@ if (rawIdemKey !== undefined && rawIdemKey !== "") {
       repeatIntervalMs: Number(repeatIntervalMs),
       executionLimit: Number(executionLimit),
       browserPageInspect: serviceType === BROWSER_PAGE_INSPECT ? (req.body?.browserPageInspect || null) : null,
+      ...(isPageLoadRequest ? { performanceProfile } : {}),
     }))
     .digest("hex");
 }
@@ -492,17 +517,27 @@ const regionQuotes = await Promise.all(
       executionLimit: Number(executionLimit),
       serviceType,
       estimatedBandwidthMB: Number(req.body?.estimatedBandwidthMB || 0),
-      executionMode: requestedExecutionSource,
+      // Page load on a node is its own price line; in hybrid the node branch is priced as a node run.
+      executionMode: isPageLoadRequest ? EXECUTION_MODES.NODE : requestedExecutionSource,
+      performanceProfile,
     })
   )
 );
 const pricing = regionQuotes[0];
 const isHybridMode = requestedExecutionSource === EXECUTION_MODES.HYBRID;
+// Hybrid page load = node page-load branch + one cloud Lighthouse branch, each at its own price.
+const hybridCloudPricing = isHybridMode && isPageLoadRequest
+  ? await estimateTaskPrice({
+    targetRegion: 'Cloud', executionLimit: 1, serviceType, executionMode: EXECUTION_MODES.CLOUD,
+  })
+  : null;
 const isMultiRegionBatch = !isHybridMode && serviceType === 'performance_testing' && normalizedRegions.length > 1;
 const estimatedCost = isMultiRegionBatch
   ? regionQuotes.reduce((sum, q) => sum + q.quote.totalCredits, 0)
   : (isHybridMode
-    ? pricing.quote.totalCredits * (normalizedExternalProvider ? 3 : 2)
+    ? (hybridCloudPricing
+      ? pricing.quote.totalCredits + hybridCloudPricing.quote.totalCredits
+      : pricing.quote.totalCredits * (normalizedExternalProvider ? 3 : 2))
     : pricing.quote.totalCredits);
 if (maxCreditBudget !== null && maxCreditBudget !== undefined && Number(maxCreditBudget) < estimatedCost) {
   return res.status(400).json({
@@ -562,10 +597,13 @@ const createdTasks = await runTransaction(async session => {
         }]
         : []),
     ];
-    const perBranchCost = pricing.quote.totalCredits;
     const children = [];
     for (let idx = 0; idx < hybridSpecs.length; idx++) {
       const spec = hybridSpecs[idx];
+      const branchQuote = hybridCloudPricing && spec.source === EXECUTION_MODES.CLOUD
+        ? hybridCloudPricing.quote : pricing.quote;
+      const perBranchCost = branchQuote.totalCredits;
+      const branchProfile = spec.source === EXECUTION_MODES.NODE ? performanceProfile : (performanceProfile && 'network');
       const [child] = await TestingTask.create([{
         clientId: req.user._id,
         ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
@@ -575,6 +613,7 @@ const createdTasks = await runTransaction(async session => {
         repeatIntervalMs: safeRepeatIntervalMs,
         serviceType,
         ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
+        ...(branchProfile ? { performanceProfile: branchProfile } : {}),
         targetRegion: spec.region,
         executionLimit: Number(executionLimit),
         executionGroupId,
@@ -588,7 +627,7 @@ const createdTasks = await runTransaction(async session => {
         },
         estimatedCost: perBranchCost,
         pricingSnapshot: {
-          ...pricing.quote,
+          ...branchQuote,
           groupTotalCredits: estimatedCost,
           branchSource: spec.source,
         },
@@ -699,6 +738,7 @@ const createdTasks = await runTransaction(async session => {
     repeatIntervalMs: safeRepeatIntervalMs,
     serviceType,
     ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
+    ...(performanceProfile ? { performanceProfile } : {}),
     targetRegion: primaryRegion,
     executionLimit,
     executionSource: requestedExecutionSource,
@@ -968,7 +1008,9 @@ export const planTaskExecution = async (req, res) => {
 
 export const estimateTaskCost = async (req, res) => {
   try {
-    const { targetRegion, executionLimit, serviceType, estimatedBandwidthMB, executionMode } = req.body;
+    const { targetRegion, executionLimit, serviceType, estimatedBandwidthMB, executionMode, performanceProfile } = req.body;
+    const isPageLoadQuote = serviceType === 'performance_testing' && performanceProfile === 'pageload' &&
+      !['cloud', 'external'].includes(String(executionMode || 'node').toLowerCase());
     const limit = Number(executionLimit);
 
     if (typeof targetRegion !== "string" || !targetRegion.trim() || targetRegion.length > 80) {
@@ -985,10 +1027,12 @@ export const estimateTaskCost = async (req, res) => {
     const pricing = await estimateTaskPrice({
       targetRegion: targetRegion.trim(),
       // Cloud performance = one Lighthouse run, so it is quoted as a single execution.
-      executionLimit: isCloudLighthouseRun({ serviceType, executionSource: executionMode }) ? 1 : limit,
+      // Page load on a node = one cold load, quoted as a single execution on its own price line.
+      executionLimit: isCloudLighthouseRun({ serviceType, executionSource: executionMode }) || isPageLoadQuote ? 1 : limit,
       serviceType: typeof serviceType === "string" && serviceType.trim() ? serviceType.trim() : null,
       estimatedBandwidthMB: Number(estimatedBandwidthMB || 0),
-      executionMode: typeof executionMode === "string" ? executionMode : "node",
+      executionMode: isPageLoadQuote ? "node" : (typeof executionMode === "string" ? executionMode : "node"),
+      performanceProfile: isPageLoadQuote ? 'pageload' : null,
     });
     return res.json(pricing);
   } catch (error) {
