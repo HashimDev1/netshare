@@ -354,3 +354,221 @@ export function buildEcommerceBusinessInsights(group, allGroups = []) {
     hasExcludedVariants: differentVariantListings.length > 0 || otherVariants.length > 0,
   };
 }
+
+/**
+ * Pure price positioning helper (B3 E-commerce).
+ * - Never compares prices across different currencies or incompatible variants.
+ * - Uses total delivered price ONLY when every comparable listing provides it;
+ *   otherwise falls back to listed item price and reports which basis was used.
+ * - priceIndex = average competitor price ÷ tracked price × 100.
+ */
+export function computePricePosition({ group, currentMonitorId = null, ownSeller = null } = {}) {
+  const listings = Array.isArray(group?.listings) ? group.listings : [];
+  const currency = String(group?.currency || '').toUpperCase();
+  const exponent = Number.isInteger(group?.currencyFractionDigits) ? group.currencyFractionDigits : 2;
+
+  const compatible = listings.filter((item) => {
+    if (!item) return false;
+    if (item.currency && currency && String(item.currency).toUpperCase() !== currency) return false;
+    if (item.matchStatus === 'different') return false;
+    return Number.isSafeInteger(item.listedPriceMinorUnits) && item.listedPriceMinorUnits >= 0;
+  });
+
+  if (!compatible.length) {
+    return {
+      currency,
+      exponent,
+      basis: 'none',
+      basisLabel: 'No comparable prices recorded yet',
+      rank: null,
+      total: 0,
+      tracked: null,
+      cheapest: null,
+      competitorAvgMinor: null,
+      competitorCount: 0,
+      diffFromCheapestMinor: null,
+      priceIndex: null,
+      headline: 'Awaiting comparable seller price observations',
+      explanation: 'No valid same-currency seller prices are recorded yet.',
+      hbars: [],
+    };
+  }
+
+  const allHaveDelivered = compatible.every(
+    (item) => Number.isSafeInteger(item.deliveredPriceMinorUnits) && item.deliveredPriceMinorUnits >= 0
+  );
+  const basis = allHaveDelivered ? 'delivered' : 'item';
+  const priceOf = (item) => (basis === 'delivered' ? item.deliveredPriceMinorUnits : item.listedPriceMinorUnits);
+  const basisLabel = basis === 'delivered'
+    ? 'Total delivered price (item + shipping), cheapest first.'
+    : 'Item price (shipping unavailable on one or more listings), cheapest first.';
+
+  const sorted = [...compatible].sort((a, b) => priceOf(a) - priceOf(b));
+  const trackedIdx = (() => {
+    if (currentMonitorId != null) {
+      const idx = sorted.findIndex((i) => String(i.monitorId) === String(currentMonitorId));
+      if (idx >= 0) return idx;
+    }
+    if (ownSeller) {
+      const want = String(ownSeller).trim().toLowerCase();
+      const idx = sorted.findIndex((i) => String(i.seller || i.websiteDomain || '').trim().toLowerCase() === want);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  })();
+
+  const tracked = sorted[trackedIdx];
+  const trackedPriceMinor = priceOf(tracked);
+  const cheapest = sorted[0];
+  const cheapestPriceMinor = priceOf(cheapest);
+  const diffFromCheapestMinor = trackedPriceMinor - cheapestPriceMinor;
+  const competitors = sorted.filter((_, idx) => idx !== trackedIdx);
+  const competitorAvgMinor = competitors.length > 0
+    ? Math.round(competitors.reduce((sum, item) => sum + priceOf(item), 0) / competitors.length)
+    : null;
+  const priceIndex = competitorAvgMinor != null && trackedPriceMinor > 0
+    ? Math.round((competitorAvgMinor / trackedPriceMinor) * 100)
+    : null;
+
+  const isOwn = Boolean(ownSeller && String(tracked.seller || '').toLowerCase() === String(ownSeller).toLowerCase());
+  const subject = isOwn ? "You're" : 'Tracked listing is';
+  const subjPoss = isOwn ? 'Your price' : 'Tracked price';
+  let headline;
+  if (sorted.length === 1) {
+    headline = `${subjPoss} is ${formatMinorUnits(trackedPriceMinor, currency, exponent)}`;
+  } else if (diffFromCheapestMinor === 0) {
+    headline = `${subject} the cheapest comparable seller (${formatMinorUnits(trackedPriceMinor, currency, exponent)})`;
+  } else {
+    headline = `${subject} ${formatMinorUnits(diffFromCheapestMinor, currency, exponent)} more expensive than the cheapest seller`;
+  }
+
+  const indexSentence = priceIndex != null
+    ? ` Price index ${priceIndex}: ${subjPoss.toLowerCase()} is ${priceIndex === 100 ? 'at' : priceIndex < 100 ? `${Math.round(((trackedPriceMinor - competitorAvgMinor) / competitorAvgMinor) * 100)}% above` : `${Math.round(((competitorAvgMinor - trackedPriceMinor) / competitorAvgMinor) * 100)}% below`} the average competitor price.`
+    : '';
+  const explanation = sorted.length === 1
+    ? `Add more seller listings in ${currency} to compare competitiveness.`
+    : `${subjPoss} is ${formatMinorUnits(trackedPriceMinor, currency, exponent)}. Cheapest is ${cheapest.seller || cheapest.websiteDomain || 'lowest seller'} at ${formatMinorUnits(cheapestPriceMinor, currency, exponent)} (${getAvailabilityBadgeMeta(cheapest.stockAvailable).label}).${indexSentence}`;
+
+  const hbars = sorted.map((item, idx) => {
+    const val = priceOf(item);
+    const isTracked = idx === trackedIdx;
+    const label = isTracked && isOwn ? 'You' : (item.seller || item.websiteDomain || `Seller ${idx + 1}`);
+    const tone = isTracked ? (diffFromCheapestMinor === 0 ? 'good' : 'warn') : (idx === 0 ? 'good' : 'neutral');
+    return {
+      key: item.monitorId || idx,
+      label,
+      value: val,
+      display: formatMinorUnits(val, currency, exponent),
+      tone,
+    };
+  });
+
+  return {
+    currency,
+    exponent,
+    basis,
+    basisLabel,
+    rank: trackedIdx + 1,
+    total: sorted.length,
+    tracked,
+    trackedPriceMinor,
+    cheapest,
+    cheapestPriceMinor,
+    competitorAvgMinor,
+    competitorCount: competitors.length,
+    diffFromCheapestMinor,
+    priceIndex,
+    headline,
+    explanation,
+    hbars,
+  };
+}
+
+export function compute30DayLow(observations = [], now = Date.now()) {
+  const nowMs = typeof now === 'number' ? now : new Date(now).getTime();
+  const cutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
+  let best = null;
+  for (const obs of Array.isArray(observations) ? observations : []) {
+    if (obs?.status !== 'observed' || !Number.isSafeInteger(obs.priceMinorUnits) || obs.priceMinorUnits < 0) continue;
+    const ts = new Date(obs.completedAt || obs.scheduledAt).getTime();
+    if (!Number.isFinite(ts) || ts < cutoff) continue;
+    if (!best || obs.priceMinorUnits < best.priceMinorUnits) {
+      best = obs;
+    }
+  }
+  return best ? { priceMinorUnits: best.priceMinorUnits, at: best.completedAt || best.scheduledAt } : null;
+}
+
+export function buildEcommerceChangeTimeline(observations = [], currency = '', exponent = 2) {
+  const desc = [...(Array.isArray(observations) ? observations : [])]
+    .filter((o) => o?.status === 'observed')
+    .sort((a, b) => (b.sequence || 0) - (a.sequence || 0));
+  const items = [];
+  for (let i = 0; i < desc.length; i += 1) {
+    const curr = desc[i];
+    const prev = desc[i + 1] || null;
+    const when = curr.completedAt ? new Date(curr.completedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : null;
+    if (curr.priceDirection === 'decrease' || curr.priceDirection === 'increase') {
+      const arrow = curr.priceDirection === 'decrease' ? 'down' : 'up';
+      const pct = curr.priceChangePercent != null ? ` ${String(curr.priceChangePercent).replace(/^-/, '')}%` : '';
+      items.push({
+        id: `price-${curr.sequence}`,
+        tone: curr.priceDirection === 'decrease' ? 'good' : 'bad',
+        title: `Price ${arrow}${pct}`,
+        sub: `${formatMinorUnits(curr.previousPriceMinorUnits, curr.currency || currency, curr.currencyFractionDigits ?? exponent)} → ${formatMinorUnits(curr.priceMinorUnits, curr.currency || currency, curr.currencyFractionDigits ?? exponent)}`,
+        time: when,
+      });
+    }
+    if (curr.stockChanged && typeof curr.stockAvailable === 'boolean') {
+      items.push({
+        id: `stock-${curr.sequence}`,
+        tone: curr.stockAvailable ? 'good' : 'bad',
+        title: curr.stockAvailable ? 'Back in stock' : 'Out of stock',
+        sub: `Check #${curr.sequence}`,
+        time: when,
+      });
+    }
+    if (curr.promotionChanged) {
+      items.push({
+        id: `promo-${curr.sequence}`,
+        tone: 'warn',
+        title: curr.promotionText ? 'Promotion started' : 'Promotion ended',
+        sub: curr.promotionText || (prev?.promotionText ? `"${prev.promotionText}" removed` : null),
+        time: when,
+      });
+    }
+    if (curr.descriptionChanged) {
+      items.push({
+        id: `desc-${curr.sequence}`,
+        tone: 'neutral',
+        title: 'Description changed',
+        sub: `Product description text differed on check #${curr.sequence}`,
+        time: when,
+      });
+    }
+    if (Array.isArray(curr.triggeredAlerts) && curr.triggeredAlerts.length > 0) {
+      items.push({
+        id: `alert-${curr.sequence}`,
+        tone: 'warn',
+        title: `Alert triggered: ${curr.triggeredAlerts.map((a) => a.replaceAll('_', ' ')).join(', ')}`,
+        sub: `Check #${curr.sequence}`,
+        time: when,
+      });
+    }
+  }
+  return items;
+}
+
+export function buildFailureExplanation(failureCategory, errorReason) {
+  const map = {
+    captcha_blocked: 'Retailer returned a CAPTCHA or anti-bot challenge. NetShare never bypasses security checks.',
+    js_rendered: 'Price is rendered dynamically by JavaScript rather than static HTML or JSON-LD.',
+    login_required: 'Product page requires authentication or sign-in.',
+    currency_mismatch: 'Page currency differed from the configured monitor currency.',
+    selector_missing: 'Configured price selector or JSON field could not be found.',
+    http_error: 'Target URL returned a non-2xx HTTP error status.',
+    unsupported_content: 'Endpoint did not return valid JSON or UTF-8 HTML within the size limit.',
+    network_error: 'Could not reach the target host or complete the regional probe.',
+  };
+  return map[failureCategory] || errorReason || 'Observation failed before a valid price could be recorded.';
+}

@@ -5,7 +5,11 @@ import {
   ECOMMERCE_SERVICE_TAGLINE,
   actualRefundCredits,
   buildEcommerceBusinessInsights,
+  buildEcommerceChangeTimeline,
+  buildFailureExplanation,
   classifyEcommerceHealth,
+  compute30DayLow,
+  computePricePosition,
   formatMinorUnits,
   formatPriceDelta,
   getAvailabilityBadgeMeta,
@@ -154,4 +158,58 @@ test('buildEcommerceBusinessInsights flags stale observations and recommends rec
   });
   assert.ok(biz.insights.some(line => /stale observation/.test(line)));
   assert.match(biz.recommendedAction, /Recheck Old Store/);
+});
+
+test('computePricePosition ranks delivered vs item price, isolates currencies, and computes price index', () => {
+  const pos = computePricePosition({
+    currentMonitorId: 'm-you',
+    group: {
+      currency: 'PKR',
+      currencyFractionDigits: 0,
+      listings: [
+        { monitorId: 'm-1', seller: 'TechHub', currency: 'PKR', listedPriceMinorUnits: 7699, deliveredPriceMinorUnits: 7699, stockAvailable: true, matchStatus: 'verified' },
+        { monitorId: 'm-2', seller: 'GadgetPoint', currency: 'PKR', listedPriceMinorUnits: 8099, deliveredPriceMinorUnits: 8099, stockAvailable: true, matchStatus: 'verified' },
+        { monitorId: 'm-you', seller: 'MyStore', currency: 'PKR', listedPriceMinorUnits: 8999, deliveredPriceMinorUnits: 8999, stockAvailable: true, matchStatus: 'verified' },
+        { monitorId: 'm-4', seller: 'MegaMart', currency: 'PKR', listedPriceMinorUnits: 9299, deliveredPriceMinorUnits: 9299, stockAvailable: true, matchStatus: 'verified' },
+        { monitorId: 'm-usd', seller: 'USStore', currency: 'USD', listedPriceMinorUnits: 4000, deliveredPriceMinorUnits: 4000, stockAvailable: true, matchStatus: 'verified' },
+        { monitorId: 'm-diff', seller: 'WrongVariant', currency: 'PKR', listedPriceMinorUnits: 1000, deliveredPriceMinorUnits: 1000, stockAvailable: true, matchStatus: 'different' },
+      ],
+    },
+  });
+  assert.equal(pos.basis, 'delivered');
+  assert.equal(pos.total, 4);
+  assert.equal(pos.rank, 3);
+  assert.equal(pos.diffFromCheapestMinor, 1300);
+  // competitor average = (7699 + 8099 + 9299) / 3 = 8366; 8366 / 8999 * 100 = 93
+  assert.equal(pos.competitorAvgMinor, 8366);
+  assert.equal(pos.priceIndex, 93);
+  assert.match(pos.headline, /Tracked listing is.*1,300 more expensive/);
+
+  // Fallback to item price when any listing lacks shipping
+  const itemPos = computePricePosition({
+    currentMonitorId: 'a',
+    group: {
+      currency: 'USD',
+      currencyFractionDigits: 2,
+      listings: [
+        { monitorId: 'a', seller: 'A', currency: 'USD', listedPriceMinorUnits: 10000, deliveredPriceMinorUnits: 10500, stockAvailable: true, matchStatus: 'verified' },
+        { monitorId: 'b', seller: 'B', currency: 'USD', listedPriceMinorUnits: 9000, deliveredPriceMinorUnits: null, stockAvailable: true, matchStatus: 'verified' },
+      ],
+    },
+  });
+  assert.equal(itemPos.basis, 'item');
+  assert.match(itemPos.basisLabel, /Item price/);
+});
+
+test('compute30DayLow, buildEcommerceChangeTimeline, and buildFailureExplanation work from real observations', () => {
+  const now = Date.parse('2026-12-20T12:00:00Z');
+  const obs = [
+    { sequence: 3, status: 'observed', priceMinorUnits: 8500, previousPriceMinorUnits: 9000, priceDirection: 'decrease', priceChangePercent: '-5.56', stockChanged: true, stockAvailable: true, promotionChanged: true, promotionText: 'Holiday sale', descriptionChanged: true, triggeredAlerts: ['price_drop'], currency: 'PKR', currencyFractionDigits: 0, completedAt: '2026-12-20T10:00:00Z' },
+    { sequence: 2, status: 'observed', priceMinorUnits: 9000, currency: 'PKR', currencyFractionDigits: 0, completedAt: '2026-12-10T10:00:00Z' },
+    { sequence: 1, status: 'observed', priceMinorUnits: 5000, currency: 'PKR', currencyFractionDigits: 0, completedAt: '2026-10-01T10:00:00Z' },
+  ];
+  assert.equal(compute30DayLow(obs, now).priceMinorUnits, 8500);
+  const timeline = buildEcommerceChangeTimeline(obs, 'PKR', 0);
+  assert.equal(timeline.length, 5);
+  assert.match(buildFailureExplanation('captcha_blocked'), /CAPTCHA/);
 });
