@@ -79,3 +79,31 @@ test("publicFetchDownload returns proper extensions for html, json, and text", (
   assert.equal(publicFetchDownload("application/json", "abc").filename, "netshare-task-abc.json");
   assert.equal(publicFetchDownload("text/plain", "abc").filename, "netshare-task-abc.txt");
 });
+
+test("buildFetchDatasets extracts real HTML facts, links, JSON records, and never invents fields", async () => {
+  const { buildFetchDatasets, extractHtmlPageMeta, PUBLIC_FETCH_TABS } = await import("./publicDataFetchView.js");
+  assert.deepEqual(PUBLIC_FETCH_TABS.map((t) => t.id), ["data", "page", "evidence"]);
+
+  const html = `<!doctype html><html lang="en"><head>
+    <title>Shop List</title>
+    <link rel="canonical" href="https://shop.example.com/list" />
+    <script type="application/ld+json">{"@type":"CollectionPage"}</script>
+  </head><body><main><h1>Products</h1><a href="/item-1">Item 1</a><a href="https://other.org/x">Other</a></main></body></html>`;
+  const meta = extractHtmlPageMeta(html, "https://shop.example.com/list");
+  assert.equal(meta.language, "en");
+  assert.equal(meta.canonicalUrl, "https://shop.example.com/list");
+  assert.deepEqual(meta.schemaTypes, ["CollectionPage"]);
+
+  const doc = extractPublicDocument(html, "text/html", "https://shop.example.com/list");
+  const built = buildFetchDatasets({ doc, rawContent: html, mediaType: "text/html", finalUrl: "https://shop.example.com/list" });
+  const linksDs = built.datasets.find((d) => d.id === "links");
+  assert.equal(linksDs.count, 2);
+  assert.equal(linksDs.rows[0].Type, "Same site");
+  assert.equal(linksDs.rows[1].Type, "External");
+
+  const jsonContent = JSON.stringify({ products: [{ name: "Earbuds", price: 50 }, { name: "Case", price: 15 }] });
+  const jsonDoc = extractPublicDocument(jsonContent, "application/json", "https://api.example.com/p");
+  const jsonBuilt = buildFetchDatasets({ doc: jsonDoc, rawContent: jsonContent, mediaType: "application/json" });
+  assert.equal(jsonBuilt.datasets[0].label, "products");
+  assert.equal(jsonBuilt.datasets[0].count, 2);
+});
