@@ -14,6 +14,7 @@ import 'task_executor_service.dart';
 import 'vpn_service.dart';
 import 'stun_diagnostics.dart';
 import 'routing_lease.dart';
+import 'page_load_executor.dart';
 
 typedef SignalingEmitter =
     void Function(String event, Map<String, dynamic> payload);
@@ -452,6 +453,9 @@ class _AndroidRoutePeer {
       final isBrowserInspect =
           task.serviceType == BrowserPageInspectAuthorization.serviceType;
       final isSslCheck = task.serviceType == SslCheckAuthorization.serviceType;
+      // Real-device page load: performance_testing with a server pageLoad authorization.
+      final isPageLoad =
+          task.serviceType == 'performance_testing' && task.pageLoad != null;
       final isRestrictedHttpsTunTask =
           isFetch || isBrowserInspect || isSslCheck || isIntelDocFetch;
 
@@ -470,7 +474,7 @@ class _AndroidRoutePeer {
           expectedRevision: startRevision,
           expectedCountryCode: startCountryCode,
         );
-      } else if (!isBrowserInspect) {
+      } else if (!isBrowserInspect && !isPageLoad) {
         directPassthroughAdapter = DirectPassthroughFetchVpn(
           expectedRevision: startRevision,
           expectedCountryCode: startCountryCode,
@@ -484,7 +488,7 @@ class _AndroidRoutePeer {
         vpn: activePassthroughVpn,
       );
 
-      final bool hasInternalPerm = isBrowserInspect && !usingExternalVpnPassthrough
+      final bool hasInternalPerm = (isBrowserInspect || isPageLoad) && !usingExternalVpnPassthrough
           ? await NetShareVpnBridge.checkPermission()
           : true;
       final unsupportedReason = NetworkExecutionPolicy.unsupportedReason(
@@ -502,7 +506,18 @@ class _AndroidRoutePeer {
         return;
       }
 
-      usingInternalTun = isBrowserInspect && !usingExternalVpnPassthrough;
+      if (isPageLoad) {
+        final refusal = usingExternalVpnPassthrough
+            ? 'Page-load tests need the direct NetShare tunnel (an external VPN is active)'
+            : await PageLoadExecutor.refusalReason(netSnapshot);
+        if (refusal != null) {
+          await send('task_result', _taskFailure(task, refusal, legacyStatus: 503));
+          lifecycle.transition(SecureRouteState.resultSent);
+          return;
+        }
+      }
+
+      usingInternalTun = (isBrowserInspect || isPageLoad) && !usingExternalVpnPassthrough;
 
       if (!isRestrictedHttpsTunTask) {
         final targetError = await TaskExecutorService.validateTarget(
@@ -698,6 +713,21 @@ class _AndroidRoutePeer {
             targetRegion: task.targetRegion,
           ),
         );
+        lifecycle.transition(SecureRouteState.resultSent);
+        return;
+      }
+
+      if (isPageLoad) {
+        final payload = await PageLoadExecutor().execute(
+          task,
+          nodeId: nodeId,
+          installedIps: authorizedIps,
+        );
+        if (disposed || !AndroidWebRtcService.vpnLease.owns(sessionId)) return;
+        if (hasEgressTransitionedMidTask()) {
+          throw StateError('Node network or region changed during task execution');
+        }
+        await send('task_result', payload);
         lifecycle.transition(SecureRouteState.resultSent);
         return;
       }

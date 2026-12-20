@@ -168,6 +168,17 @@ class NetShareVpnService : VpnService() {
             return instance.protect(fd)
         }
 
+        /**
+         * Charges bytes that a page-load task fetched OUTSIDE the tunnel (device-validated
+         * cross-origin subresources) against the same daily TrafficPolicy budget as tunnel
+         * traffic. Throws IOException when the tunnel is not active or the budget is exhausted.
+         */
+        fun chargeDirectTraffic(bytes: Int, upload: Boolean) {
+            if (bytes <= 0) return
+            val instance = activeInstance ?: throw java.io.IOException("NetShare tunnel is not active")
+            (instance.trafficPolicy ?: throw java.io.IOException("Traffic policy missing")).consume(bytes, upload)
+        }
+
         fun isTunnelRunning(): Boolean {
             val instance = activeInstance ?: return false
             return currentState == State.CONNECTED && instance.vpnInterface != null &&
