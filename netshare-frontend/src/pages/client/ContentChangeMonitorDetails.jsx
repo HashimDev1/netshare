@@ -25,6 +25,7 @@ import {
   getRunStatusMeta,
   isContentChangeMonitorCreationEnabled,
 } from "./contentChangeMonitorView";
+import "../../styles/clientShared.css";
 import "./ContentChangeMonitorDetails.css";
 
 function ContentChangeMonitorDetails() {
@@ -289,16 +290,8 @@ function ContentChangeMonitorDetails() {
                       <Ban size={14} /> Cancel
                     </button>
                   )}
-                </>
-              }
-              metrics={[
-                { label: "Snapshot State", value: snapshotMetricLabel, tone: monitor.changeStatus === "changed" ? "warn" : "good" },
-                { label: "Total Changes", value: summary?.totalChanges ?? monitor.totalChanges ?? 0 },
-                { label: "Coverage", value: summary?.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}% (${summary.measuredChecks}/${summary.scheduledExpectedChecks})` : `${summary?.measuredChecks || monitor.completedRuns || 0} / ${monitor.maxRuns}` },
-                { label: "Objective", value: formatObjectiveLabel(monitor.objectiveCategory) },
-              ]}
-              actionsBar={
                 <ServiceResultActionsBar
+                compact
                   serviceType="CONTENT_CHANGE_MONITOR"
                   targetId={id}
                   title={`Content Change: ${monitor.targetUrl}`}
@@ -306,15 +299,20 @@ function ContentChangeMonitorDetails() {
                   askAiPrompt={`What changed since the previous check on ${monitor.targetUrl}, and what is the likely business impact?`}
                   onExport={() => downloadJson(`content-monitor-${monitor._id}.json`, data)}
                   exportLabel="Export JSON"
-                  limitations={
-                    !monitor.baselineContentHash
+                />
+</>
+              }
+              metrics={[
+                { label: "Snapshot State", value: snapshotMetricLabel, tone: monitor.changeStatus === "changed" ? "warn" : "good" },
+                { label: "Total Changes", value: summary?.totalChanges ?? monitor.totalChanges ?? 0 },
+                { label: "Coverage", value: summary?.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}% (${summary.measuredChecks}/${summary.scheduledExpectedChecks})` : `${summary?.measuredChecks || monitor.completedRuns || 0} / ${monitor.maxRuns}` },
+                { label: "Objective", value: formatObjectiveLabel(monitor.objectiveCategory) },
+              ]}
+              footnote={!monitor.baselineContentHash
                       ? ["No baseline snapshot captured yet."]
                       : isBaselineOnly
                         ? ["Initial baseline created. A subsequent check is needed to detect changes."]
-                        : []
-                  }
-                />
-              }
+                        : []}
             >
               {activeTab === "overview" && (
                 <div>

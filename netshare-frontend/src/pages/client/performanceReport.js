@@ -8,6 +8,7 @@
  *   - Raw backend codes (e.g. "http_error") are never shown; they map to words here.
  */
 import { NOT_MEASURED, formatMs, isMeasured, summarizeSeries } from './resultScoring.js';
+import { clientBillingRows } from '../../components/client/results/helpers.js';
 
 const nonNegative = (value) => (isMeasured(value) && value >= 0 ? value : null);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -430,24 +431,10 @@ export const describeDevice = ({ executionSource = 'node', providerIdentity = nu
 };
 
 /**
- * Client-side billing filter. GET /tasks/:id queries CreditTransaction by the
- * client's userId, but does not return userId, so ownership is enforced here by
- * category: only the client's own task charges, refunds and adjustments are kept.
- * Node rewards, platform commission, payouts/withdrawals, top-ups and marketplace
- * rows are always dropped; legacy 'other' rows are kept only when their description
- * is not about rewards, payouts or revenue shares.
+ * Client-side billing filter: the client's own wallet entries only (task charges,
+ * refunds, adjustments). Shared with every report via clientBillingRows().
  */
-const CLIENT_CATEGORIES = new Set(['task_charge', 'refund', 'reconciliation_adjustment']);
-const NON_CLIENT_TEXT = /reward|payout|commission|revenue share|node share|withdraw|earn|\b70\s*%|\b30\s*%/i;
-
-export const filterClientBillingTransactions = (transactions) =>
-  (Array.isArray(transactions) ? transactions : []).filter((tx) => {
-    if (!tx || typeof tx !== 'object' || !isMeasured(tx.amount) || !['debit', 'credit'].includes(tx.type)) return false;
-    const category = tx.category || 'other';
-    if (CLIENT_CATEGORIES.has(category)) return true;
-    if (category === 'other') return !NON_CLIENT_TEXT.test(String(tx.description || ''));
-    return false;
-  });
+export const filterClientBillingTransactions = (transactions) => clientBillingRows(transactions);
 
 /** Net client charge in credits (charges − refunds), computed in hundredths to avoid float drift. */
 export const summarizeClientCharge = (transactions, estimatedCost = null) => {

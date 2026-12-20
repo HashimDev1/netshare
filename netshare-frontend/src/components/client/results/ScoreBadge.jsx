@@ -33,7 +33,10 @@ export default function ScoreBadge({ value, label = null, tone, shape = "circle"
   } else {
     caption = missing ? "Not enough data" : "Score unavailable";
   }
-  const shownTone = grade || score !== null ? (tone || derivedTone) : "neutral";
+  const valid = Boolean(grade) || score !== null;
+  const shownTone = valid ? (tone || derivedTone) : "neutral";
+  // Short captions ("Grade", "62%") sit inside the badge, as in the mock-ups; long ones go below.
+  const captionInside = valid && size !== "sm" && typeof caption === "string" && caption.length <= 12;
 
   const accessibleName = grade
     ? `${label ? `${label}: ` : ""}grade ${grade}`
@@ -44,12 +47,13 @@ export default function ScoreBadge({ value, label = null, tone, shape = "circle"
   return (
     <div className="ns-res-score" style={toneStyle(shownTone, 12)} role="img" aria-label={accessibleName}>
       <span
-        className={`ns-res-score-mark size-${size}${shape === "square" ? " is-square" : ""}`}
+        className={`ns-res-score-mark size-${size}${shape === "square" ? " is-square" : ""}${valid ? "" : " is-empty"}`}
         aria-hidden="true"
       >
         {display}
+        {captionInside && <small className="ns-res-score-inner">{caption}</small>}
       </span>
-      {caption && <span className="ns-res-score-label" aria-hidden="true">{caption}</span>}
+      {caption && !captionInside && <span className="ns-res-score-label" aria-hidden="true">{caption}</span>}
     </div>
   );
 }

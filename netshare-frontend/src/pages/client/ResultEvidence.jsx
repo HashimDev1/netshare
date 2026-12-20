@@ -1,10 +1,12 @@
 import './ResultEvidence.css';
 
 import { displayMetric, displayDate } from './resultFormatting';
-import { formatSslExpiration } from './sslMonitorView';
 import JsonStructuredViewer from '../../components/client/JsonStructuredViewer';
 import EvidenceChart from './EvidenceChart';
-import { PerformanceDetails } from './PerformanceDetails';
+import PerformanceEvidence from './reports/evidence/PerformanceEvidence';
+import AccessibilityEvidence from './reports/evidence/AccessibilityEvidence';
+import LocalizationEvidence from './reports/evidence/LocalizationEvidence';
+import SslEvidence from './reports/evidence/SslEvidence';
 
 export function Metric({ label, value, note }) {
   return <div className="ev-metric"><span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}</div>;
@@ -39,171 +41,10 @@ export function ResultEvidence({ task, evidence, hideSummaryStrip = false }) {
         </section>
       )}
       {evidence.error && <div className="ev-notice" role="status">{evidence.error}</div>}
-      {task.serviceType === 'performance_testing' && <PerformanceDetails task={task} evidence={evidence} demo={isDemo} />}
-      {task.serviceType === 'accessibility_testing' && (() => {
-        const latestAcc = [...rows].reverse().find(r => r.serviceEvidence)?.serviceEvidence || null;
-        const a11ySummary = evidence.accessibilitySummary || {};
-        const a11yIssues = Array.isArray(a11ySummary.issues) ? a11ySummary.issues : [];
-        return <section className="ev-panel">
-          <h2>Accessibility observation</h2>
-          <p>{code > 0 ? `The target returned HTTP ${code}.` : code === 0 ? 'The request did not receive an HTTP response.' : 'No HTTP reachability evidence was recorded.'} Static HTML inspection only — color contrast, keyboard navigation, and client-rendered scripts are not tested.</p>
-          <p>Requested country: {task.targetRegion || 'Not recorded'} · Observed exit country: {evidence.observedExitCountry || 'Not recorded'}{evidence.observedExitCountryCode ? ` (${evidence.observedExitCountryCode})` : ''} · Outcome: {evidence.success == null ? 'Not recorded' : evidence.success ? 'Succeeded' : 'Failed'}</p>
-          {latestAcc && (latestAcc.hasHtmlLang !== undefined || latestAcc.hasDocumentTitle !== undefined || latestAcc.imageCount !== undefined) && (
-            <div className="ev-metrics" style={{ marginTop: 12 }}>
-              <Metric label="HTML lang attribute" value={latestAcc.hasHtmlLang === true ? `Present (${latestAcc.htmlLangValue || 'declared'})` : latestAcc.hasHtmlLang === false ? 'Missing' : 'Not recorded'} />
-              <Metric label="Document <title>" value={latestAcc.hasDocumentTitle === true ? 'Present' : latestAcc.hasDocumentTitle === false ? 'Missing' : 'Not recorded'} />
-              <Metric label="<main> landmark" value={latestAcc.hasMainLandmark === true ? 'Present' : latestAcc.hasMainLandmark === false ? 'Missing' : 'Not recorded'} />
-              <Metric label="<h1> heading" value={latestAcc.hasH1Heading === true ? 'Present' : latestAcc.hasH1Heading === false ? 'Not detected' : 'Not recorded'} />
-              <Metric label="Viewport <meta>" value={latestAcc.hasViewportMeta === true ? 'Present' : latestAcc.hasViewportMeta === false ? 'Missing' : 'Not recorded'} />
-              <Metric label="Images missing alt" value={latestAcc.imageCount != null ? `${latestAcc.imagesMissingAlt ?? 0} / ${latestAcc.imageCount}` : 'Not recorded'} />
-              {(a11ySummary.navCount > 0 || latestAcc.navCount > 0) && <Metric label="<nav> landmarks" value={String(a11ySummary.navCount ?? latestAcc.navCount)} />}
-              {(a11ySummary.unlabeledFormFields > 0 || latestAcc.unlabeledFormFields > 0) && <Metric label="Unlabeled form fields" value={String(a11ySummary.unlabeledFormFields ?? latestAcc.unlabeledFormFields)} />}
-              {(a11ySummary.positiveTabIndexCount > 0 || latestAcc.positiveTabIndexCount > 0) && <Metric label="Positive tabindex" value={String(a11ySummary.positiveTabIndexCount ?? latestAcc.positiveTabIndexCount)} />}
-            </div>
-          )}
-          {a11yIssues.length > 0 && (
-            <div className="ev-notice" role="status" style={{ marginTop: 12 }}>
-              <strong>Issues &amp; review items ({a11yIssues.length}):</strong>
-              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                {a11yIssues.map((issue, idx) => <li key={idx}>{issue}</li>)}
-              </ul>
-            </div>
-          )}
-          <p className="ev-note" style={{ marginTop: 10 }}>Preliminary static structural check only — not a complete WCAG compliance audit.</p>
-        </section>;
-      })()}
-      {task.serviceType === 'localization_testing' && (() => {
-        const l10nSummary = evidence.localizationSummary || {};
-        const l10nWarnings = Array.isArray(l10nSummary.warnings) ? l10nSummary.warnings : [];
-        const latestL10n = [...rows].reverse().find(r => r.serviceEvidence)?.serviceEvidence || null;
-        return <section className="ev-panel">
-          <div className="ev-panel-heading"><h2>Localization observations</h2><span>Observed language: {evidence.languages?.length ? evidence.languages.join(', ') : 'Not recorded'}</span></div>
-          {!hideSummaryStrip && (
-            <div className="ev-metrics" style={{ marginTop: 10, marginBottom: 10 }}>
-              <Metric label="HTML lang" value={latestL10n?.htmlLanguage || l10nSummary.htmlLanguages?.[0] || 'Not declared'} />
-              <Metric label="Content-Language" value={latestL10n?.contentLanguage || l10nSummary.contentLanguages?.[0] || 'Not declared'} />
-              <Metric label="Text direction" value={latestL10n?.textDirection || l10nSummary.textDirection || 'Not declared'} />
-              <Metric label="Hreflang alternates" value={String(l10nSummary.hreflangCount ?? latestL10n?.hreflangCount ?? 0)} />
-            </div>
-          )}
-          {l10nWarnings.length > 0 && (
-            <div className="ev-notice" role="status" style={{ marginTop: 8 }}>
-              {l10nWarnings.map((w, idx) => <div key={idx}>{w}</div>)}
-            </div>
-          )}
-          {rows.length > 0 && (
-            <div className="ev-table-scroll" style={{ marginTop: 10 }}>
-              <table className="ev-table">
-                <thead><tr><th>Run</th><th>Content-Type</th><th>Content-Language</th><th>HTML lang</th><th>Meta lang</th><th>Dir</th><th>Hreflang</th></tr></thead>
-                <tbody>
-                  {rows.map((row, idx) => (
-                    <tr key={idx}>
-                      <td>#{row.execution ?? idx + 1}</td>
-                      <td>{row.contentType || '—'}</td>
-                      <td>{row.serviceEvidence?.contentLanguage || '—'}</td>
-                      <td>{row.serviceEvidence?.htmlLanguage || '—'}</td>
-                      <td>{row.serviceEvidence?.metaLanguage || '—'}</td>
-                      <td>{row.serviceEvidence?.textDirection || '—'}</td>
-                      <td>{row.serviceEvidence?.hreflangCount ?? '—'}{Array.isArray(row.serviceEvidence?.hreflangLocales) && row.serviceEvidence.hreflangLocales.length > 0 ? ` (${row.serviceEvidence.hreflangLocales.join(', ')})` : ''}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <p className="ev-note" style={{ marginTop: 10 }}>Static HTTP header and HTML inspection only — does not evaluate client-side i18n bundles or translation quality.</p>
-          <details style={{ marginTop: 10 }}>
-            <summary style={{ cursor: 'pointer', fontSize: 12.5, color: 'var(--ps-text-secondary)' }}>Advanced Details (Response Headers &amp; Localization Metadata)</summary>
-            <div style={{ marginTop: 10 }}>
-              <JsonStructuredViewer
-                title="Localization Headers"
-                data={rows.map(row => ({
-                  execution: row.execution,
-                  contentType: row.contentType,
-                  contentLanguage: row.serviceEvidence?.contentLanguage ?? null,
-                  htmlLanguage: row.serviceEvidence?.htmlLanguage ?? null,
-                  metaLanguage: row.serviceEvidence?.metaLanguage ?? null,
-                  textDirection: row.serviceEvidence?.textDirection ?? null,
-                  hreflangCount: row.serviceEvidence?.hreflangCount ?? null,
-                  hreflangLocales: row.serviceEvidence?.hreflangLocales ?? [],
-                }))}
-                advancedLabel="Raw Localization JSON"
-              />
-            </div>
-          </details>
-        </section>;
-      })()}
-      {task.serviceType === 'SSL_CERTIFICATE_CHECK' && evidence.sslCheck && <section className="ev-panel">
-        <div className="ev-panel-heading"><h2>SSL / TLS Certificate Evidence</h2><span>{evidence.sslCheck.tlsProtocol || 'TLS'} · {evidence.sslCheck.hostname}:{evidence.sslCheck.port || 443}</span></div>
-        {!hideSummaryStrip && (
-          <div className="ev-metrics">
-            <Metric label="Trust status" value={evidence.sslCheck.trusted ? 'Trusted' : 'Untrusted / Alert'} />
-            <Metric
-              label="Validity"
-              value={formatSslExpiration({
-                lastCertificateStatus:
-                  evidence.sslCheck.daysRemaining != null && evidence.sslCheck.daysRemaining < 0
-                    ? 'expired'
-                    : 'valid',
-                lastDaysRemaining: evidence.sslCheck.daysRemaining,
-                lastValidTo: evidence.sslCheck.validTo,
-              })}
-            />
-            <Metric label="TLS handshake" value={displayMetric(evidence.sslCheck.tlsHandshakeMs, 'ms')} />
-            <Metric label="Valid from" value={displayDate(evidence.sslCheck.validFrom)} />
-            <Metric label="Valid until" value={displayDate(evidence.sslCheck.validTo)} />
-          </div>
-        )}
-        {evidence.sslCheck.daysRemaining != null && (
-          <div style={{ marginTop: 10 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
-              <span>Certificate Remaining Validity</span>
-              <strong>
-                {formatSslExpiration({
-                  lastCertificateStatus: evidence.sslCheck.daysRemaining < 0 ? 'expired' : 'valid',
-                  lastDaysRemaining: evidence.sslCheck.daysRemaining,
-                  lastValidTo: evidence.sslCheck.validTo,
-                })}
-              </strong>
-            </div>
-            <progress max={365} value={Math.max(0, Math.min(365, Number(evidence.sslCheck.daysRemaining) || 0))} style={{ width: '100%' }} />
-          </div>
-        )}
-        {evidence.sslCheck.trustError && <div className="ev-notice" role="status">{evidence.sslCheck.trustError}</div>}
-        <p className="ev-note" style={{ marginTop: 10 }}>Leaf X.509 certificate and platform TLS handshake verification on port 443; full OCSP/CRL revocation status is outside static probe scope.</p>
-        {!hideSummaryStrip && (
-          <div className="ev-table-scroll" style={{ marginTop: 12 }}>
-            <table className="ev-table">
-              <tbody>
-                <tr><th>Subject</th><td style={{ wordBreak: 'break-all' }}>{evidence.sslCheck.subject || 'Not recorded'}</td></tr>
-                <tr><th>Issuer</th><td style={{ wordBreak: 'break-all' }}>{evidence.sslCheck.issuer || 'Not recorded'}</td></tr>
-                <tr><th>SHA-256 Fingerprint</th><td style={{ wordBreak: 'break-all', fontFamily: 'monospace' }}>{evidence.sslCheck.fingerprintSha256 || 'Not recorded'}</td></tr>
-              </tbody>
-            </table>
-          </div>
-        )}
-        <details style={{ marginTop: 10 }}>
-          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: 'var(--ps-text-secondary)' }}>Advanced Details (Certificate Technical Data)</summary>
-          <div style={{ marginTop: 10 }}>
-            <JsonStructuredViewer
-              title="X.509 Certificate Metadata"
-              data={{
-                hostname: evidence.sslCheck.hostname,
-                port: evidence.sslCheck.port || 443,
-                tlsProtocol: evidence.sslCheck.tlsProtocol,
-                trusted: evidence.sslCheck.trusted,
-                subject: evidence.sslCheck.subject,
-                issuer: evidence.sslCheck.issuer,
-                validFrom: evidence.sslCheck.validFrom,
-                validTo: evidence.sslCheck.validTo,
-                daysRemaining: evidence.sslCheck.daysRemaining,
-                fingerprintSha256: evidence.sslCheck.fingerprintSha256,
-              }}
-              advancedLabel="Raw Certificate JSON"
-            />
-          </div>
-        </details>
-      </section>}
+      {task.serviceType === 'performance_testing' && <PerformanceEvidence task={task} evidence={evidence} demo={isDemo} />}
+      {task.serviceType === 'accessibility_testing' && <AccessibilityEvidence task={task} evidence={evidence} />}
+      {task.serviceType === 'localization_testing' && <LocalizationEvidence evidence={evidence} hideSummaryStrip={hideSummaryStrip} />}
+      {task.serviceType === 'SSL_CERTIFICATE_CHECK' && <SslEvidence evidence={evidence} hideSummaryStrip={hideSummaryStrip} />}
       {!isPerformance && <section className="ev-panel"><div className="ev-panel-heading"><h2>Execution history</h2><span>{rows.length} {isDemo ? 'sample' : 'recorded'} {rows.length === 1 ? 'run' : 'runs'}</span></div>{!rows.length ? <p>No individual execution records were stored for this result.</p> : <div className="ev-table-scroll"><table className="ev-table"><thead><tr><th>Run</th><th>Outcome</th><th>HTTP</th><th>Latency</th><th>TTFB</th><th>Bytes</th><th>Recorded time</th></tr></thead><tbody>{rows.map((row, index) => <tr key={index}><td>#{row.execution}</td><td><span className={`ps-badge ${row.success === true ? 'completed' : row.success === false ? 'failed' : ''}`}>{row.success === true ? 'Succeeded' : row.success === false ? 'Failed' : 'Unknown'}</span></td><td>{row.statusCode === 0 ? 'No response' : row.statusCode ?? 'Not recorded'}</td><td>{displayMetric(row.latencyMs, 'ms')}</td><td>{displayMetric(row.ttfbMs, 'ms')}</td><td>{displayMetric(row.responseSizeBytes)}</td><td>{displayDate(row.completedAt || row.startedAt)}</td></tr>)}</tbody></table></div>}</section>}
       {!isPerformance && (Boolean(tun.samples) || rows.length > 0) && (
         <details className="ev-panel">
@@ -230,16 +71,5 @@ export function ResultEvidence({ task, evidence, hideSummaryStrip = false }) {
   </div>;
 }
 
-export function MonitorEvidence({ kind, data, demo = false }) {
-  const runs = [...(data?.runs || [])].sort((a, b) => a.sequence - b.sequence);
-  const summary = data?.summary || {};
-  const uptime = kind === 'uptime';
-  const recorded = runs.filter(row => ['completed', 'failed', 'first_observation', 'no_change', 'changed'].includes(row.status));
-  return <section className="ev-panel ev-monitor-evidence"><div className="ev-panel-heading"><h2>{uptime ? 'Availability and latency history' : 'Content observation timeline'}</h2><span>{demo ? 'DEMO DATA / sample monitor history' : 'Persisted monitor records'}</span></div>
-    {uptime && <p>{summary.successfulChecks ?? 'Not recorded'} successful checks · {summary.unavailableChecks ?? 'Not recorded'} unavailable checks · Coverage: {summary.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}%` : 'N/A'}.</p>}
-    {uptime && (recorded.length >= 2 ? <EvidenceChart rows={runs.map(row => ({ ...row, latencyMs: row.responseLatencyMs }))} label="Probe latency" demo={demo} /> : <p className="ev-note">At least 2 checks are required before plotting a latency trend chart.</p>)}
-    {!uptime && <p>Changes compare SHA-256 hashes of recorded responses; bounded 2 KiB baseline vs latest response snippets are shown when recorded.</p>}
-    {!uptime && (recorded.length >= 2 ? <EvidenceChart rows={runs.map(row => ({ ...row, latencyMs: row.responseLatencyMs }))} label="Content probe latency" demo={demo} /> : <p className="ev-note">At least 2 checks are required before plotting a latency trend chart.</p>)}
-    {recorded.length ? <ol className="ev-timeline">{[...recorded].reverse().map(row => <li key={row._id || row.sequence}><span className={`ev-timeline-dot ${row.status === 'failed' || uptime && row.availabilitySuccess === false ? 'is-failed' : ''}`} /><div><strong>Check #{row.sequence} · {uptime ? row.status === 'failed' ? 'Failed' : row.availabilitySuccess ? 'Available' : 'Unavailable' : row.status.replaceAll('_', ' ')}</strong><span>{displayDate(row.completedAt)} · {row.nodeRegion || row.region || 'Region not recorded'}</span>{row.contentHash && <code title={row.contentHash}>{row.contentHash}</code>}{row.errorReason && <p>{row.errorReason}</p>}</div></li>)}</ol> : <p>No completed or failed checks have been recorded.</p>}
-  </section>;
-}
+// Monitor history evidence moved to monitors/MonitorEvidence.jsx; re-exported so existing imports keep working.
+export { default as MonitorEvidence } from './monitors/MonitorEvidence';

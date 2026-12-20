@@ -100,8 +100,11 @@
 .ns-report-toolbar {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 
 .ns-report-notice {
@@ -890,3 +893,32 @@ button.ns-vis-sev-pill {
     grid-template-columns: 1fr;
   }
 }
+
+/* "More exports" menu in the header action row (ServiceResultActionsBar compact). */
+.ns-report-more { position: relative; display: inline-flex; }
+.ns-report-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  display: grid;
+  min-width: 190px;
+  padding: 6px;
+  background: var(--ps-card-bg-elevated, var(--ps-card-bg));
+  border: 1px solid var(--ps-border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--ps-canvas) 45%, transparent);
+}
+.ns-report-more-item {
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ps-text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ns-report-more-item:hover,
+.ns-report-more-item:focus-visible { background: var(--ps-surface-card-hover); outline: none; }

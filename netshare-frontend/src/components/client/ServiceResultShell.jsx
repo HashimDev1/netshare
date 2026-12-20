@@ -9,6 +9,11 @@ import "./ServiceResultShell.css";
  * - Clean document header (breadcrumb, status indicator, report title, target URL, 1-line attribution)
  * - Borderless key metrics strip integrated under optional executive verdict
  * - Underline tab bar: Overview | Detailed Results | History | Sources & Evidence
+ *
+ * Actions live in ONE row in the header: pass them as `headerActions` (usually a
+ * compact ServiceResultActionsBar with Download PDF / CSV as `leadingActions`).
+ * `footnote` (string or string[]) renders the scope/limitations note at the bottom.
+ * `actionsBar` is kept only for backwards compatibility; new pages should not use it.
  */
 export default function ServiceResultShell({
   backTo,
@@ -31,6 +36,7 @@ export default function ServiceResultShell({
   headerActions = null,
   metrics = [],
   actionsBar = null,
+  footnote = null,
   activeTab = "overview",
   onTabChange,
   tabs = [
@@ -41,6 +47,7 @@ export default function ServiceResultShell({
   ],
   children,
 }) {
+  const footnoteItems = (Array.isArray(footnote) ? footnote : footnote ? [footnote] : []).filter(Boolean);
   // KPI values stay in the inherited text colour unless they carry a real tone.
   const kpiToneStyle = (tone) =>
     normalizeTone(tone) === "neutral" ? undefined : { color: toneColor(tone) };
@@ -82,7 +89,8 @@ export default function ServiceResultShell({
       </div>
 
       <div className="ns-report-title-row">
-        <div style={{ minWidth: 0, flex: 1 }}>
+        {/* 22rem basis: the title keeps a readable width and the action row wraps below it. */}
+        <div style={{ minWidth: 0, flex: "1 1 22rem" }}>
           <h1 className="ns-report-title">{headingText}</h1>
           {normalizedUrl && (
             <a
@@ -163,7 +171,17 @@ export default function ServiceResultShell({
       {/* Tab Content */}
       <div>{children}</div>
 
-      {/* Compact Result Action Bar (Save / Export / Ask AI) */}
+      {/* Scope / limitations note (the actions themselves are in the header row) */}
+      {footnoteItems.length > 0 && (
+        <section className="ns-report-actions-bar" aria-label="Report scope">
+          <div role="note" className="ns-report-footnote">
+            <span style={{ flexShrink: 0, marginTop: 2, display: "inline-flex" }}><ToneIcon tone="warn" size={14} color="var(--ps-amber, #f59e0b)" /></span>
+            <div>{footnoteItems.join(" · ")}</div>
+          </div>
+        </section>
+      )}
+
+      {/* Legacy bottom action bar (deprecated: use headerActions) */}
       {actionsBar && (
         <div style={{ marginTop: 4 }}>{actionsBar}</div>
       )}

@@ -12,16 +12,15 @@
  * "y" counts evaluated checks only: unknown checks are reported as "not measured"
  * and are never counted as passed or failed.
  */
-import { AlertTriangle, CheckCircle2, HelpCircle, XCircle } from "lucide-react";
 import "./results.css";
 import { CHECK_STATUS_TONE, toneStyle } from "./tones";
 import { normalizeCheckStatus, sortChecks, summarizeChecks } from "../../../pages/client/resultScoring";
 
 const STATUS_META = {
-  pass: { Icon: CheckCircle2, text: "Pass" },
-  warn: { Icon: AlertTriangle, text: "Warning" },
-  fail: { Icon: XCircle, text: "Fail" },
-  unknown: { Icon: HelpCircle, text: "Not measured" },
+  pass: { glyph: "✓", text: "Pass" },
+  warn: { glyph: "!", text: "Warning" },
+  fail: { glyph: "✕", text: "Fail" },
+  unknown: { glyph: "?", text: "Not measured" },
 };
 
 const safeHttpUrl = (value) => {
@@ -68,21 +67,19 @@ export default function CheckList({ checks = [], title = "Checks", emptyText = "
         <ul className="ns-res-checks">
           {ordered.map((check, index) => {
             const status = normalizeCheckStatus(check.status);
-            const { Icon, text } = STATUS_META[status];
+            const { glyph, text } = STATUS_META[status];
             return (
               <li key={check.id ?? index} className="ns-res-check" style={toneStyle(CHECK_STATUS_TONE[status])}>
-                <span className="ns-res-check-icon">
-                  <Icon size={16} aria-hidden="true" focusable="false" />
-                </span>
+                <span className="ns-res-check-icon" aria-hidden="true">{glyph}</span>
                 <div>
                   <span className="ns-res-check-label">{check.label}</span>
-                  <span className="ns-res-check-status">{text}</span>
                   {check.detail && <p className="ns-res-check-detail">{check.detail}</p>}
                   {check.recommendation && (
                     <p className="ns-res-check-fix"><strong>How to fix: </strong>{check.recommendation}</p>
                   )}
                   {check.reference && <Reference value={check.reference} />}
                 </div>
+                <span className="ns-res-check-status">{text}</span>
               </li>
             );
           })}

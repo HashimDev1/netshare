@@ -28,6 +28,7 @@ import {
   deriveProbeSourceLabel,
   isRegionalUptimeMonitorEnabled,
 } from "./regionalUptimeView";
+import "../../styles/clientShared.css";
 import "./UptimeMonitorDetails.css";
 
 function UptimeMonitorDetails() {
@@ -271,7 +272,17 @@ function UptimeMonitorDetails() {
                     <Ban size={14} /> Cancel
                   </button>
                 )}
-              </>
+              <ServiceResultActionsBar
+                compact
+                serviceType="REGIONAL_UPTIME_MONITOR"
+                targetId={id}
+                title={`Regional Uptime: ${monitor.targetUrl}`}
+                objective={`Analyze regional availability, HTTP status, latency, and incidents for ${monitor.targetUrl} from ${monitor.targetRegion}.`}
+                askAiPrompt={`Why did any regional uptime probes fail for ${monitor.targetUrl} (${monitor.targetRegion}), and what are the latency and availability findings?`}
+                onExport={() => downloadJson(`uptime-monitor-${monitor._id}.json`, data)}
+                exportLabel="Export JSON"
+              />
+</>
             }
             metrics={[
               {
@@ -294,26 +305,13 @@ function UptimeMonitorDetails() {
               },
               { label: "Target Checks", value: `${summary?.targetMeasuredChecks ?? summary?.measuredChecks ?? 0} (${monitor.failedRuns || 0} failed)` },
             ]}
-            actionsBar={
-              <ServiceResultActionsBar
-                serviceType="REGIONAL_UPTIME_MONITOR"
-                targetId={id}
-                title={`Regional Uptime: ${monitor.targetUrl}`}
-                objective={`Analyze regional availability, HTTP status, latency, and incidents for ${monitor.targetUrl} from ${monitor.targetRegion}.`}
-                askAiPrompt={`Why did any regional uptime probes fail for ${monitor.targetUrl} (${monitor.targetRegion}), and what are the latency and availability findings?`}
-                onExport={() => downloadJson(`uptime-monitor-${monitor._id}.json`, data)}
-                exportLabel="Export JSON"
-                limitations={
-                  (monitor.completedRuns || 0) === 0
+            footnote={(monitor.completedRuns || 0) === 0
                     ? [
                         monitor.targetRegion === "Cloud"
                           ? "No completed Cloud probe measurements yet."
                           : "No completed regional probe measurements yet.",
                       ]
-                    : []
-                }
-              />
-            }
+                    : []}
           >
             {activeTab === "overview" && (
               <div>

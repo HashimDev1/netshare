@@ -10,7 +10,8 @@ import ServiceAiInsightCard from '../../components/client/ServiceAiInsightCard';
 import ServiceResultActionsBar from '../../components/client/ServiceResultActionsBar';
 import ServiceResultShell from '../../components/client/ServiceResultShell';
 import { ValidityGaugeBar } from '../../components/client/ResultVisuals';
-import './EcommerceMonitors.css';
+import '../../styles/clientShared.css';
+import './SslMonitorDetails.css';
 
 export default function SslMonitorDetails() {
   const { id } = useParams();
@@ -216,16 +217,8 @@ export default function SslMonitorDetails() {
                   {canPause && <button type="button" className="ps-btn-dark" disabled={stateBusy} onClick={() => togglePause('pause')}>{stateBusy ? 'Pausing…' : 'Pause'}</button>}
                   {canResume && <button type="button" className="ps-btn-white" disabled={stateBusy} onClick={() => togglePause('resume')}>{stateBusy ? 'Resuming…' : 'Resume'}</button>}
                   {canCancel && <button type="button" className="ps-btn-danger" onClick={() => setShowConfirm(true)}>Cancel</button>}
-                </>
-              }
-              metrics={[
-                { label: 'Certificate Status', value: obsStatus, tone: obsTone },
-                { label: 'Expires In', value: formatSslExpiration(monitor), tone: monitor.lastDaysRemaining != null && monitor.lastDaysRemaining <= (monitor.warningDays || 14) ? 'warn' : 'neutral' },
-                { label: 'Coverage', value: summary?.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}% (${summary.measuredChecks}/${summary.scheduledExpectedChecks})` : `${summary?.measuredChecks ?? monitor.completedRuns ?? 0} checks` },
-                { label: 'Monitor State', value: monitorStateText },
-              ]}
-              actionsBar={
                 <ServiceResultActionsBar
+                compact
                   serviceType="SSL_CERTIFICATE_MONITOR"
                   targetId={id}
                   title={`SSL Security: ${monitor.hostname}`}
@@ -233,11 +226,18 @@ export default function SslMonitorDetails() {
                   askAiPrompt={`Explain the SSL certificate status and any expiration or trust warnings for ${monitor.hostname}.`}
                   onExport={() => downloadJson(`ssl-monitor-${monitor._id}.json`, data)}
                   exportLabel="Export JSON"
-                  limitations={[
+                />
+</>
+              }
+              metrics={[
+                { label: 'Certificate Status', value: obsStatus, tone: obsTone },
+                { label: 'Expires In', value: formatSslExpiration(monitor), tone: monitor.lastDaysRemaining != null && monitor.lastDaysRemaining <= (monitor.warningDays || 14) ? 'warn' : 'neutral' },
+                { label: 'Coverage', value: summary?.monitoringCoveragePercent != null ? `${summary.monitoringCoveragePercent}% (${summary.measuredChecks}/${summary.scheduledExpectedChecks})` : `${summary?.measuredChecks ?? monitor.completedRuns ?? 0} checks` },
+                { label: 'Monitor State', value: monitorStateText },
+              ]}
+              footnote={[
                     'A valid TLS certificate confirms transport identity and encryption only; it does not mean the website application is completely secure.',
                   ]}
-                />
-              }
             >
               {activeTab === 'overview' && (
                 <div>

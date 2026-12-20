@@ -20,7 +20,8 @@ import ServiceAiInsightCard from '../../components/client/ServiceAiInsightCard';
 import ServiceResultActionsBar from '../../components/client/ServiceResultActionsBar';
 import ServiceResultShell from '../../components/client/ServiceResultShell';
 import { PricePositionTrack } from '../../components/client/ResultVisuals';
-import './EcommerceMonitors.css';
+import '../../styles/clientShared.css';
+import './EcommerceMonitorDetails.css';
 
 function PriceChart({ observations, currency, exponent }) {
   const points = observations.filter(item => item.status === 'observed' && Number.isSafeInteger(item.priceMinorUnits) && item.priceMinorUnits >= 0);
@@ -251,16 +252,8 @@ export default function EcommerceMonitorDetails() {
                 {canPause && <button type="button" className="ps-btn-dark" disabled={stateBusy} onClick={() => togglePause('pause')}>{stateBusy ? 'Pausing…' : 'Pause'}</button>}
                 {canResume && <button type="button" className="ps-btn-white" disabled={stateBusy} onClick={() => togglePause('resume')}>{stateBusy ? 'Resuming…' : 'Resume'}</button>}
                 {canCancel && <button type="button" className="ps-btn-danger" onClick={() => setShowConfirm(true)}>Cancel</button>}
-              </>
-            }
-            metrics={[
-              { label: 'Current Price', value: currentPrice },
-              { label: 'Availability', value: stockText, tone: stockTone },
-              { label: 'Completed Checks', value: summary.completedObservations ?? 0 },
-              { label: 'Discount', value: monitor.discountPercent != null ? `-${monitor.discountPercent}%` : 'None' },
-            ]}
-            actionsBar={
               <ServiceResultActionsBar
+                compact
                 serviceType="ECOMMERCE_MONITOR"
                 targetId={id}
                 title={`Product Intelligence: ${monitor.productName}`}
@@ -268,12 +261,19 @@ export default function EcommerceMonitorDetails() {
                 askAiPrompt={`Which competitor has better pricing for ${monitor.productName}, and what do the stored price trends show?`}
                 onExport={() => downloadJson(`ecommerce-monitor-${monitor._id}.json`, data)}
                 exportLabel="Export JSON"
-                limitations={[
+              />
+</>
+            }
+            metrics={[
+              { label: 'Current Price', value: currentPrice },
+              { label: 'Availability', value: stockText, tone: stockTone },
+              { label: 'Completed Checks', value: summary.completedObservations ?? 0 },
+              { label: 'Discount', value: monitor.discountPercent != null ? `-${monitor.discountPercent}%` : 'None' },
+            ]}
+            footnote={[
                   ...(monitor.currentPriceMinorUnits == null ? ['Current product price has not been extracted yet.'] : []),
                   'Compare currencies or product variants carefully—never rank mismatched currencies without conversion.',
                 ]}
-              />
-            }
           >
             {activeTab === 'overview' && (
               <div>
