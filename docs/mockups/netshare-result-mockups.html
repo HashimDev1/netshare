@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NetShare result mock-ups</title>
+<meta name="claude:search" content="Clickable mock-ups of redesigned result pages for nine website testing and monitoring services in a client portal: performance, public data fetch, accessibility, localization, uptime, content change, e-commerce pricing, browser page inspection and SSL certificates. Each page leads with a grade or verdict, then findings with fixes, charts and evidence, modelled on tools like GTmetrix, WAVE, UptimeRobot, Visualping, Prisync and SSL Labs.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f9,#0d0f12);--card:light-dark(#fff,#16191e);--ink:light-dark(#0f172a,#eef1f5);--muted:light-dark(#64748b,#94a3b8);--line:light-dark(#e5e8ec,#262b33);--soft:light-dark(#f1f3f6,#1d2128);--bad:#e11d48;--badbg:light-dark(#fff1f3,#2a1219);--warn:#d97706;--warnbg:light-dark(#fff8eb,#2a2010);--good:#059669;--goodbg:light-dark(#ecfdf5,#0f241c);--info:#2563eb;--btn:light-dark(#0f172a,#eef1f5);--btnink:light-dark(#fff,#0f172a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.top{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line)}
+.svc{display:flex;gap:4px;overflow-x:auto;max-width:1100px;margin:0 auto;padding:8px 16px}
+.svc a{flex:none;text-decoration:none;color:var(--muted);font-size:13.5px;font-weight:600;padding:8px 12px;border-radius:8px;white-space:nowrap}
+.svc a.on{background:var(--btn);color:var(--btnink)}
+.wrap{max-width:1100px;margin:0 auto;padding:20px 16px 56px}
+.note{background:var(--warnbg);border:1px solid color-mix(in srgb,var(--warn) 35%,transparent);border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:18px}
+.crumb{font-size:13px;color:var(--muted)}
+.head{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:flex-start;margin:6px 0 16px}
+h1{font-size:30px;line-height:1.1;margin:0;font-weight:800;letter-spacing:-.01em}
+.url{font-size:14px;color:var(--muted);margin-top:4px}
+.acts,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,.b{font:inherit;font-size:13px;font-weight:600;border-radius:8px;padding:8px 13px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;min-height:38px}
+.b.p{background:var(--btn);color:var(--btnink);border-color:var(--btn)}
+button:focus-visible,a:focus-visible{outline:2px solid var(--info);outline-offset:2px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 18px;overflow-x:auto}
+.tabs span{padding:10px 14px;font-size:13.5px;font-weight:600;color:var(--muted);white-space:nowrap;border-bottom:2px solid transparent}
+.tabs span:first-child{color:var(--ink);border-bottom-color:var(--ink)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+.stack{display:grid;gap:16px}
+.two{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px}
+.half{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.verdict{display:grid;grid-template-columns:auto minmax(0,1fr);gap:20px;align-items:center}
+.verdict.good{background:var(--goodbg);border-color:color-mix(in srgb,var(--good) 30%,transparent)}
+.verdict.warn{background:var(--warnbg);border-color:color-mix(in srgb,var(--warn) 30%,transparent)}
+.verdict.bad{background:var(--badbg);border-color:color-mix(in srgb,var(--bad) 30%,transparent)}
+.grade{width:88px;height:88px;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:40px;font-weight:800;line-height:1;text-align:center}
+.grade small{display:block;font-size:11px;font-weight:600;opacity:.9}
+.g-good{background:var(--good)}.g-warn{background:var(--warn)}.g-bad{background:var(--bad)}
+.verdict h2{margin:0 0 4px;font-size:21px;line-height:1.25}
+.verdict p{margin:0;color:var(--muted)}
+.chip{display:inline-block;font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;background:var(--soft);color:var(--muted);margin:8px 6px 0 0}
+.chip.hi{background:var(--goodbg);color:var(--good)}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.kpi span{font-size:12.5px;color:var(--muted);display:block}
+.kpi strong{font-size:23px;font-weight:800;display:block;margin-top:2px}
+.kpi small{font-size:12px;color:var(--muted)}
+.bad{color:var(--bad)}.good{color:var(--good)}.warn{color:var(--warn)}
+.verdict.bad,.verdict.good,.verdict.warn{color:var(--ink)}
+h3{margin:0 0 12px;font-size:16px}
+.sub{font-size:13px;color:var(--muted);margin:-8px 0 14px}
+.issue{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding:14px 0;border-top:1px solid var(--line)}
+.issue:first-of-type{border-top:0;padding-top:0}
+.sev{font-size:11px;font-weight:700;padding:3px 8px;border-radius:6px;height:fit-content;white-space:nowrap}
+.sev.h{background:var(--badbg);color:var(--bad)}.sev.m{background:var(--warnbg);color:var(--warn)}.sev.l{background:var(--soft);color:var(--muted)}.sev.ok{background:var(--goodbg);color:var(--good)}
+.issue b{display:block}
+.issue p{margin:2px 0 0;font-size:14px;color:var(--muted)}
+.issue .fix{color:var(--ink)}
+.fix::before{content:"Fix: ";font-weight:600}
+.tag{font-size:11px;font-weight:700;padding:2px 7px;border-radius:5px;background:var(--soft);color:var(--muted);margin-left:6px;vertical-align:1px}
+dl{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 16px;font-size:14px}
+dt{color:var(--muted)}dd{margin:0;font-weight:600;text-align:right;overflow-wrap:anywhere}
+.bar{display:flex;height:26px;border-radius:7px;overflow:hidden;background:var(--soft)}
+.bar div{display:grid;place-items:center;font-size:11.5px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;margin-top:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.nm{color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:12px;color:var(--muted);font-weight:600;padding:8px 10px;border-bottom:1px solid var(--line)}
+td{padding:10px;border-bottom:1px solid var(--line)}
+.scroll{overflow-x:auto}
+.pill{font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.pill.bad{background:var(--badbg)}.pill.good{background:var(--goodbg)}.pill.warn{background:var(--warnbg)}
+.check{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;padding:10px 0;border-top:1px solid var(--line);font-size:14px;align-items:start}
+.check:first-of-type{border-top:0}
+.ic{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:12px;font-weight:800}
+.ic.p{background:var(--good)}.ic.f{background:var(--bad)}.ic.w{background:var(--warn)}.ic.u{background:var(--muted)}
+.check small{display:block;color:var(--muted);font-size:13px}
+.hbar{display:grid;grid-template-columns:9em minmax(0,1fr) 5.5em;gap:10px;align-items:center;font-size:13.5px;margin:7px 0}
+.hbar .t{height:14px;border-radius:4px;background:var(--soft);overflow:hidden}.hbar .t i{display:block;height:100%;border-radius:4px}
+.hbar b{text-align:right}
+.status{display:flex;gap:1px;height:34px;align-items:stretch}
+.status i{flex:1;border-radius:1px;min-width:1px}
+.film{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.film div{aspect-ratio:9/16;border:1px solid var(--line);border-radius:6px;background:var(--soft);position:relative;overflow:hidden}
+.film div b{position:absolute;bottom:4px;left:0;right:0;text-align:center;font-size:11px;color:var(--muted)}
+.film .f1::before{content:"";position:absolute;inset:8% 10% auto;height:8%;background:#0f172a;border-radius:3px}
+.film .f2::before{content:"";position:absolute;inset:8% 10% auto;height:8%;background:#0f172a;border-radius:3px;box-shadow:0 40px 0 -4px #cbd5e1,0 58px 0 -4px #cbd5e1}
+.film .f3::after{content:"";position:absolute;left:10%;right:10%;top:40%;height:28%;background:#93c5fd;border-radius:4px}
+.film .f3::before{content:"";position:absolute;inset:8% 10% auto;height:8%;background:#0f172a;border-radius:3px;box-shadow:0 40px 0 -4px #cbd5e1,0 58px 0 -4px #cbd5e1}
+.diff{font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.diff div{padding:2px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.diff .a{background:var(--goodbg)}.diff .a::before{content:"+ ";color:var(--good);font-weight:700}
+.diff .r{background:var(--badbg);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--bad) 60%,transparent)}.diff .r::before{content:"− ";color:var(--bad);font-weight:700;display:inline-block;text-decoration:none}
+.diff .c{color:var(--muted)}.diff .c::before{content:"  "}
+.diff .h{background:var(--soft);color:var(--muted);font-size:12px}
+mark{background:#fde68a;color:#0f172a;border-radius:3px;padding:0 2px}
+.tl{list-style:none;margin:0;padding:0}
+.tl li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:12px;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
+.tl li:first-child{border-top:0}
+.tl .d{width:12px;height:12px;border-radius:50%;margin-top:5px}
+.tl small{color:var(--muted);font-size:12.5px;white-space:nowrap}
+.tl p{margin:2px 0 0;color:var(--muted);font-size:13.5px}
+.shot{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff;color:#0f172a}
+.shot .bb{display:flex;gap:6px;align-items:center;background:#e2e8f0;padding:8px 10px;font-size:12px;color:#475569}
+.shot .bb i{width:9px;height:9px;border-radius:50%;background:#cbd5e1}
+.shot .pg{padding:18px;display:grid;gap:10px}
+.shot .nav{display:flex;justify-content:space-between;font-size:12px;font-weight:700}
+.shot .hero{background:#dbeafe;border-radius:8px;padding:26px 16px;text-align:center;font-weight:800;font-size:20px}
+.shot .ln{height:9px;border-radius:4px;background:#e2e8f0}
+.life{position:relative;height:16px;border-radius:8px;background:var(--soft);overflow:visible}
+.life i{position:absolute;inset:0 auto 0 0;border-radius:8px}
+.life b{position:absolute;top:-6px;width:3px;height:28px;background:var(--ink);border-radius:2px}
+.lifel{display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);margin-top:10px}
+.cmp{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.cmp div{border:1px solid var(--line);border-radius:10px;padding:12px}
+.cmp span{font-size:12px;color:var(--muted);display:block}
+.cmp strong{font-size:17px}
+.count{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.count div{border-radius:12px;padding:12px 14px;border:1px solid var(--line);background:var(--card)}
+.count b{font-size:24px;font-weight:800;display:block}
+.count span{font-size:12.5px;color:var(--muted)}
+.mode{display:inline-flex;border:1px solid var(--line);border-radius:10px;padding:3px;background:var(--card);gap:2px;flex-wrap:wrap}
+.mode button{border:0;min-height:34px;background:none;color:var(--muted)}
+.mode button[aria-pressed=true]{background:var(--btn);color:var(--btnink)}
+.locked{border:1px dashed var(--line);border-radius:12px;padding:14px;color:var(--muted);font-size:14px;background:var(--soft)}
+details{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+summary{cursor:pointer;font-weight:600;font-size:14px}
+pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+pre{background:var(--soft);border-radius:8px;padding:10px 12px;font-size:12.5px;overflow-x:auto;margin:8px 0 0}
+.lim{font-size:13px;color:var(--muted)}
+.ai p{margin:0 0 8px;font-size:14px}
+svg text{fill:var(--muted);font-size:11px}
+.wf{font-size:12.5px}
+.wf .r{display:grid;grid-template-columns:minmax(0,13em) minmax(0,1fr) 4.5em;gap:8px;align-items:center;padding:3px 0}
+.wf .r span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf .tr{position:relative;height:10px}.wf .tr i{position:absolute;height:100%;border-radius:3px}
+[hidden]{display:none!important}
+@media(max-width:800px){.kpis,.count{grid-template-columns:repeat(2,minmax(0,1fr))}.two,.half{grid-template-columns:minmax(0,1fr)}.verdict{grid-template-columns:minmax(0,1fr)}h1{font-size:24px}.film{grid-template-columns:repeat(3,minmax(0,1fr))}.cmp{grid-template-columns:minmax(0,1fr)}.hbar{grid-template-columns:7em minmax(0,1fr) 4.5em}}
+</style></head><body>
+<nav class="top" aria-label="Services"><div class="svc" id="svc"></div></nav>
+<div class="wrap">
+<div class="note" id="note"><b>Mock-ups with sample data.</b> Every page shows only fields NetShare already collects, or will collect after the matching prompt runs. Names, prices and numbers are examples, not real results.</div>
+
+<!-- PERFORMANCE -->
+<section data-s="performance">
+  <div class="crumb">← My Tasks / Performance Testing</div>
+  <div class="head"><div><h1>Performance report</h1><div class="url">shop.example.com ↗</div></div>
+  <div class="acts"><button class="b p">Download PDF</button><button class="b">CSV</button><button class="b">Ask AI</button></div></div>
+  <div class="row" style="margin-bottom:14px"><span class="lim">Test type:</span>
+    <div class="mode" id="pmode"><button aria-pressed="true" data-m="both">Real device + Lab</button><button aria-pressed="false" data-m="dev">Real device (Pakistan)</button><button aria-pressed="false" data-m="lab">Lab (cloud)</button><button aria-pressed="false" data-m="net">Network only</button></div></div>
+  <div class="tabs"><span>Report</span><span>Details</span><span>History</span><span>Evidence</span></div>
+  <div class="stack">
+    <div class="card verdict warn" data-pm="both dev lab">
+      <div class="grade g-warn" id="pg">C<small>62%</small></div>
+      <div><h2 id="ph">Loads in 4.1 s for real visitors in Pakistan, slower than the lab test suggests</h2>
+      <p id="pp">The largest image appears 1.4 s later on a real phone than in the cloud test. Most of the gap is the network from Pakistan.</p>
+      <span class="chip" data-pm="both dev">Real device: Samsung A15 · Android 14 · Wi-Fi · Lahore</span><span class="chip" data-pm="both lab">Lab: Lighthouse 12.6 · Google cloud · desktop</span><span class="chip">Dec 20, 2026, 3:10 PM</span></div>
+    </div>
+    <div class="card verdict bad" data-pm="net" hidden>
+      <div class="grade g-bad">D</div>
+      <div><h2>Server answers slowly from Pakistan</h2><p>5 of 5 requests succeeded, but the server took 820 ms to send its first byte. Under 200 ms is good.</p><span class="chip">Network test · Android node · Pakistan</span><span class="chip">5 requests</span></div>
+    </div>
+
+    <div class="card" data-pm="both">
+      <h3>Lab vs real device</h3><p class="sub">Google's thresholds: green is good, amber needs improvement, red is poor.</p>
+      <div class="scroll"><table><thead><tr><th>Metric</th><th>Lab (cloud)</th><th>Real device, Pakistan</th><th>Good is under</th></tr></thead><tbody>
+      <tr><td>Largest Contentful Paint (LCP)</td><td class="warn"><b>2.7 s</b></td><td class="warn"><b>4.1 s</b></td><td>2.5 s</td></tr>
+      <tr><td>First Contentful Paint (FCP)</td><td class="good"><b>1.1 s</b></td><td class="warn"><b>2.2 s</b></td><td>1.8 s</td></tr>
+      <tr><td>Total Blocking Time (TBT)</td><td class="warn"><b>420 ms</b></td><td class="warn"><b>~510 ms</b> <span class="tag">approx.</span></td><td>200 ms</td></tr>
+      <tr><td>Cumulative Layout Shift (CLS)</td><td class="good"><b>0.04</b></td><td class="good"><b>0.06</b></td><td>0.1</td></tr>
+      <tr><td>Server wait (TTFB)</td><td class="good"><b>180 ms</b></td><td class="warn"><b>820 ms</b></td><td>800 ms</td></tr>
+      <tr><td>Speed Index</td><td class="warn"><b>3.2 s</b></td><td class="nm">Lab only</td><td>3.4 s</td></tr>
+      </tbody></table></div>
+    </div>
+    <div class="kpis" data-pm="dev lab" hidden>
+      <div class="kpi"><span>LCP</span><strong class="warn" data-v="4.1 s|2.7 s">4.1 s</strong><small>Good under 2.5 s</small></div>
+      <div class="kpi"><span>FCP</span><strong class="warn" data-v="2.2 s|1.1 s">2.2 s</strong><small>Good under 1.8 s</small></div>
+      <div class="kpi"><span>TBT</span><strong class="warn" data-v="~510 ms|420 ms">~510 ms</strong><small>Good under 200 ms</small></div>
+      <div class="kpi"><span>CLS</span><strong class="good" data-v="0.06|0.04">0.06</strong><small>Good under 0.1</small></div>
+    </div>
+    <div class="kpis" data-pm="net" hidden>
+      <div class="kpi"><span>Result</span><strong class="good">HTTP 200</strong><small>5 of 5 succeeded</small></div>
+      <div class="kpi"><span>Server wait (TTFB)</span><strong class="bad">820 ms</strong><small>Median of 5</small></div>
+      <div class="kpi"><span>Response time</span><strong>1,140 ms</strong><small>Median of 5</small></div>
+      <div class="kpi"><span>Consistency</span><strong>91%</strong><small>Low variation</small></div>
+    </div>
+
+    <div class="card" data-pm="both dev lab">
+      <h3>How the page loaded <span class="tag" id="fsrc">Real device</span></h3>
+      <div class="film"><div><b>0.5 s</b></div><div class="f1"><b>1.5 s</b></div><div class="f2"><b>2.2 s · FCP</b></div><div class="f2"><b>3.0 s</b></div><div class="f3"><b>4.1 s · LCP</b></div><div class="f3"><b>5.6 s · loaded</b></div></div>
+    </div>
+    <div class="card" data-pm="net" hidden>
+      <h3>Where the time went</h3>
+      <div class="bar"><div style="width:6%;background:#64748b">DNS</div><div style="width:9%;background:#0ea5e9">TCP</div><div style="width:13%;background:#6366f1">TLS</div><div style="width:58%;background:#e11d48">Server wait 820 ms</div><div style="width:14%;background:#10b981">Download</div></div>
+      <div class="legend"><span><i style="background:#64748b"></i>DNS 70 ms</span><span><i style="background:#0ea5e9"></i>TCP 100 ms</span><span><i style="background:#6366f1"></i>TLS 150 ms</span><span><i style="background:#e11d48"></i>Server wait 820 ms</span><span><i style="background:#10b981"></i>Download 160 ms</span></div>
+      <div class="locked" style="margin-top:14px">Want LCP, a filmstrip and a waterfall? <b>Run a real-device page load</b> from Pakistan, or a lab test. <button class="b" style="margin-left:6px">Run page load</button></div>
+    </div>
+
+    <div class="two">
+      <div class="card">
+        <h3>Top issues</h3><p class="sub" id="isub">From the lab audit and the real-device checks, sorted by impact.</p>
+        <div class="issue"><span class="sev h">HIGH</span><div><b>Large hero image delays LCP<span class="tag">LCP</span></b><p>We observed: hero.jpg is 1.4 MB and is the LCP element.</p><p class="fix">Serve it as WebP/AVIF at 1200 px wide (about 180 KB) and add fetchpriority="high".</p></div></div>
+        <div class="issue" data-pm="both lab"><span class="sev h">HIGH</span><div><b>Reduce JavaScript execution time<span class="tag">TBT</span><span class="tag">Lab</span></b><p>We observed: 1.3 s spent running scripts. Biggest: vendor.js 640 ms, app.js 410 ms.</p><p class="fix">Split vendor.js and defer scripts that aren't needed for the first screen.</p></div></div>
+        <div class="issue" data-pm="both dev"><span class="sev m">MEDIUM</span><div><b>Slow server response from Pakistan<span class="tag">TTFB</span></b><p>We observed: 820 ms on a real connection in Lahore vs 180 ms in the lab.</p><p class="fix">Add a CDN with a point of presence in South Asia, or cache the HTML at the edge.</p></div></div>
+        <div class="issue"><span class="sev m">MEDIUM</span><div><b>Static files are not cached<span class="tag">Structure</span></b><p>We observed: 23 of 41 JS/CSS/image files have no Cache-Control header.</p><p class="fix">Set Cache-Control: max-age=31536000, immutable on fingerprinted assets.</p></div></div>
+        <div class="issue"><span class="sev l">LOW</span><div><b>Text files sent uncompressed<span class="tag">Structure</span></b><p>We observed: 3 CSS files (210 KB) without gzip or Brotli.</p><p class="fix">Turn on Brotli compression for text/css and application/javascript.</p></div></div>
+      </div>
+      <div class="stack">
+        <div class="card" data-pm="both dev lab">
+          <h3>Page size · 3.2 MB · 74 requests</h3>
+          <div class="bar"><div style="width:44%;background:#6366f1">Images 1.4 MB</div><div style="width:33%;background:#f59e0b">JS 1.06 MB</div><div style="width:9%;background:#0ea5e9">CSS</div><div style="width:8%;background:#a855f7">Fonts</div><div style="width:6%;background:#94a3b8"></div></div>
+          <div class="legend"><span><i style="background:#6366f1"></i>Images 44%</span><span><i style="background:#f59e0b"></i>JS 33%</span><span><i style="background:#0ea5e9"></i>CSS 9%</span><span><i style="background:#a855f7"></i>Fonts 8%</span><span><i style="background:#94a3b8"></i>Other 6%</span></div>
+        </div>
+        <div class="card">
+          <h3>From real networks</h3><p class="sub">Server wait (TTFB) from NetShare nodes.</p>
+          <div class="hbar"><span>Germany</span><div class="t"><i style="width:22%;background:var(--good)"></i></div><b>190 ms</b></div>
+          <div class="hbar"><span>UAE</span><div class="t"><i style="width:48%;background:var(--warn)"></i></div><b>410 ms</b></div>
+          <div class="hbar"><span>Pakistan</span><div class="t"><i style="width:96%;background:var(--bad)"></i></div><b>820 ms</b></div>
+          <button class="b" style="margin-top:8px">Test from another country</button>
+        </div>
+      </div>
+    </div>
+    <p class="lim" data-pm="both dev">Real-device numbers are measured in the phone's browser over the node's own connection. TBT is approximate, and Speed Index needs the lab test. The score is estimated with Lighthouse's published formula.</p>
+  </div>
+</section>
+
+<!-- PUBLIC DATA FETCH -->
+<section data-s="fetch" hidden>
+  <div class="crumb">← My Tasks / Public Data Fetch</div>
+  <div class="head"><div><h1>Extracted data</h1><div class="url">books.example.com/new-releases ↗</div></div>
+  <div class="acts"><button class="b p">Download all (CSV)</button><button class="b">JSON</button><button class="b">Ask AI</button></div></div>
+  <div class="tabs"><span>Data</span><span>Page content</span><span>Evidence</span></div>
+  <div class="stack">
+    <div class="card verdict good"><div class="grade g-good" style="font-size:26px">✓</div><div><h2>Collected and structured 1 page from the UK</h2><p>HTTP 200 · 142 KB HTML · 1.2 s · no redirect · 3 datasets found</p></div></div>
+    <div class="count"><div style="border-color:var(--ink)"><b>24</b><span>Books (list)</span></div><div><b>1</b><span>Page facts</span></div><div><b>88</b><span>Links</span></div><div><b>2</b><span>Tables</span></div></div>
+    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h3 style="margin:0">Books <span class="tag">Repeating list · 24 rows</span></h3><div class="row"><button class="b">CSV</button><button class="b">JSON</button><button class="b">Copy</button></div></div>
+      <div class="scroll"><table><thead><tr><th>Title</th><th>Author</th><th>Price</th><th>Released</th><th>Link</th></tr></thead><tbody>
+      <tr><td>The Quiet Harbour</td><td>A. Rahman</td><td>£14.99</td><td>Dec 2, 2026</td><td>/b/quiet-harbour</td></tr>
+      <tr><td>Northern Lines</td><td>J. Okafor</td><td>£9.99</td><td>Nov 28, 2026</td><td>/b/northern-lines</td></tr>
+      <tr><td>Glass Orchard</td><td>M. Silva</td><td>£12.50</td><td>Nov 21, 2026</td><td>/b/glass-orchard</td></tr>
+      <tr><td colspan="5" class="nm">Showing 3 of 24 · Show all</td></tr></tbody></table></div></div>
+    <p class="lim">Full mock-up with page facts, links and evidence: <a href="https://claude.ai/artifact/Xk4SLhv2Uw5ZHcGZDxKpqF" style="color:inherit">Public data fetch redesign</a>.</p>
+  </div>
+</section>
+
+<!-- ACCESSIBILITY -->
+<section data-s="a11y" hidden>
+  <div class="crumb">← My Tasks / Accessibility Testing</div>
+  <div class="head"><div><h1>Accessibility report</h1><div class="url">clinic.example.org ↗</div></div>
+  <div class="acts"><button class="b p">Download PDF</button><button class="b">Issues CSV</button><button class="b">Ask AI</button></div></div>
+  <div class="tabs"><span>Report</span><span>Page structure</span><span>Evidence</span></div>
+  <div class="stack">
+    <div class="card verdict bad"><div class="grade g-bad" style="font-size:30px">56%<small>passed</small></div>
+      <div><h2>4 accessibility problems found, 2 of them serious</h2><p>Screen-reader users can't tell what 7 images show, and 2 form fields have no label. 5 of 9 static checks passed.</p><span class="chip">Static HTML checks · from Pakistan</span><span class="chip">Dec 20, 2026</span></div></div>
+    <div class="count">
+      <div><b class="bad">2</b><span>Errors</span></div><div><b class="warn">2</b><span>Alerts</span></div><div><b class="good">5</b><span>Passed checks</span></div><div><b>7 / 19</b><span>Images missing alt</span></div>
+    </div>
+    <div class="two">
+      <div class="card"><h3>Problems, by severity</h3><p class="sub">Like axe DevTools: each item names the WCAG rule, who it affects and how to fix it.</p>
+        <div class="issue"><span class="sev h">SERIOUS</span><div><b>Images without alt text<span class="tag">WCAG 1.1.1</span></b><p>We observed: 7 of 19 images have no alt attribute. Screen readers read out the file name instead.</p><p class="fix">Describe each image: <code>&lt;img src="team.jpg" alt="Our three nurses at reception"&gt;</code>. Use alt="" for decorative images.</p></div></div>
+        <div class="issue"><span class="sev h">SERIOUS</span><div><b>Form fields without a label<span class="tag">WCAG 1.3.1 · 4.1.2</span></b><p>We observed: 2 inputs have no &lt;label&gt;, aria-label or aria-labelledby.</p><p class="fix"><code>&lt;label for="phone"&gt;Phone&lt;/label&gt;&lt;input id="phone"&gt;</code></p></div></div>
+        <div class="issue"><span class="sev m">MODERATE</span><div><b>No skip link<span class="tag">WCAG 2.4.1</span></b><p>We observed: no "Skip to content" link before the navigation.</p><p class="fix">Add <code>&lt;a href="#main"&gt;Skip to content&lt;/a&gt;</code> as the first link.</p></div></div>
+        <div class="issue"><span class="sev m">MODERATE</span><div><b>Positive tabindex used<span class="tag">WCAG 2.4.3</span></b><p>We observed: 3 elements use tabindex greater than 0, which changes keyboard order.</p><p class="fix">Use tabindex="0" or remove it and fix the order in the HTML.</p></div></div>
+      </div>
+      <div class="stack">
+        <div class="card"><h3>Passed (5)</h3>
+          <div class="check"><span class="ic p">✓</span><span>Page language declared <small>&lt;html lang="en"&gt;</small></span><span class="tag">3.1.1</span></div>
+          <div class="check"><span class="ic p">✓</span><span>Page has a title <small>"City Clinic · Book an appointment"</small></span><span class="tag">2.4.2</span></div>
+          <div class="check"><span class="ic p">✓</span><span>Main landmark present</span><span class="tag">1.3.1</span></div>
+          <div class="check"><span class="ic p">✓</span><span>One h1 heading</span><span class="tag">1.3.1</span></div>
+          <div class="check"><span class="ic p">✓</span><span>Zoom allowed in viewport</span><span class="tag">1.4.4</span></div>
+        </div>
+        <div class="card"><h3>What this test covers</h3><p class="lim" style="margin:0">Static HTML checks from a real device. It doesn't run JavaScript, check colour contrast or test with a screen reader. Passing isn't proof of WCAG conformance.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- LOCALIZATION -->
+<section data-s="l10n" hidden>
+  <div class="crumb">← My Tasks / Localization Testing</div>
+  <div class="head"><div><h1>Localization report</h1><div class="url">travel.example.com ↗</div></div>
+  <div class="acts"><button class="b p">Download PDF</button><button class="b">CSV</button><button class="b">Compare another country</button></div></div>
+  <div class="tabs"><span>Report</span><span>Runs</span><span>Evidence</span></div>
+  <div class="stack">
+    <div class="card verdict warn"><div class="grade g-warn" style="font-size:30px">5/7<small>checks</small></div>
+      <div><h2>Visitors in Germany get the English site</h2><p>The site offers a German version (de-DE), but it served English to a real device in Berlin. The language header and the page also disagree.</p><span class="chip">Tested from Germany · verified exit DE</span><span class="chip">3 runs</span></div></div>
+    <div class="card"><h3>Language signals the page sent</h3>
+      <div class="cmp"><div><span>HTTP Content-Language header</span><strong>en-GB</strong></div><div><span>&lt;html lang&gt;</span><strong>en</strong></div><div><span>&lt;meta&gt; language</span><strong class="nm">Not declared</strong></div></div>
+      <p class="lim" style="margin:14px 0 6px">Alternate versions (hreflang), 5 found:</p>
+      <span class="chip">en-GB</span><span class="chip">en-US</span><span class="chip hi">de-DE · matches Germany</span><span class="chip">fr-FR</span><span class="chip">x-default</span>
+    </div>
+    <div class="two">
+      <div class="card"><h3>Checks</h3>
+        <div class="check"><span class="ic w">!</span><span>Served language matches the visitor's country <small>Germany → expected de, got en. A German version exists.</small></span><span class="tag">Warning</span></div>
+        <div class="check"><span class="ic w">!</span><span>Header and page language agree <small>Content-Language en-GB vs html lang en: same language, different region</small></span><span class="tag">Warning</span></div>
+        <div class="check"><span class="ic p">✓</span><span>Page language declared</span><span></span></div>
+        <div class="check"><span class="ic p">✓</span><span>Alternate language versions listed (hreflang)</span><span></span></div>
+        <div class="check"><span class="ic p">✓</span><span>x-default fallback present</span><span></span></div>
+        <div class="check"><span class="ic p">✓</span><span>Text direction correct (ltr for English)</span><span></span></div>
+        <div class="check"><span class="ic p">✓</span><span>Same language on all 3 runs</span><span></span></div>
+      </div>
+      <div class="card"><h3>Same page, other countries</h3><p class="sub">From earlier NetShare runs on this URL.</p>
+        <div class="scroll"><table><thead><tr><th>Country</th><th>Served</th><th>Match</th></tr></thead><tbody>
+        <tr><td>Germany</td><td>en</td><td><span class="pill warn">No</span></td></tr>
+        <tr><td>France</td><td>fr-FR</td><td><span class="pill good">Yes</span></td></tr>
+        <tr><td>UK</td><td>en-GB</td><td><span class="pill good">Yes</span></td></tr></tbody></table></div>
+        <p class="fix" style="font-size:14px;margin:12px 0 0">Redirect German visitors to /de/ using the Accept-Language header or their location, and keep a language switcher.</p>
+      </div>
+    </div>
+    <p class="lim">NetShare checks the live page from real devices in each country. Translation tools like Crowdin and Lokalise check your string files, not what visitors actually receive.</p>
+  </div>
+</section>
+
+<!-- UPTIME -->
+<section data-s="uptime" hidden>
+  <div class="crumb">← Uptime Monitors</div>
+  <div class="head"><div><h1>api.example.com/health</h1><div class="url">Checked every 5 min from Pakistan · expects HTTP 200</div></div>
+  <div class="acts"><button class="b p">Download report</button><button class="b">Pause</button><button class="b">Edit</button></div></div>
+  <div class="tabs"><span>Overview</span><span>Incidents</span><span>Checks</span><span>Evidence</span></div>
+  <div class="stack">
+    <div class="card verdict good"><div class="grade g-good" style="font-size:22px">UP</div>
+      <div><h2>Up for 2 days 4 hours · last check 3 min ago</h2><p>Responding in 312 ms from Pakistan. Last incident ended Dec 18 after 14 minutes of DNS failures.</p></div></div>
+    <div class="kpis">
+      <div class="kpi"><span>Last 24 hours</span><strong class="good">100%</strong><small>288 of 288 checks</small></div>
+      <div class="kpi"><span>Last 7 days</span><strong class="good">99.86%</strong><small>2 failed of 2,016</small></div>
+      <div class="kpi"><span>Last 30 days</span><strong class="warn">99.52%</strong><small>3 incidents</small></div>
+      <div class="kpi"><span>Response time</span><strong>312 ms</strong><small>p95 540 ms</small></div>
+    </div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Last 90 checks</h3><span class="lim">Green up · amber slow · red down</span></div>
+      <div class="status" id="statusbar" style="margin-top:12px"></div>
+      <div class="lifel"><span>7.5 hours ago</span><span>Now</span></div></div>
+    <div class="card"><h3>Response time, last 24 hours</h3><p class="sub">Typical 298 ms · best 241 ms · worst 905 ms</p><svg id="upchart" viewBox="0 0 800 180" width="100%" role="img" aria-label="Response time chart"></svg></div>
+    <div class="two">
+      <div class="card"><h3>Incidents</h3>
+        <ul class="tl">
+          <li><span class="d" style="background:var(--bad)"></span><div><b>Down 14 min · domain didn't resolve</b><p>DNS lookup failed on 3 checks in a row from Pakistan. The server was never contacted, so the likely cause is DNS (provider or record), not the app.</p></div><small>Dec 18, 02:10</small></li>
+          <li><span class="d" style="background:var(--bad)"></span><div><b>Down 6 min · server error (HTTP 502)</b><p>Connection and TLS succeeded, then the server answered 502 Bad Gateway. Likely the app behind the proxy was restarting.</p></div><small>Dec 11, 17:44</small></li>
+          <li><span class="d" style="background:var(--warn)"></span><div><b>Degraded 22 min · slow responses</b><p>Response time above 2 s on 5 checks. Server wait (TTFB) made up 90% of it.</p></div><small>Dec 4, 09:20</small></li>
+        </ul></div>
+      <div class="card"><h3>Latest check, where the time went</h3>
+        <div class="bar"><div style="width:9%;background:#64748b"></div><div style="width:12%;background:#0ea5e9"></div><div style="width:20%;background:#6366f1">TLS</div><div style="width:47%;background:#10b981">Server 148 ms</div><div style="width:12%;background:#94a3b8"></div></div>
+        <div class="legend"><span><i style="background:#64748b"></i>DNS 28</span><span><i style="background:#0ea5e9"></i>TCP 37</span><span><i style="background:#6366f1"></i>TLS 62</span><span><i style="background:#10b981"></i>Server 148</span><span><i style="background:#94a3b8"></i>Download 37 ms</span></div>
+        <dl style="margin-top:14px"><dt>Node</dt><dd>Android · Pakistan (PK) · Wi-Fi</dd><dt>HTTP</dt><dd>200</dd><dt>Keyword check</dt><dd class="good">"ok" found</dd></dl></div>
+    </div>
+  </div>
+</section>
+
+<!-- CONTENT CHANGE -->
+<section data-s="content" hidden>
+  <div class="crumb">← Content Monitors</div>
+  <div class="head"><div><h1>Competitor pricing page</h1><div class="url">rival.example.com/pricing · checked hourly from the UAE</div></div>
+  <div class="acts"><button class="b p">Download report</button><button class="b">Copy diff</button><button class="b">Edit</button></div></div>
+  <div class="tabs"><span>Changes</span><span>Timeline</span><span>Evidence</span></div>
+  <div class="stack">
+    <div class="card verdict warn"><div class="grade g-warn" style="font-size:18px">HIGH</div>
+      <div><h2>Pro plan price raised from $29 to $35 a month</h2><p>The Pro tier went up 20.7%, and a new "Team" tier was added at $79. Matched your keywords: <b>price</b>, <b>Pro</b>.</p>
+      <span class="chip">Pricing change</span><span class="chip">Detected Dec 20, 2026, 11:00 AM</span><span class="chip">+4 / −2 lines</span></div></div>
+    <div class="card ai" style="border-left:3px solid var(--warn)"><p style="margin:0"><b>Suggested action:</b> Review your own Pro pricing. If your Pro plan is still $29, you're now $6 cheaper. Consider highlighting this on your pricing page.</p></div>
+    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:12px"><h3 style="margin:0">What changed</h3>
+      <div class="row"><div class="mode"><button aria-pressed="true">Unified</button><button aria-pressed="false">Side by side</button></div><button class="b">↑ Previous</button><button class="b">↓ Next change</button></div></div>
+      <div class="diff">
+        <div class="h">@@ Plans section @@</div>
+        <div class="c">Starter · $9 / month · 1 user</div>
+        <div class="r">Pro · $29 / month · up to 5 users</div>
+        <div class="a"><mark>Pro</mark> · $35 / month · up to 5 users</div>
+        <div class="c">Unlimited projects · email support</div>
+        <div class="a">Team · $79 / month · up to 20 users</div>
+        <div class="a">Priority support · SSO · audit log</div>
+        <div class="h">@@ Footer @@</div>
+        <div class="r">All <mark>prices</mark> exclude VAT.</div>
+        <div class="a">All <mark>prices</mark> exclude VAT. Annual billing saves 15%.</div>
+      </div>
+      <p class="lim" style="margin:10px 0 0">Text comparison of the stored page snapshots. Formatting-only changes are filtered out.</p>
+    </div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Timeline</h3><div class="row"><span class="lim">Compare</span><button class="b">Dec 20, 11:00</button><span class="lim">with</span><button class="b">Dec 13, 09:00</button></div></div>
+      <ul class="tl" style="margin-top:10px">
+        <li><span class="d" style="background:var(--warn)"></span><div><b>Pro price raised, Team tier added</b> <span class="tag">HIGH</span><p>Pricing · +4 / −2 lines</p></div><small>Dec 20, 11:00</small></li>
+        <li><span class="d" style="background:var(--soft);border:1px solid var(--line)"></span><div class="nm">41 checks, no change</div><small>Dec 13 – Dec 20</small></li>
+        <li><span class="d" style="background:var(--muted)"></span><div><b>FAQ answer reworded</b> <span class="tag">LOW</span><p>Content · +1 / −1 lines</p></div><small>Dec 13, 09:00</small></li>
+        <li><span class="d" style="background:var(--good)"></span><div><b>First snapshot saved</b></div><small>Dec 1, 08:00</small></li>
+      </ul></div>
+  </div>
+</section>
+
+<!-- ECOMMERCE -->
+<section data-s="ecom" hidden>
+  <div class="crumb">← E-commerce Monitors</div>
+  <div class="head"><div><h1>Wireless earbuds X2</h1><div class="url">Tracking 4 sellers in Pakistan · checked every 6 hours</div></div>
+  <div class="acts"><button class="b p">Observations CSV</button><button class="b">Alerts</button><button class="b">Edit</button></div></div>
+  <div class="tabs"><span>Overview</span><span>Sellers</span><span>History</span><span>Evidence</span></div>
+  <div class="stack">
+    <div class="card verdict warn"><div class="grade g-warn" style="font-size:20px">#3<small>of 4</small></div>
+      <div><h2>You're Rs 1,300 more expensive than the cheapest seller</h2><p>Your price is Rs 8,999. TechHub dropped to Rs 7,699 today and is in stock. Price index 93: you're 8% above the average competitor price.</p><span class="chip">Last checked Dec 20, 2:00 PM</span><span class="chip">Same currency (PKR)</span></div></div>
+    <div class="kpis">
+      <div class="kpi"><span>Your price</span><strong>Rs 8,999</strong><small>No change in 7 days</small></div>
+      <div class="kpi"><span>Cheapest</span><strong class="good">Rs 7,699</strong><small>TechHub · −9.9% today</small></div>
+      <div class="kpi"><span>Competitor average</span><strong>Rs 8,366</strong><small>3 competitors in stock</small></div>
+      <div class="kpi"><span>30-day low</span><strong>Rs 7,499</strong><small>TechHub, Dec 2</small></div>
+    </div>
+    <div class="two">
+      <div class="card"><h3>Price position</h3><p class="sub">Total delivered price (item + shipping), cheapest first.</p>
+        <div class="hbar"><span>TechHub</span><div class="t"><i style="width:78%;background:var(--good)"></i></div><b>7,699</b></div>
+        <div class="hbar"><span>GadgetPoint</span><div class="t"><i style="width:82%;background:var(--muted)"></i></div><b>8,099</b></div>
+        <div class="hbar"><span><b>You</b></span><div class="t"><i style="width:91%;background:var(--warn)"></i></div><b>8,999</b></div>
+        <div class="hbar"><span>MegaMart</span><div class="t"><i style="width:94%;background:var(--muted)"></i></div><b>9,299</b></div>
+        <p class="lim" style="margin:12px 0 0">Price index = average competitor price ÷ your price × 100 = 93.</p></div>
+      <div class="card"><h3>What changed</h3>
+        <ul class="tl">
+          <li><span class="d" style="background:var(--good)"></span><div><b>TechHub price down 9.9%</b><p>Rs 8,549 → Rs 7,699</p></div><small>Today 2:00 PM</small></li>
+          <li><span class="d" style="background:var(--info)"></span><div><b>MegaMart promotion ended</b><p>"Free delivery" removed</p></div><small>Yesterday</small></li>
+          <li><span class="d" style="background:var(--bad)"></span><div><b>GadgetPoint out of stock</b><p>Back in stock 18 h later</p></div><small>Dec 17</small></li>
+        </ul></div>
+    </div>
+    <div class="card"><h3>Price history, last 30 days</h3><p class="sub">One line per seller. Shaded = out of stock.</p><svg id="ecchart" viewBox="0 0 800 200" width="100%" role="img" aria-label="Price history"></svg>
+      <div class="legend"><span><i style="background:#059669"></i>TechHub</span><span><i style="background:#64748b"></i>GadgetPoint</span><span><i style="background:#d97706"></i>You</span><span><i style="background:#6366f1"></i>MegaMart</span></div></div>
+  </div>
+</section>
+
+<!-- BROWSER INSPECT -->
+<section data-s="browser" hidden>
+  <div class="crumb">← My Tasks / Browser Page Inspection</div>
+  <div class="head"><div><h1>Page inspection</h1><div class="url">example-news.com → www.example-news.com/home ↗</div></div>
+  <div class="acts"><button class="b p">Download PDF</button><button class="b">Screenshot</button><button class="b">Ask AI</button></div></div>
+  <div class="tabs"><span>Overview</span><span>Content &amp; SEO</span><span>Network</span><span>Evidence</span></div>
+  <div class="stack">
+    <div class="card verdict good"><div class="grade g-good">B<small>8/10 checks</small></div>
+      <div><h2>Page rendered in 2.1 s at 390×844 from Saudi Arabia</h2><p>HTTP 200 after 1 redirect. 2 page-health issues: missing meta description and 4 images without alt text.</p><span class="chip">Android WebView · Saudi Arabia (SA)</span><span class="chip">Redirect: example-news.com → www.example-news.com/home</span></div></div>
+    <div class="two">
+      <div class="card"><h3>What the visitor saw</h3>
+        <div class="shot"><div class="bb"><i></i><i></i><i></i><span>www.example-news.com/home</span></div>
+          <div class="pg"><div class="nav"><span>EXAMPLE NEWS</span><span>☰</span></div><div class="hero">Today's headlines</div><div class="ln" style="width:92%"></div><div class="ln" style="width:80%"></div><div class="ln" style="width:86%"></div><div class="ln" style="width:60%"></div></div></div>
+        <p class="lim" style="margin:8px 0 0">Visible viewport at capture time · SHA-256 verified</p></div>
+      <div class="stack">
+        <div class="kpis" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+          <div class="kpi"><span>Load time</span><strong>2.1 s</strong></div><div class="kpi"><span>TTFB</span><strong>340 ms</strong></div>
+          <div class="kpi"><span>Requests</span><strong>38</strong><small>4 blocked</small></div><div class="kpi"><span>Transferred</span><strong>1.9 MB</strong></div>
+        </div>
+        <div class="card"><h3>SEO &amp; page health</h3>
+          <div class="check"><span class="ic f">✕</span><span>Meta description <small>Missing. Search engines will pick random text.</small></span><span class="tag">Fix</span></div>
+          <div class="check"><span class="ic w">!</span><span>Image alt text <small>4 of 22 images missing alt</small></span><span></span></div>
+          <div class="check"><span class="ic p">✓</span><span>Title length <small>"Example News · Today's headlines" (33 chars)</small></span><span></span></div>
+          <div class="check"><span class="ic p">✓</span><span>Exactly one h1</span><span></span></div>
+          <div class="check"><span class="ic p">✓</span><span>Canonical URL set</span><span></span></div>
+          <div class="check"><span class="ic p">✓</span><span>Indexable <small>No noindex found</small></span><span></span></div>
+        </div>
+      </div>
+    </div>
+    <div class="card"><h3>Compared with the previous inspection</h3><p class="sub">Dec 13 vs Dec 20, same region and viewport.</p>
+      <div class="scroll"><table><thead><tr><th>Metric</th><th>Dec 13</th><th>Dec 20</th><th>Change</th></tr></thead><tbody>
+      <tr><td>Load time</td><td>2.8 s</td><td>2.1 s</td><td class="good">▼ 0.7 s better</td></tr>
+      <tr><td>Requests</td><td>31</td><td>38</td><td class="bad">▲ 7 more</td></tr>
+      <tr><td>Page title</td><td colspan="2">Unchanged</td><td class="nm">—</td></tr></tbody></table></div></div>
+  </div>
+</section>
+
+<!-- SSL -->
+<section data-s="ssl" hidden>
+  <div class="crumb">← SSL Monitors</div>
+  <div class="head"><div><h1>shop.example.com</h1><div class="url">Certificate checked daily from Pakistan · port 443</div></div>
+  <div class="acts"><button class="b p">Download report</button><button class="b">Alert settings</button></div></div>
+  <div class="tabs"><span>Overview</span><span>Certificate</span><span>History</span><span>Evidence</span></div>
+  <div class="stack">
+    <div class="card verdict warn"><div class="grade g-warn">A−<small>cert health</small></div>
+      <div><h2>Valid certificate, expires in 23 days</h2><p>Trusted, matches the hostname, served over TLS 1.3. Renew before Jan 12, 2027 to avoid browser warnings.</p><span class="chip">Let's Encrypt R11</span><span class="chip">Last check today 6:00 AM</span></div></div>
+    <div class="card"><h3>Certificate lifetime</h3>
+      <div class="life"><i style="width:74%;background:var(--warn)"></i><b style="left:74%"></b></div>
+      <div class="lifel"><span>Issued Oct 14, 2026</span><span><b>Today · 23 days left</b></span><span>Expires Jan 12, 2027, 4:59 AM</span></div></div>
+    <div class="two">
+      <div class="card"><h3>Checks</h3>
+        <div class="check"><span class="ic p">✓</span><span>Trusted by Android's certificate store</span><span></span></div>
+        <div class="check"><span class="ic p">✓</span><span>Full chain trusted</span><span></span></div>
+        <div class="check"><span class="ic p">✓</span><span>Hostname matches <small>shop.example.com is in the certificate</small></span><span></span></div>
+        <div class="check"><span class="ic p">✓</span><span>Not self-signed</span><span></span></div>
+        <div class="check"><span class="ic p">✓</span><span>Modern protocol <small>TLS 1.3</small></span><span></span></div>
+        <div class="check"><span class="ic w">!</span><span>More than 30 days before expiry <small>23 days left. Check that auto-renewal is working.</small></span><span></span></div>
+      </div>
+      <div class="stack">
+        <div class="card"><h3>Certificate</h3><dl>
+          <dt>Issued to</dt><dd>shop.example.com</dd><dt>Issuer</dt><dd>Let's Encrypt R11</dd><dt>Protocol</dt><dd>TLS 1.3</dd><dt>Fingerprint</dt><dd>9F:2A:…:C4:11 ⧉</dd></dl>
+          <p class="lim" style="margin:12px 0 4px">Also covers:</p><span class="chip hi">shop.example.com</span><span class="chip">example.com</span><span class="chip">www.example.com</span></div>
+        <div class="card"><h3>Events</h3><ul class="tl">
+          <li><span class="d" style="background:var(--good)"></span><div><b>Renewed</b><p>New fingerprint, same issuer</p></div><small>Oct 14</small></li>
+          <li><span class="d" style="background:var(--warn)"></span><div><b>Issuer changed</b><p>R10 → R11</p></div><small>Oct 14</small></li>
+          <li><span class="d" style="background:var(--good)"></span><div><b>Monitoring started</b></div><small>Aug 2</small></li></ul></div>
+      </div>
+    </div>
+    <p class="lim">This grade covers the certificate only. Cipher suites, key exchange and revocation aren't tested, so it isn't the same as an SSL Labs server grade.</p>
+  </div>
+</section>
+</div>
+
+<script>{
+const S=[['performance','Performance'],['fetch','Public data'],['a11y','Accessibility'],['l10n','Localization'],['uptime','Uptime'],['content','Content change'],['ecom','E-commerce'],['browser','Browser inspect'],['ssl','SSL']];
+const nav=document.getElementById('svc');
+nav.innerHTML=S.map(([k,l])=>`<a href="#${k}" data-k="${k}">${l}</a>`).join('');
+const show=()=>{const k=(location.hash||'#performance').slice(1);const v=S.some(s=>s[0]===k)?k:'performance';
+  document.querySelectorAll('section[data-s]').forEach(s=>s.hidden=s.dataset.s!==v);
+  nav.querySelectorAll('a').forEach(a=>a.classList.toggle('on',a.dataset.k===v));scrollTo(0,0)};
+addEventListener('hashchange',show);show();
+
+const pm=document.getElementById('pmode');
+const setMode=m=>{pm.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===m));
+  document.querySelectorAll('[data-pm]').forEach(e=>e.hidden=!e.dataset.pm.split(' ').includes(m));
+  document.querySelectorAll('[data-v]').forEach(e=>{const [d,l]=e.dataset.v.split('|');e.textContent=m==='lab'?l:d});
+  const t={both:['C','62%','Loads in 4.1 s for real visitors in Pakistan, slower than the lab test suggests','The largest image appears 1.4 s later on a real phone than in the cloud test. Most of the gap is the network from Pakistan.','Real device'],
+  dev:['C','58%','Loads in 4.1 s on a real phone in Pakistan','The largest image is the slowest part. Estimated score from on-device metrics.','Real device'],
+  lab:['B','74%','Lab test: main content visible in 2.7 s','Lighthouse in Google\'s cloud. JavaScript execution is the biggest problem.','Lab']}[m];
+  if(t){const g=document.getElementById('pg');g.innerHTML=`${t[0]}<small>${t[1]}</small>`;document.getElementById('ph').textContent=t[2];document.getElementById('pp').textContent=t[3];document.getElementById('fsrc').textContent=t[4]}};
+pm.addEventListener('click',e=>{const b=e.target.closest('button');if(b)setMode(b.dataset.m)});setMode('both');
+
+const sb=document.getElementById('statusbar');
+sb.innerHTML=Array.from({length:90},(_,i)=>{const c=i===37||i===38?'var(--bad)':i===61?'var(--warn)':'var(--good)';return `<i style="background:${c}" title="Check ${i+1}"></i>`}).join('');
+
+const line=(pts,max,min,w,h,pad)=>pts.map((v,i)=>`${pad+i*(w-2*pad)/(pts.length-1)},${h-24-(v-min)/(max-min)*(h-44)}`).join(' ');
+const up=[290,301,288,312,295,280,305,320,298,310,905,640,300,292,288,276,299,310,304,297,289,312,301,298];
+document.getElementById('upchart').innerHTML=[300,600,900].map(v=>`<line x1="40" x2="790" y1="${180-24-(v-200)/(1000-200)*136}" y2="${180-24-(v-200)/(1000-200)*136}" stroke="currentColor" opacity=".12"/><text x="34" y="${184-24-(v-200)/(1000-200)*136}" text-anchor="end">${v}</text>`).join('')+`<polyline fill="none" stroke="#2563eb" stroke-width="2.5" points="${line(up,1000,200,800,180,40)}"/><text x="40" y="176">24 h ago</text><text x="790" y="176" text-anchor="end">now</text>`;
+
+const ec=[[8549,8549,8399,8399,8399,8549,8549,7699],[8099,8099,8099,null,null,8099,8099,8099],[8999,8999,8999,8999,8999,8999,8999,8999],[9299,9099,9099,9299,9299,9299,9299,9299]];
+const col=['#059669','#64748b','#d97706','#6366f1'];
+const X=i=>40+i*750/7,Y=v=>200-24-(v-7400)/(9500-7400)*150;
+document.getElementById('ecchart').innerHTML=`<rect x="${X(2.5)}" y="10" width="${X(4.5)-X(2.5)}" height="166" fill="currentColor" opacity=".06"/>`+[7500,8500,9500].map(v=>`<line x1="40" x2="790" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" opacity=".12"/><text x="34" y="${Y(v)+4}" text-anchor="end">${v/1000}k</text>`).join('')+ec.map((s,k)=>{let segs=[],cur=[];s.forEach((v,i)=>{if(v==null){if(cur.length)segs.push(cur);cur=[]}else cur.push(`${X(i)},${Y(v)}`)});if(cur.length)segs.push(cur);return segs.map(g=>`<polyline fill="none" stroke="${col[k]}" stroke-width="${k===2?3:2}" points="${g.join(' ')}"/>`).join('')}).join('')+`<text x="40" y="196">Nov 20</text><text x="790" y="196" text-anchor="end">Dec 20</text>`;
+}</script>
+</body></html>

@@ -1,0 +1,9 @@
+/*
+ * SslCheckReport styles (Track B, see docs/polish/OWNERSHIP.md).
+ * Shared SSL layout/cards/bars/tables live in ../monitors/ssl/SslSharedComponents.css.
+ */
+.rp-ssl-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

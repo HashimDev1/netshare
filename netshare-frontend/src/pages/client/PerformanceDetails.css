@@ -1,0 +1,8 @@
+/* PerformanceDetails (ResultEvidence performance panel). --ps-* tokens only. */
+
+.ns-perf-report { display: flex; flex-direction: column; gap: 22px; min-width: 0; padding-top: 16px; }
+.ns-perf-chart-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+.ns-perf-chart-stack .ns-res-trend { margin-bottom: 10px; }
+.ns-perf-runs tr.is-failed td { background: color-mix(in srgb, var(--ps-accent-rose) 8%, transparent); }
+.ns-perf-runs tr.is-failed td:first-child { box-shadow: inset 3px 0 0 var(--ps-accent-rose); }
+.ns-perf-run-error { display: block; margin-top: 4px; font-size: 11.5px; color: var(--ps-accent-rose); max-width: 280px; white-space: normal; }

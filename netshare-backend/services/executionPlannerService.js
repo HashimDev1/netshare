@@ -21,13 +21,14 @@ const SERVICE_CAPABILITY_BLUEPRINTS = Object.freeze({
     label: 'Performance Testing',
     cloud: true,
     node: true,
-    externalProviders: [EXTERNAL_PROVIDERS.GLOBALPING, EXTERNAL_PROVIDERS.PAGESPEED, EXTERNAL_PROVIDERS.RIPE_ATLAS],
+    // PageSpeed/Lighthouse for performance runs through cloud mode (cloudPerformanceService).
+    externalProviders: [EXTERNAL_PROVIDERS.GLOBALPING, EXTERNAL_PROVIDERS.RIPE_ATLAS],
     hybrid: true,
     multiNode: true,
     multiRegion: true,
     supportsMultiUrl: true,
     maxCloudObservations: 5,
-    description: 'HTTP latency, TTFB, consistency, and regional comparison.',
+    description: 'HTTP latency, TTFB, consistency, and regional comparison (cloud mode: Lighthouse via PageSpeed Insights).',
   },
   PUBLIC_DATA_FETCH: {
     id: 'PUBLIC_DATA_FETCH',

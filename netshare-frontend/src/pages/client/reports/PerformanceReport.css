@@ -1,0 +1,6 @@
+/*
+ * PerformanceReport styles (see docs/polish/OWNERSHIP.md for who owns this file).
+ * Prefix every class with .rp-perf- so service styles never collide.
+ * Shared report styles stay in ../TaskDetails.css and
+ * components/client/ServiceResultShell.css (frozen).
+ */

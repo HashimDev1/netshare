@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { analysePageLoad } from '../services/pageLoadAnalysis.js';
 import mongoose from "mongoose";
 import TestingTask from "../models/TestingTask.js";
 import TaskSession from "../models/TaskSession.js";
@@ -60,6 +61,7 @@ import {
   getExecutionArchitectureCapabilities,
   normalizeExecutionSource,
 } from "../services/unifiedExecutionService.js";
+import { isCloudLighthouseRun } from "../services/cloudPerformanceService.js";
 import {
   buildExecutionPlan,
   getServiceAvailabilitySnapshot,
@@ -270,7 +272,7 @@ export const createTask = async (req, res) => {
       serviceType,
       targetRegion,
       targetRegions,
-      executionLimit,
+      executionLimit: requestedExecutionLimit,
       nodeCount = 1,
       allocationStrategy: rawAllocationStrategy = null,
       distributionMode = null,
@@ -284,7 +286,10 @@ export const createTask = async (req, res) => {
       timeoutMs = 25000,
       repeatIntervalMs = 0,
       maxCreditBudget = null,
+      performanceProfile: rawPerformanceProfile = null,
     } = req.body;
+    // Reassigned below: cloud performance tasks are a single Lighthouse run (see cloudPerformanceService).
+    let executionLimit = requestedExecutionLimit;
     const rawExecutionSource = rawExecutionMode ?? rawExecutionSourceLegacy ?? EXECUTION_MODES.NODE;
     const cleanedUrlsList = Array.isArray(targetUrls) && targetUrls.length > 0
       ? [...new Set(targetUrls.map((u) => String(u || "").trim()).filter(Boolean))].slice(0, 25)
@@ -317,6 +322,32 @@ export const createTask = async (req, res) => {
     }
 
     const requestedExecutionSource = normalizeExecutionSource(requestedMode);
+    if (isCloudLighthouseRun({ serviceType, executionSource: requestedExecutionSource }) && executionLimit) {
+      executionLimit = 1; // one PageSpeed Insights / Lighthouse run per task, quoted and charged as one execution
+    }
+    // Real-device page load is a node sub-option of performance_testing ('network' stays the default).
+    if (rawPerformanceProfile !== null && rawPerformanceProfile !== undefined &&
+        !['network', 'pageload'].includes(rawPerformanceProfile)) {
+      return res.status(400).json({ message: "performanceProfile must be 'network' or 'pageload'" });
+    }
+    const isPageLoadRequest = serviceType === 'performance_testing' && rawPerformanceProfile === 'pageload';
+    if (rawPerformanceProfile === 'pageload' && !isPageLoadRequest) {
+      return res.status(400).json({ message: 'Page-load mode is only available for performance testing' });
+    }
+    if (isPageLoadRequest) {
+      if (![EXECUTION_MODES.NODE, EXECUTION_MODES.HYBRID].includes(requestedExecutionSource)) {
+        return res.status(400).json({ message: 'Real-device page load runs on an Android node (or hybrid with cloud)' });
+      }
+      if ((Array.isArray(targetRegions) && new Set(targetRegions).size > 1) || cleanedUrlsList.length > 1 ||
+          Number(nodeCount || 1) > 1 || distributionMode === 'multi_node' || rawExternalProvider) {
+        return res.status(400).json({ message: 'Real-device page load supports one URL, one region and one node per task' });
+      }
+      if (String(method || 'GET').toUpperCase() !== 'GET') {
+        return res.status(400).json({ message: 'Real-device page load only supports GET' });
+      }
+      executionLimit = 1; // one cold page load per task
+    }
+    const performanceProfile = isPageLoadRequest ? 'pageload' : (serviceType === 'performance_testing' ? 'network' : undefined);
     const normalizedExternalProvider =
       plannedExecution?.coverageSummary?.externalProvider || normalizedExternalProviderInitial;
     const registryEntry = getServiceCapabilityRegistry()[serviceType];
@@ -360,6 +391,7 @@ if (rawIdemKey !== undefined && rawIdemKey !== "") {
       repeatIntervalMs: Number(repeatIntervalMs),
       executionLimit: Number(executionLimit),
       browserPageInspect: serviceType === BROWSER_PAGE_INSPECT ? (req.body?.browserPageInspect || null) : null,
+      ...(isPageLoadRequest ? { performanceProfile } : {}),
     }))
     .digest("hex");
 }
@@ -485,17 +517,27 @@ const regionQuotes = await Promise.all(
       executionLimit: Number(executionLimit),
       serviceType,
       estimatedBandwidthMB: Number(req.body?.estimatedBandwidthMB || 0),
-      executionMode: requestedExecutionSource,
+      // Page load on a node is its own price line; in hybrid the node branch is priced as a node run.
+      executionMode: isPageLoadRequest ? EXECUTION_MODES.NODE : requestedExecutionSource,
+      performanceProfile,
     })
   )
 );
 const pricing = regionQuotes[0];
 const isHybridMode = requestedExecutionSource === EXECUTION_MODES.HYBRID;
+// Hybrid page load = node page-load branch + one cloud Lighthouse branch, each at its own price.
+const hybridCloudPricing = isHybridMode && isPageLoadRequest
+  ? await estimateTaskPrice({
+    targetRegion: 'Cloud', executionLimit: 1, serviceType, executionMode: EXECUTION_MODES.CLOUD,
+  })
+  : null;
 const isMultiRegionBatch = !isHybridMode && serviceType === 'performance_testing' && normalizedRegions.length > 1;
 const estimatedCost = isMultiRegionBatch
   ? regionQuotes.reduce((sum, q) => sum + q.quote.totalCredits, 0)
   : (isHybridMode
-    ? pricing.quote.totalCredits * (normalizedExternalProvider ? 3 : 2)
+    ? (hybridCloudPricing
+      ? pricing.quote.totalCredits + hybridCloudPricing.quote.totalCredits
+      : pricing.quote.totalCredits * (normalizedExternalProvider ? 3 : 2))
     : pricing.quote.totalCredits);
 if (maxCreditBudget !== null && maxCreditBudget !== undefined && Number(maxCreditBudget) < estimatedCost) {
   return res.status(400).json({
@@ -555,10 +597,13 @@ const createdTasks = await runTransaction(async session => {
         }]
         : []),
     ];
-    const perBranchCost = pricing.quote.totalCredits;
     const children = [];
     for (let idx = 0; idx < hybridSpecs.length; idx++) {
       const spec = hybridSpecs[idx];
+      const branchQuote = hybridCloudPricing && spec.source === EXECUTION_MODES.CLOUD
+        ? hybridCloudPricing.quote : pricing.quote;
+      const perBranchCost = branchQuote.totalCredits;
+      const branchProfile = spec.source === EXECUTION_MODES.NODE ? performanceProfile : (performanceProfile && 'network');
       const [child] = await TestingTask.create([{
         clientId: req.user._id,
         ...(idx === 0 && clientRequestKey ? { clientRequestKey, requestHash } : {}),
@@ -568,6 +613,7 @@ const createdTasks = await runTransaction(async session => {
         repeatIntervalMs: safeRepeatIntervalMs,
         serviceType,
         ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
+        ...(branchProfile ? { performanceProfile: branchProfile } : {}),
         targetRegion: spec.region,
         executionLimit: Number(executionLimit),
         executionGroupId,
@@ -581,7 +627,7 @@ const createdTasks = await runTransaction(async session => {
         },
         estimatedCost: perBranchCost,
         pricingSnapshot: {
-          ...pricing.quote,
+          ...branchQuote,
           groupTotalCredits: estimatedCost,
           branchSource: spec.source,
         },
@@ -692,6 +738,7 @@ const createdTasks = await runTransaction(async session => {
     repeatIntervalMs: safeRepeatIntervalMs,
     serviceType,
     ...(serviceType === BROWSER_PAGE_INSPECT ? { browserPageInspect: browserOptions } : {}),
+    ...(performanceProfile ? { performanceProfile } : {}),
     targetRegion: primaryRegion,
     executionLimit,
     executionSource: requestedExecutionSource,
@@ -961,7 +1008,9 @@ export const planTaskExecution = async (req, res) => {
 
 export const estimateTaskCost = async (req, res) => {
   try {
-    const { targetRegion, executionLimit, serviceType, estimatedBandwidthMB, executionMode } = req.body;
+    const { targetRegion, executionLimit, serviceType, estimatedBandwidthMB, executionMode, performanceProfile } = req.body;
+    const isPageLoadQuote = serviceType === 'performance_testing' && performanceProfile === 'pageload' &&
+      !['cloud', 'external'].includes(String(executionMode || 'node').toLowerCase());
     const limit = Number(executionLimit);
 
     if (typeof targetRegion !== "string" || !targetRegion.trim() || targetRegion.length > 80) {
@@ -977,10 +1026,13 @@ export const estimateTaskCost = async (req, res) => {
 
     const pricing = await estimateTaskPrice({
       targetRegion: targetRegion.trim(),
-      executionLimit: limit,
+      // Cloud performance = one Lighthouse run, so it is quoted as a single execution.
+      // Page load on a node = one cold load, quoted as a single execution on its own price line.
+      executionLimit: isCloudLighthouseRun({ serviceType, executionSource: executionMode }) || isPageLoadQuote ? 1 : limit,
       serviceType: typeof serviceType === "string" && serviceType.trim() ? serviceType.trim() : null,
       estimatedBandwidthMB: Number(estimatedBandwidthMB || 0),
-      executionMode: typeof executionMode === "string" ? executionMode : "node",
+      executionMode: isPageLoadQuote ? "node" : (typeof executionMode === "string" ? executionMode : "node"),
+      performanceProfile: isPageLoadQuote ? 'pageload' : null,
     });
     return res.json(pricing);
   } catch (error) {
@@ -1029,6 +1081,29 @@ export const getMyTasks = async (req, res) => {
       error: error.message,
     });
   }
+};
+
+const loadCloudPerformanceHistory = async ({ clientId, targetUrl, strategy }) => {
+  const rows = await TaskResult.find({
+    clientId,
+    targetUrl,
+    serviceType: 'performance_testing',
+    executionSource: 'cloud',
+    'cloudPerformance.source': 'pagespeed_insights',
+    ...(strategy ? { 'cloudPerformance.strategy': strategy } : {}),
+  })
+    .sort({ completedAt: -1 })
+    .limit(20)
+    .select('taskId completedAt cloudPerformance.fetchTime cloudPerformance.performanceScore cloudPerformance.metrics.lcpMs cloudPerformance.metrics.tbtMs cloudPerformance.metrics.cls')
+    .lean();
+  return rows.reverse().map((r) => ({
+    taskId: String(r.taskId),
+    executedAt: r.cloudPerformance?.fetchTime || r.completedAt || null,
+    performanceScore: r.cloudPerformance?.performanceScore ?? null,
+    lcpMs: r.cloudPerformance?.metrics?.lcpMs ?? null,
+    tbtMs: r.cloudPerformance?.metrics?.tbtMs ?? null,
+    cls: r.cloudPerformance?.metrics?.cls ?? null,
+  }));
 };
 
 export const getTaskById = async (req, res) => {
@@ -1113,6 +1188,20 @@ export const getTaskById = async (req, res) => {
       }
     }
 
+    // Cloud Lighthouse trend: last 20 runs for this client + URL + strategy (oldest first).
+    let performanceHistory = null;
+    if (task.serviceType === 'performance_testing' && result?.cloudPerformance) {
+      performanceHistory = await loadCloudPerformanceHistory({
+        clientId: task.clientId._id,
+        targetUrl: task.targetUrl,
+        strategy: result.cloudPerformance.strategy,
+      });
+    }
+
+    // Real-device page load: estimated score + structure checks, recomputed on read.
+    const pageLoadAnalysis = task.serviceType === 'performance_testing' && result?.pageLoad
+      ? analysePageLoad(result.pageLoad) : null;
+
     let peerBrowserInspections = null;
     if (task.serviceType === BROWSER_PAGE_INSPECT && result?.browserPageInspect) {
       const peerTasks = await TestingTask.find({
@@ -1186,6 +1275,8 @@ export const getTaskById = async (req, res) => {
       consolidatedReport,
       ...(performanceAnalysis ? { performanceAnalysis } : {}),
       ...(groupComparison ? { groupComparison } : {}),
+      ...(performanceHistory ? { performanceHistory } : {}),
+      ...(pageLoadAnalysis ? { pageLoadAnalysis } : {}),
       ...(peerBrowserInspections ? { peerBrowserInspections } : {}),
       ...(accessibilityReport ? { accessibilityReport } : {}),
       ...(accessibilityHistory ? { accessibilityHistory } : {}),
@@ -1322,22 +1413,7 @@ export const downloadTaskReport = async (req, res) => {
       res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
       return res.status(200).send(exported.body);
     }
-    if (["pdf", "html", "md", "markdown", "json"].includes(requestedFormat)) {
-      const sanitizedRes = result?.toObject ? result.toObject() : result;
-      if (sanitizedRes && !isOwner && req.user.role !== "admin") {
-        delete sanitizedRes.observedNodeIp;
-      }
-      const report = buildConsolidatedReport({ task, result: sanitizedRes });
-      const exported = await buildConsolidatedReportExport({
-        report,
-        format: requestedFormat,
-        filenameBase: `netshare-task-${task._id}`,
-      });
-      res.setHeader("Content-Type", exported.contentType);
-      res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
-      return res.status(200).send(exported.body);
-    }
-    if (task.serviceType === 'performance_testing' && ['pdf', 'html', 'json'].includes(requestedFormat)) {
+    if (task.serviceType === 'performance_testing' && (['pdf', 'html', 'json'].includes(requestedFormat) || (requestedFormat === 'csv' && (result?.cloudPerformance || result?.pageLoad)))) {
       const evidence = summarizeResult(task, result, { includeObservedNodeIp: isOwner || req.user.role === 'admin' });
       const analysis = analyzeSinglePerformanceTask(task, result, evidence);
       let groupComparison = null;
@@ -1625,7 +1701,7 @@ export const rateTaskNode = async (req, res) => {
           },
         },
       ],
-      { new: true }
+      { returnDocument: 'after', updatePipeline: true }
     );
 
     if (!node) {

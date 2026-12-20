@@ -1,0 +1,120 @@
+/* SslMonitorDetails styles (Track B, see docs/polish/OWNERSHIP.md). Tokens only (--ps-*). */
+.rp-ssl-page {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 20px 24px 40px;
+  color: var(--ps-text-primary);
+}
+
+.rp-ssl-alert-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.rp-ssl-prefs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  font-size: 13.5px;
+  color: var(--ps-text-secondary);
+}
+
+.rp-ssl-prefs label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.rp-ssl-saved {
+  font-size: 12.5px;
+  color: var(--ps-emerald);
+  font-weight: 600;
+}
+
+.rp-ssl-progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--ps-text-muted);
+}
+
+.rp-ssl-progress-head strong {
+  color: var(--ps-text-primary);
+}
+
+.rp-ssl-progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--ps-surface-card-hover);
+  appearance: none;
+}
+
+.rp-ssl-progress::-webkit-progress-bar {
+  background: var(--ps-surface-card-hover);
+  border-radius: 99px;
+}
+
+.rp-ssl-progress::-webkit-progress-value {
+  background: var(--ps-cyan);
+  border-radius: 99px;
+}
+
+.rp-ssl-progress::-moz-progress-bar {
+  background: var(--ps-cyan);
+  border-radius: 99px;
+}
+
+.rp-ssl-modal-backdrop {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.65);
+}
+
+.rp-ssl-confirm {
+  width: min(460px, 100%);
+  padding: 24px;
+  background: var(--ps-card-bg);
+  border: 1px solid var(--ps-card-border, var(--ps-border-subtle));
+  border-radius: 16px;
+}
+
+.rp-ssl-confirm h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  color: var(--ps-text-primary);
+}
+
+.rp-ssl-confirm p {
+  margin: 0 0 20px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ps-text-secondary);
+}
+
+.rp-ssl-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 640px) {
+  .rp-ssl-page {
+    padding: 14px 12px 32px;
+  }
+}

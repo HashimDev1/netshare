@@ -7,6 +7,7 @@ import 'android_webrtc_service.dart';
 import 'egress_probe_service.dart';
 import 'vpn_service.dart';
 import 'stun_diagnostics.dart';
+import 'page_load_settings.dart';
 
 class NodeSocketService {
   static socket_io.Socket? _socket;
@@ -242,6 +243,15 @@ class NodeSocketService {
     }
     if (_socket == null || !_socket!.connected) return;
 
+    // Owner consent for real-device page-load tests (backend assigns only opted-in nodes).
+    Map<String, dynamic>? pageLoadCapability;
+    try {
+      pageLoadCapability = await PageLoadSettings.capability();
+    } catch (_) {
+      pageLoadCapability = null;
+    }
+    if (_socket == null || !_socket!.connected) return;
+
     // Send only what we can honestly measure.
     // Android has no reliable userland API for CPU/memory.
     // Network metrics are only available during active task execution.
@@ -263,6 +273,7 @@ class NodeSocketService {
         'packetLossSource': StunDiagnostics.recent?['packetLossSource'],
         'stabilityJitterMs': StunDiagnostics.recent?['stabilityJitterMs'],
       },
+      'pageLoadCapability': ?pageLoadCapability,
       'timestamp': DateTime.now().toIso8601String(),
     };
 

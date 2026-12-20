@@ -1,4 +1,5 @@
 import { URL } from 'node:url';
+import { fetchPageSpeed } from './cloudPerformanceService.js';
 import config from '../config/env.js';
 import { validateTarget } from './targetValidationService.js';
 
@@ -354,30 +355,30 @@ export const executePageSpeedInsights = async ({
   const safeCats = (Array.isArray(categories) && categories.length ? categories : ['performance', 'accessibility'])
     .filter((c) => ['performance', 'accessibility', 'best-practices', 'seo'].includes(c));
 
-  const params = new URLSearchParams({
-    url: targetUrl,
-    strategy: safeStrategy,
-    ...(psi.apiKey ? { key: psi.apiKey } : {}),
-  });
-  for (const cat of safeCats) params.append('category', cat);
-
-  const res = await fetchFn(`${psi.baseUrl}?${params.toString()}`, {
-    method: 'GET',
-    headers: { Accept: 'application/json', 'User-Agent': 'NetShare/3.0' },
-    signal: AbortSignal.timeout(psi.timeoutMs || 25000),
-  });
-
-  if (res.status === 429) {
-    setCooldown(EXTERNAL_PROVIDERS.PAGESPEED, res.headers?.get?.('retry-after'), 60_000);
-    throw Object.assign(new Error('PageSpeed Insights rate limit exceeded (HTTP 429).'), { code: 'RATE_LIMITED' });
+  // Single PSI HTTP client shared with cloud performance (cloudPerformanceService).
+  // External mode keeps its keyless allowance and cooldown; no automatic retry here.
+  let json;
+  try {
+    json = await fetchPageSpeed({
+      url: targetUrl,
+      strategy: safeStrategy,
+      categories: safeCats,
+      apiKey: psi.apiKey,
+      requireKey: false,
+      fetchFn,
+      timeoutMs: psi.timeoutMs || 25000,
+      retries: 0,
+      baseUrl: psi.baseUrl,
+    });
+  } catch (err) {
+    if (err?.code === 'PAGESPEED_RATE_LIMITED') {
+      setCooldown(EXTERNAL_PROVIDERS.PAGESPEED, null, 60_000);
+      throw Object.assign(new Error('PageSpeed Insights rate limit exceeded (HTTP 429).'), { code: 'RATE_LIMITED' });
+    }
+    throw Object.assign(new Error(err?.message || 'PageSpeed Insights failed'), { code: 'EXTERNAL_PROVIDER_ERROR' });
   }
-
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || !json?.lighthouseResult) {
-    throw Object.assign(
-      new Error(json?.error?.message || `PageSpeed Insights failed (HTTP ${res.status})`),
-      { code: 'EXTERNAL_PROVIDER_ERROR' }
-    );
+  if (!json?.lighthouseResult) {
+    throw Object.assign(new Error('PageSpeed Insights response has no Lighthouse result.'), { code: 'EXTERNAL_PROVIDER_ERROR' });
   }
 
   const lr = json.lighthouseResult;

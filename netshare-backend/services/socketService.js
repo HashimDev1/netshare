@@ -75,6 +75,31 @@ let ioInstance = null;
 export const getIoInstance = () => ioInstance;
 let heartbeatCheckInterval = null;
 
+// Handshake `auth` is arbitrary client JSON. Credentials must be plain strings of a
+// bounded, credential-safe shape before they reach a Mongo filter; otherwise an
+// object such as { $ne: null } or { $regex: '^nsk' } becomes a query operator.
+const NODE_API_KEY_RE = /^[A-Za-z0-9_-]{16,128}$/;
+const OBJECT_ID_RE = /^[a-f0-9]{24}$/i;
+
+export const normalizeNodeApiKey = (value) =>
+  typeof value === "string" && NODE_API_KEY_RE.test(value) ? value : null;
+
+export const normalizeRequestedNodeId = (value) =>
+  typeof value === "string" && OBJECT_ID_RE.test(value) ? value : null;
+
+// Read-only observer room for an owner's web dashboard. Kept separate from the
+// `node_<id>` room, which carries task dispatch / WebRTC control traffic meant
+// only for the device itself.
+export const nodeWatchRoom = (nodeId) => `node_watch_${nodeId}`;
+
+export const joinOwnedNodeWatchRooms = async (socket) => {
+  if (!socket.user?._id || !["node_participant", "both"].includes(socket.user.role)) return [];
+  const owned = await NodeDevice.find({ userId: socket.user._id }).select("_id").lean();
+  const rooms = owned.map((n) => nodeWatchRoom(n._id.toString()));
+  if (rooms.length) socket.join(rooms);
+  return rooms;
+};
+
 /**
  * Validates handshake credentials for nodes, clients, and admins
  */
@@ -89,7 +114,7 @@ export const authenticateSocketHandshake = async (socket, next) => {
       query.token ||
       (headers.authorization?.startsWith("Bearer ") ? headers.authorization.split(" ")[1] : null);
 
-    const apiKey =
+    const rawApiKey =
       auth.apiKey ||
       auth.nodeApiKey ||
       query.apiKey ||
@@ -98,7 +123,11 @@ export const authenticateSocketHandshake = async (socket, next) => {
       headers["x-api-key"];
 
     // 1. Authenticate via Node API Key
-    if (apiKey) {
+    if (rawApiKey) {
+      const apiKey = normalizeNodeApiKey(rawApiKey);
+      if (!apiKey) {
+        return next(new Error("Invalid Node API Key"));
+      }
       const node = await NodeDevice.findOne({ apiKey }).populate("userId");
       if (!node) {
         return next(new Error("Invalid Node API Key"));
@@ -164,8 +193,15 @@ export const authenticateSocketHandshake = async (socket, next) => {
       socket.authorizationVersion = typeof decoded.authorizationVersion === 'number' ? decoded.authorizationVersion : null;
 
       // Identify if connection is representing a node
-      const requestedNodeId = auth.nodeId || query.nodeId;
-      if (requestedNodeId || user.role === "node_participant" || auth.role === "node") {
+      const rawRequestedNodeId = auth.nodeId || query.nodeId;
+      const requestedNodeId = normalizeRequestedNodeId(rawRequestedNodeId);
+      if (rawRequestedNodeId && !requestedNodeId) {
+        return next(new Error("Authentication failed: invalid node id"));
+      }
+      // Bind as a node only when the device explicitly asks to (Flutter app and
+      // netshare-agent send role 'node'). A participant's web dashboard must stay a
+      // client socket; otherwise connectNode() evicts the phone's live node socket.
+      if (requestedNodeId || auth.role === "node") {
         const queryFilter = requestedNodeId
           ? { _id: requestedNodeId, userId: user._id }
           : { userId: user._id };
@@ -404,7 +440,7 @@ export const broadcastNodeStatus = (nodeId, statusData) => {
   };
 
   ioInstance.to("admin_room").emit("node_status_change", payload);
-  ioInstance.to(`node_${nodeId}`).emit("node_status_change", payload);
+  ioInstance.to(`node_${nodeId}`).to(nodeWatchRoom(nodeId)).emit("node_status_change", payload);
   ioInstance.emit("global_node_status", payload);
   ioInstance.emit("availability_updated", payload);
 };
@@ -486,6 +522,7 @@ export const sanitizeTelemetryPayload = (data) => {
   const supportedServices = Array.isArray(data.supportedServices)
     ? data.supportedServices.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 20)
     : null;
+  const pageLoadCapability = sanitizePageLoadCapability(data.pageLoadCapability);
 
   return {
     isValid: true,
@@ -507,7 +544,25 @@ export const sanitizeTelemetryPayload = (data) => {
       allowBackgroundParticipation,
       appVersion,
       supportedServices,
+      pageLoadCapability,
     },
+  };
+};
+
+/**
+ * Heartbeat `pageLoadCapability` from the node app: { optedIn, wifiOnly, webViewVersion }.
+ * Returns null when absent or malformed so the stored capability is left untouched.
+ */
+export const sanitizePageLoadCapability = (raw) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.optedIn !== "boolean") return null;
+  const version = typeof raw.webViewVersion === "string" && /^\d{1,5}(\.\d{1,6}){0,4}$/.test(raw.webViewVersion.trim())
+    ? raw.webViewVersion.trim()
+    : null;
+  return {
+    optedIn: raw.optedIn,
+    wifiOnly: raw.wifiOnly !== false,
+    webViewVersion: version,
+    webViewMajor: version ? Number(version.split(".")[0]) : null,
   };
 };
 
@@ -575,12 +630,16 @@ export const receiveNodeTelemetry = async (nodeId, telemetryData) => {
     if (clean.allowBackgroundParticipation !== null) snapshotSet.allowBackgroundParticipation = clean.allowBackgroundParticipation;
     if (clean.appVersion !== null) snapshotSet.appVersion = clean.appVersion;
     if (clean.supportedServices !== null) snapshotSet.supportedServices = clean.supportedServices;
+    // $literal: values come from the device and must never be read as aggregation expressions.
+    if (clean.pageLoadCapability !== null) {
+      snapshotSet.pageLoadCapability = { $literal: { ...clean.pageLoadCapability, reportedAt: new Date() } };
+    }
 
     await NodeDevice.findByIdAndUpdate(nodeId, [
       {
         $set: snapshotSet,
       },
-    ]);
+    ], { updatePipeline: true });
 
     // 3. Stream live update to interested rooms
     if (ioInstance) {
@@ -597,7 +656,7 @@ export const receiveNodeTelemetry = async (nodeId, telemetryData) => {
       };
 
       ioInstance.to("admin_room").emit("telemetry_update", payload);
-      ioInstance.to(`node_${nodeId}`).emit("telemetry_update", payload);
+      ioInstance.to(`node_${nodeId}`).to(nodeWatchRoom(nodeId)).emit("telemetry_update", payload);
     }
 
     return telemetry;
@@ -1070,6 +1129,7 @@ export const initSocketServer = async (httpServer) => {
           allowBackgroundParticipation: data?.allowBackgroundParticipation,
           appVersion: data?.appVersion,
           supportedServices: data?.supportedServices,
+          pageLoadCapability: data?.pageLoadCapability,
         });
 
         // Expire stale or outdated-GeoIP egress verification automatically during session heartbeats
@@ -1305,6 +1365,14 @@ export const initSocketServer = async (httpServer) => {
         tokenHash: socket.tokenHash,
         authorizationVersion: socket.authorizationVersion,
       });
+
+      // Participants' dashboards observe their own nodes' telemetry/status
+      // without occupying the node socket slot.
+      try {
+        await joinOwnedNodeWatchRooms(socket);
+      } catch (error) {
+        logger.warn({ err: error, userId: String(socket.user._id) }, 'Failed to join node watch rooms');
+      }
 
       // WebRTC signaling events for this client socket
       registerSignalingHandlers(io, socket);

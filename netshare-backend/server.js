@@ -66,12 +66,13 @@ import { startEcommerceMonitorScheduler } from './services/ecommerceMonitorSched
 import { startSslCertificateScheduler } from './services/sslCertificateScheduler.js';
 import { startIntelligenceScheduler } from './services/intelligenceScheduler.js';
 import { ensureIdentityIndexes } from './services/identityService.js';
-import { ensureFinancialIndexes } from './services/indexMigrationService.js';
+import { ensureFinancialIndexes, ensureScreenshotArtifactIndexes } from './services/indexMigrationService.js';
 
 // Connect to MongoDB
 await connectDB();
 await ensureIdentityIndexes();
 await ensureFinancialIndexes();
+await ensureScreenshotArtifactIndexes();
 // Do not serve writes before the deduplication/ownership indexes are ready.
 await Promise.all([AnomalyAlert.init(), Notification.init(), Dispute.init(), TaskResult.init(),
   CreditTransaction.init(), TopUpRequest.init(), TopUpQuote.init(), WithdrawalRequest.init()]);

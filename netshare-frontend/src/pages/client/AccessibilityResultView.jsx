@@ -26,6 +26,7 @@ import {
 } from "./accessibilityView.js";
 import ServiceAiInsightCard from "../../components/client/ServiceAiInsightCard";
 import ServiceResultActionsBar from "../../components/client/ServiceResultActionsBar";
+import { clientBillingRows } from "../../components/client/results/helpers";
 import { SeverityPillStrip } from "../../components/client/ResultVisuals";
 import "./AccessibilityResultView.css";
 
@@ -458,24 +459,21 @@ export default function AccessibilityResultView({
                   <Globe size={14} /> Inspect rendered contrast (Browser + axe-core)
                 </Link>
               )}
-            </div>
 
-            {isCompleted && (
-              <div style={{ marginTop: 16 }}>
+              {/* One action row: Ask AI / Save to project sit with the export buttons. */}
+              {isCompleted && (
                 <ServiceResultActionsBar
+                  compact
                   serviceType="ACCESSIBILITY_TESTING"
                   targetId={taskId}
                   title={`Accessibility Testing: ${task?.targetUrl || ""}`}
                   objective={`Remediate accessibility findings for ${task?.targetUrl || ""}`}
                   askAiPrompt={`Explain the priority accessibility fixes for ${task?.targetUrl || ""} based on the verified checks and coverage limits.`}
-                  executedAt={ov.completedAt || result?.completedAt}
-                  region={displayRegion}
-                  nodeEvidence={ev.parser || "Cheerio"}
                   existingProjectId={task?.intelligenceProjectId || null}
-                  limitations={[]}
                 />
-              </div>
-            )}
+              )}
+            </div>
+
 
             <details className="ns-a11y-advanced-details">
               <summary>
@@ -697,12 +695,12 @@ export default function AccessibilityResultView({
             </details>
           )}
 
-          {Array.isArray(billing?.transactions) && billing.transactions.length > 0 && (
+          {clientBillingRows(billing?.transactions).length > 0 && (
             <div style={{ marginTop: 18 }}>
               <h3 className="ns-a11y-h2" style={{ fontSize: 15 }}>Billing &amp; ledger</h3>
               <ul className="ns-a11y-elements-list">
-                {billing.transactions.map((tx) => (
-                  <li key={tx._id} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                {clientBillingRows(billing?.transactions).map((tx, index) => (
+                  <li key={tx._id ?? index} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                     <span>{tx.description}</span>
                     <strong style={{ color: tx.type === "credit" ? "var(--ps-emerald)" : "var(--ps-accent-rose)" }}>
                       {tx.type === "credit" ? "+" : "-"}{tx.amount} credits

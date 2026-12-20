@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { buildCloudPerformanceOutcome, isCloudLighthouseRun } from './cloudPerformanceService.js';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -495,6 +496,8 @@ export const executeCloudTask = async ({
   task,
   allowLocalTestTarget = false,
   signal = null,
+  // Optional overrides for the PageSpeed run (tests inject apiKey/fetchFn); production uses config.
+  cloudPerformanceOptions = undefined,
 } = {}) => {
   if (!config.hybrid?.cloudExecutionEnabled) {
     throw Object.assign(new Error('Cloud execution is disabled on this deployment'), { code: 'CLOUD_DISABLED' });
@@ -570,6 +573,12 @@ export const executeCloudTask = async ({
         },
       };
     }
+  }
+
+  // performance_testing in cloud mode = a real Lighthouse run via PageSpeed Insights.
+  // (Regional uptime monitors keep the lightweight HTTP probe below.)
+  if (isCloudLighthouseRun({ serviceType, executionSource: 'cloud' })) {
+    return buildCloudPerformanceOutcome(task, cloudPerformanceOptions || {});
   }
 
   if (serviceType === 'performance_testing' || serviceType === 'REGIONAL_UPTIME_MONITOR') {

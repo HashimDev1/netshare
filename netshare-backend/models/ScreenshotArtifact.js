@@ -9,7 +9,12 @@ const screenshotArtifactSchema = new mongoose.Schema({
   nodeId: { type: mongoose.Schema.Types.ObjectId, ref: 'NodeDevice', required: true, index: true },
   routingSessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'RoutingSession', required: true, index: true },
   taskResultId: { type: mongoose.Schema.Types.ObjectId, ref: 'TaskResult', default: null, index: true },
-  contentType: { type: String, required: true, enum: ['image/png'] },
+  contentType: { type: String, required: true, enum: ['image/png', 'image/jpeg', 'image/webp'] },
+  // 'final' = the single full screenshot (BROWSER_PAGE_INSPECT or page-load final PNG);
+  // 'frame' = one filmstrip frame of a real-device page-load run.
+  role: { type: String, enum: ['final', 'frame'], default: 'final' },
+  frameIndex: { type: Number, min: 0, max: 9, default: null },
+  timestampMs: { type: Number, min: 0, max: 60000, default: null },
   sizeBytes: { type: Number, required: true, min: 1, max: 2 * 1024 * 1024 },
   sha256: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
   width: { type: Number, min: 1, max: 3840, default: null },
@@ -46,7 +51,7 @@ const screenshotArtifactSchema = new mongoose.Schema({
 }, { timestamps: true, collection: 'screenshot_artifacts' });
 
 screenshotArtifactSchema.index(
-  { taskId: 1 },
+  { taskId: 1, role: 1, frameIndex: 1 },
   { unique: true, partialFilterExpression: { status: { $in: ['pending', 'uploading', 'stored', 'registered'] } } },
 );
 screenshotArtifactSchema.index({ status: 1, expiresAt: 1 });

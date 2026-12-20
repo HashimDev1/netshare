@@ -128,4 +128,8 @@ flutter {
     source = "../.."
 }
 
-dependencies { testImplementation("junit:junit:4.13.2") }
+dependencies {
+    // WebViewCompat.addDocumentStartJavaScript for the page-load metrics script
+    implementation("androidx.webkit:webkit:1.12.1")
+    testImplementation("junit:junit:4.13.2")
+}

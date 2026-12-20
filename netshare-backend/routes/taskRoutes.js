@@ -111,7 +111,7 @@ router.put(
   '/:id/browser-artifacts/:artifactId',
   protect,
   allowRoles('node_participant', 'both'),
-  express.raw({ type: 'image/png', limit: config.screenshotStorage.maxBytes }),
+  express.raw({ type: ['image/png', 'image/jpeg', 'image/webp'], limit: config.screenshotStorage.maxBytes }),
   uploadScreenshotArtifact,
 );
 

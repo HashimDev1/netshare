@@ -22,6 +22,7 @@ import {
   BROWSER_PAGE_INSPECT, BROWSER_PAGE_INSPECT_VERSION,
   assertBrowserPageInspectIdentity, validateBrowserPageInspectResult,
 } from './browserPageInspectService.js';
+import { isPageLoadTask, validatePageLoadResult } from './pageLoadService.js';
 import {
   cleanupScreenshotArtifactsForTask,
   registerScreenshotArtifact,
@@ -356,6 +357,8 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         ? await validateBrowserPageInspectResult(task, route, payload, { verifyScreenshotArtifact }) : null;
       const sslCheck = task.serviceType === SSL_CERTIFICATE_CHECK
         ? await validateSslCheckResult(task, route, payload) : null;
+      const pageLoad = isPageLoadTask(task)
+        ? await validatePageLoadResult(task, route, payload, { verifyScreenshotArtifact }) : null;
       const resolvedObservedCountry = freshVerifiedEgress
         ? node.egressCountryName
         : (devLocalhostFallback?.countryName || 'Unknown');
@@ -428,6 +431,22 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         ttfbMs: intelligenceFetch.ttfbMs,
         totalTimeMs: intelligenceFetch.totalTimeMs,
         error: intelligenceFetch.error,
+      } : pageLoad ? {
+        serviceType: 'performance_testing',
+        performanceProfile: 'pageload',
+        pageLoadContractVersion: pageLoad.contractVersion,
+        targetRegion: task.targetRegion,
+        nodeRegion: node.region,
+        observedExitCountry: resolvedObservedCountry,
+        observedExitCountryCode: resolvedObservedCode,
+        observedConnectionClass: resolvedConnClass,
+        finalUrl: pageLoad.finalUrl,
+        httpStatus: pageLoad.httpStatus,
+        ttfbMs: pageLoad.metrics.ttfbMs,
+        totalTimeMs: pageLoad.pageFinishedMs,
+        responseSizeBytes: pageLoad.totalBytes,
+        totalRequests: pageLoad.totalRequests,
+        error: pageLoad.error,
       } : publicFetch ? {
         schemaVersion: PUBLIC_DATA_FETCH_VERSION,
         serviceType: PUBLIC_DATA_FETCH,
@@ -574,6 +593,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
             error: browserInspect.error,
           }
         } : {}),
+        ...(pageLoad ? { pageLoad } : {}),
         ...(sslCheck ? {
           sslCheck: {
             contractVersion: SSL_CERTIFICATE_CHECK_VERSION,
@@ -605,6 +625,20 @@ export const settleTaskResult = async (routingSessionId, payload) => {
       if (browserInspect?.screenshotArtifact) {
         await registerScreenshotArtifact({
           reference: browserInspect.screenshotArtifact,
+          taskId: task._id,
+          nodeId: node._id,
+          routingSessionId: route._id,
+          taskResultId: result._id,
+          session: transaction,
+        });
+      }
+      for (const reference of pageLoad
+        ? [pageLoad.finalScreenshotArtifact, ...pageLoad.filmstrip].filter(Boolean) : []) {
+        await registerScreenshotArtifact({
+          reference: {
+            artifactId: reference.artifactId, contentType: reference.contentType,
+            sizeBytes: reference.sizeBytes, sha256: reference.sha256,
+          },
           taskId: task._id,
           nodeId: node._id,
           routingSessionId: route._id,
@@ -920,6 +954,13 @@ export const settleTaskResult = async (routingSessionId, payload) => {
       }).catch(alertError => logger.error({ err: alertError, taskId: payload.taskId }, 'Settlement review alert could not be persisted'));
     }
     throw error;
+  }
+  if (payload.serviceType === 'performance_testing' && payload.performanceProfile === 'pageload') {
+    const stored = outcome.taskResult?.pageLoad;
+    const keep = stored ? [stored.finalScreenshotArtifact, ...(stored.filmstrip || [])]
+      .filter(Boolean).map(reference => reference.artifactId) : [];
+    await cleanupScreenshotArtifactsForTask(payload.taskId, payload.success ? 'superseded' : 'task_failed', keep)
+      .catch(error => logger.error({ err: error, taskId: payload.taskId }, 'Page-load artifact cleanup failed after settlement'));
   }
   if (payload.serviceType === BROWSER_PAGE_INSPECT) {
     const keepArtifactId = outcome.taskResult?.browserPageInspect?.screenshotArtifact?.artifactId ?? null;

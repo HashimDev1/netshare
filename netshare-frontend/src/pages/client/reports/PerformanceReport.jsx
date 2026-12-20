@@ -1,0 +1,78 @@
+/** performance_testing task report (Track A): Report / Measurements / Evidence. Moved unchanged from TaskDetails.jsx. */
+import ServiceResultShell from "../../../components/client/ServiceResultShell";
+import ServiceAiInsightCard from "../../../components/client/ServiceAiInsightCard";
+import PerformanceTaskReport from "../PerformanceTaskReport";
+import { PERFORMANCE_TABS } from "../performanceReport";
+import ExecutionProgress from "./shared/ExecutionProgress";
+import ReportHeaderActions from "./shared/ReportHeaderActions";
+import { formatService, presentationBasics } from "./shared/reportContext";
+import "./PerformanceReport.css";
+
+/** Header tone for the shell's status dot (moved from buildTaskPresentation). */
+const performanceStatusTone = ({ ctx, data }) => {
+  const { result, evMetrics, isDone, isFailed, httpStatus } = presentationBasics({ ctx, data });
+  const avgMs = evMetrics.averageLatencyMs != null ? Math.round(evMetrics.averageLatencyMs) : result?.latencyMs;
+  const successRate = evMetrics.successRatePercent ?? (result?.success === true ? 100 : result?.success === false ? 0 : null);
+  return !isDone ? (isFailed ? "bad" : "warn") : (httpStatus >= 400 || successRate === 0) ? "bad" : (avgMs > 2000 || (successRate != null && successRate < 100)) ? "warn" : "good";
+};
+
+export default function PerformanceReport({ data, id, ctx, activeTab, setActiveTab, onReload, onDownloadReport }) {
+  const { task, verifiedExitRegion, requestedRegion, executedTimestamp, isTerminal, hasCompletedResult } = ctx;
+  const shellTab = PERFORMANCE_TABS.some((t) => t.id === activeTab) ? activeTab : "report";
+  const where = verifiedExitRegion || requestedRegion || "verified exit";
+  return (
+    <ServiceResultShell
+      backTo="/client/tasks"
+      backLabel="My Tasks"
+      serviceTitle={formatService(task.serviceType)}
+      reportTitle="Performance report"
+      targetTitle={task.targetUrl}
+      targetUrl={task.targetUrl}
+      statusLabel={null}
+      statusTone={performanceStatusTone({ ctx, data })}
+      executiveHeadline={null}
+      executiveSummary={null}
+      lastExecutedLabel={executedTimestamp ? "Executed" : "Submitted"}
+      lastExecutedAt={null}
+      region={null}
+      regionLabel={verifiedExitRegion ? "Verified exit" : "Target region"}
+      sourceSummary={null}
+      activeTab={shellTab}
+      onTabChange={setActiveTab}
+      tabs={PERFORMANCE_TABS}
+      headerActions={
+        <ReportHeaderActions
+          task={task}
+          id={id}
+          ctx={ctx}
+          onReload={onReload}
+          onDownloadReport={onDownloadReport}
+          showAssistantActions={ctx.canDownload}
+          title={`Performance report: ${task.targetUrl}`}
+          objective={`Analyze performance findings for ${task.targetUrl} from ${where}.`}
+          askAiPrompt={`Explain the performance findings for ${task.targetUrl} (${where}) and recommend next steps.`}
+        />
+      }
+      metrics={[]}
+    >
+      {!isTerminal && shellTab === "report" && (
+        <ExecutionProgress task={task} data={data} stages={ctx.executionStages} />
+      )}
+      <PerformanceTaskReport
+        activeTab={shellTab}
+        data={data}
+        aiInsight={
+          <ServiceAiInsightCard
+            compact
+            title="AI summary"
+            serviceType={String(task.serviceType || "").toUpperCase()}
+            targetId={id}
+            targetLabel={task.targetUrl}
+            enabled={hasCompletedResult}
+            disabledMessage={ctx.insightDisabledMessage}
+          />
+        }
+      />
+    </ServiceResultShell>
+  );
+}

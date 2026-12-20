@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/theme/theme_controller.dart';
 import '../models/node_device_model.dart';
 import '../services/node_service.dart';
+import '../services/page_load_settings.dart';
 import '../widgets/custom_button.dart';
 import '../widgets/custom_text_field.dart';
 
@@ -25,6 +26,9 @@ class _NodeSettingsScreenState extends State<NodeSettingsScreen> {
   late TextEditingController maxTasksController;
 
   bool isLoading = false;
+  // Real-device page-load tests: off by default, Wi-Fi only by default.
+  bool pageLoadAllowed = false;
+  bool pageLoadWifiOnly = true;
 
   @override
   void initState() {
@@ -36,6 +40,17 @@ class _NodeSettingsScreenState extends State<NodeSettingsScreen> {
         TextEditingController(text: widget.node.speedCapMbps.toString());
     maxTasksController =
         TextEditingController(text: widget.node.maxConcurrentTasks.toString());
+    _loadPageLoadSettings();
+  }
+
+  Future<void> _loadPageLoadSettings() async {
+    final allowed = await PageLoadSettings.isAllowed();
+    final wifiOnly = await PageLoadSettings.isWifiOnly();
+    if (!mounted) return;
+    setState(() {
+      pageLoadAllowed = allowed;
+      pageLoadWifiOnly = wifiOnly;
+    });
   }
 
   @override
@@ -178,6 +193,56 @@ class _NodeSettingsScreenState extends State<NodeSettingsScreen> {
                     icon: Icons.save_rounded,
                     isLoading: isLoading,
                     onPressed: updateSettings,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 22),
+            Text(
+              'PAGE-LOAD TESTS',
+              style: TextStyle(
+                color: p.textMuted,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.0,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              decoration: BoxDecoration(
+                color: p.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: p.border),
+              ),
+              child: Column(
+                children: [
+                  SwitchListTile(
+                    value: pageLoadAllowed,
+                    activeThumbColor: p.cyan,
+                    title: Text('Allow full page-load tests (uses more data)',
+                        style: TextStyle(color: p.textPrimary, fontSize: 14, fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                        'Loads the whole page, including scripts and images, in a sandboxed browser to measure real load speed.',
+                        style: TextStyle(color: p.textMuted, fontSize: 12)),
+                    onChanged: (value) async {
+                      await PageLoadSettings.setAllowed(value);
+                      if (mounted) setState(() => pageLoadAllowed = value);
+                    },
+                  ),
+                  Divider(height: 1, color: p.border),
+                  SwitchListTile(
+                    value: pageLoadWifiOnly,
+                    activeThumbColor: p.cyan,
+                    title: Text('Wi-Fi only',
+                        style: TextStyle(color: p.textPrimary, fontSize: 14, fontWeight: FontWeight.w600)),
+                    subtitle: Text('Never run page-load tests on mobile data.',
+                        style: TextStyle(color: p.textMuted, fontSize: 12)),
+                    onChanged: pageLoadAllowed
+                        ? (value) async {
+                            await PageLoadSettings.setWifiOnly(value);
+                            if (mounted) setState(() => pageLoadWifiOnly = value);
+                          }
+                        : null,
                   ),
                 ],
               ),

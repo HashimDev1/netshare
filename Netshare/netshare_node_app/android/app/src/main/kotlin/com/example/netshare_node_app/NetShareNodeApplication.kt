@@ -144,6 +144,25 @@ class NetShareNodeApplication : FlutterApplication() {
                     }
                 }
 
+            MethodChannel(engine.dartExecutor.binaryMessenger, "io.netshare.node/page_load")
+                .setMethodCallHandler { call, result ->
+                    when (call.method) {
+                        "loadPage" -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                            PerformancePageLoadRenderer.loadPage(
+                                appContext = appContext,
+                                activityProvider = { getCurrentActivity() },
+                                args = args,
+                                result = result
+                            )
+                        }
+                        "getWebViewVersion" -> {
+                            result.success(runCatching { androidx.webkit.WebViewCompat.getCurrentWebViewPackage(appContext)?.versionName }.getOrNull())
+                        }
+                        else -> result.notImplemented()
+                    }
+                }
             MethodChannel(engine.dartExecutor.binaryMessenger, "io.netshare.node/browser_inspect")
                 .setMethodCallHandler { call, result ->
                     when (call.method) {

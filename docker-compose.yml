@@ -63,6 +63,8 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      PAGESPEED_API_KEY: ${PAGESPEED_API_KEY:-}
+      PAGESPEED_ENABLED: ${PAGESPEED_ENABLED:-true}
       NODE_ENV: production
       FRONTEND_URL: ${FRONTEND_URL:?Set public frontend URL}
       CORS_ORIGINS: ${CORS_ORIGINS:?Set allowed origins}

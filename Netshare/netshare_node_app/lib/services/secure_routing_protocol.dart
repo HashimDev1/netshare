@@ -145,6 +145,7 @@ class AuthorizedTaskRequest {
   final BrowserPageInspectAuthorization? browserPageInspect;
   final SslCheckAuthorization? sslCheck;
   final IntelligenceDocumentFetchAuthorization? intelligenceDocumentFetch;
+  final PageLoadAuthorization? pageLoad;
 
   const AuthorizedTaskRequest({
     required this.taskId,
@@ -163,6 +164,7 @@ class AuthorizedTaskRequest {
     this.browserPageInspect,
     this.sslCheck,
     this.intelligenceDocumentFetch,
+    this.pageLoad,
   });
 
   factory AuthorizedTaskRequest.fromMessage(SecureRoutingMessage message) {
@@ -295,6 +297,12 @@ class AuthorizedTaskRequest {
     if (isSslCheck && (count != 1 || port != 443)) {
       throw const FormatException('Invalid SSL check execution or port');
     }
+    final pageLoadAuthorization = isPerformance && p['pageLoad'] is Map
+        ? PageLoadAuthorization.fromPayload(Map<String, dynamic>.from(p['pageLoad'] as Map))
+        : null;
+    if (pageLoadAuthorization != null && (count != 1 || port != 443 || method != 'GET')) {
+      throw const FormatException('Invalid page-load execution, port or method');
+    }
 
     return AuthorizedTaskRequest(
       taskId: taskId,
@@ -315,6 +323,44 @@ class AuthorizedTaskRequest {
       browserPageInspect: browserAuthorization,
       sslCheck: sslAuthorization,
       intelligenceDocumentFetch: intelDocAuthorization,
+      pageLoad: pageLoadAuthorization,
+    );
+  }
+}
+
+/// Server authorization for a real-device page load (performance_testing,
+/// performanceProfile "pageload"). Limits are clamped to the renderer hard caps.
+class PageLoadAuthorization {
+  static const int version = 1;
+  static const int hardMaxRequests = 300;
+  static const int hardMaxBytes = 15 * 1024 * 1024;
+  static const int hardTimeoutMs = 30000;
+
+  final int maxRequests;
+  final int maxBytes;
+  final int timeoutMs;
+  final bool captureFilmstrip;
+
+  const PageLoadAuthorization({
+    required this.maxRequests,
+    required this.maxBytes,
+    required this.timeoutMs,
+    required this.captureFilmstrip,
+  });
+
+  factory PageLoadAuthorization.fromPayload(Map<String, dynamic> p) {
+    if (p['contractVersion'] != version) {
+      throw const FormatException('Unsupported page-load contract version');
+    }
+    int clampInt(Object? v, int min, int max, int fallback) {
+      final n = v is num ? v.toInt() : fallback;
+      return n < min ? min : (n > max ? max : n);
+    }
+    return PageLoadAuthorization(
+      maxRequests: clampInt(p['maxRequests'], 1, hardMaxRequests, hardMaxRequests),
+      maxBytes: clampInt(p['maxBytes'], 64 * 1024, hardMaxBytes, hardMaxBytes),
+      timeoutMs: clampInt(p['timeoutMs'], 5000, hardTimeoutMs, hardTimeoutMs),
+      captureFilmstrip: p['captureFilmstrip'] != false,
     );
   }
 }

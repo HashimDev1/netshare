@@ -31,7 +31,9 @@ export const SocketProvider = ({ children }) => {
     const socketInstance = io(SOCKET_SERVER_URL, {
       auth: {
         token,
-        role: user?.role || "client",
+        // The web portal is never a node transport, even for node participants;
+        // only the Android app / agent may claim the node socket slot.
+        role: "client",
       },
       reconnection: true,
       reconnectionAttempts: Infinity,

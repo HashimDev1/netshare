@@ -270,6 +270,7 @@ export const persistNonNodeTaskOutcome = async (task, outcome) => {
       ...(outcome?.publicFetch ? { publicFetch: outcome.publicFetch } : {}),
       ...(outcome?.sslCheck ? { sslCheck: outcome.sslCheck } : {}),
       ...(outcome?.accessibilityAudit ? { accessibilityAudit: outcome.accessibilityAudit } : {}),
+      ...(outcome?.cloudPerformance ? { cloudPerformance: outcome.cloudPerformance } : {}),
       completedAt: new Date(),
     }], { session });
 
@@ -426,7 +427,7 @@ export const persistNonNodeTaskOutcome = async (task, outcome) => {
  */
 export const executeNonNodeTask = async (
   task,
-  { allowLocalTestTarget = false, fetchFn = globalThis.fetch } = {}
+  { allowLocalTestTarget = false, fetchFn = globalThis.fetch, cloudPerformanceOptions = undefined } = {}
 ) => {
   const source = normalizeExecutionSource(task?.executionSource);
   if (source === EXECUTION_MODES.NODE) {
@@ -436,7 +437,7 @@ export const executeNonNodeTask = async (
   let outcome;
   try {
     if (source === EXECUTION_MODES.CLOUD) {
-      outcome = await executeCloudTask({ task, allowLocalTestTarget });
+      outcome = await executeCloudTask({ task, allowLocalTestTarget, cloudPerformanceOptions });
     } else if (source === EXECUTION_MODES.EXTERNAL) {
       const provider = task?.externalProvider || EXTERNAL_PROVIDERS.GLOBALPING;
       outcome = await executeExternalProviderTask({ provider, task, fetchFn });

@@ -52,7 +52,7 @@ export const recordFailedOtpAttempt = async (user) => {
       { $gte: [{ $add: [{ $ifNull: ['$otpAttempts', 0] }, 1] }, MAX_OTP_ATTEMPTS] },
       new Date(Date.now() + LOCKOUT_DURATION_MS), '$otpLockedUntil',
     ] },
-  } }]);
+  } }], { updatePipeline: true });
 };
 
 /**

@@ -1,5 +1,7 @@
 import { Link } from "react-router-dom";
-import { AlertCircle, AlertTriangle, ArrowLeft, CheckCircle2, Clock, ExternalLink } from "lucide-react";
+import { ArrowLeft, ExternalLink } from "lucide-react";
+import ToneIcon from "./results/ToneIcon";
+import { normalizeTone, toneColor } from "./results/tones";
 import "./ServiceResultShell.css";
 
 /**
@@ -7,6 +9,11 @@ import "./ServiceResultShell.css";
  * - Clean document header (breadcrumb, status indicator, report title, target URL, 1-line attribution)
  * - Borderless key metrics strip integrated under optional executive verdict
  * - Underline tab bar: Overview | Detailed Results | History | Sources & Evidence
+ *
+ * Actions live in ONE row in the header: pass them as `headerActions` (usually a
+ * compact ServiceResultActionsBar with Download PDF / CSV as `leadingActions`).
+ * `footnote` (string or string[]) renders the scope/limitations note at the bottom.
+ * `actionsBar` is kept only for backwards compatibility; new pages should not use it.
  */
 export default function ServiceResultShell({
   backTo,
@@ -29,6 +36,7 @@ export default function ServiceResultShell({
   headerActions = null,
   metrics = [],
   actionsBar = null,
+  footnote = null,
   activeTab = "overview",
   onTabChange,
   tabs = [
@@ -39,12 +47,10 @@ export default function ServiceResultShell({
   ],
   children,
 }) {
-  const renderStatusIcon = () => {
-    if (statusTone === "good") return <CheckCircle2 size={14} />;
-    if (statusTone === "bad") return <AlertCircle size={14} />;
-    if (statusTone === "warn") return <AlertTriangle size={14} />;
-    return <Clock size={14} />;
-  };
+  const footnoteItems = (Array.isArray(footnote) ? footnote : footnote ? [footnote] : []).filter(Boolean);
+  // KPI values stay in the inherited text colour unless they carry a real tone.
+  const kpiToneStyle = (tone) =>
+    normalizeTone(tone) === "neutral" ? undefined : { color: toneColor(tone) };
 
   const normalizedUrl = targetUrl || (
     typeof targetTitle === "string" && /^https?:\/\//i.test(targetTitle) ? targetTitle : null
@@ -74,8 +80,8 @@ export default function ServiceResultShell({
 
         <div className="ns-report-header-right">
           {statusLabel && (
-            <span className={`ns-report-status ${statusTone}`}>
-              {renderStatusIcon()}
+            <span className={`ns-report-status ${statusTone}`} style={{ color: toneColor(statusTone) }}>
+              <ToneIcon tone={statusTone} size={14} />
               <span>{statusLabel}</span>
             </span>
           )}
@@ -83,7 +89,8 @@ export default function ServiceResultShell({
       </div>
 
       <div className="ns-report-title-row">
-        <div style={{ minWidth: 0, flex: 1 }}>
+        {/* 22rem basis: the title keeps a readable width and the action row wraps below it. */}
+        <div style={{ minWidth: 0, flex: "1 1 22rem" }}>
           <h1 className="ns-report-title">{headingText}</h1>
           {normalizedUrl && (
             <a
@@ -151,7 +158,7 @@ export default function ServiceResultShell({
               {metrics.slice(0, 4).map((m, idx) => (
                 <div key={idx} className="ns-report-kpi">
                   <span className="ns-report-kpi-label">{m.label}</span>
-                  <strong className={`ns-report-kpi-val ${m.tone || "neutral"}`}>
+                  <strong className={`ns-report-kpi-val ${m.tone || "neutral"}`} style={kpiToneStyle(m.tone)}>
                     {m.value}
                   </strong>
                 </div>
@@ -164,7 +171,17 @@ export default function ServiceResultShell({
       {/* Tab Content */}
       <div>{children}</div>
 
-      {/* Compact Result Action Bar (Save / Export / Ask AI) */}
+      {/* Scope / limitations note (the actions themselves are in the header row) */}
+      {footnoteItems.length > 0 && (
+        <section className="ns-report-actions-bar" aria-label="Report scope">
+          <div role="note" className="ns-report-footnote">
+            <span style={{ flexShrink: 0, marginTop: 2, display: "inline-flex" }}><ToneIcon tone="warn" size={14} color="var(--ps-amber, #f59e0b)" /></span>
+            <div>{footnoteItems.join(" · ")}</div>
+          </div>
+        </section>
+      )}
+
+      {/* Legacy bottom action bar (deprecated: use headerActions) */}
       {actionsBar && (
         <div style={{ marginTop: 4 }}>{actionsBar}</div>
       )}

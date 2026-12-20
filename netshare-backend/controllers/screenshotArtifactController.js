@@ -4,7 +4,10 @@ import {
   storeScreenshotUpload,
 } from '../services/screenshotArtifactService.js';
 
-const grantFields = new Set(['nodeId', 'routingSessionId', 'contentType', 'sizeBytes', 'sha256']);
+const grantFields = new Set([
+  'nodeId', 'routingSessionId', 'contentType', 'sizeBytes', 'sha256', 'role', 'frameIndex', 'timestampMs',
+]);
+const extensionFor = contentType => ({ 'image/jpeg': 'jpg', 'image/webp': 'webp' })[contentType] ?? 'png';
 const invalidGrantRequest = () => Object.assign(new Error('Unexpected screenshot upload authorization fields'), {
   status: 400,
   statusCode: 400,
@@ -24,6 +27,9 @@ export const authorizeScreenshotUpload = async (req, res, next) => {
       contentType: req.body?.contentType,
       sizeBytes: req.body?.sizeBytes,
       sha256: req.body?.sha256,
+      role: req.body?.role,
+      frameIndex: req.body?.frameIndex,
+      timestampMs: req.body?.timestampMs,
     });
     return res.status(201).json(grant);
   } catch (error) { return next(error); }
@@ -54,7 +60,7 @@ export const downloadScreenshotArtifact = async (req, res, next) => {
     res.set({
       'Content-Type': artifact.contentType,
       'Content-Length': String(artifact.sizeBytes),
-      'Content-Disposition': `attachment; filename="netshare-screenshot-${req.params.artifactId}.png"`,
+      'Content-Disposition': `attachment; filename="netshare-screenshot-${req.params.artifactId}.${extensionFor(artifact.contentType)}"`,
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'none'; sandbox",
       'Cross-Origin-Resource-Policy': 'same-origin',

@@ -38,6 +38,7 @@ const pricingPolicySchema = new mongoose.Schema(
       default: () => ({
         PUBLIC_DATA_FETCH: 8,
         performance_testing: 8,
+        performance_testing_pageload: 14,
         accessibility_testing: 9,
         localization_testing: 9,
         SSL_CERTIFICATE_CHECK: 6,

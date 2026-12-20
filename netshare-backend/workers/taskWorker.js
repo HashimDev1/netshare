@@ -127,6 +127,7 @@ export const processTaskJob = async (job) => {
   const ranking = await rankEligibleNodes(task.targetRegion, {
     taskId: task._id,
     serviceType: task.serviceType,
+    ...(task.performanceProfile === 'pageload' ? { performanceProfile: 'pageload' } : {}),
     connectionRequirement: task.connectionRequirement,
     excludeNodeIds: groupConstraints.excludeNodeIds,
     avoidNetworkIps: groupConstraints.avoidNetworkIps,

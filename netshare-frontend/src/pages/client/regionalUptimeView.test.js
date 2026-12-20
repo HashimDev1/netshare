@@ -1,12 +1,22 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  FAILURE_CATEGORY_MAP,
+  OUTCOME_CATEGORY_MAP,
+  buildIncidentTimelineItems,
   buildUptimeExecutiveReport,
+  buildUptimeLatestPhases,
+  buildUptimeStatusStrip,
+  computeResponseStats,
+  computeUptimeVerdict,
+  computeWindowUptime,
   deriveProbeSourceLabel,
+  formatDurationHuman,
   formatOutcomeMeta,
   formatUptimePercent,
   formatLatency,
   formatVerificationMeta,
+  inferLikelyPhaseCause,
   validateRegionalUptimeInput,
 } from './regionalUptimeView.js';
 
@@ -20,6 +30,77 @@ describe('regionalUptimeView helpers', () => {
     assert.deepEqual(formatOutcomeMeta('measurement_failed'), { label: 'Measurement failed', tone: 'failed' });
     assert.deepEqual(formatOutcomeMeta('scheduled_missed'), { label: 'Scheduled missed', tone: 'neutral' });
     assert.deepEqual(formatOutcomeMeta('unknown'), { label: 'Unknown', tone: 'neutral' });
+  });
+
+  it('covers every outcomeCategory enum from RegionalUptimeRun.js', () => {
+    for (const key of [
+      'available',
+      'degraded_performance',
+      'target_unavailable',
+      'unexpected_response',
+      'node_unavailable',
+      'measurement_failed',
+      'unknown',
+    ]) {
+      assert.ok(OUTCOME_CATEGORY_MAP[key]?.label, `Missing outcomeCategory mapping for ${key}`);
+      assert.ok(OUTCOME_CATEGORY_MAP[key]?.plainCause, `Missing plainCause for ${key}`);
+    }
+    assert.ok(FAILURE_CATEGORY_MAP.dns_failure.likelyCause.includes('DNS'));
+    assert.ok(FAILURE_CATEGORY_MAP.tls_failure.likelyCause.includes('TLS'));
+  });
+
+  it('computes window uptime, response stats, status strip, phases, incidents, and verdict strictly from real runs', () => {
+    const now = Date.parse('2026-12-20T12:00:00Z');
+    const runs = [
+      { _id: 'r1', sequence: 1, status: 'completed', outcomeCategory: 'available', availabilitySuccess: true, httpStatus: 200, responseLatencyMs: 240, dnsLookupMs: 28, tcpConnectMs: 37, tlsHandshakeMs: 62, ttfbMs: 200, contentDownloadMs: 40, nodeRegion: 'Pakistan', completedAt: '2026-12-20T11:50:00Z' },
+      { _id: 'r2', sequence: 2, status: 'completed', outcomeCategory: 'available', availabilitySuccess: true, httpStatus: 200, responseLatencyMs: 905, nodeRegion: 'Pakistan', completedAt: '2026-12-20T11:55:00Z' },
+      { _id: 'r3', sequence: 3, status: 'completed', outcomeCategory: 'target_unavailable', availabilitySuccess: false, httpStatus: 502, failureCategory: 'http_error', errorReason: 'Expected HTTP 200; received HTTP 502', responseLatencyMs: 300, nodeRegion: 'Pakistan', completedAt: '2026-12-20T11:58:00Z' },
+    ];
+
+    const w24 = computeWindowUptime(runs, 24 * 60 * 60 * 1000, now);
+    assert.equal(w24.sufficient, true);
+    assert.equal(w24.passed, 2);
+    assert.equal(w24.total, 3);
+
+    const wEmpty = computeWindowUptime([runs[0]], 24 * 60 * 60 * 1000, now);
+    assert.equal(wEmpty.sufficient, false);
+    assert.equal(wEmpty.display, 'Not enough checks');
+
+    const stats = computeResponseStats(runs);
+    assert.equal(stats.best, 240);
+    assert.equal(stats.worst, 905);
+    assert.equal(stats.typical, 300);
+
+    const strip = buildUptimeStatusStrip(runs, 500, 90);
+    assert.equal(strip[0].status, 'pass');
+    assert.equal(strip[1].status, 'warn');
+    assert.equal(strip[2].status, 'fail');
+    assert.match(strip[0].label, /HTTP 200/);
+    assert.match(strip[0].label, /Pakistan/);
+
+    const phases = buildUptimeLatestPhases(runs[0]);
+    assert.equal(phases.find((p) => p.key === 'dns').value, 28);
+    assert.equal(phases.find((p) => p.key === 'server').value, 73);
+    assert.equal(phases.find((p) => p.key === 'download').value, 40);
+
+    const incItems = buildIncidentTimelineItems([{
+      startSequence: 3,
+      durationMs: 14 * 60 * 1000,
+      checkCount: 3,
+      classification: 'target_unavailable',
+      failureCategory: 'dns_failure',
+      affectedRegions: ['Pakistan'],
+      startedAt: '2026-12-20T11:58:00Z',
+    }], runs);
+    assert.match(incItems[0].title, /Down 14 min/);
+    assert.match(incItems[0].sub, /DNS/);
+
+    assert.match(inferLikelyPhaseCause({ failureCategory: 'http_error', lastHttpStatus: 502 }), /502/);
+    assert.equal(formatDurationHuman(2 * 86400_000 + 4 * 3600_000), '2 days 4 hours');
+
+    const vDown = computeUptimeVerdict({ targetRegion: 'Pakistan', expectedStatusCode: 200 }, { incidents: [] }, runs, now);
+    assert.equal(vDown.badge, 'DOWN');
+    assert.equal(vDown.tone, 'bad');
   });
 
   it('maps outage verification statuses and builds honest executive reports', () => {

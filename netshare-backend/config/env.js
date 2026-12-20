@@ -865,7 +865,8 @@ const config = Object.freeze({
       enabled: (process.env.PAGESPEED_ENABLED ?? process.env.PAGESPEED_INSIGHTS_ENABLED) !== 'false',
       apiKey: String(process.env.PAGESPEED_API_KEY || '').trim(),
       baseUrl: String(process.env.PAGESPEED_BASE_URL || 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed').trim(),
-      timeoutMs: boundedInt(process.env.PAGESPEED_TIMEOUT_MS, 25000, 3000, 45000),
+      // Lighthouse runs can take over a minute; cloud performance waits up to 90 s by default.
+      timeoutMs: boundedInt(process.env.PAGESPEED_TIMEOUT_MS, 90000, 3000, 120000),
     }),
     ripeAtlas: Object.freeze({
       enabled: process.env.RIPE_ATLAS_ENABLED === 'true',

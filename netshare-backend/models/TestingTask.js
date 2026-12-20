@@ -75,6 +75,14 @@ const testingTaskSchema = new mongoose.Schema(
       runAccessibilityAudit: { type: Boolean, default: false },
     },
 
+    // performance_testing node runs: 'network' = HTTP timing probe (default),
+    // 'pageload' = real-device WebView page load on an opted-in Android node.
+    performanceProfile: {
+      type: String,
+      enum: ["network", "pageload"],
+      default: "network",
+    },
+
     // Internal recurring uptime probe linkage. These tasks use the existing
     // performance_testing GET executor and are created only by the scheduler.
     regionalUptimeMonitorId: {

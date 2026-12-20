@@ -111,6 +111,310 @@ export function formatLatency(value) {
   return `${Math.round(Number(value))} ms`;
 }
 
+export const OUTCOME_CATEGORY_MAP = Object.freeze({
+  available: { label: "Available", plainCause: "Target responded with the expected HTTP status.", tone: "good" },
+  degraded_performance: { label: "Degraded performance", plainCause: "Target responded successfully, but latency exceeded your threshold.", tone: "warn" },
+  target_unavailable: { label: "Target unavailable", plainCause: "Target could not be reached or returned a server error (5xx).", tone: "bad" },
+  unexpected_response: { label: "Unexpected response", plainCause: "Target responded, but HTTP status or expected keyword did not match.", tone: "bad" },
+  node_unavailable: { label: "Node Unavailable", plainCause: "No eligible participant node was available — this is not target downtime.", tone: "neutral" },
+  measurement_failed: { label: "Measurement failed", plainCause: "The probe failed before a target response could be recorded.", tone: "bad" },
+  unknown: { label: "Unknown", plainCause: "Outcome has not been classified yet.", tone: "neutral" },
+});
+
+export const FAILURE_CATEGORY_MAP = Object.freeze({
+  dns_failure: { label: "Domain didn't resolve", likelyCause: "DNS lookup failed before the server was contacted. Likely cause: DNS provider or record, not the app." },
+  tls_failure: { label: "TLS handshake failed", likelyCause: "TCP connected, then TLS negotiation failed. Likely cause: expired/invalid certificate or protocol mismatch." },
+  timeout: { label: "Request timed out", likelyCause: "Connection or response exceeded the timeout limit. Likely cause: overloaded origin, firewall drop, or network stall." },
+  http_error: { label: "Unexpected HTTP status", likelyCause: "DNS, TCP, and TLS succeeded, then the server returned an unexpected HTTP status. Likely cause: application error, proxy 502/503, or rate limit." },
+  content_mismatch: { label: "Expected keyword missing", likelyCause: "The HTTP response succeeded, but the configured expected text was not found in the body." },
+  target_unreachable: { label: "Target unreachable", likelyCause: "Network connection to the target could not be established. Check DNS, firewall rules, and origin uptime." },
+  node_unavailable: { label: "Node unavailable", likelyCause: "No eligible participant node completed the check; this reflects node availability, not target downtime." },
+  unverified_region: { label: "Unverified region", likelyCause: "The executing node's egress country could not be verified for this regional check." },
+  measurement_failed: { label: "Measurement failed", likelyCause: "The check did not produce a valid target observation." },
+  unknown: { label: "Unclassified failure", likelyCause: "Inspect the recorded error reason for details." },
+});
+
+export const RUN_STATUS_MAP = Object.freeze({
+  queued: "Queued",
+  running: "Running",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+});
+
+export const CONNECTION_CLASS_MAP = Object.freeze({
+  direct: "Direct",
+  vpn: "VPN",
+  proxy: "Proxy",
+  hosting: "Hosting",
+  cloud: "NetShare Cloud",
+  external_probe: "External Probe",
+  external_lighthouse: "External Lighthouse",
+  unknown: "Unknown",
+});
+
+export const EXECUTION_SOURCE_MAP = Object.freeze({
+  node: "Android Node",
+  cloud: "NetShare Cloud",
+  external: "External Probe",
+  hybrid: "Hybrid",
+});
+
+export function formatDurationHuman(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value < 0) return null;
+  const totalSec = Math.floor(value / 1000);
+  if (totalSec < 60) return `${totalSec} sec`;
+  const totalMin = Math.floor(totalSec / 60);
+  if (totalMin < 60) return `${totalMin} min`;
+  const totalHrs = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  if (totalHrs < 24) return remMin > 0 ? `${totalHrs} h ${remMin} min` : `${totalHrs} h`;
+  const days = Math.floor(totalHrs / 24);
+  const remHrs = totalHrs % 24;
+  return remHrs > 0 ? `${days} day${days === 1 ? "" : "s"} ${remHrs} hour${remHrs === 1 ? "" : "s"}` : `${days} day${days === 1 ? "" : "s"}`;
+}
+
+export function formatRelativeTime(value, now = Date.now()) {
+  if (!value) return null;
+  const ts = new Date(value).getTime();
+  const nowMs = typeof now === "number" ? now : new Date(now).getTime();
+  if (!Number.isFinite(ts) || !Number.isFinite(nowMs)) return null;
+  const diff = Math.max(0, nowMs - ts);
+  if (diff < 60_000) return "just now";
+  return `${formatDurationHuman(diff)} ago`;
+}
+
+export function computePercentile(values = [], p = 0.95) {
+  const sorted = (Array.isArray(values) ? values : [])
+    .filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+    .sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  if (sorted.length === 1) return sorted[0];
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
+  return sorted[idx];
+}
+
+export function computeResponseStats(runs = []) {
+  const safeRuns = Array.isArray(runs) ? runs : [];
+  const asc = [...safeRuns].sort((a, b) => (a.sequence || 0) - (b.sequence || 0));
+  const latencies = asc
+    .map((r) => r.responseLatencyMs)
+    .filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0);
+  if (!latencies.length) {
+    return { current: null, p95: null, typical: null, best: null, worst: null, count: 0 };
+  }
+  const sorted = [...latencies].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const typical = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+  return {
+    current: latencies[latencies.length - 1],
+    p95: sorted.length >= 2 ? computePercentile(sorted, 0.95) : null,
+    typical,
+    best: sorted[0],
+    worst: sorted[sorted.length - 1],
+    count: sorted.length,
+  };
+}
+
+export function computeWindowUptime(runs = [], windowMs, now = Date.now()) {
+  const nowMs = typeof now === "number" ? now : new Date(now).getTime();
+  const cutoff = nowMs - windowMs;
+  const samples = (Array.isArray(runs) ? runs : []).filter((r) => {
+    if (!["completed", "failed"].includes(r?.status)) return false;
+    if (r?.outcomeCategory === "node_unavailable" || r?.verificationStatus === "node_unavailable") return false;
+    const t = new Date(r.completedAt || r.scheduledAt).getTime();
+    return Number.isFinite(t) && t >= cutoff && t <= nowMs + 60_000;
+  });
+  if (samples.length < 2) {
+    return { sufficient: false, percent: null, display: "Not enough checks", passed: samples.filter((s) => s.availabilitySuccess === true).length, total: samples.length, failed: samples.filter((s) => s.availabilitySuccess === false).length };
+  }
+  const passed = samples.filter((s) => s.availabilitySuccess === true).length;
+  const failed = samples.length - passed;
+  const percent = Number(((passed / samples.length) * 100).toFixed(2));
+  return { sufficient: true, percent, display: `${percent.toFixed(2)}%`, passed, total: samples.length, failed };
+}
+
+export function inferLikelyPhaseCause(item = {}) {
+  const fc = String(item?.failureCategory || item?.classification || "").toLowerCase();
+  const err = String(item?.lastErrorReason || item?.errorReason || "").toLowerCase();
+  if (fc === "dns_failure" || /\b(?:dns|nxdomain|unknownhost|enotfound)\b/.test(err)) {
+    return FAILURE_CATEGORY_MAP.dns_failure.likelyCause;
+  }
+  if (fc === "tls_failure" || /\b(?:tls|ssl|cert|handshake|pkix)\b/.test(err)) {
+    return FAILURE_CATEGORY_MAP.tls_failure.likelyCause;
+  }
+  if (fc === "timeout" || /\b(?:timeout|timed out|etimedout)\b/.test(err)) {
+    return FAILURE_CATEGORY_MAP.timeout.likelyCause;
+  }
+  if (fc === "content_mismatch" || /expected content|keyword/i.test(err)) {
+    return FAILURE_CATEGORY_MAP.content_mismatch.likelyCause;
+  }
+  if (fc === "node_unavailable" || fc === "unverified_region") {
+    return FAILURE_CATEGORY_MAP[fc].likelyCause;
+  }
+  if (fc === "http_error" || Number.isInteger(item?.lastHttpStatus) || Number.isInteger(item?.httpStatus)) {
+    const code = item?.lastHttpStatus ?? item?.httpStatus;
+    if (code >= 500) {
+      return `Connection and TLS succeeded, then the server answered HTTP ${code}. Likely cause: application or upstream proxy error.`;
+    }
+    if (code >= 400) {
+      return `Server responded with HTTP ${code}. Likely cause: access rule, missing route, or unexpected client error.`;
+    }
+    return FAILURE_CATEGORY_MAP.http_error.likelyCause;
+  }
+  if (item?.outcomeCategory && OUTCOME_CATEGORY_MAP[item.outcomeCategory]) {
+    return OUTCOME_CATEGORY_MAP[item.outcomeCategory].plainCause;
+  }
+  if (fc && FAILURE_CATEGORY_MAP[fc]) {
+    return FAILURE_CATEGORY_MAP[fc].likelyCause;
+  }
+  return FAILURE_CATEGORY_MAP.unknown.likelyCause;
+}
+
+export function buildUptimeStatusStrip(runs = [], p95Ms = null, limit = 90) {
+  const asc = [...(Array.isArray(runs) ? runs : [])]
+    .sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
+    .slice(-limit);
+  return asc.map((run) => {
+    const timeStr = run.completedAt || run.scheduledAt ? new Date(run.completedAt || run.scheduledAt).toLocaleString() : "Time not recorded";
+    const httpStr = run.httpStatus != null ? `HTTP ${run.httpStatus}` : "No HTTP";
+    const latStr = typeof run.responseLatencyMs === "number" && Number.isFinite(run.responseLatencyMs) ? `${Math.round(run.responseLatencyMs)} ms` : "Latency not measured";
+    const regStr = run.nodeRegion || run.region || "Region unknown";
+    let status = "unknown";
+    if (run.outcomeCategory === "node_unavailable" || run.verificationStatus === "node_unavailable" || !["completed", "failed"].includes(run.status)) {
+      status = "unknown";
+    } else if (run.status === "failed" || run.availabilitySuccess === false) {
+      status = "fail";
+    } else if (run.outcomeCategory === "degraded_performance" || (typeof p95Ms === "number" && p95Ms > 0 && typeof run.responseLatencyMs === "number" && run.responseLatencyMs > p95Ms)) {
+      status = "warn";
+    } else if (run.availabilitySuccess === true) {
+      status = "pass";
+    }
+    return {
+      id: run._id || run.sequence,
+      status,
+      label: `Check #${run.sequence ?? "?"} · ${timeStr} · ${httpStr} · ${latStr} · ${regStr}`,
+    };
+  });
+}
+
+export function buildUptimeLatestPhases(latestRun) {
+  if (!latestRun) return [];
+  const toNum = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const dns = toNum(latestRun.dnsLookupMs);
+  const tcp = toNum(latestRun.tcpConnectMs);
+  const tls = toNum(latestRun.tlsHandshakeMs);
+  const ttfb = toNum(latestRun.ttfbMs);
+  const dl = toNum(latestRun.contentDownloadMs);
+  const total = toNum(latestRun.responseLatencyMs);
+  const pre = (dns || 0) + (tcp || 0) + (tls || 0);
+  const server = ttfb != null ? (pre > 0 && ttfb > pre ? ttfb - pre : (pre === 0 ? ttfb : null)) : null;
+  const download = dl != null ? dl : (total != null && ttfb != null && total > ttfb ? total - ttfb : null);
+  return [
+    { key: "dns", label: "DNS", value: dns },
+    { key: "tcp", label: "TCP", value: tcp },
+    { key: "tls", label: "TLS", value: tls },
+    { key: "server", label: "Server", value: server },
+    { key: "download", label: "Download", value: download },
+  ];
+}
+
+export function buildIncidentTimelineItems(incidents = [], runs = []) {
+  const safeIncidents = Array.isArray(incidents) ? incidents : [];
+  const runsBySeq = new Map((Array.isArray(runs) ? runs : []).map((r) => [r.sequence, r]));
+  return safeIncidents.map((inc, idx) => {
+    const startRun = runsBySeq.get(inc.startSequence);
+    const durText = inc.ongoing
+      ? "Ongoing"
+      : formatDurationHuman(inc.durationMs) || `${inc.checkCount || 1} check(s)`;
+    const failureCat = inc.failureCategory || startRun?.failureCategory || null;
+    const labelMeta = failureCat && FAILURE_CATEGORY_MAP[failureCat]
+      ? FAILURE_CATEGORY_MAP[failureCat].label
+      : (OUTCOME_CATEGORY_MAP[inc.classification]?.label || inc.verificationLabel || "Incident");
+    const statusVerb = inc.classification === "degraded_performance" ? "Degraded" : "Down";
+    const cause = inferLikelyPhaseCause({
+      failureCategory: failureCat,
+      outcomeCategory: inc.classification,
+      lastHttpStatus: inc.lastHttpStatus,
+      lastErrorReason: inc.lastErrorReason || startRun?.errorReason,
+    });
+    const detailPrefix = `${inc.checkCount || 1} check${(inc.checkCount || 1) === 1 ? "" : "s"} in ${(inc.affectedRegions || []).join(", ") || "tested region"}.`;
+    return {
+      id: `${inc.startSequence}-${idx}`,
+      tone: inc.classification === "degraded_performance" ? "warn" : "bad",
+      title: `${statusVerb} ${durText} · ${labelMeta.toLowerCase()}`,
+      sub: `${detailPrefix} ${cause}`,
+      time: inc.startedAt ? new Date(inc.startedAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : null,
+    };
+  });
+}
+
+export function computeUptimeVerdict(monitor, summary, runs = [], now = Date.now()) {
+  const nowMs = typeof now === "number" ? now : new Date(now).getTime();
+  const safeRuns = [...(Array.isArray(runs) ? runs : [])].sort((a, b) => (b.sequence || 0) - (a.sequence || 0));
+  const latest = safeRuns[0] || null;
+  if (!latest) {
+    return {
+      badge: "PENDING",
+      tone: "neutral",
+      headline: `Awaiting first check from ${monitor?.targetRegion || "selected region"}`,
+      explanation: `Configured every ${monitor?.intervalMinutes ?? "?"} min expecting HTTP ${monitor?.expectedStatusCode ?? 200}.`,
+    };
+  }
+  const lastCheckRel = formatRelativeTime(latest.completedAt || latest.scheduledAt, nowMs);
+  const lastIncident = Array.isArray(summary?.incidents) && summary.incidents.length > 0 ? summary.incidents[0] : null;
+  const incidentSentence = lastIncident
+    ? `Last incident ${lastIncident.ongoing ? "is ongoing" : `ended ${new Date(lastIncident.resolvedAt || lastIncident.lastObservedAt).toLocaleDateString([], { month: "short", day: "numeric" })}`} (${formatDurationHuman(lastIncident.durationMs) || `${lastIncident.checkCount || 1} check(s)`}).`
+    : "No target incidents recorded.";
+  const latPart = typeof latest.responseLatencyMs === "number" && Number.isFinite(latest.responseLatencyMs)
+    ? `Responding in ${Math.round(latest.responseLatencyMs)} ms from ${latest.nodeRegion || latest.region || monitor?.targetRegion || "tested region"}.`
+    : `Latest check completed from ${latest.nodeRegion || latest.region || monitor?.targetRegion || "tested region"}.`;
+
+  if (latest.outcomeCategory === "node_unavailable" || latest.verificationStatus === "node_unavailable") {
+    return {
+      badge: "NO NODE",
+      tone: "neutral",
+      headline: `Node unavailable${lastCheckRel ? ` · last check ${lastCheckRel}` : ""}`,
+      explanation: `No eligible participant node completed the check — not treated as target downtime. ${incidentSentence}`,
+    };
+  }
+  if (latest.availabilitySuccess === false) {
+    const downSince = lastIncident?.startedAt ? formatDurationHuman(Math.max(0, nowMs - new Date(lastIncident.startedAt).getTime())) : null;
+    return {
+      badge: "DOWN",
+      tone: "bad",
+      headline: `${downSince ? `Down for ${downSince}` : (latest.verificationLabel || "Probe failure")}${lastCheckRel ? ` · last check ${lastCheckRel}` : ""}`,
+      explanation: `${latest.errorReason || "Latest check failed."} ${incidentSentence}`,
+    };
+  }
+  if (latest.outcomeCategory === "degraded_performance") {
+    return {
+      badge: "DEGRADED",
+      tone: "warn",
+      headline: `Degraded response time${lastCheckRel ? ` · last check ${lastCheckRel}` : ""}`,
+      explanation: `${latPart} ${incidentSentence}`,
+    };
+  }
+  // Calculate continuous up streak duration from real completed runs
+  let upSince = latest.completedAt || latest.scheduledAt;
+  for (const r of safeRuns) {
+    if (r.outcomeCategory === "node_unavailable" || r.verificationStatus === "node_unavailable") continue;
+    if (r.availabilitySuccess === true) {
+      upSince = r.completedAt || r.scheduledAt;
+    } else if (r.availabilitySuccess === false) {
+      break;
+    }
+  }
+  const upDuration = upSince ? formatDurationHuman(Math.max(0, nowMs - new Date(upSince).getTime())) : null;
+  return {
+    badge: "UP",
+    tone: "good",
+    headline: `${upDuration ? `Up for ${upDuration}` : "Operational"}${lastCheckRel ? ` · last check ${lastCheckRel}` : ""}`,
+    explanation: `${latPart} ${incidentSentence}`,
+  };
+}
+
 export function getMonitorLifecycleActions(status) {
   return {
     canPause: status === "active",

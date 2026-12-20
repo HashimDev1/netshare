@@ -296,7 +296,7 @@ export function buildContentFindingSummary(monitor, runs = []) {
     tone: "good",
     headline: "No meaningful change detected",
     relevance: latestRun?.visualOrNoiseOnly
-      ? "Page layout or dynamic tracking attributes changed slightly, but normalized content matches baseline."
+      ? "Only formatting changed. Normalized content matches the stored baseline."
       : "Monitored content matches the stored baseline.",
     action: "No action needed; monitoring continues automatically on schedule.",
     observedAt: monitor.lastRunAt || null,
@@ -304,4 +304,233 @@ export function buildContentFindingSummary(monitor, runs = []) {
     priceDelta: null,
     matchedKeywords: [],
   };
+}
+
+export function escapeRegex(value) {
+  return String(value ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function splitKeywordHighlights(text, keywords = []) {
+  const source = String(text ?? "");
+  const clean = (Array.isArray(keywords) ? keywords : [])
+    .map((k) => String(k || "").trim())
+    .filter(Boolean);
+  if (!source || clean.length === 0) return [{ text: source, matched: false }];
+  const pattern = new RegExp(`(${clean.map(escapeRegex).join("|")})`, "gi");
+  const lowerSet = new Set(clean.map((k) => k.toLowerCase()));
+  return source
+    .split(pattern)
+    .filter((part) => part.length > 0)
+    .map((part) => ({ text: part, matched: lowerSet.has(part.toLowerCase()) }));
+}
+
+export function formatImportanceBadge(importance) {
+  const key = String(importance || "").trim().toLowerCase();
+  if (key === "critical" || key === "high") {
+    return { label: key.toUpperCase(), tone: "warn" };
+  }
+  if (key === "medium" || key === "med") {
+    return { label: "MEDIUM", tone: "warn" };
+  }
+  if (key === "low") {
+    return { label: "LOW", tone: "neutral" };
+  }
+  return null;
+}
+
+export function computeDiffStats(diffHunks = []) {
+  const hunks = Array.isArray(diffHunks) ? diffHunks : [];
+  let addedLines = 0;
+  let removedLines = 0;
+  for (const h of hunks) {
+    if (h?.before) removedLines += String(h.before).split(/\r?\n/).length;
+    if (h?.after) addedLines += String(h.after).split(/\r?\n/).length;
+  }
+  return { addedLines, removedLines, changeCount: hunks.length };
+}
+
+export function formatUnifiedDiffText(diffHunks = []) {
+  const hunks = Array.isArray(diffHunks) ? diffHunks : [];
+  if (!hunks.length) return "";
+  const out = [];
+  hunks.forEach((h, idx) => {
+    out.push(`@@ Change ${idx + 1} @@`);
+    if (h?.before) {
+      String(h.before).split(/\r?\n/).forEach((line) => out.push(`- ${line}`));
+    }
+    if (h?.after) {
+      String(h.after).split(/\r?\n/).forEach((line) => out.push(`+ ${line}`));
+    }
+  });
+  return out.join("\n");
+}
+
+export function computeContentVerdict(monitor, runs = []) {
+  if (!monitor) return null;
+  const safeRuns = Array.isArray(runs) ? runs : [];
+  const latestChanged = safeRuns.find((r) => r.status === "changed") || null;
+  const latestRun = safeRuns[0] || null;
+  const lastDiff = monitor.lastDiffSummary || latestChanged || null;
+  const isBaselineOnly =
+    Boolean(monitor.baselineContentHash) &&
+    (monitor.completedRuns || 0) <= 1 &&
+    (monitor.totalChanges || 0) === 0;
+
+  if (!monitor.baselineContentHash) {
+    return {
+      tone: "neutral",
+      badge: "WAIT",
+      headline: "Awaiting first baseline snapshot",
+      explanation: "No valid snapshot has been collected yet.",
+      keywords: [],
+      chips: [],
+      recommendedAction: "Wait for the first check or click Check Now to establish the baseline.",
+      diffHunks: [],
+    };
+  }
+
+  if (isBaselineOnly) {
+    return {
+      tone: "good",
+      badge: "BASE",
+      headline: "First snapshot saved — baseline ready",
+      explanation: "A subsequent check is required before changes can be reported.",
+      keywords: [],
+      chips: [monitor.baselineObservedAt ? `Saved ${new Date(monitor.baselineObservedAt).toLocaleString()}` : null].filter(Boolean),
+      recommendedAction: "Run Check Now or wait for the next scheduled interval to compare against this baseline.",
+      diffHunks: [],
+    };
+  }
+
+  if (latestRun?.visualOrNoiseOnly && monitor.changeStatus !== "changed") {
+    return {
+      tone: "good",
+      badge: "NOISE",
+      headline: "Only formatting changed",
+      explanation: "Dynamic markup or layout attributes differed, but normalized text matches the baseline.",
+      keywords: [],
+      chips: [latestRun.completedAt ? `Checked ${new Date(latestRun.completedAt).toLocaleString()}` : null].filter(Boolean),
+      recommendedAction: "No action needed; formatting-only changes are filtered out.",
+      diffHunks: [],
+    };
+  }
+
+  if (monitor.changeStatus === "changed" || latestChanged || lastDiff?.headline) {
+    const importanceRaw = lastDiff?.changeImportance || latestChanged?.changeImportance || monitor.lastChangeImportance || null;
+    const imp = formatImportanceBadge(importanceRaw);
+    const diffHunks = Array.isArray(lastDiff?.diffHunks) ? lastDiff.diffHunks : (Array.isArray(latestChanged?.diffHunks) ? latestChanged.diffHunks : []);
+    const { addedLines, removedLines } = computeDiffStats(diffHunks);
+    const keywords = Array.isArray(lastDiff?.matchedKeywords)
+      ? lastDiff.matchedKeywords
+      : (Array.isArray(latestChanged?.matchedKeywords) ? latestChanged.matchedKeywords : []);
+    const detectedAt = lastDiff?.observedAt || latestChanged?.completedAt || monitor.lastRunAt || null;
+    const category = lastDiff?.changeCategory || latestChanged?.changeCategory || monitor.lastChangeCategory || null;
+    const onlyFormatting = Boolean(lastDiff?.visualOrNoiseOnly || latestChanged?.visualOrNoiseOnly);
+
+    const chips = [
+      category ? category.replaceAll("_", " ") : null,
+      detectedAt ? `Detected ${new Date(detectedAt).toLocaleString()}` : null,
+      (addedLines > 0 || removedLines > 0) ? `+${addedLines} / −${removedLines} lines` : null,
+    ].filter(Boolean);
+
+    return {
+      tone: imp?.tone || "warn",
+      badge: imp?.label || "CHG",
+      headline: onlyFormatting
+        ? "Only formatting changed"
+        : (lastDiff?.headline || latestChanged?.headline || monitor.lastMeaningfulSummary || `${category || "Content"} update detected`),
+      explanation: onlyFormatting
+        ? "Formatting or non-content markup changed without altering meaningful text."
+        : (lastDiff?.meaningfulSummary || latestChanged?.meaningfulSummary || monitor.lastMeaningfulSummary || lastDiff?.relevanceReason || null),
+      keywords,
+      chips,
+      recommendedAction: lastDiff?.recommendedAction || latestChanged?.recommendedAction || null,
+      diffHunks,
+      priceDelta: lastDiff?.priceDelta || latestChanged?.priceDelta || null,
+    };
+  }
+
+  return {
+    tone: "good",
+    badge: "OK",
+    headline: "No meaningful change detected",
+    explanation: "Monitored content matches the stored baseline.",
+    keywords: [],
+    chips: [monitor.lastRunAt ? `Checked ${new Date(monitor.lastRunAt).toLocaleString()}` : null].filter(Boolean),
+    recommendedAction: "No action needed; monitoring continues on schedule.",
+    diffHunks: [],
+  };
+}
+
+export function buildCollapsedContentTimeline(runs = []) {
+  const orderedDesc = [...(Array.isArray(runs) ? runs : [])]
+    .sort((a, b) => (b.sequence || 0) - (a.sequence || 0));
+  const items = [];
+  let unchangedBucket = [];
+
+  const flushUnchanged = () => {
+    if (!unchangedBucket.length) return;
+    const newest = unchangedBucket[0];
+    const oldest = unchangedBucket[unchangedBucket.length - 1];
+    const rangeStart = oldest.completedAt || oldest.scheduledAt;
+    const rangeEnd = newest.completedAt || newest.scheduledAt;
+    const timeLabel = rangeStart && rangeEnd && rangeStart !== rangeEnd
+      ? `${new Date(rangeStart).toLocaleDateString([], { month: "short", day: "numeric" })} – ${new Date(rangeEnd).toLocaleDateString([], { month: "short", day: "numeric" })}`
+      : (rangeEnd ? new Date(rangeEnd).toLocaleDateString([], { month: "short", day: "numeric" }) : null);
+    items.push({
+      id: `unchanged-${oldest.sequence}-${newest.sequence}`,
+      tone: "neutral",
+      title: `${unchangedBucket.length} check${unchangedBucket.length === 1 ? "" : "s"}, no change`,
+      sub: null,
+      time: timeLabel,
+    });
+    unchangedBucket = [];
+  };
+
+  for (const run of orderedDesc) {
+    if (run.status === "no_change") {
+      unchangedBucket.push(run);
+      continue;
+    }
+    flushUnchanged();
+    const when = run.completedAt || run.scheduledAt
+      ? new Date(run.completedAt || run.scheduledAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+      : null;
+
+    if (run.status === "changed") {
+      const imp = formatImportanceBadge(run.changeImportance);
+      const { addedLines, removedLines } = computeDiffStats(run.diffHunks || []);
+      const subParts = [
+        imp ? imp.label : null,
+        run.changeCategory ? run.changeCategory.replaceAll("_", " ") : null,
+        (addedLines > 0 || removedLines > 0) ? `+${addedLines} / −${removedLines} lines` : null,
+        run.visualOrNoiseOnly ? "Only formatting changed" : null,
+      ].filter(Boolean);
+      items.push({
+        id: run._id || `seq-${run.sequence}`,
+        tone: imp?.tone || "warn",
+        title: run.headline || run.meaningfulSummary || `Content changed (check #${run.sequence})`,
+        sub: subParts.join(" · ") || null,
+        time: when,
+      });
+    } else if (run.status === "first_observation") {
+      items.push({
+        id: run._id || `seq-${run.sequence}`,
+        tone: "good",
+        title: "First snapshot saved",
+        sub: `Baseline established on check #${run.sequence}`,
+        time: when,
+      });
+    } else if (run.status === "failed") {
+      items.push({
+        id: run._id || `seq-${run.sequence}`,
+        tone: "bad",
+        title: `Check #${run.sequence} failed`,
+        sub: run.errorReason || "Fetch failed — baseline preserved.",
+        time: when,
+      });
+    }
+  }
+  flushUnchanged();
+  return items;
 }

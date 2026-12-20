@@ -54,6 +54,24 @@ export const nodeSupportsService = (node, serviceType = null, options = {}) => {
   return true;
 };
 
+// Real-device page load (performance_testing, performanceProfile 'pageload'): only nodes whose
+// owner opted in, with a recently reported, modern WebView, and on Wi-Fi when the owner
+// restricted page loads to Wi-Fi.
+export const PAGE_LOAD_MIN_WEBVIEW_MAJOR = 100;
+export const PAGE_LOAD_CAPABILITY_MAX_AGE_MS = 10 * 60 * 1000;
+export const passesPageLoadCapability = (node, now = Date.now()) => {
+  const capability = node?.pageLoadCapability;
+  if (!capability || capability.optedIn !== true) return false;
+  const reportedAt = capability.reportedAt ? new Date(capability.reportedAt).getTime() : NaN;
+  if (!Number.isFinite(reportedAt) || now - reportedAt > PAGE_LOAD_CAPABILITY_MAX_AGE_MS || reportedAt > now + 60_000) {
+    return false;
+  }
+  if (!Number.isInteger(capability.webViewMajor) || capability.webViewMajor < PAGE_LOAD_MIN_WEBVIEW_MAJOR) return false;
+  if (capability.wifiOnly !== false && String(node.lastNetworkType || '').trim().toLowerCase() !== 'wifi') return false;
+  if (node.externalVpnDetected === true) return false; // page load needs the NetShare tunnel
+  return true;
+};
+
 export const passesParticipationRestrictions = (node, options = {}) => {
   if (!node) return false;
   if (node.allowBackgroundParticipation === false) {
@@ -344,6 +362,9 @@ export const isAllocationEligible = (node, targetRegion, now = Date.now(), optio
     return false;
   }
   if (!passesParticipationRestrictions(node, options)) {
+    return false;
+  }
+  if (options?.performanceProfile === 'pageload' && !passesPageLoadCapability(node, now)) {
     return false;
   }
 
