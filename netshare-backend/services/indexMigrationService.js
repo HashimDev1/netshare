@@ -1,5 +1,6 @@
 import CreditTransaction from '../models/CreditTransaction.js';
 import TaskResult from '../models/TaskResult.js';
+import ScreenshotArtifact from '../models/ScreenshotArtifact.js';
 
 const taskNodeFilter = { nodeId: { $type: 'objectId' } };
 const isCurrentTaskResultNodeIndex = index =>
@@ -71,4 +72,14 @@ export const ensureFinancialIndexes = async () => {
     await trCollection.dropIndex(existingTr.name);
   }
   await TaskResult.createIndexes();
+};
+
+// Screenshot artifacts used to allow one active artifact per task. Real-device page-load runs
+// upload a final PNG plus filmstrip frames, so uniqueness is now per { taskId, role, frameIndex }.
+export const ensureScreenshotArtifactIndexes = async () => {
+  const collection = ScreenshotArtifact.collection;
+  const indexes = await listIndexesOrEmpty(collection);
+  const legacy = indexes.find(index => index.name === 'taskId_1' && index.unique === true);
+  if (legacy) await collection.dropIndex(legacy.name);
+  await ScreenshotArtifact.createIndexes();
 };

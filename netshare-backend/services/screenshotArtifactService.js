@@ -12,6 +12,19 @@ import NodeDevice from '../models/NodeDevice.js';
 import { BROWSER_PAGE_INSPECT, BROWSER_PAGE_INSPECT_MAX_SCREENSHOT_BYTES } from './browserPageInspectService.js';
 
 const ACTIVE_STATUSES = ['pending', 'uploading', 'stored', 'registered'];
+export const PAGE_LOAD_MAX_FRAMES = 10;
+export const PAGE_LOAD_FRAME_MAX_BYTES = 256 * 1024;
+const FRAME_CONTENT_TYPES = new Set(['image/jpeg', 'image/webp']);
+// TaskResult paths that may reference a registered screenshot artifact.
+const RESULT_ARTIFACT_PATHS = [
+  'browserPageInspect.screenshotArtifact.artifactId',
+  'pageLoad.finalScreenshotArtifact.artifactId',
+  'pageLoad.filmstrip.artifactId',
+];
+const resultReferencesArtifact = artifactId => ({ $or: RESULT_ARTIFACT_PATHS.map(field => ({ [field]: artifactId })) });
+export const isPageLoadTask = task => task?.serviceType === 'performance_testing' &&
+  task?.performanceProfile === 'pageload' && (task?.executionSource ?? 'node') !== 'cloud' &&
+  task?.executionSource !== 'external';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const artifactError = (message, status = 400, code = 'INVALID_SCREENSHOT_ARTIFACT') =>
@@ -85,14 +98,14 @@ export class MongoGridFsScreenshotStore extends ScreenshotObjectStore {
     return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: this.bucketName });
   }
 
-  async put(artifactId, bytes) {
+  async put(artifactId, bytes, contentType = 'image/png') {
     if (!isArtifactId(artifactId)) throw artifactError('Invalid artifact identifier');
     const bucket = this.#bucket();
     const existing = await bucket.find({ filename: artifactId }).limit(1).toArray();
     if (existing.length > 0) throw artifactError('Artifact object already exists', 409, 'DUPLICATE_ARTIFACT');
     await new Promise((resolve, reject) => {
       const stream = bucket.openUploadStream(artifactId, {
-        metadata: { contentType: 'image/png', sizeBytes: bytes.length, uploadedAt: new Date().toISOString() },
+        metadata: { contentType, sizeBytes: bytes.length, uploadedAt: new Date().toISOString() },
       });
       stream.once('finish', resolve);
       stream.once('error', reject);
@@ -189,11 +202,101 @@ export const inspectPng = bytes => {
   return { width, height };
 };
 
+const checkDimensions = (width, height, label) => {
+  if (!(width >= 1 && height >= 1 && width <= 3840 && height <= 4320)) {
+    throw artifactError(`${label} dimensions exceed the browser contract`, 413, 'IMAGE_DIMENSIONS_EXCEEDED');
+  }
+  return { width, height };
+};
+
+export const inspectJpeg = bytes => {
+  const invalid = () => artifactError('Frame is not a valid JPEG', 415, 'INVALID_JPEG');
+  if (!Buffer.isBuffer(bytes) || bytes.length < 128 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff ||
+      bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) throw invalid();
+  let offset = 2;
+  while (offset + 4 <= bytes.length) {
+    if (bytes[offset] !== 0xff) throw invalid();
+    const marker = bytes[offset + 1];
+    if (marker === 0xff) { offset += 1; continue; }
+    if (marker === 0xd9 || marker === 0xda) break; // EOI or start of scan before any SOF
+    if (marker >= 0xd0 && marker <= 0xd7) { offset += 2; continue; }
+    const length = bytes.readUInt16BE(offset + 2);
+    if (length < 2 || offset + 2 + length > bytes.length) throw invalid();
+    const isSof = marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker);
+    if (isSof) {
+      if (length < 7) throw invalid();
+      return checkDimensions(bytes.readUInt16BE(offset + 7), bytes.readUInt16BE(offset + 5), 'JPEG');
+    }
+    offset += 2 + length;
+  }
+  throw invalid();
+};
+
+export const inspectWebp = bytes => {
+  const invalid = () => artifactError('Frame is not a valid WebP image', 415, 'INVALID_WEBP');
+  if (!Buffer.isBuffer(bytes) || bytes.length < 30 || bytes.toString('ascii', 0, 4) !== 'RIFF' ||
+      bytes.toString('ascii', 8, 12) !== 'WEBP' || bytes.readUInt32LE(4) + 8 !== bytes.length) throw invalid();
+  const chunk = bytes.toString('ascii', 12, 16);
+  if (chunk === 'VP8X') {
+    return checkDimensions(1 + bytes.readUIntLE(24, 3), 1 + bytes.readUIntLE(27, 3), 'WebP');
+  }
+  if (chunk === 'VP8L') {
+    if (bytes[20] !== 0x2f) throw invalid();
+    const bits = bytes.readUInt32LE(21);
+    return checkDimensions((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1, 'WebP');
+  }
+  if (chunk === 'VP8 ') {
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) throw invalid();
+    return checkDimensions(bytes.readUInt16LE(26) & 0x3fff, bytes.readUInt16LE(28) & 0x3fff, 'WebP');
+  }
+  throw invalid();
+};
+
+export const inspectImage = (bytes, contentType) => {
+  if (contentType === 'image/png') return inspectPng(bytes);
+  if (contentType === 'image/jpeg') return inspectJpeg(bytes);
+  if (contentType === 'image/webp') return inspectWebp(bytes);
+  throw artifactError('Unsupported screenshot content type', 415, 'UNSUPPORTED_MEDIA_TYPE');
+};
+
+const optionalInt = (value, min, max) => value === undefined || value === null
+  ? null
+  : (Number.isInteger(value) && value >= min && value <= max ? value : NaN);
+
+// Returns the normalised { role, frameIndex, timestampMs } for a grant request, or throws.
+const resolveGrantSlot = ({ task, role, contentType, sizeBytes, frameIndex, timestampMs }) => {
+  const resolvedRole = role ?? 'final';
+  const index = optionalInt(frameIndex, 0, PAGE_LOAD_MAX_FRAMES - 1);
+  const timestamp = optionalInt(timestampMs, 0, 60000);
+  if (!['final', 'frame'].includes(resolvedRole) || Number.isNaN(index) || Number.isNaN(timestamp)) {
+    throw artifactError('Invalid screenshot upload authorization request');
+  }
+  const isBpi = task.serviceType === BROWSER_PAGE_INSPECT && task.browserPageInspect?.captureScreenshot === true;
+  const isPageLoad = isPageLoadTask(task);
+  if (!isBpi && !isPageLoad) {
+    throw artifactError('Task is not authorized for screenshot capture', 409, 'TASK_NOT_AUTHORIZED');
+  }
+  if (resolvedRole === 'final') {
+    if (contentType !== 'image/png' || index !== null) {
+      throw artifactError('Final screenshots must be PNG without a frame index');
+    }
+    return { role: 'final', frameIndex: null, timestampMs: isPageLoad ? timestamp : null };
+  }
+  if (!isPageLoad) throw artifactError('Filmstrip frames are only accepted for page-load runs', 409, 'TASK_NOT_AUTHORIZED');
+  if (!FRAME_CONTENT_TYPES.has(contentType) || index === null || timestamp === null ||
+      sizeBytes > PAGE_LOAD_FRAME_MAX_BYTES) {
+    throw artifactError('Filmstrip frames must be JPEG or WebP with a frame index and timestamp');
+  }
+  return { role: 'frame', frameIndex: index, timestampMs: timestamp };
+};
+
 export const createScreenshotUploadGrant = async ({
-  taskId, nodeId, routingSessionId, userId, contentType, sizeBytes, sha256, now = new Date(),
+  taskId, nodeId, routingSessionId, userId, contentType, sizeBytes, sha256,
+  role, frameIndex, timestampMs, now = new Date(),
 }) => {
   requireStore();
-  if (![taskId, nodeId, routingSessionId, userId].every(validId) || contentType !== 'image/png' ||
+  if (![taskId, nodeId, routingSessionId, userId].every(validId) ||
+      !['image/png', ...FRAME_CONTENT_TYPES].includes(contentType) ||
       !Number.isInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > config.screenshotStorage.maxBytes ||
       typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
     throw artifactError('Invalid screenshot upload authorization request');
@@ -201,10 +304,10 @@ export const createScreenshotUploadGrant = async ({
   const [task, node, route] = await Promise.all([
     TestingTask.findById(taskId), NodeDevice.findById(nodeId), RoutingSession.findById(routingSessionId),
   ]);
-  if (!task || task.serviceType !== BROWSER_PAGE_INSPECT || task.browserPageInspect?.captureScreenshot !== true ||
-      !['assigned', 'running'].includes(task.status)) {
+  if (!task || !['assigned', 'running'].includes(task.status)) {
     throw artifactError('Task is not authorized for screenshot capture', 409, 'TASK_NOT_AUTHORIZED');
   }
+  const slot = resolveGrantSlot({ task, role, contentType, sizeBytes, frameIndex, timestampMs });
   if (!node || String(node.userId) !== String(userId) || String(task.assignedNodeId) !== String(node._id)) {
     throw artifactError('Node is not authorized for this task', 403, 'NODE_NOT_AUTHORIZED');
   }
@@ -213,8 +316,11 @@ export const createScreenshotUploadGrant = async ({
       String(route.clientId) !== String(task.clientId)) {
     throw artifactError('Routing session is not active for this task and node', 403, 'ROUTE_NOT_AUTHORIZED');
   }
-  const existing = await ScreenshotArtifact.findOne({ taskId: task._id, status: { $in: ACTIVE_STATUSES } });
-  if (existing) throw artifactError('A screenshot artifact already exists for this task', 409, 'DUPLICATE_ARTIFACT');
+  const existing = await ScreenshotArtifact.findOne({
+    taskId: task._id, status: { $in: ACTIVE_STATUSES },
+    ...(slot.role === 'final' ? { role: { $in: ['final', null] } } : { role: 'frame', frameIndex: slot.frameIndex }),
+  });
+  if (existing) throw artifactError('A screenshot artifact already exists for this task slot', 409, 'DUPLICATE_ARTIFACT');
 
   const artifactId = crypto.randomBytes(16).toString('hex');
   const grantToken = crypto.randomBytes(32).toString('hex');
@@ -227,11 +333,12 @@ export const createScreenshotUploadGrant = async ({
     : (objectStore instanceof LocalPrivateScreenshotStore ? 'local' : (actualStorageProvider || config.screenshotStorage.provider));
   const artifact = await ScreenshotArtifact.create({
     artifactId, taskId: task._id, clientId: task.clientId, nodeId: node._id,
-    routingSessionId: route._id, contentType, sizeBytes, sha256,
+    routingSessionId: route._id, contentType, sizeBytes, sha256, ...slot,
     storageProvider: resolvedProvider, storageKey: artifactId,
     uploadGrantHash: digest(grantToken), uploadGrantExpiresAt: grantExpiresAt, expiresAt,
   });
   return {
+    // Reference shape stays exactly { artifactId, contentType, sizeBytes, sha256 } (BPI contract).
     artifact: { artifactId, contentType, sizeBytes, sha256 },
     retentionExpiresAt: expiresAt,
     upload: {
@@ -248,14 +355,15 @@ export const storeScreenshotUpload = async ({
 }) => {
   const store = requireStore();
   if (!validId(taskId) || !validId(userId) || !isArtifactId(artifactId) ||
-      typeof grantToken !== 'string' || grantToken.length !== 64 || contentType !== 'image/png' ||
+      typeof grantToken !== 'string' || grantToken.length !== 64 ||
+      !['image/png', ...FRAME_CONTENT_TYPES].includes(contentType) ||
       !Buffer.isBuffer(bytes) || bytes.length < 1 || bytes.length > config.screenshotStorage.maxBytes) {
     throw artifactError('Invalid screenshot upload', bytes?.length > config.screenshotStorage.maxBytes ? 413 : 400);
   }
   const artifact = await ScreenshotArtifact.findOne({ artifactId, taskId, status: 'pending' })
     .select('+uploadGrantHash +storageKey');
   if (!artifact || artifact.uploadGrantExpiresAt <= now || artifact.expiresAt <= now ||
-      artifact.uploadGrantHash !== digest(grantToken)) {
+      artifact.uploadGrantHash !== digest(grantToken) || artifact.contentType !== contentType) {
     throw artifactError('Screenshot upload grant is invalid or expired', 403, 'INVALID_UPLOAD_GRANT');
   }
   const node = await NodeDevice.findOne({ _id: artifact.nodeId, userId });
@@ -263,14 +371,14 @@ export const storeScreenshotUpload = async ({
   if (bytes.length !== artifact.sizeBytes || digest(bytes) !== artifact.sha256) {
     throw artifactError('Screenshot size or digest does not match its grant', 422, 'ARTIFACT_INTEGRITY_MISMATCH');
   }
-  const dimensions = inspectPng(bytes);
+  const dimensions = inspectImage(bytes, artifact.contentType);
   const claimed = await ScreenshotArtifact.findOneAndUpdate({
     _id: artifact._id, status: 'pending', uploadGrantHash: artifact.uploadGrantHash,
     uploadGrantExpiresAt: { $gt: now }, expiresAt: { $gt: now },
   }, { $set: { status: 'uploading', uploadStartedAt: now } }, { new: true }).select('+storageKey');
   if (!claimed) throw artifactError('Screenshot upload has already been consumed', 409, 'DUPLICATE_UPLOAD');
   try {
-    await store.put(artifactId, bytes);
+    await store.put(artifactId, bytes, artifact.contentType);
     const stored = await ScreenshotArtifact.findOneAndUpdate(
       { _id: artifact._id, status: 'uploading' },
       { $set: { status: 'stored', uploadedAt: now, width: dimensions.width, height: dimensions.height },
@@ -302,6 +410,8 @@ export const verifyScreenshotArtifact = async (reference, expected) => {
       sizeBytes: reference.sizeBytes,
       sha256: reference.sha256,
       expiresAt: { $gt: new Date() },
+      ...(expected.role === 'frame' ? { role: 'frame', frameIndex: expected.frameIndex } : {}),
+      ...(expected.role === 'final' ? { role: { $in: ['final', null] } } : {}),
     });
     return Boolean(artifact && await store.exists(artifact.artifactId));
   } catch { return false; }
@@ -327,10 +437,11 @@ const removeArtifact = async (artifact, reason) => {
   });
 };
 
-export const cleanupScreenshotArtifactsForTask = async (taskId, reason = 'task_terminal', keepArtifactId = null) => {
+export const cleanupScreenshotArtifactsForTask = async (taskId, reason = 'task_terminal', keepArtifactIds = null) => {
   if (!validId(taskId)) return 0;
+  const keep = (Array.isArray(keepArtifactIds) ? keepArtifactIds : [keepArtifactIds]).filter(isArtifactId);
   const artifacts = await ScreenshotArtifact.find({ taskId, status: { $in: ACTIVE_STATUSES },
-    ...(keepArtifactId ? { artifactId: { $ne: keepArtifactId } } : {}) });
+    ...(keep.length ? { artifactId: { $nin: keep } } : {}) });
   let removed = 0;
   for (const artifact of artifacts) {
     await removeArtifact(artifact, reason);
@@ -355,7 +466,7 @@ export const cleanupScreenshotArtifacts = async ({ now = new Date(), limit = 100
     if (!reason && (!task || ['failed', 'cancelled'].includes(task.status))) reason = 'task_terminal';
     if (!reason && ['stored', 'registered'].includes(artifact.status) && artifact.createdAt <= orphanBefore) {
       const result = await TaskResult.findOne({ taskId: artifact.taskId,
-        'browserPageInspect.screenshotArtifact.artifactId': artifact.artifactId }).select('_id');
+        ...resultReferencesArtifact(artifact.artifactId) }).select('_id');
       if (!result || artifact.status === 'registered' && String(result._id) !== String(artifact.taskResultId)) reason = 'orphaned';
     }
     if (reason) { await removeArtifact(artifact, reason); removed += 1; }
@@ -373,8 +484,7 @@ export const readScreenshotArtifact = async ({ taskId, artifactId, userId, isAdm
   if (!isAdmin && String(task.clientId) !== String(userId)) {
     throw artifactError('Only the task owner may retrieve this screenshot', 403, 'ARTIFACT_ACCESS_DENIED');
   }
-  const result = await TaskResult.findOne({ taskId,
-    'browserPageInspect.screenshotArtifact.artifactId': artifactId }).select('_id');
+  const result = await TaskResult.findOne({ taskId, ...resultReferencesArtifact(artifactId) }).select('_id');
   const artifact = result ? await ScreenshotArtifact.findOne({
     artifactId, taskId, taskResultId: result._id, status: 'registered', expiresAt: { $gt: now },
   }).select('+storageKey') : null;
