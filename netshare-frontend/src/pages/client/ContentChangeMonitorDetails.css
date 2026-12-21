@@ -384,6 +384,7 @@
    ===================================================================== */
 
 .rp-content-stack {
+  margin-top: 20px;
   display: grid;
   gap: 16px;
 }
@@ -475,6 +476,13 @@
   border: 1px solid var(--ps-border-subtle);
   border-radius: 10px;
   overflow: hidden;
+}
+
+.rp-content-diff-c {
+  display: flex;
+  gap: 8px;
+  padding: 6px 12px;
+  color: var(--ps-text-muted);
 }
 
 .rp-content-diff-h {
@@ -606,3 +614,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.rp-content-checks-title { margin: 0 0 10px; font-size: 16px; color: var(--ps-text-primary); }
+.rp-content-checks tbody tr { cursor: default; }
+.rp-content-checks td { font-size: 13px; color: var(--ps-text-secondary); }
+.rp-content-check-result { min-width: 240px; }
+.rp-content-check-result strong { display: block; color: var(--ps-text-primary); }
+.rp-content-check-result span { font-size: 12.5px; line-height: 1.45; }

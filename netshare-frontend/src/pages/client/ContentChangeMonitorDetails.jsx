@@ -10,8 +10,8 @@ import {
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useSocket } from "../../context/socketState";
-import MonitorEvidence from "./monitors/MonitorEvidence";
 import ContentDiffViewer from "./monitors/content/ContentDiffViewer";
+import { formatBytes } from "../../components/client/results/helpers";
 import { buildSideBySideDiff, downloadCsv, downloadJson, triggerBlobDownload } from "./monitorExport";
 import ServiceResultActionsBar from "../../components/client/ServiceResultActionsBar";
 import ServiceResultShell from "../../components/client/ServiceResultShell";
@@ -29,6 +29,16 @@ import {
 } from "./contentChangeMonitorView";
 import "../../styles/clientShared.css";
 import "./ContentChangeMonitorDetails.css";
+
+const CHECK_RESULT = {
+  first_observation: "First snapshot",
+  no_change: "No change",
+  changed: "Changed",
+  failed: "Failed",
+  queued: "Waiting",
+  running: "Running",
+  cancelled: "Cancelled",
+};
 
 const TABS = [
   { id: "changes", label: "Changes" },
@@ -188,7 +198,9 @@ function ContentChangeMonitorDetails() {
     if (!selectedLeftRun || !selectedRightRun) return null;
     const prevText = selectedRightRun.normalizedPreview || selectedRightRun.contentPreview || "";
     const currText = selectedLeftRun.normalizedPreview || selectedLeftRun.contentPreview || "";
-    return buildSideBySideDiff(prevText, currText);
+    // Stored text marks headings with "# ". The mark is for the comparison, not for reading.
+    const readable = (text) => text.replace(/^# /gm, "");
+    return buildSideBySideDiff(readable(prevText), readable(currText));
   }, [selectedLeftRun, selectedRightRun]);
 
   return (
@@ -235,17 +247,19 @@ function ContentChangeMonitorDetails() {
             targetUrl={monitor.targetUrl}
             statusLabel={changeMeta?.label || statusMeta?.label}
             statusTone={verdict.tone}
-            sourceSummary={`${monitor.completedRuns || 0} snapshot(s)`}
+            sourceSummary={`${monitor.completedRuns || 0} checks`}
             costSummary={`${monitor.spentCredits ?? 0} credits spent`}
             scheduleNotice={monitor.status === "budget_exhausted" ? "Scheduled checks paused because monitor credit budget is exhausted." : null}
             lastExecutedAt={monitor.lastRunAt ? new Date(monitor.lastRunAt).toLocaleString() : "Pending first snapshot"}
+            lastExecutedLabel="Last checked"
             region={monitor.targetRegion}
+            regionLabel="Checked from"
             tabs={TABS}
             activeTab={activeTab}
             onTabChange={setActiveTab}
             footnote={[
-              `Objective: ${formatObjectiveLabel(monitor.objectiveCategory)}.`,
-              "No screenshots are stored for Content Change monitors; comparisons use normalized text snapshots.",
+              `Watching for: ${formatObjectiveLabel(monitor.objectiveCategory)}.`,
+              "NetShare compares the text of the page. It does not store screenshots.",
               !monitor.baselineContentHash ? "No baseline snapshot captured yet." : null,
             ]}
             headerActions={
@@ -302,7 +316,7 @@ function ContentChangeMonitorDetails() {
                         r.contentHash || "",
                         r.nodeRegion || r.region || monitor.targetRegion || "",
                         r.completedAt || r.scheduledAt || "",
-                        r.errorReason || "",
+                        r.failure?.message || r.errorReason || "",
                       ])
                     ),
                   },
@@ -329,16 +343,6 @@ function ContentChangeMonitorDetails() {
                 {verdict.recommendedAction && (
                   <section className="ps-card rp-content-action-card" aria-label="Suggested action">
                     <p><strong>Suggested action:</strong> {verdict.recommendedAction}</p>
-                  </section>
-                )}
-
-                {verdict.priceDelta?.fromAmount != null && verdict.priceDelta?.toAmount != null && (
-                  <section className="ps-card rp-content-card" aria-label="Verified price change">
-                    <span className="ccm-hash-box-label">Verified Price Change</span>
-                    <strong style={{ display: "block", fontSize: 16, marginTop: 4 }}>
-                      {verdict.priceDelta.currency} {verdict.priceDelta.fromAmount} → {verdict.priceDelta.toAmount}
-                      {verdict.priceDelta.percentChange != null ? ` (${verdict.priceDelta.percentChange >= 0 ? "+" : ""}${verdict.priceDelta.percentChange}%)` : ""}
-                    </strong>
                   </section>
                 )}
 
@@ -420,7 +424,32 @@ function ContentChangeMonitorDetails() {
 
             {activeTab === "evidence" && (
               <div className="rp-content-stack">
-                <MonitorEvidence kind="content" data={data} />
+                <section className="ps-card rp-content-card">
+                  <h3 className="rp-content-checks-title">Recent checks</h3>
+                  <div className="ps-table-wrapper">
+                    <table className="ps-monitor-table rp-content-checks">
+                      <thead>
+                        <tr><th>Check</th><th>Time</th><th>Checked from</th><th>Result</th><th>HTTP</th><th>Response time</th><th>Page size</th></tr>
+                      </thead>
+                      <tbody>
+                        {runs.slice(0, 50).map((run) => (
+                          <tr key={run.sequence}>
+                            <td>#{run.sequence}</td>
+                            <td>{run.completedAt || run.scheduledAt ? new Date(run.completedAt || run.scheduledAt).toLocaleString() : "Not recorded"}</td>
+                            <td>{run.sourceLabel || run.region}</td>
+                            <td className="rp-content-check-result">
+                              <strong>{CHECK_RESULT[run.status] || run.status}</strong>
+                              <span>{run.failure ? `${run.failure.message} ${run.failure.suggestedAction}` : run.headline}</span>
+                            </td>
+                            <td>{run.httpStatus ?? "Not measured"}</td>
+                            <td>{Number.isFinite(run.responseLatencyMs) ? `${run.responseLatencyMs} ms` : "Not measured"}</td>
+                            <td>{Number.isFinite(run.responseSizeBytes) ? formatBytes(run.responseSizeBytes) : "Not measured"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
 
                 <details className="ps-card rp-content-card">
                   <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13.5 }}>Content hashes (SHA-256)</summary>

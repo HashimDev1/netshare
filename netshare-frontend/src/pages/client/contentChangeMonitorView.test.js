@@ -12,6 +12,9 @@ import {
   formatUnifiedDiffText,
   getChangeStatusMeta,
   splitKeywordHighlights,
+  summarizeContentDashboard,
+  getLastChange,
+  CONTENT_MONITOR_PRESETS,
 } from "./contentChangeMonitorView.js";
 
 test("content change objectives and sensitivities cover commercial use cases", () => {
@@ -103,4 +106,23 @@ test("computeContentVerdict, diff helpers, and collapsed timeline match B2 rules
   assert.equal(timeline.length, 3);
   assert.equal(timeline[1].title, "3 checks, no change");
   assert.equal(timeline[2].title, "First snapshot saved");
+});
+
+test('content dashboard adds up stored activity and shows the last change', () => {
+  const monitors = [
+    { status: 'active', activity: { changes24h: 2, highImportance24h: 1, failed24h: 0 }, lastDiffSummary: { headline: 'Pro price raised', importance: 'high', observedAt: '2026-12-21T00:00:00Z' } },
+    { status: 'paused' },
+  ];
+  assert.deepEqual(summarizeContentDashboard(monitors), { monitors: 2, active: 1, changes24h: 2, highImportance24h: 1, failed24h: 0 });
+  assert.equal(getLastChange(monitors[0]).importance.label, 'HIGH');
+  assert.equal(getLastChange(monitors[1]), null);
+});
+
+test('keyword highlights match whole words, as the monitor does', () => {
+  assert.deepEqual(splitKeywordHighlights('The art of starting', ['art']).filter((p) => p.matched).map((p) => p.text), ['art']);
+});
+
+test('every preset uses an objective the form knows', () => {
+  assert.equal(CONTENT_MONITOR_PRESETS.length, 3);
+  for (const preset of CONTENT_MONITOR_PRESETS) assert.ok(CONTENT_OBJECTIVE_CATEGORIES.some((c) => c.value === preset.params.objectiveCategory));
 });

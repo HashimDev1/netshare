@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Download, Eye, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import { ArrowRight, Download, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useSocket } from "../../context/socketState";
@@ -11,14 +11,18 @@ import {
   MonitorToolbar,
   RowActionMenu,
 } from "../../components/client/MonitorPagePrimitives";
+import Sparkline from "../../components/client/results/Sparkline";
+import { formatTimeAgo } from "../../components/client/results/helpers";
 import { downloadJson } from "./monitorExport";
+import "./EcommerceMonitorList.css";
 import {
-  MATCH_STATUS_META,
-  displayTimestamp,
+  POSITION_META,
+  describeLastChange,
   formatMinorUnits,
-  formatPriceDelta,
+  formatStock,
+  groupMonitorsByProject,
   isEcommerceCreationEnabled,
-  summarizeMonitors,
+  summarizeEcommerceDashboard,
 } from "./ecommerceMonitorView";
 
 const HELP_SECTIONS = [
@@ -36,13 +40,71 @@ const HELP_SECTIONS = [
   },
 ];
 
+const money = (minor, m) => formatMinorUnits(minor, m.currency, m.currencyFractionDigits);
+
+function ProductCell({ monitor }) {
+  const title = monitor.extractedTitle || monitor.productName;
+  const seller = monitor.seller || monitor.websiteDomain;
+  return (
+    <div className="eml-product">
+      {monitor.productImageUrl && (
+        <img
+          src={monitor.productImageUrl}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.style.display = "none";
+          }}
+        />
+      )}
+      <div style={{ minWidth: 0 }}>
+        <span className="ps-cell-primary" title={title}>{title}</span>
+        <span className="ps-cell-secondary" title={monitor.productUrl}>
+          {seller}{monitor.websiteDomain && monitor.websiteDomain !== seller ? ` · ${monitor.websiteDomain}` : ""}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function PriceCell({ monitor }) {
+  if (monitor.currentPriceMinorUnits == null) {
+    return <span className="ps-cell-secondary">{monitor.lastFailure ? "No price yet" : "Waiting for the first check"}</span>;
+  }
+  return (
+    <>
+      <strong>{money(monitor.currentPriceMinorUnits, monitor)}</strong>
+      <span className={`eml-stock ${monitor.stockAvailable === true ? "is-in" : monitor.stockAvailable === false ? "is-out" : ""}`}>
+        {monitor.stockAvailable == null ? "Stock not stated" : formatStock(monitor)}
+      </span>
+      {monitor.isStale && <span className="ps-cell-secondary">Price is not current</span>}
+    </>
+  );
+}
+
+function PositionCell({ monitor }) {
+  const { position } = monitor;
+  if (!position) return <span className="ps-cell-secondary">No other seller to compare</span>;
+  const meta = POSITION_META[position.place];
+  return (
+    <>
+      <span className={`ps-badge ${meta.className}`}>{meta.label}</span>
+      <span className="ps-cell-secondary eml-gap">
+        {position.gapMinorUnits === 0
+          ? `#${position.rank} of ${position.total}`
+          : `${money(position.gapMinorUnits, monitor)} (${position.gapPercent}%) more than ${position.cheapestSeller}`}
+      </span>
+    </>
+  );
+}
+
 export default function EcommerceMonitors() {
   const navigate = useNavigate();
   const { socket } = useSocket();
   const [monitors, setMonitors] = useState([]);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("all");
-  const [projectDetail, setProjectDetail] = useState(null);
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [projectBusy, setProjectBusy] = useState(false);
@@ -77,12 +139,6 @@ export default function EcommerceMonitors() {
       }
       setMonitors(listRes.data.monitors);
       setProjects(Array.isArray(projRes.data?.projects) ? projRes.data.projects : []);
-      if (selectedProjectId !== "all") {
-        const pd = await axiosInstance.get(`/ecommerce-monitors/projects/${encodeURIComponent(selectedProjectId)}`, { signal }).catch(() => null);
-        setProjectDetail(pd?.data || null);
-      } else {
-        setProjectDetail(null);
-      }
     } catch (err) {
       if (err.code !== "ERR_CANCELED") {
         setError(
@@ -94,7 +150,7 @@ export default function EcommerceMonitors() {
     } finally {
       setLoading(false);
     }
-  }, [selectedProjectId]);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -111,7 +167,7 @@ export default function EcommerceMonitors() {
     return () => socket.off("monitor:updated", onMonitorUpdated);
   }, [socket]);
 
-  const summary = useMemo(() => summarizeMonitors(monitors), [monitors]);
+  const summary = useMemo(() => summarizeEcommerceDashboard(monitors), [monitors]);
   const canCreate = isEcommerceCreationEnabled(capabilities);
 
   const regionOptions = useMemo(() => {
@@ -174,17 +230,29 @@ export default function EcommerceMonitors() {
     }
   };
 
-  const handleCheckProjectNow = async () => {
-    if (selectedProjectId === "all") return;
+  const handleCheckProjectNow = async (projectId) => {
     setProjectBusy(true);
     setActionError("");
     try {
-      await axiosInstance.post(`/ecommerce-monitors/projects/${encodeURIComponent(selectedProjectId)}/check-now`);
+      await axiosInstance.post(`/ecommerce-monitors/projects/${encodeURIComponent(projectId)}/check-now`);
       setRevision((v) => v + 1);
     } catch (err) {
-      setActionError(err.response?.data?.message || "Project check-now failed.");
+      setActionError(err.response?.data?.message || "Could not start the checks for this project.");
     } finally {
       setProjectBusy(false);
+    }
+  };
+
+  const handleCheckNow = async (monitor) => {
+    try {
+      setBusyId(monitor._id);
+      setActionError("");
+      await axiosInstance.post(`/ecommerce-monitors/${encodeURIComponent(monitor._id)}/check-now`);
+      setRevision((v) => v + 1);
+    } catch (err) {
+      setActionError(err.response?.data?.message || "Could not start the check.");
+    } finally {
+      setBusyId("");
     }
   };
 
@@ -232,6 +300,7 @@ export default function EcommerceMonitors() {
     }
   };
 
+  const groups = useMemo(() => groupMonitorsByProject(filteredMonitors, projects), [filteredMonitors, projects]);
   const hasFilters = Boolean(searchQuery.trim() || stockFilter !== "all" || regionFilter !== "all");
 
   return (
@@ -268,15 +337,10 @@ export default function EcommerceMonitors() {
           loading={loading && !monitors.length}
           error={Boolean(error && !monitors.length)}
           metrics={[
-            { key: "total", label: "Products monitored", value: summary.total },
-            { key: "active", label: "Active monitors", value: summary.active },
-            { key: "inStock", label: "In stock", value: summary.inStock, tone: "good" },
-            {
-              key: "changes",
-              label: "Price changes",
-              value: summary.changes,
-              tone: summary.changes > 0 ? "warn" : "",
-            },
+            { key: "products", label: "Products", value: summary.products },
+            { key: "sellers", label: "Sellers tracked", value: summary.sellers },
+            { key: "changes", label: "Price changes in the last 24 h", value: summary.priceChanges24h, tone: summary.priceChanges24h > 0 ? "warn" : "" },
+            { key: "outOfStock", label: "Out of stock now", value: summary.outOfStock, tone: summary.outOfStock > 0 ? "bad" : "" },
           ]}
         />
 
@@ -304,7 +368,7 @@ export default function EcommerceMonitors() {
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {selectedProjectId !== "all" && (
                 <>
-                  <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} disabled={projectBusy} onClick={handleCheckProjectNow}>
+                  <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} disabled={projectBusy} onClick={() => handleCheckProjectNow(selectedProjectId)}>
                     <RefreshCw size={13} /> Run Checks
                   </button>
                   {["pdf", "html", "csv"].map((fmt) => (
@@ -330,51 +394,6 @@ export default function EcommerceMonitors() {
             </div>
           </div>
 
-          {selectedProjectId !== "all" && projectDetail?.comparisons?.length > 0 && (
-            <div style={{ marginTop: 14, borderTop: "1px solid var(--ps-border-subtle)", paddingTop: 12, display: "grid", gap: 12 }}>
-              {projectDetail.comparisons.map((grp) => (
-                <div key={grp.bucketKey} style={{ padding: 12, borderRadius: 10, border: "1px solid var(--ps-card-border)", background: "var(--ps-canvas)" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
-                    <strong>{grp.productGroupName} ({grp.currency} · {grp.condition} · {grp.variant})</strong>
-                    <span style={{ fontSize: 12, color: "var(--ps-text-secondary)" }}>
-                      {grp.comparisonBasisLabel}
-                    </span>
-                  </div>
-                  {grp.bestAvailableOffer ? (
-                    <div style={{ fontSize: 12.5, color: "#34d399", marginBottom: 8 }}>
-                      Lowest observed among monitored comparable sellers: <strong>{grp.bestAvailableOffer.seller}</strong> —{" "}
-                      <strong>{formatMinorUnits(grp.bestAvailableOffer.priceMinorUnits, grp.currency, grp.currencyFractionDigits)}</strong>
-                      {grp.spreadPercent != null ? ` (spread ${grp.spreadPercent}%)` : ""}
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: 12, color: "var(--ps-text-muted)", marginBottom: 8 }}>Awaiting fresh comparable observations.</div>
-                  )}
-                  <div className="ps-table-wrapper">
-                    <table className="ps-monitor-table">
-                      <thead>
-                        <tr><th>Seller</th><th>Match</th><th>Listed Price</th><th>Shipping / Delivered</th><th>Stock</th><th>Freshness</th></tr>
-                      </thead>
-                      <tbody>
-                        {grp.listings.map((l) => {
-                          const meta = MATCH_STATUS_META[l.matchStatus] || MATCH_STATUS_META.unconfirmed;
-                          return (
-                            <tr key={l.monitorId} onClick={() => navigate(`/client/ecommerce-monitors/${l.monitorId}`)}>
-                              <td>{l.seller} <small style={{ color: "var(--ps-text-muted)" }}>({l.websiteDomain})</small></td>
-                              <td><span className={`ps-badge ${meta.tone === "good" ? "completed" : meta.tone === "bad" ? "failed" : ""}`}>{meta.label}</span></td>
-                              <td>{l.listedPriceMinorUnits != null ? formatMinorUnits(l.listedPriceMinorUnits, grp.currency, grp.currencyFractionDigits) : "Pending"}</td>
-                              <td>{l.deliveredPriceMinorUnits != null ? formatMinorUnits(l.deliveredPriceMinorUnits, grp.currency, grp.currencyFractionDigits) : (l.deliveryInfo || "Listed only")}</td>
-                              <td>{l.stockAvailable === true ? "In stock" : l.stockAvailable === false ? "Out of stock" : "Unknown"}</td>
-                              <td>{l.isStale ? "Stale" : "Fresh"}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
         </section>
 
         <section className="ps-monitor-panel" aria-label="Product monitoring list">
@@ -431,186 +450,114 @@ export default function EcommerceMonitors() {
               <table className="ps-monitor-table">
                 <thead>
                   <tr>
-                    <th>Product</th>
-                    <th>Seller / website</th>
-                    <th>Latest price</th>
-                    <th>Price change</th>
-                    <th>Stock</th>
+                    <th>Product and seller</th>
+                    <th>Price and stock</th>
+                    <th>Position</th>
+                    <th>14 days</th>
+                    <th>Last change</th>
                     <th>Status</th>
                     <th style={{ textAlign: "right" }}>Actions</th>
                   </tr>
                 </thead>
-                <tbody>
-                  {filteredMonitors.map((monitor) => {
-                    const delta = formatPriceDelta(
-                      monitor.currentPriceMinorUnits,
-                      monitor.previousPriceMinorUnits,
-                      monitor.currency,
-                      monitor.currencyFractionDigits
-                    );
-                    const isPaused = monitor.status === "paused";
-                    const title = monitor.extractedTitle || monitor.productName || "Monitored Product";
-                    const seller = monitor.websiteDomain || monitor.productUrl || "—";
-
-                    const rowActions = [
-                      {
-                        label: "View details",
-                        icon: <Eye size={14} />,
-                        onClick: () => navigate(`/client/ecommerce-monitors/${monitor._id}`),
-                      },
-                      {
-                        label: "Check again",
-                        icon: <RefreshCw size={14} />,
-                        onClick: () =>
-                          navigate(
-                            `/client/submit-task?serviceType=PUBLIC_DATA_FETCH&targetUrl=${encodeURIComponent(
-                              monitor.productUrl || ""
-                            )}&targetRegion=${encodeURIComponent(monitor.targetRegion || "")}`
-                          ),
-                      },
-                      ...(["active", "paused"].includes(monitor.status)
-                        ? [
-                            {
-                              label: isPaused ? "Resume monitor" : "Pause monitor",
-                              icon: isPaused ? <Play size={14} /> : <Pause size={14} />,
-                              disabled: busyId === monitor._id,
-                              onClick: () => handleTogglePause(monitor),
-                            },
-                          ]
-                        : []),
-                      {
-                        label: "Ask AI",
-                        icon: <Sparkles size={14} />,
-                        onClick: () =>
-                          navigate(
-                            `/client/agent?serviceType=ECOMMERCE_MONITOR&targetId=${encodeURIComponent(
-                              monitor._id
-                            )}`
-                          ),
-                      },
-                      {
-                        label: "Export JSON",
-                        icon: <Download size={14} />,
-                        onClick: () => downloadJson(`ecommerce-monitor-${monitor._id}.json`, monitor),
-                      },
-                      ...(["active", "paused"].includes(monitor.status)
-                        ? [
-                            {
+                {groups.map((group) => (
+                  <tbody key={group.id}>
+                    <tr className="eml-group">
+                      <th colSpan={6} scope="rowgroup">
+                        {group.name}
+                        <span>
+                          {group.totals.products} product{group.totals.products === 1 ? "" : "s"} · {group.totals.sellers} seller{group.totals.sellers === 1 ? "" : "s"} · {group.totals.priceChanges24h} price change{group.totals.priceChanges24h === 1 ? "" : "s"} in 24 h · {group.totals.outOfStock} out of stock
+                        </span>
+                      </th>
+                      <td>
+                        {group.project && (
+                          <button type="button" className="ps-btn-dark eml-group-check" disabled={projectBusy} onClick={() => handleCheckProjectNow(group.id)}>
+                            <RefreshCw size={13} /> Check all
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {group.monitors.map((monitor) => {
+                      const isPaused = monitor.status === "paused";
+                      const canStop = ["active", "paused"].includes(monitor.status);
+                      const name = `${monitor.extractedTitle || monitor.productName} at ${monitor.seller || monitor.websiteDomain}`;
+                      const change = describeLastChange(monitor);
+                      const trend = monitor.activity?.priceTrend || [];
+                      const rowActions = [
+                        {
+                          label: "Ask AI",
+                          icon: <Sparkles size={14} />,
+                          onClick: () => navigate(`/client/agent?serviceType=ECOMMERCE_MONITOR&targetId=${encodeURIComponent(monitor._id)}`),
+                        },
+                        {
+                          label: "Export JSON",
+                          icon: <Download size={14} />,
+                          onClick: () => downloadJson(`ecommerce-monitor-${monitor._id}.json`, monitor),
+                        },
+                        ...(canStop
+                          ? [{
                               label: "Cancel monitor",
                               icon: <Trash2 size={14} />,
                               danger: true,
                               disabled: busyId === monitor._id,
                               onClick: () => setConfirmCancel(monitor),
-                            },
-                          ]
-                        : []),
-                    ];
-
-                    return (
-                      <tr
-                        key={monitor._id}
-                        tabIndex={0}
-                        onClick={() => navigate(`/client/ecommerce-monitors/${monitor._id}`)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") navigate(`/client/ecommerce-monitors/${monitor._id}`);
-                        }}
-                      >
-                        <td>
-                          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                            {monitor.productImageUrl && (
-                              <img
-                                src={monitor.productImageUrl}
-                                alt=""
-                                loading="lazy"
-                                referrerPolicy="no-referrer"
-                                onError={(e) => {
-                                  e.currentTarget.style.display = "none";
-                                }}
-                                style={{
-                                  width: 34,
-                                  height: 34,
-                                  borderRadius: 6,
-                                  objectFit: "cover",
-                                  border: "1px solid var(--ps-card-border)",
-                                  flexShrink: 0,
-                                }}
-                              />
+                            }]
+                          : []),
+                      ];
+                      return (
+                        <tr
+                          key={monitor._id}
+                          tabIndex={0}
+                          onClick={() => navigate(`/client/ecommerce-monitors/${monitor._id}`)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") navigate(`/client/ecommerce-monitors/${monitor._id}`);
+                          }}
+                        >
+                          <td><ProductCell monitor={monitor} /></td>
+                          <td style={{ whiteSpace: "nowrap" }}><PriceCell monitor={monitor} /></td>
+                          <td><PositionCell monitor={monitor} /></td>
+                          <td><Sparkline values={trend.map((p) => p.priceMinorUnits)} label={`Price of ${name}, last 14 days`} /></td>
+                          <td>
+                            {change ? (
+                              <>
+                                <span className={`eml-change is-${change.tone}`}>{change.text}</span>
+                                <span className="ps-cell-secondary">{formatTimeAgo(change.at)}</span>
+                              </>
+                            ) : (
+                              <span className="ps-cell-secondary">No change in 14 days</span>
                             )}
-                            <div style={{ minWidth: 0 }}>
-                              <span className="ps-cell-primary" title={title}>
-                                {title}
+                          </td>
+                          <td>
+                            <span className={`ps-badge ${monitor.status}`}>{monitor.status?.replaceAll("_", " ")}</span>
+                            {monitor.lastFailure ? (
+                              <span className="eml-failure" title={`${monitor.lastFailure.message} ${monitor.lastFailure.suggestedAction}`}>
+                                Last check failed: {monitor.lastFailure.message}
                               </span>
-                              <span className="ps-cell-secondary">
-                                {monitor.targetRegion || "Global"} · {displayTimestamp(monitor.lastObservedAt)}
-                              </span>
-                            </div>
-                          </div>
-                        </td>
-                        <td>
-                          <span className="ps-cell-primary" style={{ fontWeight: 400, maxWidth: 200 }} title={monitor.productUrl}>
-                            {seller}
-                          </span>
-                        </td>
-                        <td style={{ whiteSpace: "nowrap", fontWeight: 600 }}>
-                          {monitor.currentPrice == null
-                            ? "Not recorded"
-                            : formatMinorUnits(
-                                monitor.currentPriceMinorUnits,
-                                monitor.currency,
-                                monitor.currencyFractionDigits
+                            ) : (
+                              <span className="ps-cell-secondary">{monitor.inFlightRuns > 0 ? "Checking now" : monitor.lastObservedAt ? `checked ${formatTimeAgo(monitor.lastObservedAt)}` : ""}</span>
+                            )}
+                          </td>
+                          {/* Buttons sit inside a clickable row, so their clicks must not open the row. */}
+                          <td onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                            <div className="eml-actions">
+                              <button type="button" className="ps-btn-dark" title="Check now" aria-label={`Check ${name} now`} disabled={monitor.status !== "active" || monitor.inFlightRuns > 0 || busyId === monitor._id} onClick={() => handleCheckNow(monitor)}>
+                                <RefreshCw size={14} />
+                              </button>
+                              {canStop && (
+                                <button type="button" className="ps-btn-dark" title={isPaused ? "Resume" : "Pause"} aria-label={`${isPaused ? "Resume" : "Pause"} ${name}`} disabled={busyId === monitor._id} onClick={() => handleTogglePause(monitor)}>
+                                  {isPaused ? <Play size={14} /> : <Pause size={14} />}
+                                </button>
                               )}
-                        </td>
-                        <td style={{ whiteSpace: "nowrap" }}>
-                          <span
-                            style={{
-                              color:
-                                monitor.priceDirection === "decrease"
-                                  ? "#34d399"
-                                  : monitor.priceDirection === "increase"
-                                    ? "#fb7185"
-                                    : "var(--ps-text-muted)",
-                              fontWeight:
-                                monitor.priceDirection === "decrease" || monitor.priceDirection === "increase"
-                                  ? 600
-                                  : 400,
-                            }}
-                          >
-                            {delta && monitor.priceDirection !== "initial"
-                              ? delta
-                              : monitor.priceDirection === "initial"
-                                ? "Baseline"
-                                : "—"}
-                          </span>
-                        </td>
-                        <td>
-                          <span
-                            className={`ps-badge ${
-                              monitor.stockAvailable === true
-                                ? "completed"
-                                : monitor.stockAvailable === false
-                                  ? "failed"
-                                  : ""
-                            }`}
-                          >
-                            {monitor.stockAvailable === true
-                              ? "In stock"
-                              : monitor.stockAvailable === false
-                                ? "Out of stock"
-                                : "Unknown"}
-                          </span>
-                        </td>
-                        <td>
-                          <span className={`ps-badge ${monitor.status}`}>
-                            {monitor.status?.replaceAll("_", " ") || "Unknown"}
-                          </span>
-                        </td>
-                        <td style={{ textAlign: "right" }}>
-                          <RowActionMenu actions={rowActions} />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
+                              <Link className="ps-btn-dark" title="Open" aria-label={`Open ${name}`} to={`/client/ecommerce-monitors/${monitor._id}`}>
+                                <ArrowRight size={14} />
+                              </Link>
+                              <RowActionMenu actions={rowActions} />
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                ))}
               </table>
             </div>
           )}

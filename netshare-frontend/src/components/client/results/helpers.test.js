@@ -8,7 +8,10 @@ import {
   formatNumber,
   formatPercent,
   hbarRows,
+  formatTimeAgo,
+  formatTimeUntil,
   linePaths,
+  multiLinePaths,
   normalizeStatus,
   sortChecksFailedFirst,
   sortIssues,
@@ -107,4 +110,30 @@ test('clientBillingRows keeps only the client wallet entries', () => {
     ['task_charge', 12], ['refund', 12], ['other', 1],
   ]);
   assert.deepEqual(clientBillingRows(null), []);
+});
+
+test('multiLinePaths shares one y-scale and keeps null gaps per series', () => {
+  const chart = multiLinePaths([
+    { id: 'a', label: 'A', values: [10, null, 30] },
+    { id: 'b', label: 'B', values: [20, 20, 20] },
+    { id: 'c', label: 'C', values: [null, null, null] },
+  ], { width: 100, height: 50, padding: 0 });
+  assert.equal(chart.min, 10);
+  assert.equal(chart.max, 30);
+  assert.equal(chart.series[0].paths.length, 2);
+  assert.equal(chart.series[1].paths.length, 1);
+  assert.equal(chart.series[1].points[0].y, 25);
+  assert.deepEqual(chart.series[2].paths, []);
+  assert.deepEqual(multiLinePaths([]).series, []);
+});
+
+test('relative times are short and never invented', () => {
+  const now = Date.parse('2026-12-21T12:00:00Z');
+  assert.equal(formatTimeAgo('2026-12-21T11:55:00Z', now), '5 min ago');
+  assert.equal(formatTimeAgo('2026-12-20T09:00:00Z', now), '1 day ago');
+  assert.equal(formatTimeAgo('2026-12-21T11:59:50Z', now), 'just now');
+  assert.equal(formatTimeAgo(null, now), null);
+  assert.equal(formatTimeUntil('2026-12-21T15:00:00Z', now), 'in 3 h');
+  assert.equal(formatTimeUntil('2026-12-21T11:00:00Z', now), 'due now');
+  assert.equal(formatTimeUntil(undefined, now), null);
 });

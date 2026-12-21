@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Download, Eye, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import { ArrowRight, Download, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useSocket } from "../../context/socketState";
@@ -11,11 +11,17 @@ import {
   MonitorToolbar,
   RowActionMenu,
 } from "../../components/client/MonitorPagePrimitives";
+import MiniBars from "../../components/client/results/MiniBars";
+import { formatTimeAgo, formatTimeUntil } from "../../components/client/results/helpers";
 import { downloadJson } from "./monitorExport";
+import "./ContentChangeMonitors.css";
 import {
+  CONTENT_MONITOR_PRESETS,
   formatObjectiveLabel,
+  getLastChange,
   getMonitorStatusMeta,
   isContentChangeMonitorCreationEnabled,
+  summarizeContentDashboard,
 } from "./contentChangeMonitorView";
 
 const HELP_SECTIONS = [
@@ -33,22 +39,40 @@ const HELP_SECTIONS = [
   },
 ];
 
-const formatLatestFinding = (m) => {
-  if (!m.baselineContentHash && (m.completedRuns || 0) === 0) {
-    return "Waiting for first check";
+const hostAndPath = (value) => {
+  try {
+    const url = new URL(value);
+    return `${url.host}${url.pathname === "/" ? "" : url.pathname}`;
+  } catch {
+    return value || "";
   }
-  if (m.changeStatus === "changed" || Number(m.totalChanges || 0) > 0) {
-    if (m.lastDiffSummary?.headline) {
-      return m.lastDiffSummary.headline;
-    }
-    if (m.lastMeaningfulSummary && typeof m.lastMeaningfulSummary === "string") {
-      return m.lastMeaningfulSummary;
-    }
-    const count = Number(m.totalChanges || 0);
-    return count > 1 ? `New content detected (${count} updates)` : "New content detected";
-  }
-  return "No changes detected";
 };
+
+/** What the last check says when no change has been recorded yet. */
+const quietState = (m) => {
+  if (!m.baselineContentHash) return m.failedRuns ? "No snapshot yet" : "Waiting for the first check";
+  return m.completedRuns > 1 ? "No change so far" : "First snapshot saved";
+};
+
+function PresetStart() {
+  return (
+    <div className="cml-start">
+      <h3>What do you want to watch?</h3>
+      <p>
+        A content monitor saves a copy of a public page, checks it on a schedule and shows you exactly which lines changed.
+        Dates, counters and layout changes are ignored. Start with one of these:
+      </p>
+      <div className="cml-presets">
+        {CONTENT_MONITOR_PRESETS.map((preset) => (
+          <Link key={preset.id} className="cml-preset" to={`/client/content-monitors/new?${new URLSearchParams(preset.params)}`}>
+            <strong>{preset.title}</strong>
+            <span>{preset.description}</span>
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function ContentChangeMonitors() {
   const navigate = useNavigate();
@@ -154,14 +178,7 @@ function ContentChangeMonitors() {
     }
   };
 
-  const stats = useMemo(() => {
-    return {
-      total: monitors.length,
-      active: monitors.filter((m) => m.status === "active").length,
-      totalChanges: monitors.reduce((sum, m) => sum + Number(m.totalChanges || 0), 0),
-      completedChecks: monitors.reduce((sum, m) => sum + Number(m.completedRuns || 0), 0),
-    };
-  }, [monitors]);
+  const stats = useMemo(() => summarizeContentDashboard(monitors), [monitors]);
 
   const handleTogglePause = async (monitor) => {
     const action = monitor.status === "paused" ? "resume" : "pause";
@@ -228,15 +245,10 @@ function ContentChangeMonitors() {
           loading={loading && !monitors.length}
           error={Boolean(error && !monitors.length)}
           metrics={[
-            { key: "total", label: "Total monitors", value: stats.total },
-            { key: "active", label: "Active monitors", value: stats.active },
-            {
-              key: "changes",
-              label: "Changes detected",
-              value: stats.totalChanges,
-              tone: stats.totalChanges > 0 ? "warn" : "",
-            },
-            { key: "checks", label: "Completed checks", value: stats.completedChecks },
+            { key: "total", label: `Monitors (${stats.active} active)`, value: stats.monitors },
+            { key: "changes", label: "Changes in the last 24 h", value: stats.changes24h },
+            { key: "high", label: "High importance, last 24 h", value: stats.highImportance24h, tone: stats.highImportance24h > 0 ? "warn" : "" },
+            { key: "failed", label: "Failed checks, last 24 h", value: stats.failed24h, tone: stats.failed24h > 0 ? "bad" : "" },
           ]}
         />
 
@@ -316,6 +328,8 @@ function ContentChangeMonitors() {
 
           {loading && !monitors.length ? (
             <div className="ps-loading-state">Loading content change monitors...</div>
+          ) : !error && !monitors.length && creationEnabled ? (
+            <PresetStart />
           ) : !error && !filteredMonitors.length ? (
             <MonitorEmptyState
               hasFilters={hasFilters}
@@ -335,10 +349,10 @@ function ContentChangeMonitors() {
               <table className="ps-monitor-table">
                 <thead>
                   <tr>
-                    <th>Website</th>
-                    <th>Monitoring status</th>
-                    <th>Latest change</th>
-                    <th>Last checked</th>
+                    <th>Page</th>
+                    <th>Last change</th>
+                    <th>Changes, 14 days</th>
+                    <th>Status</th>
                     <th>Next check</th>
                     <th style={{ textAlign: "right" }}>Actions</th>
                   </tr>
@@ -346,36 +360,12 @@ function ContentChangeMonitors() {
                 <tbody>
                   {filteredMonitors.map((m) => {
                     const statusMeta = getMonitorStatusMeta(m.status);
-                    const finding = formatLatestFinding(m);
-                    const hasChange = m.changeStatus === "changed" || Number(m.totalChanges || 0) > 0;
+                    const change = getLastChange(m);
+                    const days = m.activity?.days || [];
+                    const canRun = m.status === "active";
                     const isPaused = m.status === "paused";
 
                     const rowActions = [
-                      {
-                        label: "View details",
-                        icon: <Eye size={14} />,
-                        onClick: () => navigate(`/client/content-monitors/${m._id}`),
-                      },
-                      ...(m.status === "active" && m.inFlightRuns === 0
-                        ? [
-                            {
-                              label: "Run check now",
-                              icon: <RefreshCw size={14} />,
-                              disabled: busyId === m._id,
-                              onClick: () => handleCheckNow(m),
-                            },
-                          ]
-                        : []),
-                      ...(["active", "paused"].includes(m.status)
-                        ? [
-                            {
-                              label: isPaused ? "Resume monitor" : "Pause monitor",
-                              icon: isPaused ? <Play size={14} /> : <Pause size={14} />,
-                              disabled: busyId === m._id,
-                              onClick: () => handleTogglePause(m),
-                            },
-                          ]
-                        : []),
                       {
                         label: "Ask AI",
                         icon: <Sparkles size={14} />,
@@ -415,30 +405,58 @@ function ContentChangeMonitors() {
                       >
                         <td>
                           <span className="ps-cell-primary" title={m.targetUrl}>
-                            {m.name || m.targetUrl}
+                            {m.name || hostAndPath(m.targetUrl)}
                           </span>
-                          <span className="ps-cell-secondary">
-                            {formatObjectiveLabel(m.objectiveCategory)} · {m.targetRegion || "Global"} · Every {m.intervalMinutes}m
+                          <span className="ps-cell-secondary" title={m.targetUrl}>
+                            {m.name ? hostAndPath(m.targetUrl) : formatObjectiveLabel(m.objectiveCategory)}
                           </span>
+                        </td>
+                        <td className="cml-change">
+                          {change ? (
+                            <>
+                              <span className="cml-headline" title={change.headline}>{change.headline}</span>
+                              <span className="cml-meta">
+                                {change.importance && (
+                                  <span className={`cml-importance is-${change.importance.label.toLowerCase()}`}>{change.importance.label}</span>
+                                )}
+                                {formatTimeAgo(change.at)}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="cml-meta">{quietState(m)}</span>
+                          )}
+                        </td>
+                        <td>
+                          <MiniBars items={days.map((d) => ({ label: d.date, value: d.changes }))} label="Changes per day, last 14 days" />
                         </td>
                         <td>
                           <span className={`ps-badge ${m.status}`}>{statusMeta.label}</span>
+                          {m.lastFailure && (
+                            <span className="cml-failure" title={`${m.lastFailure.message} ${m.lastFailure.suggestedAction}`}>
+                              Last check failed: {m.lastFailure.message}
+                            </span>
+                          )}
                         </td>
-                        <td>
-                          <span style={{ color: hasChange ? "#fbbf24" : "var(--ps-text-secondary)", fontWeight: hasChange ? 600 : 400 }}>
-                            {finding}
-                          </span>
+                        <td style={{ whiteSpace: "nowrap", color: "var(--ps-text-secondary)" }}>
+                          {m.inFlightRuns > 0 ? "Checking now" : m.status === "active" ? formatTimeUntil(m.nextRunAt) || "—" : "—"}
+                          {m.lastRunAt && <span className="ps-cell-secondary">checked {formatTimeAgo(m.lastRunAt)}</span>}
                         </td>
-                        <td style={{ whiteSpace: "nowrap", color: "var(--ps-text-muted)" }}>
-                          {m.lastRunAt ? new Date(m.lastRunAt).toLocaleString() : "Not yet checked"}
-                        </td>
-                        <td style={{ whiteSpace: "nowrap", color: "var(--ps-text-muted)" }}>
-                          {m.nextRunAt && m.status === "active"
-                            ? new Date(m.nextRunAt).toLocaleString()
-                            : "—"}
-                        </td>
-                        <td style={{ textAlign: "right" }}>
-                          <RowActionMenu actions={rowActions} />
+                        {/* Buttons sit inside a clickable row, so their clicks must not open the row. */}
+                        <td onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                          <div className="cml-actions">
+                            <button type="button" className="ps-btn-dark" title="Check now" aria-label={`Check ${m.name || m.targetUrl} now`} disabled={!canRun || m.inFlightRuns > 0 || busyId === m._id} onClick={() => handleCheckNow(m)}>
+                              <RefreshCw size={14} />
+                            </button>
+                            {["active", "paused"].includes(m.status) && (
+                              <button type="button" className="ps-btn-dark" title={isPaused ? "Resume" : "Pause"} aria-label={`${isPaused ? "Resume" : "Pause"} ${m.name || m.targetUrl}`} disabled={busyId === m._id} onClick={() => handleTogglePause(m)}>
+                                {isPaused ? <Play size={14} /> : <Pause size={14} />}
+                              </button>
+                            )}
+                            <Link className="ps-btn-dark" title="Open" aria-label={`Open ${m.name || m.targetUrl}`} to={`/client/content-monitors/${m._id}`}>
+                              <ArrowRight size={14} />
+                            </Link>
+                            <RowActionMenu actions={rowActions} />
+                          </div>
                         </td>
                       </tr>
                     );

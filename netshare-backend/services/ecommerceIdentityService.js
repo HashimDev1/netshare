@@ -16,6 +16,8 @@ const normalizeIdCode = (value, { digitsOnly = false, maxLen = 64 } = {}) => {
   if (value == null) return null;
   const raw = String(value).replace(/\s+/g, ' ').trim();
   if (!raw || raw.length > 80) return null;
+  // A "UPC" such as a897fe39b1053632 is a site code. Dropping its letters would invent a barcode.
+  if (digitsOnly && !/^[\d\s-]+[Xx]?$/.test(raw.replace(/^(?:isbn|gtin|ean|upc)[\s:-]*/i, ''))) return null;
   const cleaned = digitsOnly ? raw.replace(/[^0-9Xx]/g, '').toUpperCase() : raw.toUpperCase();
   if (!cleaned || cleaned.length < 3 || cleaned.length > maxLen) return null;
   if (/^(?:N\/?A|NONE|UNKNOWN|NULL|TBD|-+)$/i.test(cleaned)) return null;
@@ -229,6 +231,28 @@ export const extractShippingDetails = ({
     shippingMinorUnits: null,
     deliveryPricingStatus: 'listed_only',
     shippingSource: null,
+  };
+};
+
+/**
+ * Match status in the words shown to clients. `confidence` is a number only when it was computed from
+ * evidence that supports the match; a manual review, the reference listing itself and a match that
+ * still needs review have none, so status and percentage can never contradict each other.
+ */
+export const describeListingMatch = ({ matchStatus = 'unconfirmed', confidence = null, reason = null, isReference = false, reviewedByClient = false } = {}) => {
+  const labels = {
+    verified: ['confirmed', 'Confirmed match'],
+    probable: ['likely', 'Likely match'],
+    unconfirmed: ['needs_review', 'Needs review'],
+    different: ['different', 'Different product'],
+  };
+  const [status, label] = labels[matchStatus] || labels.unconfirmed;
+  const computed = !isReference && !reviewedByClient && ['confirmed', 'likely'].includes(status) && Number.isFinite(confidence);
+  return {
+    status,
+    label: isReference && status === 'confirmed' ? 'Reference listing' : label,
+    confidence: computed ? Math.round(confidence) : null,
+    reason: reason || null,
   };
 };
 
@@ -463,11 +487,19 @@ export const buildPriceComparisonGroups = (monitors = [], { excludeStale = true,
       const autoMatch = idx === 0
         ? (item.matchStatus === 'different'
           ? { matchStatus: 'different', confidence: item.matchConfidence ?? 0, reason: item.matchReason || 'Marked as different product' }
-          : { matchStatus: 'verified', confidence: 100, reason: 'Primary reference listing' })
+          : { matchStatus: 'verified', confidence: null, reason: 'Primary reference listing' })
         : evaluateListingMatch(reference, item);
       const effectiveMatchStatus = item.matchReviewedByClient && item.matchStatus
         ? item.matchStatus
         : (item.matchStatus && item.matchStatus !== 'unconfirmed' ? item.matchStatus : autoMatch.matchStatus);
+
+      const match = describeListingMatch({
+        matchStatus: effectiveMatchStatus,
+        confidence: effectiveMatchStatus === autoMatch.matchStatus ? autoMatch.confidence : null,
+        reason: item.matchReviewedByClient ? 'You reviewed this match.' : autoMatch.reason,
+        isReference: idx === 0,
+        reviewedByClient: Boolean(item.matchReviewedByClient),
+      });
 
       const shippingMinor = Number.isInteger(item.shippingMinorUnits) ? item.shippingMinorUnits : null;
       const deliveredMinor = (item.currentPriceMinorUnits != null && shippingMinor != null)
@@ -487,8 +519,9 @@ export const buildPriceComparisonGroups = (monitors = [], { excludeStale = true,
         condition: normalizeCondition(item.condition),
         identifiers: item.identifiers || null,
         matchStatus: effectiveMatchStatus,
-        matchConfidence: autoMatch.confidence,
-        matchReason: autoMatch.reason,
+        matchConfidence: match.confidence,
+        matchReason: match.reason,
+        match,
         matchReviewedByClient: Boolean(item.matchReviewedByClient),
         currency: group.currency,
         currencyFractionDigits: group.currencyFractionDigits,
@@ -503,6 +536,8 @@ export const buildPriceComparisonGroups = (monitors = [], { excludeStale = true,
         lowestHistoricalPriceMinorUnits: item.lowestObservedPriceMinorUnits ?? item.currentPriceMinorUnits ?? null,
         lowestHistoricalAt: item.lowestObservedAt || item.lastObservedAt || null,
         stockAvailable: typeof item.stockAvailable === 'boolean' ? item.stockAvailable : null,
+        stockQuantity: Number.isInteger(item.stockQuantity) ? item.stockQuantity : null,
+        productImageUrl: item.productImageUrl || null,
         availabilityLabel: item.stockAvailable === true ? 'In Stock' : item.stockAvailable === false ? 'Out of Stock' : 'Unverified',
         stockVerificationStatus: typeof item.stockAvailable === 'boolean' ? 'verified' : 'unverified',
         lastObservedAt: item.lastObservedAt || null,

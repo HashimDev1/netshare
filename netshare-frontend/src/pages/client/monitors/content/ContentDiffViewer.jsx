@@ -17,6 +17,21 @@ function HighlightedText({ text, keywords }) {
   );
 }
 
+/** Unchanged neighbour line, so an edit can be found on the page. */
+function ContextLine({ text }) {
+  return (
+    <div className="rp-content-diff-c">
+      <span className="rp-content-diff-prefix" aria-hidden="true"> </span>
+      <span>{text}</span>
+    </div>
+  );
+}
+
+const shownBefore = (hunks, idx) => {
+  const previous = hunks[idx - 1];
+  return Boolean(previous) && [previous.after, previous.contextAfter].includes(hunks[idx].contextBefore);
+};
+
 /**
  * Text-only diff viewer for Content Change Monitoring (no screenshots stored).
  * Supports Unified / Side-by-side toggle, Previous / Next navigation, safe
@@ -64,7 +79,7 @@ export default function ContentDiffViewer({ diffHunks = [], matchedKeywords = []
       <div className="rp-content-diff-bar">
         <div className="rp-content-diff-stats">
           <strong>What changed</strong>
-          <span>+{stats.addedLines} / −{stats.removedLines} lines · {hunks.length} hunk{hunks.length === 1 ? "" : "s"}</span>
+          <span>+{stats.addedLines} / −{stats.removedLines} lines · {hunks.length} change{hunks.length === 1 ? "" : "s"}</span>
         </div>
         <div className="rp-content-diff-controls">
           <div className="rp-content-mode-group" role="group" aria-label="Diff view mode">
@@ -105,7 +120,10 @@ export default function ContentDiffViewer({ diffHunks = [], matchedKeywords = []
         <div className="rp-content-diff">
           {hunks.map((hunk, idx) => (
             <div key={idx} id={`rp-content-hunk-${idx}`} className={idx === safeIndex && hunks.length > 1 ? "is-active-hunk" : undefined}>
-              <div className="rp-content-diff-h">@@ Change {idx + 1} of {hunks.length} @@</div>
+              <div className="rp-content-diff-h">
+                {hunk.section ? `${hunk.section} · change` : "Change"} {idx + 1} of {hunks.length}
+              </div>
+              {hunk.contextBefore && !shownBefore(hunks, idx) && <ContextLine text={hunk.contextBefore} />}
               {hunk.before && (
                 <div className="rp-content-diff-r">
                   <span className="rp-content-diff-prefix" aria-hidden="true">−</span>
@@ -118,6 +136,7 @@ export default function ContentDiffViewer({ diffHunks = [], matchedKeywords = []
                   <span><HighlightedText text={hunk.after} keywords={matchedKeywords} /></span>
                 </div>
               )}
+              {hunk.contextAfter && hunk.contextAfter !== hunks[idx + 1]?.after && <ContextLine text={hunk.contextAfter} />}
             </div>
           ))}
         </div>
@@ -126,7 +145,7 @@ export default function ContentDiffViewer({ diffHunks = [], matchedKeywords = []
           {hunks.map((hunk, idx) => (
             <div key={idx} id={`rp-content-hunk-${idx}`} className={`rp-content-sbs-row ${idx === safeIndex && hunks.length > 1 ? "is-active-hunk" : ""}`}>
               <div className="rp-content-sbs-cell is-before">
-                <span className="rp-content-sbs-label">Before · Change {idx + 1}</span>
+                <span className="rp-content-sbs-label">Before{hunk.section ? ` · ${hunk.section}` : ""}</span>
                 {hunk.before ? (
                   <div className="rp-content-diff-r"><HighlightedText text={hunk.before} keywords={matchedKeywords} /></div>
                 ) : (
@@ -134,7 +153,7 @@ export default function ContentDiffViewer({ diffHunks = [], matchedKeywords = []
                 )}
               </div>
               <div className="rp-content-sbs-cell is-after">
-                <span className="rp-content-sbs-label">After · Change {idx + 1}</span>
+                <span className="rp-content-sbs-label">After{hunk.section ? ` · ${hunk.section}` : ""}</span>
                 {hunk.after ? (
                   <div className="rp-content-diff-a"><HighlightedText text={hunk.after} keywords={matchedKeywords} /></div>
                 ) : (
@@ -146,7 +165,7 @@ export default function ContentDiffViewer({ diffHunks = [], matchedKeywords = []
         </div>
       )}
       <p className="rp-content-diff-note">
-        Text comparison of the stored page snapshots. Formatting-only changes are filtered out. No screenshots are stored for Content Change monitors.
+        Text comparison of the two stored page snapshots. Changes in dates, counters, spacing and layout are left out.
       </p>
     </div>
   );

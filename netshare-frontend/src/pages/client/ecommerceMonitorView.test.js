@@ -20,6 +20,12 @@ import {
   validateEcommerceInput,
   validateJsonFieldPath,
   validateProductUrl,
+  summarizeEcommerceDashboard,
+  groupMonitorsByProject,
+  describeLastChange,
+  formatStock,
+  buildSellerSeries,
+  buildSellerTimeline,
 } from './ecommerceMonitorView.js';
 
 test('creation requires both backend capabilities', () => {
@@ -137,7 +143,7 @@ test('buildEcommerceBusinessInsights produces clear Store comparison, unverified
   assert.equal(biz.rows[3].excludedFromComparison, true);
   assert.equal(biz.rows[0].currency, 'PKR');
   assert.equal(biz.rows[0].productTitle, 'Wireless Headphones A');
-  assert.match(biz.rows[0].matchConfidence, /Verified Match \(98%\)/);
+  assert.equal(biz.rows[0].matchLabel, 'Verified Match');
   // Incompatible variant Store D (9000) must NOT be picked as lowest comparable price!
   assert.ok(biz.insights.some(line => /Store C has the lowest comparable observed listing/.test(line)));
   assert.ok(biz.insights.some(line => /Store A is.*cheaper than Store B/.test(line)));
@@ -210,6 +216,60 @@ test('compute30DayLow, buildEcommerceChangeTimeline, and buildFailureExplanation
   ];
   assert.equal(compute30DayLow(obs, now).priceMinorUnits, 8500);
   const timeline = buildEcommerceChangeTimeline(obs, 'PKR', 0);
-  assert.equal(timeline.length, 5);
+  assert.equal(timeline.length, 4);
   assert.match(buildFailureExplanation('captcha_blocked'), /CAPTCHA/);
+});
+
+test('dashboard totals, project groups and last change use stored data only', () => {
+  const monitors = [
+    { _id: 'a', projectId: 'p1', productGroupName: 'Q30', stockAvailable: true, activity: { priceChanges24h: 1, lastChange: { kind: 'price_down', percent: '-10.00', at: '2026-12-21T00:00:00Z' } } },
+    { _id: 'b', projectId: 'p1', productGroupName: 'q30', stockAvailable: false, activity: { priceChanges24h: 0, lastChange: { kind: 'out_of_stock', at: '2026-12-21T00:00:00Z' } } },
+    { _id: 'c', projectId: null, productName: 'Lamp', stockAvailable: null },
+  ];
+  assert.deepEqual(summarizeEcommerceDashboard(monitors), { products: 2, sellers: 3, priceChanges24h: 1, outOfStock: 1 });
+  const groups = groupMonitorsByProject(monitors, [{ _id: 'p1', name: 'Audio' }, { _id: 'p2', name: 'Empty' }]);
+  assert.deepEqual(groups.map((g) => [g.name, g.monitors.length, g.totals.products]), [['Audio', 2, 1], ['No project', 1, 1]]);
+  assert.equal(describeLastChange(monitors[0]).text, 'Price down 10%');
+  assert.equal(describeLastChange(monitors[1]).text, 'Went out of stock');
+  assert.equal(describeLastChange(monitors[2]), null);
+  assert.equal(formatStock({ stockAvailable: true, stockQuantity: 22 }), 'In stock (22)');
+  assert.equal(formatStock({ stockAvailable: null }), 'Not stated');
+});
+
+test('currency may be left empty but not invalid', () => {
+  const base = { productName: 'Lamp', productUrl: 'https://shop.example.com/x', targetRegion: 'Cloud', priceFieldPath: 'auto', stockFieldPath: 'auto', intervalMinutes: 60, maxRuns: 5, creditBudget: 10 };
+  assert.equal(validateEcommerceInput({ ...base, currency: '' }).currency, undefined);
+  assert.ok(validateEcommerceInput({ ...base, currency: 'XXX' }).currency);
+});
+
+test('seller series share rounds, and sold-out or failed checks are gaps', () => {
+  const at = (minute) => `2026-12-21T10:${String(minute).padStart(2, '0')}:00Z`;
+  const history = [
+    { monitorId: 'a', seller: 'Audio Hub', observations: [
+      { status: 'observed', completedAt: at(0), priceMinorUnits: 1850000, stockAvailable: true },
+      { status: 'failed', completedAt: at(10), priceMinorUnits: null },
+      { status: 'observed', completedAt: at(20), priceMinorUnits: 1665000, stockAvailable: true, sequence: 3, priceDirection: 'decrease', priceChangePercent: '-10.00', previousPriceMinorUnits: 1850000, triggeredAlerts: ['price_drop'], currency: 'PKR', currencyFractionDigits: 2 },
+    ] },
+    { monitorId: 'b', seller: 'Gadget Lane', observations: [
+      { status: 'observed', completedAt: at(1), priceMinorUnits: 1790000, stockAvailable: true },
+      { status: 'observed', completedAt: at(11), priceMinorUnits: 1790000, stockAvailable: false },
+    ] },
+  ];
+  const { series, times } = buildSellerSeries(history, 'b');
+  assert.equal(times.length, 3);
+  assert.deepEqual(series.map((s) => s.values), [[1850000, null, 1665000], [1790000, null, null]]);
+  assert.equal(series[1].label, 'Gadget Lane (this listing)');
+  const timeline = buildSellerTimeline(history, 'PKR', 2);
+  assert.equal(timeline.length, 1);
+  assert.equal(timeline[0].title, 'Audio Hub: price down 10%');
+  assert.match(timeline[0].sub, /alert sent$/);
+});
+
+test('a price that is no longer current is not compared', () => {
+  const listing = (monitorId, price, isStale) => ({ monitorId, seller: monitorId, currency: 'PKR', matchStatus: 'verified', listedPriceMinorUnits: price, isStale });
+  const group = { currency: 'PKR', currencyFractionDigits: 2, listings: [listing('old', 100, true), listing('mine', 300, false), listing('other', 200, false)] };
+  const position = computePricePosition({ group, currentMonitorId: 'mine', trackedName: 'Sound Store' });
+  assert.equal(position.total, 2);
+  assert.equal(position.cheapest.monitorId, 'other');
+  assert.match(position.headline, /^Sound Store is .* more expensive/);
 });

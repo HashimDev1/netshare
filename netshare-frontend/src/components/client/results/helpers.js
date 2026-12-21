@@ -142,7 +142,8 @@ export const linePaths = (values, { width = 600, height = 160, padding = 8, min 
       return;
     }
     const x = padding + step * index;
-    const y = height - padding - ((value - lo) / span) * (height - padding * 2);
+    // A price that never moved is a line through the middle, not one stuck to the bottom edge.
+    const y = hi === lo ? height / 2 : height - padding - ((value - lo) / span) * (height - padding * 2);
     const point = { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, value, index };
     points.push(point);
     current.push(point);
@@ -154,6 +155,55 @@ export const linePaths = (values, { width = 600, height = 160, padding = 8, min 
     min: lo,
     max: hi,
   };
+};
+
+/**
+ * Several lines on one shared y-scale. Each item: { id, label, values, color? }.
+ * Missing values stay gaps, and a series without any number keeps an empty path list.
+ */
+export const multiLinePaths = (series, options = {}) => {
+  const list = (Array.isArray(series) ? series : []).filter((s) => s && typeof s === 'object');
+  const measured = list.flatMap((s) => (Array.isArray(s.values) ? s.values.filter(isNum) : []));
+  if (!measured.length) return { series: [], min: null, max: null, pointCount: 0 };
+  const min = Math.min(...measured);
+  const max = Math.max(...measured);
+  return {
+    series: list.map((s, index) => {
+      const { paths, points } = linePaths(s.values, { ...options, min, max });
+      return { id: s.id ?? index, label: s.label || `Series ${index + 1}`, color: s.color || null, paths, points };
+    }),
+    min,
+    max,
+    pointCount: measured.length,
+  };
+};
+
+// ── Relative time ─────────────────────────────────────────────────────────────
+
+const relativeUnit = (ms) => {
+  const minutes = Math.round(ms / 60000);
+  if (minutes < 1) return null;
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h`;
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? '' : 's'}`;
+};
+
+/** "5 min ago", "3 h ago"; null when there is no valid time. */
+export const formatTimeAgo = (value, now = Date.now()) => {
+  const at = value == null ? NaN : new Date(value).getTime();
+  if (!Number.isFinite(at)) return null;
+  const text = relativeUnit(Math.max(0, now - at));
+  return text ? `${text} ago` : 'just now';
+};
+
+/** "in 12 min"; "due now" once the time has passed; null when there is no valid time. */
+export const formatTimeUntil = (value, now = Date.now()) => {
+  const at = value == null ? NaN : new Date(value).getTime();
+  if (!Number.isFinite(at)) return null;
+  const text = at > now ? relativeUnit(at - now) : null;
+  return text ? `in ${text}` : 'due now';
 };
 
 // ── Billing privacy ───────────────────────────────────────────────────────────

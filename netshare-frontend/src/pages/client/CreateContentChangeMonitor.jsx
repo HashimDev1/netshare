@@ -41,12 +41,14 @@ function CreateContentChangeMonitor() {
 
   const [mode, setMode] = useState("single");
   const [form, setForm] = useState(() => ({
-    name: "",
+    name: searchParams.get("name") || "",
     targetUrl: searchParams.get("targetUrl") || "",
     urlsText: searchParams.get("targetUrl") || "",
     targetRegion: searchParams.get("targetRegion") || "",
     targetRegions: searchParams.get("targetRegion") ? [searchParams.get("targetRegion")] : [],
-    objectiveCategory: "general",
+    objectiveCategory: CONTENT_OBJECTIVE_CATEGORIES.some((c) => c.value === searchParams.get("objectiveCategory"))
+      ? searchParams.get("objectiveCategory")
+      : "general",
     objective: "",
     sectionSelector: "",
     sensitivity: "medium",

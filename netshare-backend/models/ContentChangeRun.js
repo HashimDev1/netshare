@@ -60,6 +60,9 @@ const contentChangeRunSchema = new mongoose.Schema({
   removedLinesCount:   { type: Number, min: 0, default: null },
 
   errorReason:  { type: String, maxlength: 1000, default: null },
+  failureCategory: { type: String, maxlength: 64, default: null },
+  // Cloud results settle without sending; the scheduler delivers this alert once and clears it.
+  pendingAlert: { type: mongoose.Schema.Types.Mixed, default: undefined },
   nodeRegion:   { type: String, maxlength: 80, default: null },
   observedExitCountryCode: { type: String, maxlength: 16, default: 'UNKNOWN' },
   observedConnectionClass: { type: String, enum: ['direct', 'vpn', 'proxy', 'hosting', 'cloud', 'external_probe', 'external_lighthouse', 'unknown'], default: 'unknown' },
@@ -68,5 +71,6 @@ const contentChangeRunSchema = new mongoose.Schema({
 
 contentChangeRunSchema.index({ monitorId: 1, sequence: 1 }, { unique: true });
 contentChangeRunSchema.index({ monitorId: 1, scheduledAt: -1 });
+contentChangeRunSchema.index({ 'pendingAlert.eventKey': 1 }, { sparse: true });
 
 export default mongoose.model('ContentChangeRun', contentChangeRunSchema);

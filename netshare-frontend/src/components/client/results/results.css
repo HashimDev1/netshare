@@ -379,6 +379,14 @@
 .ns-res-line-grid { stroke: var(--ps-text-muted); stroke-opacity: 0.18; }
 .ns-res-line-path { fill: none; stroke: var(--ps-cyan); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
 .ns-res-line-point { fill: var(--ps-card-bg); stroke: var(--ps-cyan); stroke-width: 1.5; }
+.ns-res-minibars { display: block; width: 112px; min-width: 84px; height: 28px; }
+.ns-res-minibars rect { fill: var(--ps-text-muted); fill-opacity: 0.28; }
+.ns-res-minibars rect.has-value { fill: var(--ps-amber); fill-opacity: 1; }
+.ns-res-spark { display: block; width: 112px; min-width: 84px; height: 30px; overflow: visible; }
+.ns-res-spark path { fill: none; stroke: var(--ps-cyan); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
+.ns-res-spark circle { fill: var(--ps-cyan); }
+.ns-res-line-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 12.5px; color: var(--ps-text-secondary); }
+.ns-res-line-legend li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .ns-res-line-axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11.5px; color: var(--ps-text-muted); }
 
 /* ── Mode switch: segmented buttons, pressed = solid ── */
@@ -433,4 +441,10 @@
 @media (max-width: 560px) {
   .ns-res-verdict { padding: 16px; }
   .ns-res-trend-values { gap: 8px; }
+}
+
+/* Long prices stay on one line in the two-column phone layout. */
+@media (max-width: 480px) {
+  .ns-res-kpi { padding: 12px; }
+  .ns-res-kpi dd:not(.is-missing) { font-size: 18px; }
 }

@@ -78,10 +78,10 @@ export const toneFromChecks = (checks) => {
 
 // ── Scores & grades ───────────────────────────────────────────────────────────
 
-/** Returns an A–F grade (optionally with +/-) in upper case, or null. */
+/** Returns an A–F grade (optionally with +/-, or the typographic minus U+2212) in upper case, or null. */
 export const normalizeGrade = (value) => {
   if (typeof value !== 'string') return null;
-  const grade = value.trim().toUpperCase();
+  const grade = value.trim().toUpperCase().replace(/\u2212/g, '-');
   return /^[ABCDF][+-]?$/.test(grade) ? grade : null;
 };
 

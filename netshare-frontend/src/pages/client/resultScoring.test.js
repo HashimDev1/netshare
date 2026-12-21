@@ -73,6 +73,8 @@ test('toneFromChecks: fail > warn > pass; nothing evaluated is neutral', () => {
 
 test('grades and scores are validated, never coerced', () => {
   assert.equal(normalizeGrade(' b+ '), 'B+');
+  assert.equal(normalizeGrade('A\u2212'), 'A-');
+  assert.equal(normalizeGrade('A\u2212\u2212'), null);
   assert.equal(normalizeGrade('E'), null);
   assert.equal(normalizeGrade('A++'), null);
   assert.equal(normalizeGrade(90), null);
