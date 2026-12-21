@@ -102,3 +102,119 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* =====================================================================
+   Round 3 Signature View (.r3-ec-*) — --ps-* tokens only
+   ===================================================================== */
+.r3-ec-wrap {
+  max-width: 1200px;
+  margin-inline: auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.r3-ec-product-card {
+  padding: 24px;
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+  min-width: 0;
+}
+
+.r3-ec-img-box {
+  width: 128px;
+  height: 128px;
+  border-radius: 16px;
+  border: 1px solid var(--ps-border-subtle);
+  background: var(--ps-surface-card-hover);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: var(--ps-text-muted);
+}
+
+.r3-ec-img-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.r3-ec-prod-info {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.r3-ec-price-tag {
+  display: inline-block;
+  padding: 8px 18px 8px 24px;
+  border-radius: 8px 12px 12px 8px;
+  background: var(--ps-text-primary);
+  color: var(--ps-canvas);
+  font-size: clamp(22px, 3vw, 30px);
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  position: relative;
+}
+
+.r3-ec-price-tag::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ps-canvas);
+  transform: translateY(-50%);
+}
+
+.r3-ec-prod-meta {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ps-text-secondary);
+}
+
+.r3-ec-prod-url {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ps-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.r3-ec-prod-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ps-amber);
+}
+
+.r3-ec-drawer-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.r3-ec-dl {
+  margin: 8px 0 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  font-size: 13.5px;
+}
+
+.r3-ec-dl dt { color: var(--ps-text-muted); }
+.r3-ec-dl dd { margin: 0; text-align: right; font-weight: 600; color: var(--ps-text-primary); }
+
+@media (max-width: 520px) {
+  .r3-ec-product-card {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 18px;
+  }
+  .r3-ec-img-box {
+    width: 96px;
+    height: 96px;
+  }
+}

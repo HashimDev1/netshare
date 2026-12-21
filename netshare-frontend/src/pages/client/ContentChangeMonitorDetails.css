@@ -621,3 +621,92 @@
 .rp-content-check-result { min-width: 240px; }
 .rp-content-check-result strong { display: block; color: var(--ps-text-primary); }
 .rp-content-check-result span { font-size: 12.5px; line-height: 1.45; }
+
+/* =====================================================================
+   Round 3 Signature View (.r3-cc-*) — --ps-* tokens only
+   ===================================================================== */
+.r3-cc-wrap {
+  max-width: 1200px;
+  margin-inline: auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.r3-back-row { margin-bottom: -10px; }
+.r3-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ps-text-muted);
+  text-decoration: none;
+}
+.r3-back-link:hover { color: var(--ps-text-primary); }
+
+.r3-cc-pane {
+  padding: 16px 18px;
+  min-height: 240px;
+  max-height: var(--ns-sig-visual-max, 360px);
+  overflow: hidden;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  background: var(--ps-card-bg);
+  color: var(--ps-text-primary);
+  font-size: 13px;
+}
+
+.r3-cc-pane h4 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ps-text-muted);
+}
+
+.r3-cc-line {
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ps-border-subtle);
+  background: var(--ps-surface-card);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.r3-cc-line.is-del {
+  background: color-mix(in srgb, var(--ps-accent-rose) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ps-accent-rose) 55%, transparent);
+  text-decoration: line-through;
+  color: var(--ps-accent-rose);
+}
+
+.r3-cc-line.is-add {
+  background: color-mix(in srgb, var(--ps-emerald) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ps-emerald) 55%, transparent);
+  color: var(--ps-emerald);
+}
+
+.r3-cc-single { padding: 18px; display: grid; gap: 12px; }
+.r3-cc-single-msg { margin: 0; font-size: 14px; font-weight: 600; color: var(--ps-text-primary); }
+.r3-cc-drawer-stack { display: grid; gap: 12px; }
+.r3-cc-action-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ps-border-subtle);
+  background: var(--ps-surface-card);
+  font-size: 13px;
+}
+.r3-cc-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  font-size: 13.5px;
+}
+.r3-cc-dl dt { color: var(--ps-text-muted); }
+.r3-cc-dl dd { margin: 0; text-align: right; font-weight: 600; color: var(--ps-text-primary); overflow-wrap: anywhere; }

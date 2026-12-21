@@ -1,0 +1,138 @@
+{
+  "drawerEscClosed": true,
+  "pages": [
+    {
+      "slug": "uptime",
+      "desktop": {
+        "hScroll": false,
+        "scrollW": 1280,
+        "clientW": 1280,
+        "stageBottom": 557,
+        "h1Bottom": 190,
+        "visualBottom": 518,
+        "verdictBottom": null,
+        "pillsBottom": 480
+      },
+      "fits_1280": true,
+      "mobile": {
+        "hScroll": false,
+        "scrollW": 390,
+        "clientW": 390
+      }
+    },
+    {
+      "slug": "content",
+      "desktop": {
+        "hScroll": false,
+        "scrollW": 1280,
+        "clientW": 1280,
+        "stageBottom": 722,
+        "h1Bottom": 190,
+        "visualBottom": 683,
+        "verdictBottom": 460,
+        "pillsBottom": 575
+      },
+      "fits_1280": true,
+      "mobile": {
+        "hScroll": false,
+        "scrollW": 390,
+        "clientW": 390
+      }
+    },
+    {
+      "slug": "ecommerce",
+      "desktop": {
+        "hScroll": false,
+        "scrollW": 1280,
+        "clientW": 1280,
+        "stageBottom": 506,
+        "h1Bottom": 188,
+        "visualBottom": 452,
+        "verdictBottom": 318,
+        "pillsBottom": 467
+      },
+      "fits_1280": true,
+      "mobile": {
+        "hScroll": false,
+        "scrollW": 390,
+        "clientW": 390
+      }
+    },
+    {
+      "slug": "ssl-github",
+      "desktop": {
+        "hScroll": false,
+        "scrollW": 1280,
+        "clientW": 1280,
+        "stageBottom": 801,
+        "h1Bottom": 206,
+        "visualBottom": 650,
+        "verdictBottom": 384,
+        "pillsBottom": 762
+      },
+      "fits_1280": true,
+      "mobile": {
+        "hScroll": false,
+        "scrollW": 390,
+        "clientW": 390
+      }
+    },
+    {
+      "slug": "ssl-expired",
+      "desktop": {
+        "hScroll": false,
+        "scrollW": 1280,
+        "clientW": 1280,
+        "stageBottom": 787,
+        "h1Bottom": 206,
+        "visualBottom": 643,
+        "verdictBottom": 384,
+        "pillsBottom": 748
+      },
+      "fits_1280": true,
+      "mobile": {
+        "hScroll": false,
+        "scrollW": 390,
+        "clientW": 390
+      }
+    },
+    {
+      "slug": "ssl-self-signed",
+      "desktop": {
+        "hScroll": false,
+        "scrollW": 1280,
+        "clientW": 1280,
+        "stageBottom": 714,
+        "h1Bottom": 206,
+        "visualBottom": 581,
+        "verdictBottom": 384,
+        "pillsBottom": 676
+      },
+      "fits_1280": true,
+      "mobile": {
+        "hScroll": false,
+        "scrollW": 390,
+        "clientW": 390
+      }
+    },
+    {
+      "slug": "ssl-task",
+      "desktop": {
+        "hScroll": false,
+        "scrollW": 1280,
+        "clientW": 1280,
+        "stageBottom": 715,
+        "h1Bottom": 186,
+        "visualBottom": 589,
+        "verdictBottom": 341,
+        "pillsBottom": 676
+      },
+      "fits_1280": true,
+      "mobile": {
+        "hScroll": false,
+        "scrollW": 390,
+        "clientW": 390
+      }
+    }
+  ]
+}
