@@ -1,0 +1,32 @@
+/*
+ * Review of the changes on one page (pages/client/changeReview/*). Class prefix: cr-.
+ * Panes, rows and tone colours come from the "Needs you" page (ny-).
+ */
+.cr-back { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; margin-bottom: 8px; color: var(--ps-text-secondary); font-size: 13.5px; font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+.cr-back:hover { color: var(--ps-text-primary); }
+.cr .ny-list h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.cr .ny-list h3 button, .cr-muted button, .cr-section button, .cr-meaning .ny-aside button { padding: 4px 0; border: 0; background: none; color: var(--ps-text-secondary); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.cr .ny-list h3 button:hover, .cr-muted button:hover, .cr-section button:hover, .cr-meaning .ny-aside button:hover { color: var(--ps-text-primary); text-decoration: underline; }
+.cr .ny-error a { color: inherit; font-weight: 600; }
+.cr-muted li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 5px 12px; font-size: 14px; overflow-wrap: anywhere; }
+.cr-quiet { margin: 20px 12px 0; font-size: 13px; line-height: 1.5; color: var(--ps-text-secondary); }
+
+.cr-section { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.cr .ny-edits p + p { margin-top: 10px; }
+.cr .ny-table tbody th { color: var(--ps-text-primary); font-weight: 500; }
+.cr-result { display: grid; gap: 2px; margin: 0 0 16px !important; font-variant-numeric: tabular-nums; }
+.cr-result strong { font-size: 24px; font-weight: 700; line-height: 1.3; letter-spacing: -0.02em; }
+.cr-result span { font-size: 14px; color: var(--ps-text-secondary); }
+.cr-fields { display: flex; flex-wrap: wrap; gap: 12px; }
+.cr-fields label { display: grid; flex: 0 1 240px; gap: 6px; font-size: 13px; color: var(--ps-text-secondary); }
+.cr-fields input, .cr-fields select { box-sizing: border-box; width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--ps-card-border); border-radius: 10px; background: var(--ps-card-bg); color: var(--ps-text-primary); font: inherit; font-size: 15px; }
+.cr-fields input:focus-visible, .cr-fields select:focus-visible { outline: 2px solid var(--ps-cyan); outline-offset: 1px; }
+.cr-meaning .ny-aside { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 8px 0 0; font-size: 13px; }
+.cr-meaning .ny-aside button { text-decoration: underline; }
+
+@media (max-width: 899px) {
+  .cr-back { min-height: 44px; margin-bottom: 0; }
+  .cr .ny-list h3 button, .cr-muted button, .cr-section button { min-height: 44px; }
+  .cr-fields label { flex: 1 1 100%; }
+  .cr-fields input, .cr-fields select { font-size: 16px; }
+}

@@ -34,6 +34,11 @@ export function Recent({ runs, intro = "Last " }) {
   );
 }
 
+/** One edited line: what was removed and what is new. */
+export function Redlined({ edit }) {
+  return <p>{redline(edit.before, edit.after).map((part, i) => (part.type === "same" ? <span key={i}>{part.text}</span> : part.type === "removed" ? <del key={i}>{part.text}</del> : <ins key={i}>{part.text}</ins>))}</p>;
+}
+
 function Edits({ facts }) {
   if (!facts.edits.length) return null;
   return (
@@ -41,10 +46,10 @@ function Edits({ facts }) {
       {facts.edits.map((edit, index) => (
         <div key={index}>
           {edit.section && <small>{edit.section}</small>}
-          <p>{redline(edit.before, edit.after).map((part, i) => (part.type === "same" ? <span key={i}>{part.text}</span> : part.type === "removed" ? <del key={i}>{part.text}</del> : <ins key={i}>{part.text}</ins>))}</p>
+          <Redlined edit={edit} />
         </div>
       ))}
-      {facts.moreEdits > 0 && <small>{facts.moreEdits} more {facts.moreEdits === 1 ? "edit" : "edits"} on the monitor page</small>}
+      {facts.moreEdits > 0 && <small>{facts.moreEdits} more {facts.moreEdits === 1 ? "edit" : "edits"} in the full review</small>}
     </div>
   );
 }

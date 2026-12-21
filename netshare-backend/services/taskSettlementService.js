@@ -1057,6 +1057,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
             title: c._alertDecision.title,
             relatedType: c._alertDecision.relatedType,
             relatedId: c._alertDecision.relatedId,
+            link: c._alertDecision.link,
             skipEmail: c._alertDecision.skipEmail,
             message: c._alertDecision.message,
           }));

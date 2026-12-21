@@ -59,6 +59,10 @@ const contentChangeRunSchema = new mongoose.Schema({
   addedLinesCount:     { type: Number, min: 0, default: null },
   removedLinesCount:   { type: Number, min: 0, default: null },
 
+  // Every edit of this change is in a section the client muted (see contentChangeReviewService.js).
+  muted:        { type: Boolean, default: false },
+  reviewedAt:   { type: Date, default: null },
+
   errorReason:  { type: String, maxlength: 1000, default: null },
   failureCategory: { type: String, maxlength: 64, default: null },
   // Cloud results settle without sending; the scheduler delivers this alert once and clears it.

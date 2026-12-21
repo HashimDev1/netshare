@@ -9,6 +9,7 @@ import { formatCountdown } from "../live/liveInsights";
 import DecisionEvidence from "./DecisionEvidence";
 import { CopyReport, RemindMenu } from "./DecisionParts";
 import { describeItem, doneNote, incidentPath, monitorPath, nameOf, shortUrl } from "./decisionView";
+import { reviewPath } from "../changeReview/changeReviewView";
 import { setDecisionCount } from "./useDecisionCount";
 import "./NeedsYou.css";
 
@@ -36,7 +37,9 @@ function Row({ item, group, now, selected, onPick }) {
 function Detail({ item, group, now, busy, onDecide, onBack }) {
   const words = describeItem(item, now);
   const incident = item.kind === "uptime_down" && item.facts.incident;
-  const history = item.monitorId && <Link className="ny-link" to={incident ? incidentPath(item.monitorId, incident) : monitorPath(item.monitorKind, item.monitorId)}>{incident ? "Full incident" : "Full history"}<ArrowUpRight size={14} /></Link>;
+  const change = item.kind === "content_change" && item.facts.change;
+  const [more, moreLabel] = incident ? [incidentPath(item.monitorId, incident), "Full incident"] : change ? [reviewPath(item.monitorId, change), "Full review"] : [monitorPath(item.monitorKind, item.monitorId), "Full history"];
+  const history = item.monitorId && <Link className="ny-link" to={more}>{moreLabel}<ArrowUpRight size={14} /></Link>;
   return (
     <article className={`ny-detail is-${words.tone}`} aria-labelledby="ny-title">
       <div className="ny-scroll">

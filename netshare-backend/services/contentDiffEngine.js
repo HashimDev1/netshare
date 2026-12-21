@@ -474,6 +474,15 @@ export const describeChange = (hunks, { objective = '', objectiveCategory = 'gen
   };
 };
 
+/** Every price that changed in the stored edits, in the order they are shown. */
+export const priceChangesOf = (hunks) => (hunks || []).filter((hunk) => hunk.before && hunk.after)
+  .map((hunk) => kindOf({ ...hunk, type: 'modified' }).delta).filter(Boolean)
+  .map(({ item, currency, fromAmount, toAmount, fromText, toText, percentChange }) => ({ item: item || null, currency, fromAmount, toAmount, fromText, toText, percentChange }));
+
+/** A change is muted when all of its edits are in muted sections. A cut-off list of edits proves nothing. */
+export const isMutedChange = (hunks, mutedSections) => Boolean(mutedSections?.length) && hunks?.length > 0 && hunks.length < MAX_HUNKS
+  && hunks.every((hunk) => hunk.section && mutedSections.includes(hunk.section));
+
 export const describeNoise = (previousText, currentText) => {
   const sameText = previousText === currentText;
   return {

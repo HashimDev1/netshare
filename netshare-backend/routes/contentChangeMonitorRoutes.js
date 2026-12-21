@@ -6,6 +6,7 @@ import {
   checkNowMonitor, updateAlertsMonitor, exportReportMonitor,
   createProject, listProjects, getProject, deleteProject,
 } from '../controllers/contentChangeMonitorController.js';
+import { getReview, markReviewed, muteSection } from '../controllers/contentChangeReviewController.js';
 
 const router = express.Router();
 router.use(protect, allowRoles('platform_client', 'both'));
@@ -17,6 +18,9 @@ router.delete('/projects/:projectId', deleteProject);
 router.post('/',    createMonitor);
 router.get('/',     listMonitors);
 router.get('/:id',  getMonitor);
+router.get('/:id/review', getReview);
+router.post('/:id/review', markReviewed);
+router.put('/:id/muted-sections', muteSection);
 router.post('/:id/check-now', checkNowMonitor);
 router.put('/:id/alerts', updateAlertsMonitor);
 router.get('/:id/report', exportReportMonitor);
