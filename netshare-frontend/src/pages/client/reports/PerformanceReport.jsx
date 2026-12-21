@@ -28,6 +28,14 @@ export default function PerformanceReport({ data, id, ctx, activeTab, setActiveT
   const modes = detectAvailableModes(data);
   const limitsLine = buildPerformanceLimitsLine({ mode: modes[0]?.id || "net", executionSource });
 
+  const evMetrics = data?.evidence?.metrics || {};
+  const hasMeasuredData =
+    hasCompletedResult &&
+    (Number(evMetrics.recordedExecutions || 0) > 0 ||
+      Boolean(data?.result?.pageLoad) ||
+      Boolean(data?.result?.cloudPerformance) ||
+      data?.result?.latencyMs != null);
+
   return (
     <ServiceResultShell
       backTo="/client/tasks"
@@ -71,15 +79,17 @@ export default function PerformanceReport({ data, id, ctx, activeTab, setActiveT
         activeTab={shellTab}
         data={data}
         aiInsight={
-          <ServiceAiInsightCard
-            compact
-            title="AI summary"
-            serviceType={String(task.serviceType || "").toUpperCase()}
-            targetId={id}
-            targetLabel={task.targetUrl}
-            enabled={hasCompletedResult}
-            disabledMessage={ctx.insightDisabledMessage}
-          />
+          hasMeasuredData ? (
+            <ServiceAiInsightCard
+              compact
+              title="AI summary"
+              serviceType={String(task.serviceType || "").toUpperCase()}
+              targetId={id}
+              targetLabel={task.targetUrl}
+              enabled={hasCompletedResult}
+              disabledMessage={ctx.insightDisabledMessage}
+            />
+          ) : null
         }
       />
     </ServiceResultShell>

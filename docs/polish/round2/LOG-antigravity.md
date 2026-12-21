@@ -43,3 +43,18 @@ Branch: `polish/round2-antigravity`
   - `sslCloudInspection.test.js`: 5/6 pass (transient badssl timeout/ECONNRESET on `wrong.host.badssl.com` during concurrent live probe; verified live via API above).
   - `sslMonitorView.test.js`: 7/7 pass.
   - `eslint .`: 0 errors, 0 warnings.
+  - Full frontend suite (`npm test -- --test-concurrency=1`): 200/205 pass (only the 5 pre-existing legacy assertions outside ownership: `clientIntegrationView.test.js:47`, `phase2ServicesView.test.js:93`, `phase5CustomerExperience.test.js:157`, `regionAvailabilityView.test.js:61,82`).
+  - Committed as `12f53e5`.
+
+## Phase 2 · Performance Page Layout
+- **Root cause found:** `PerformanceTaskReport.jsx` referenced `.rp-perf-*` classes while `PerformanceTaskReport.css` still defined legacy `.ns-pr-*` selectors, leaving cards, grids, tables, stats, popovers, and button rows unstyled.
+- **Changes (within ownership):**
+  - `src/pages/client/PerformanceTaskReport.css`: renamed/aligned all selectors to `.rp-perf-*`, styled `.ps-card` sections with 16px gaps, single-row action strip, and `"How the grade works"` popover.
+  - `src/pages/client/performanceReport.js`: added `summaryTimingOnly` option to `buildNetworkOnlyKpiTiles` so TTFB tile subtitle notes `summary timing only` when phase timings are absent.
+  - `src/pages/client/PerformanceTaskReport.jsx`: wrapped every section in `.ps-card rp-perf-card`; turned `"How the grade works"` into a small text link opening a dismissible popover; hid `"Where the time went"` when `netTimingSegs.length < 2`; put action buttons (`Run page load`, `Run again`, `Compare regions`, `Monitor uptime`) in one row; hid AI summary when there are no measured requests.
+  - `src/pages/client/reports/PerformanceReport.jsx`: only passes `aiInsight` when `hasMeasuredData` is true.
+- **Live Cloud Results (port 8001, `netshare_round2_ag`):**
+  - `https://github.com` (`6b2876ef76cf8246f640963f`, network profile `6b28770c76cf8246f6409649`): `failed` — `"Cloud performance testing is disabled on this server (PAGESPEED_ENABLED=false). No measurement was made."`
+  - `https://example.com` (`6b2876f576cf8246f6409644`, network profile `6b28771376cf8246f640964e`): `failed` — same honest message.
+  - Logged in `REQUESTS-antigravity.md` (out-of-ownership backend gating).
+- **Tests:** `performanceReport.test.js` + `performanceTaskReport.test.js` 20/20 pass.
