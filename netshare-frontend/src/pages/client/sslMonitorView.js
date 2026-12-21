@@ -76,22 +76,55 @@ export const formatShortMonthDay = value => {
   return new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 };
 
+const parseDnField = (raw, key) => {
+  const re = new RegExp(`(?:^|,\\s*)${key}=(.+?)(?=,\\s*[A-Za-z]{1,4}=|$)`, 'i');
+  const m = String(raw || '').match(re);
+  return m?.[1]?.trim().replace(/^["']|["']$/g, '') || '';
+};
+
 export const formatIssuerShort = issuer => {
   const raw = String(issuer || '').trim();
   if (!raw) return 'Not yet checked';
-  const cnMatch = raw.match(/(?:^|,\s*)CN=([^,]+)/i);
-  const orgMatch = raw.match(/(?:^|,\s*)O=([^,]+)/i);
-  if (orgMatch && orgMatch[1]) {
-    const org = orgMatch[1].trim().replace(/^["']|["']$/g, '');
-    if (cnMatch && cnMatch[1] && /^R\d+$/i.test(cnMatch[1].trim())) {
-      return `${org} ${cnMatch[1].trim()}`;
-    }
-    return org;
+  const cn = parseDnField(raw, 'CN');
+  const org = parseDnField(raw, 'O');
+  if (org && cn && cn.toLowerCase() !== org.toLowerCase()) {
+    return /^R\d+$/i.test(cn) ? `${org} ${cn}` : `${cn} (${org})`;
   }
-  if (cnMatch && cnMatch[1]) {
-    return cnMatch[1].trim().replace(/^["']|["']$/g, '');
-  }
+  if (org) return org;
+  if (cn) return cn;
   return raw.length > 40 ? `${raw.slice(0, 37)}…` : raw;
+};
+
+export const formatReadableDn = dn => {
+  const raw = String(dn || '').trim();
+  if (!raw) return 'Not recorded';
+  const cn = parseDnField(raw, 'CN');
+  const org = parseDnField(raw, 'O');
+  if (cn && org && cn.toLowerCase() !== org.toLowerCase()) return `${cn} (${org})`;
+  if (cn) return cn;
+  if (org) return org;
+  return raw.length > 48 ? `${raw.slice(0, 45)}…` : raw;
+};
+
+export const plainEnglishSslError = cert => {
+  const cat = String(cert?.failureCategory || cert?.analysisStatus || '').toLowerCase();
+  const err = String(cert?.errorReason || '').toLowerCase();
+  if (cat === 'expired' || cert?.certificateStatus === 'expired' || (typeof cert?.daysRemaining === 'number' && cert.daysRemaining < 0) || /\bexpired\b/.test(err)) {
+    return 'This certificate has expired, so browsers will show a security warning.';
+  }
+  if (cat === 'not_yet_valid' || /not yet valid|notyetvalid/.test(err)) {
+    return 'This certificate is not yet valid, so browsers will show a security warning.';
+  }
+  if (cat === 'hostname_mismatch' || cert?.hostnameMatch === false || /altname|hostname|mismatch/.test(err)) {
+    return 'This certificate does not match this domain name, so browsers will show a security warning.';
+  }
+  if (cat === 'self_signed' || cert?.isSelfSigned === true || /depth_zero_self_signed|self[- ]signed certificate$/.test(err)) {
+    return 'This certificate is self-signed, so browsers will show a security warning.';
+  }
+  if (cat === 'untrusted_root' || /unable_to_get_issuer|unable_to_verify_leaf|self_signed_cert_in_chain/.test(err)) {
+    return 'This certificate is issued by an untrusted root authority, so browsers will show a security warning.';
+  }
+  return 'The certificate chain could not be verified, so browsers will show a security warning.';
 };
 
 export const formatSslExpiration = monitor => {
@@ -224,6 +257,7 @@ export const normalizeSslCert = ({ monitor = null, sslCheck = null, hostname = n
       fingerprintSha256: sslCheck.fingerprintSha256 || null,
       certificateStatus: sslCheck.certificateStatus || null,
       analysisStatus: sslCheck.analysisStatus || null,
+      failureCategory: sslCheck.failureCategory || null,
       errorReason: sslCheck.trustError || sslCheck.error || null,
     };
   }
@@ -250,6 +284,7 @@ export const normalizeSslCert = ({ monitor = null, sslCheck = null, hostname = n
       fingerprintSha256: monitor.lastFingerprintSha256 || null,
       certificateStatus: monitor.lastCertificateStatus || null,
       analysisStatus: monitor.lastAnalysisStatus || null,
+      failureCategory: monitor.lastFailureCategory || null,
       errorReason: monitor.lastErrorReason || null,
     };
   }
@@ -437,27 +472,29 @@ export const buildSslVerdict = ({ cert, lastCheckText = null } = {}) => {
       grade,
       tone: 'bad',
       headline: `Hostname mismatch for ${cert.hostname || 'this domain'}`,
-      explanation: cert.errorReason || `The certificate does not list ${cert.hostname || 'this hostname'} in its Subject Alternative Names.`,
+      explanation: plainEnglishSslError(cert),
       chips,
     };
   }
 
   if (grade.value === 'F') {
-    const isExpired = cert.certificateStatus === 'expired' || cert.analysisStatus === 'expired' || (days != null && days < 0);
+    const isExpired = cert.certificateStatus === 'expired' || cert.analysisStatus === 'expired' || cert.failureCategory === 'expired' || (days != null && days < 0);
     const headline = isExpired
       ? (days != null && days < 0
         ? `Certificate expired ${Math.abs(days)} day${Math.abs(days) === 1 ? '' : 's'} ago`
         : 'Certificate has expired')
-      : cert.isSelfSigned || cert.analysisStatus === 'self_signed'
+      : cert.isSelfSigned || cert.analysisStatus === 'self_signed' || cert.failureCategory === 'self_signed'
         ? 'Self-signed certificate — not trusted by browsers'
-        : cert.chainTrusted === false || cert.analysisStatus === 'untrusted_chain'
-          ? 'Certificate chain is not trusted'
-          : 'Certificate is not trusted';
+        : cert.failureCategory === 'untrusted_root'
+          ? 'Untrusted root certificate'
+          : cert.chainTrusted === false || cert.analysisStatus === 'untrusted_chain'
+            ? 'Certificate chain is not trusted'
+            : 'Certificate is not trusted';
     return {
       grade,
       tone: 'bad',
       headline,
-      explanation: cert.errorReason || grade.reason,
+      explanation: plainEnglishSslError(cert),
       chips,
     };
   }
@@ -525,7 +562,6 @@ export const buildSslChecks = (cert, { storeLabel = "Android's certificate store
       id: 'trusted',
       label: `Trusted by ${storeLabel}`,
       status: trustedStatus,
-      detail: trustedStatus === 'fail' ? (cert.errorReason || 'The TLS handshake rejected the certificate.') : undefined,
       recommendation: trustedStatus === 'fail' ? 'Install a certificate issued by a publicly trusted Certificate Authority.' : undefined,
     },
     {

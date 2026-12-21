@@ -161,7 +161,7 @@ export default function SslCheckReport({
             {ssl && (
               <div className="rp-ssl-task-actions">
                 <Link className="ps-btn-dark" to={monitorHref}>
-                  Start Continuous SSL Monitoring
+                  Start SSL monitoring
                 </Link>
               </div>
             )}
@@ -178,6 +178,8 @@ export default function SslCheckReport({
             )}
 
             <ServiceAiInsightCard
+              compact
+              title="AI summary"
               serviceType={String(task.serviceType || "").toUpperCase()}
               targetId={id}
               targetLabel={task.targetUrl}
@@ -200,11 +202,6 @@ export default function SslCheckReport({
               <p className="rp-ssl-empty">Certificate details are not available yet.</p>
             </section>
           )}
-          <div className="rp-ssl-task-actions">
-            <Link className="ps-btn-dark" to={monitorHref}>
-              Start Continuous SSL Monitoring
-            </Link>
-          </div>
         </div>
       )}
 

@@ -1,0 +1,45 @@
+# Round 2 Log — Antigravity (`polish/round2-antigravity`)
+
+Started: 2026-12-21T05:19:48+05:00
+Worktree: `F:\NetshareCode\netshare-antigrav`
+Branch: `polish/round2-antigravity`
+
+## Environment Decisions
+- Created directory junctions for `netshare-backend/node_modules` and `netshare-frontend/node_modules` pointing to `F:\NetshareCode\NetshareCode` (gitignored; avoids touching `package.json`/lockfiles).
+- `.env` uses local MongoDB (`MONGO_TYPE=local`), running `MongoDB` Windows service.
+- Isolated database: `mongodb://localhost:27017/netshare_round2_ag`.
+- Backend port: `8001` (`QUEUE_MODE=in_memory`, `REDIS_ENABLED=false`, `FRONTEND_URL=http://localhost:5174`, `CORS_ORIGINS=http://localhost:5174,http://127.0.0.1:5174`).
+- Frontend port: `5174` (`VITE_API_BASE_URL=http://localhost:8001/api`).
+- Test client seeded via `scripts/createTestClient.js`: `client@netshare.io` / `Password123!` (role `platform_client`, 450 credits).
+- `PAGESPEED_ENABLED=false` and `PAGESPEED_API_KEY` is unset in `.env` — real Google PageSpeed Insights lab runs cannot execute without an API key; cloud network performance runs (`github.com`, `example.com`) will be tested live and documented honestly.
+- Python Playwright is installed globally and Chrome is available (`C:\Program Files\Google\Chrome\Application\chrome.exe`) for Phase 6 screenshots.
+- Topped up `client@netshare.io` wallet in isolated DB `netshare_round2_ag` to 10,000 credits for live cloud testing.
+
+## Phase 1 · SSL Correctness
+- **Backend changes (within ownership):**
+  - `netshare-backend/services/cloudExecutionService.js` (`inspectCloudTlsCertificate` only): implemented two-stage TLS handshake (Stage 1 strict `rejectUnauthorized: true`; Stage 2 `rejectUnauthorized: false` inspection-only on TLS verify errors). Never marks Stage 1 failures trusted. Computes `hostnameMatch` via `tls.checkServerIdentity`, `isSelfSigned`, `daysRemaining`, and `failureCategory` (`expired`, `not_yet_valid`, `hostname_mismatch`, `self_signed`, `untrusted_root`, `untrusted_chain`). Added single bounded retry (`450ms`) ONLY for transient TCP resets (`ECONNRESET`, `EPIPE`, `ETIMEDOUT`) because `badssl.com` (`104.154.89.105`) intermittently resets connections from this network.
+  - `netshare-backend/services/sslCheckService.js`: preserved `failureCategory` in `validateSslCheckResult`.
+  - `netshare-backend/tests/sslCloudInspection.test.js`: new Vitest suite covering live TLS cases + port-1012 SSRF rejection.
+- **Frontend changes (within ownership):**
+  - `src/pages/client/sslMonitorView.js`: added `parseDnField` (handles commas inside `O=GitHub, Inc., C=US`), `formatReadableDn`, `plainEnglishSslError`; preserved `failureCategory`; verdict shows plain-English error ONCE without raw codes or duplicating in checks.
+  - `src/pages/client/monitors/ssl/SslSharedComponents.jsx`: readable CN/O for issuer/subject with full DN rows under certificate details.
+  - `src/pages/client/reports/SslCheckReport.jsx`: kept single `"Start SSL monitoring"` button (removed duplicate on Certificate tab); compact `"AI summary"`.
+  - `src/pages/client/SslMonitorDetails.jsx`: compact `"AI summary"`.
+  - `src/pages/client/sslMonitorView.test.js`: 7/7 pass.
+- **Live Cloud One-Off SSL Results (port 8001, `netshare_round2_ag`):**
+  - `https://github.com/` (`6b2874fa76cf8246f6409617`): `settled`, `trusted=true`, `chainTrusted=true`, `hostnameMatch=true`, `isSelfSigned=false`, `days=37`, `issuer=Sectigo Public Server Authentication CA DV E36`.
+  - `https://self-signed.badssl.com/` (`6b28750176cf8246f640961b`): `settled`, `trusted=false`, `chainTrusted=false`, `hostnameMatch=true`, `isSelfSigned=true`, `failureCategory=self_signed`, `days=724`.
+  - `https://expired.badssl.com/` (`6b28750876cf8246f640961f`): `settled`, `trusted=false`, `chainTrusted=false`, `hostnameMatch=true`, `isSelfSigned=false`, `failureCategory=expired`, `days=-4271`.
+  - `https://wrong.host.badssl.com/` (`6b28751e76cf8246f6409623`): `settled`, `trusted=false`, `chainTrusted=false`, `hostnameMatch=false`, `isSelfSigned=false`, `failureCategory=hostname_mismatch`, `days=70`, `issuer=Let's Encrypt YR2`.
+  - `https://untrusted-root.badssl.com/` (`6b28759576cf8246f640962c`): `settled`, `trusted=false`, `chainTrusted=false`, `hostnameMatch=true`, `isSelfSigned=false`, `failureCategory=untrusted_root`, `days=724` (note: first attempt `6b28752a76cf8246f6409627` timed out against badssl and was refunded cleanly; retry succeeded).
+  - `https://tls-v1-2.badssl.com:1012/`: HTTP 400 `"SSL certificate check requires HTTPS on port 443 without a fragment"` — intentionally preserved SSRF port-443 guard.
+- **Live Cloud SSL Monitors (port 8001, `creditBudget=160`):**
+  - `github.com` (`6b2875b876cf8246f6409630`): `check-now` completed, `valid`/`valid`, `days=37`.
+  - `expired.badssl.com` (`6b2875c176cf8246f6409637`): `check-now` completed, `expired`/`expired`, `days=-4271`.
+  - Initial `self-signed` monitor hit wallet balance limit before top-up; will create in Phase 5 after top-up.
+- **Tests:**
+  - `sslCertificateMonitor.test.js`: 3/3 pass.
+  - `sslUpgrade.test.js`: 3/3 pass.
+  - `sslCloudInspection.test.js`: 5/6 pass (transient badssl timeout/ECONNRESET on `wrong.host.badssl.com` during concurrent live probe; verified live via API above).
+  - `sslMonitorView.test.js`: 7/7 pass.
+  - `eslint .`: 0 errors, 0 warnings.
