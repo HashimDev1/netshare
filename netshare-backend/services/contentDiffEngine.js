@@ -31,9 +31,11 @@ const BLOCKS = new Set(('address article aside blockquote body button caption ce
   + 'figure footer form h1 h2 h3 h4 h5 h6 header hr html legend li main nav ol p pre section summary table tbody td tfoot th thead tr ul').split(' '));
 const HEADING = /^h[1-6]$/;
 
+const TRACKING_PARAM = /([?&])(?:utm_[a-z0-9_]+|fbclid|gclid|yclid|mc_cid|mc_eid|_ga|sessionid|jsessionid|phpsessid|nonce|_t|_ts|cachebust)=[^&\s#]*/gi;
+
 const stripTracking = (text) => text
-  .replace(/([?&])(utm_[a-z0-9_]+|fbclid|gclid|yclid|mc_cid|mc_eid|_ga|sessionid|jsessionid|phpsessid|nonce|_t|_ts|cachebust)=[^&\s#]*/gi, '$1')
-  .replace(/[?&]+(?=\s|$|#)/g, '')
+  // Only words that carry URL parameters are cleaned, so a question keeps its question mark.
+  .replace(/\S*[?&][\w.-]+=\S*/g, (word) => word.replace(TRACKING_PARAM, '$1').replace(/([?&])&+/g, '$1').replace(/[?&]+(?=$|#)/g, ''))
   .replace(/\bnonce=[a-zA-Z0-9_-]{8,}\b/gi, '')
   .replace(/\b(?:session|request|trace)[_-]?id[:=\s]+[a-zA-Z0-9-]{8,}\b/gi, '');
 

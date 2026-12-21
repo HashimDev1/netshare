@@ -23,6 +23,11 @@ describe('page text', () => {
     expect(pageToLines('<table><tr><td>Pro</td><td>$29</td></tr></table>')).toEqual(['Pro · $29']);
   });
 
+  it('keeps question marks and removes only tracking parameters', () => {
+    expect(pageToLines('<p>What are your predictions for 2027?</p><p>A unified theory? (2010)</p>')).toEqual(['What are your predictions for 2027?', 'A unified theory? (2010)']);
+    expect(pageToLines('<p>See https://a.com/x?utm_source=n&amp;id=5 and /y?fbclid=1</p>')).toEqual(['See https://a.com/x?id=5 and /y']);
+  });
+
   it('is stable when stored text is read again', () => {
     const text = normalizeComparableText(pricing());
     expect(normalizeComparableText(text)).toBe(text);
