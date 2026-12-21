@@ -15,6 +15,7 @@ const PATHS = { uptime: "uptime-monitors", content_change: "content-monitors", e
 const SERVICE = { uptime: "Uptime", content_change: "Content change", ecommerce: "E-commerce" };
 
 export const monitorPath = (kind, id) => `/client/${PATHS[kind]}/${id}`;
+export const incidentPath = (monitorId, sequence) => `/client/uptime-monitors/${monitorId}/incidents/${sequence}`;
 
 export function shortUrl(url) {
   try {
@@ -88,13 +89,14 @@ const placesText = (places) => {
 export function hostReport(item, now = Date.now()) {
   const { facts } = item;
   const times = [["DNS", facts.stepTimes?.address], ["connect", facts.stepTimes?.connect], ["TLS", /^https:/i.test(item.url) ? facts.stepTimes?.secure : null]].filter(([, ms]) => isNum(ms)).map(([label, ms]) => `${label} ${Math.round(ms)} ms`);
-  const failed = facts.httpStatus != null ? `The server answers with HTTP ${facts.httpStatus}${facts.expectedStatusCode ? ` instead of ${facts.expectedStatusCode}` : ""}.` : `No answer from the server. ${outageHelp(facts).cause}`;
+  const failed = facts.httpStatus != null ? `The server ${item.endedAt ? "answered" : "answers"} with HTTP ${facts.httpStatus}${facts.expectedStatusCode ? ` instead of ${facts.expectedStatusCode}` : ""}.` : `No answer from the server. ${outageHelp(facts).cause}`;
   return [
-    "Hello,", "", `Our page has a problem: ${item.url}`, "", failed,
+    "Hello,", "", `Our page ${item.endedAt ? "had" : "has"} a problem: ${item.url}`, "", failed,
     `First seen: ${new Date(item.since).toUTCString()} (${span(now - timeOf(item.since))} ago)`,
+    ...(item.endedAt ? [`Working again: ${new Date(item.endedAt).toUTCString()} (after ${span(timeOf(item.endedAt) - timeOf(item.since))})`] : []),
     `Failed checks in a row: ${facts.checksInRow}`,
     `Checked from: ${[...new Set(facts.places.filter((p) => p.state === "down").map((p) => p.label))].join(", ")}`,
-    ...(times.length ? [`Measured times: ${times.join(", ")}`] : []), "", "Please check the server. Thank you.",
+    ...(times.length ? [`Measured times: ${times.join(", ")}`] : []), "", item.endedAt ? "Please tell us what caused this. Thank you." : "Please check the server. Thank you.",
   ].join("\n");
 }
 

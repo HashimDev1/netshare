@@ -199,7 +199,8 @@ export const decideMonitorItem = async ({ clientId, itemId, action, until = null
     if (!Number.isFinite(hideUntil) || hideUntil <= now || hideUntil > now + MAX_LATER_MS) throw fail('Choose a time within the next 7 days', 400);
   }
   const { board } = await loadBoard(clientId, now);
-  const item = board.open.find(entry => entry.id === id);
+  // Monitors of one address share an item, which can be named by any of them.
+  const item = board.open.find(entry => entry.id === id || (id && entry.topics.some(({ topic }) => topic === id)));
   if (!item) throw fail('This item is not on your list any more', 404);
 
   const { failedAgainAt, ...snapshot } = publicItem(item);
@@ -207,7 +208,7 @@ export const decideMonitorItem = async ({ clientId, itemId, action, until = null
   await MonitorDecision.bulkWrite(item.topics.map(({ topic, sequence }) => ({
     updateOne: {
       filter: { clientId, topic },
-      update: { $set: { sequence, itemId: id, state: action, until: hideUntil ? new Date(hideUntil) : null, decidedAt, item: snapshot } },
+      update: { $set: { sequence, itemId: item.id, state: action, until: hideUntil ? new Date(hideUntil) : null, decidedAt, item: snapshot } },
       upsert: true,
     },
   })));

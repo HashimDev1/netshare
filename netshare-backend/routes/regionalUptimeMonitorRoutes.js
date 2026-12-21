@@ -3,7 +3,7 @@ import { protect } from '../middleware/authMiddleware.js';
 import { allowRoles } from '../middleware/roleMiddleware.js';
 import {
   createMonitor, listMonitors, getMonitor, pauseMonitor, resumeMonitor, cancelMonitor,
-  checkNowMonitor, updateAlertPreferences, exportMonitorReport,
+  checkNowMonitor, getIncident, updateAlertPreferences, exportMonitorReport,
   createProject, listProjects, getProject, deleteProject,
 } from '../controllers/regionalUptimeMonitorController.js';
 
@@ -16,6 +16,7 @@ router.delete('/projects/:projectId', deleteProject);
 router.post('/', createMonitor);
 router.get('/', listMonitors);
 router.get('/:id', getMonitor);
+router.get('/:id/incidents/:sequence', getIncident);
 router.post('/:id/check-now', checkNowMonitor);
 router.put('/:id/alerts', updateAlertPreferences);
 router.get('/:id/report', exportMonitorReport);

@@ -1,0 +1,59 @@
+/*
+ * One outage (pages/client/incident/*). Class prefix: in-.
+ * It shares the parts and the tone colours of the "Needs you" page (ny-). Facts sit beside the story, split by hairlines, not cards.
+ */
+.in.ny { display: flex; flex-direction: column; background: var(--ps-card-bg); }
+.in-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 26px clamp(20px, 4vw, 56px) 48px; }
+.in-back { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; margin-bottom: 14px; color: var(--ps-text-secondary); font-size: 13.5px; font-weight: 600; text-decoration: none; }
+.in-back:hover { color: var(--ps-text-primary); }
+.in-page { display: grid; grid-template-columns: minmax(0, 760px) minmax(260px, 340px); justify-content: space-between; gap: 48px clamp(32px, 5vw, 88px); max-width: 1240px; }
+.in-main { min-width: 0; }
+.in-main h1 { margin: 14px 0 0; font-size: clamp(23px, 2.3vw, 31px); font-weight: 700; line-height: 1.22; letter-spacing: -0.024em; text-wrap: balance; overflow-wrap: anywhere; }
+.in .ny-actions { padding-inline: clamp(20px, 4vw, 56px); }
+.in-next { margin-left: auto !important; color: var(--ps-text-secondary); }
+
+.in .ny-recent i { max-width: none; }
+
+/* ── Story ── */
+.ny-do .in-story { gap: 0; padding: 0; list-style: none; }
+.in-story li { position: relative; display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 34px; padding-bottom: 18px; }
+.in-story li::before { content: ""; position: absolute; left: 139px; top: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--ny-tone); }
+.in-story li:not(:last-child)::after { content: ""; position: absolute; left: 143px; top: 22px; bottom: -1px; width: 1px; background: var(--ps-card-border); }
+.in-story time { font-size: 13px; line-height: 23px; color: var(--ps-text-secondary); font-variant-numeric: tabular-nums; }
+.ny-do .in-story p { margin: 0; font-size: 14.5px; line-height: 1.55; color: var(--ps-text-secondary); overflow-wrap: anywhere; }
+.in-story b { display: block; font-weight: 600; color: var(--ps-text-primary); }
+
+/* ── Facts ── */
+.in-side { min-width: 0; font-size: 14.5px; font-variant-numeric: tabular-nums; }
+.in-side dl { display: grid; gap: 16px; margin: 0; }
+.in-side dt { font-size: 13px; color: var(--ps-text-secondary); }
+.in-side dd { margin: 2px 0 0; font-weight: 600; line-height: 1.45; }
+.in-side small { display: block; margin-top: 3px; font-size: 13px; font-weight: 400; line-height: 1.5; color: var(--ps-text-secondary); }
+.in-side section { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--ps-border-subtle); }
+.in-side h2 { margin: 0 0 12px; font-size: 14px; font-weight: 700; }
+.in-side ul { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.in-places li { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 10px; }
+.in-places i { width: 9px; height: 9px; margin-top: 6px; border-radius: 50%; background: var(--ny-tone); }
+.in-places b { font-weight: 600; overflow-wrap: anywhere; }
+.in-places span { max-width: 180px; text-align: right; }
+.in-places + small { margin-top: 12px; }
+.in-others a { font-weight: 600; color: var(--ps-text-primary); text-decoration: none; }
+.in-others a:hover { text-decoration: underline; }
+.in-cost { margin: 0 0 14px; line-height: 1.45; }
+.in-cost strong { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+.in-side label { display: grid; gap: 6px; font-size: 13px; color: var(--ps-text-secondary); }
+.in-side input { box-sizing: border-box; width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--ps-card-border); border-radius: 10px; background: var(--ps-card-bg); color: var(--ps-text-primary); font: inherit; font-size: 15px; }
+.in-side input:focus-visible { outline: 2px solid var(--ps-cyan); outline-offset: 1px; }
+
+@media (max-width: 1099px) {
+  .in-page { grid-template-columns: minmax(0, 760px); justify-content: start; }
+  .in-side dl { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); padding-top: 24px; border-top: 1px solid var(--ps-border-subtle); }
+}
+@media (max-width: 600px) {
+  .in-scroll { padding-top: 14px; }
+  .in-back { min-height: 44px; margin-bottom: 4px; }
+  .in-story li { display: block; padding-left: 24px; }
+  .in-story li::before { left: 0; }
+  .in-story li:not(:last-child)::after { left: 4px; }
+  .in-next { display: none !important; }
+}

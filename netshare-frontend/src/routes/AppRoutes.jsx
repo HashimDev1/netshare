@@ -10,6 +10,7 @@ import ResetPassword from "../pages/auth/ResetPassword";
 
 import ClientDashboard from "../pages/client/ClientDashboard";
 import NeedsYou from "../pages/client/needsYou/NeedsYou";
+import UptimeIncident from "../pages/client/incident/UptimeIncident";
 import NetworkAvailability from "../pages/client/NetworkAvailability";
 import SubmitTask from "../pages/client/SubmitTask";
 import MyTasks from "../pages/client/MyTasks";
@@ -154,6 +155,7 @@ function AppRoutes() {
         }
       />
 
+      <Route path="/client/uptime-monitors/:id/incidents/:sequence" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><UptimeIncident /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/needs-you" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><NeedsYou /></RoleRoute></ProtectedRoute>} />
 
       <Route

@@ -4,28 +4,28 @@ import { redline } from "../live/liveInsights";
 import { clock } from "../live/format";
 import { coverageRow, formatMs, monitorPath, money, restartPath, visitSteps } from "./decisionView";
 
-const STEP_WORD = { done: "OK", failed: "Fails here", not_reached: "Not reached" };
+const STEP_WORD = { done: "OK", failed: "Fails here", failed_before: "Failed here", not_reached: "Not reached" };
 const STATE_WORD = { up: "Works", slow: "Slow", down: "Fails" };
 
-function Visit({ item }) {
+export function Visit({ item }) {
   return (
     <ol className="ny-visit" aria-label="Steps of the last visit">
       {visitSteps(item).map((step) => (
         <li key={step.key} className={`is-${step.state}`}>
           <i aria-hidden="true">{step.state === "done" ? <Check size={13} strokeWidth={3} /> : step.state === "failed" ? <X size={13} strokeWidth={3} /> : null}</i>
           <b>{step.label}</b>
-          <span>{step.ms != null ? formatMs(step.ms) : STEP_WORD[step.state]}</span>
+          <span>{step.ms != null ? formatMs(step.ms) : STEP_WORD[step.state === "failed" && item.endedAt ? "failed_before" : step.state]}</span>
         </li>
       ))}
     </ol>
   );
 }
 
-function Recent({ runs }) {
+export function Recent({ runs, intro = "Last " }) {
   if (runs.length < 2) return null;
   const bad = runs.filter((run) => run.state === "down").length;
   const slow = runs.filter((run) => run.state === "slow").length;
-  const summary = [`Last ${runs.length} checks`, bad && `${bad} failed`, slow && `${slow} slow`].filter(Boolean).join(", ");
+  const summary = [`${intro}${runs.length} checks`, bad && `${bad} failed`, slow && `${slow} slow`].filter(Boolean).join(", ");
   return (
     <figure className="ny-recent">
       <div role="img" aria-label={summary}>{runs.map((run, index) => <i key={index} className={`is-${run.state}`} title={`${clock(run.at)}: ${STATE_WORD[run.state]}`} />)}</div>
