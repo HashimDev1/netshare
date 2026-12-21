@@ -91,3 +91,21 @@ Branch: `polish/round2-antigravity`
     - `https://example.com` & `https://reactnative.dev`: HTTP 400 `"Execution mode 'cloud' is not supported for 'BROWSER_PAGE_INSPECT'."` (Android WebView-only service; documented honestly in `REQUESTS-antigravity.md`).
 - **Fixes (within ownership):**
   - `src/pages/client/accessibilityRules.js`: added missing WCAG mappings observed live on W3C BAD pages (`landmark-nav-present`, `semantic-structure`, `image-alt-empty-review`).
+  - Tests: `accessibilityResultView.test.js`, `localizationReport.test.js`, `browserPageInspectView.test.js` 9/9 pass; ESLint 0 errors.
+  - Committed as `14c1d4a`.
+
+## Phase 5 · Uptime & SSL Dashboards (List Pages)
+- **Live Cloud Monitors Created (port 8001, `netshare_round2_ag`):**
+  - **SSL Monitors (CertView dashboard):**
+    - `github.com` (`6b2875b876cf8246f6409630`): `valid`, 37 days left, `Sectigo Public Server Authentication CA DV E36`.
+    - `expired.badssl.com` (`6b2875c176cf8246f6409637`): `expired`, -4271 days left.
+    - `self-signed.badssl.com` (`6b28775e76cf8246f6409684`): `self_signed`, 724 days left (untrusted).
+  - **Uptime Monitors (Better Stack dashboard):**
+    - `https://httpbingo.org/status/200` (`6b28773a76cf8246f6409668`)
+    - `https://httpbingo.org/status/503` (`6b28774476cf8246f640966f`)
+    - `https://httpbingo.org/delay/3` (`6b28774d76cf8246f6409676`)
+    - `https://api.github.com/zen` (`6b28775576cf8246f640967d`)
+    - All 4 returned `measurement_failed` — `"Cloud performance testing is disabled on this server (PAGESPEED_ENABLED=false). No measurement was made."` Logged honestly in `REQUESTS-antigravity.md`.
+- **Changes (within ownership):**
+  - `src/pages/client/UptimeMonitors.jsx` + `UptimeMonitors.css`: Better Stack / UptimeRobot style dashboard using `--ps-*` tokens (light & dark): status dot, name/URL/region/interval, 24h & 7d uptime % (via `computeWindowUptime` with real run window ms; shows `—` when < 2 checks), compact `StatusStrip` from real run history, response time, last issue sentence, quick Check now / Pause / Actions.
+  - `src/pages/client/SslMonitors.jsx`: CertView style dashboard with `gradeCertificate()` badge, urgency-colored days-left progress bar, readable issuer, expiry date, last check, and default sort by soonest expiry.
