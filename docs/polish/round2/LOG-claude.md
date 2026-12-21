@@ -53,3 +53,33 @@ Decisions made while working unattended, newest phase last.
   logged when the cloud executor loads. Redirects from other sites to the local host stay blocked.
 - Not changed, but worth knowing: with the existing `ALLOW_LOCALHOST_TESTING=true`, the backend already opens any
   port on `127.0.0.1` outside production. The new setting is stricter and does not depend on it.
+
+## Phase 4: live e-commerce tests
+
+- Test account, local database only: `client@netshare.io`, password as in `scripts/createTestClient.js`. Its wallet was
+  set to 20,000 credits directly in that database, because 13 monitors need more than the seeded 450.
+- Added three edge cases to the brief: a wrong currency, a currency left open, and a page that does not exist.
+- Alerts name the seller, because several sellers of one product share a title.
+
+## Phase 5: live content change tests
+
+- The old diff read nested table cells as one line and paired lines by position. It is replaced by
+  `services/contentDiffEngine.js`. The stored text format changed, so monitors have a `normalizerVersion`. The first
+  check of an existing monitor after this update becomes its new reference and says so. It does not report a rewrite.
+- Dates, relative times, activity counters ("123 points") and moved lines are noise. With high sensitivity they are reported.
+- A single reworded sentence is low importance, unless it contains a watched keyword.
+
+## Phase 6: dashboards
+
+- "High importance" and "Failed checks" count the last 24 hours, like the "Changes" tile.
+- The e-commerce list shows price and stock in one column. Eight separate columns did not fit at 1440px.
+- The nested comparison panel under a selected project was removed. The rows now show position and gap, and the
+  Sellers tab has the full comparison.
+- The create form now tracks stock by default ("auto"). It was off unless the client typed a selector.
+- `ContentChangeMonitors.css` was not imported by any page, so its old rules were replaced.
+
+## Phase 7: detail pages
+
+- The content Evidence tab no longer uses `monitors/MonitorEvidence.jsx`. That file belongs to several services,
+  is not in this branch's file list, and its check titles are almost invisible in light mode.
+- Prices that are no longer current are left out of the price position. The tracked listing itself always stays visible.
