@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio';
 import EcommerceMonitor from '../models/EcommerceMonitor.js';
 import CollectedDocument from '../models/CollectedDocument.js';
 import ResearchProject from '../models/ResearchProject.js';
+import { isSameProductName } from './productNameService.js';
 
 export const CONDITION_VALUES = Object.freeze(['new', 'used', 'refurbished', 'open_box', 'unknown']);
 export const MATCH_STATUS_VALUES = Object.freeze(['verified', 'probable', 'unconfirmed', 'different']);
@@ -295,8 +296,11 @@ const extractCapacityTokens = (value) => {
   return new Set((matches || []).map(x => x.replace(/\s+/g, '')));
 };
 
+const COLOUR = /\b(?:black|white|blue|navy|green|pink|red|gr[ae]y|silver|gold|purple|beige|brown|orange|yellow|midnight|starlight|graphite|cream|dark|light|matte|colou?r)\b/g;
+
+/** The colour of the listed variant doesn't make it another product: shops list the same one in several colours. */
 export const normalizeVariantKey = (variant, title = '') => {
-  const v = String(variant || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const v = String(variant || '').toLowerCase().replace(COLOUR, ' ').replace(/^[\s,/&|-]+|[\s,/&|-]+$/g, '').replace(/\s+/g, ' ');
   if (v) return v.slice(0, 80);
   const caps = [...extractCapacityTokens(title)].sort();
   return caps.length > 0 ? caps.join('+') : 'default';
@@ -389,11 +393,13 @@ export const evaluateListingMatch = (reference, candidate) => {
     };
   }
 
+  const sameName = isSameProductName(reference?.extractedTitle || reference?.productName, candidate?.extractedTitle || candidate?.productName);
   const refBrand = reference?.brand ? String(reference.brand).trim().toLowerCase() : null;
   const candBrand = candidate?.brand ? String(candidate.brand).trim().toLowerCase() : null;
   if (refBrand && candBrand) {
     evidence.brandMatch = refBrand === candBrand || refBrand.includes(candBrand) || candBrand.includes(refBrand);
-    if (!evidence.brandMatch) {
+    // Many shops put their own name in the brand field, so two different brands only count when the titles differ too.
+    if (!evidence.brandMatch && !sameName) {
       return {
         matchStatus: 'different',
         confidence: 12,
@@ -425,6 +431,10 @@ export const evaluateListingMatch = (reference, candidate) => {
       reason: `Matched by identical model (${reference.model}) and compatible variant.`,
       evidence,
     };
+  }
+
+  if (sameName) {
+    return { matchStatus: 'probable', confidence: 80, reason: 'Both titles name the same product and model.', evidence };
   }
 
   if (evidence.brandMatch === true && evidence.titleSimilarity >= 0.45) {
@@ -558,7 +568,7 @@ export const buildPriceComparisonGroups = (monitors = [], { excludeStale = true,
         extractedTitle: item.extractedTitle || item.productName,
         productUrl: item.productUrl,
         websiteDomain: item.websiteDomain,
-        seller: item.seller || item.websiteDomain || 'Unknown Seller',
+        seller: item.seller || item.websiteDomain?.replace(/^www\./, '') || 'Unknown Seller',
         brand: item.brand || null,
         model: item.model || null,
         variant: item.variant || null,

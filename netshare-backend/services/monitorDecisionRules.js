@@ -7,6 +7,7 @@
 import { deriveRunOutcome } from './regionalUptimeMonitorService.js';
 import { describeMonitorFailure } from './monitorFailureReasons.js';
 import { buildPriceComparisonGroups } from './ecommerceIdentityService.js';
+import { withSharedProductNames } from './productNameService.js';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -197,7 +198,7 @@ const moveOf = observation => {
  * Delivered prices are used only when every shop with a recent price states one. `fee` is then the delivery part of `price`.
  */
 export const productShops = (monitor, monitors, now) => {
-  const siblings = monitors.filter(other => String(other.projectId || '') === String(monitor.projectId || '')).sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt));
+  const siblings = withSharedProductNames(monitors).sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt));
   const group = buildPriceComparisonGroups(siblings, { excludeStale: true, now: new Date(now) }).find(entry => entry.listings.some(listing => listing.monitorId === String(monitor._id)));
   const isThis = listing => listing.monitorId === String(monitor._id);
   const newest = new Map();
