@@ -58,3 +58,18 @@ Branch: `polish/round2-antigravity`
   - `https://example.com` (`6b2876f576cf8246f6409644`, network profile `6b28771376cf8246f640964e`): `failed` — same honest message.
   - Logged in `REQUESTS-antigravity.md` (out-of-ownership backend gating).
 - **Tests:** `performanceReport.test.js` + `performanceTaskReport.test.js` 20/20 pass.
+  - Committed as `956a239`.
+
+## Phase 3 · Public Data Fetch
+- **Root cause found:** `buildFetchDatasets` only checked `cards` built from `<a href><div><h2>` wrappers, so semantic `<article>` blog posts, `<article class="product_pod">` books, and Schema.org `Product` cards returned **0 detected items** on all 3 real test pages.
+- **Changes (within ownership):**
+  - `src/pages/client/readerHtmlParser.js`: added `extractRepeatingItemsFromHtml()` reusing the existing AST parser (`buildHtmlTree`/`findElements`/`collectPlainText`/`pickImageUrl`/`resolveSafeHttpUrl`). Detects semantic `<article>` posts/products, Schema.org `Product` items, and repeating card containers without inventing fields; returns only columns with real extracted data.
+  - `src/pages/client/publicDataFetchView.js`: wired `extractRepeatingItemsFromHtml` into `buildFetchDatasets` and added `plainEnglishFetchFailure()`.
+  - `src/pages/client/reports/PublicFetchReport.jsx`: displays plain-English failure banner on HTTP errors / failed fetches with no empty tables, and renders `Image` column safely as `"View image"` links.
+  - `src/pages/client/reports/PublicFetchReport.css`: capped reader images (`max-height: 360px`, centered) and author avatars (`64x64`, circular).
+- **Live Cloud Results (port 8001, `netshare_round2_ag`):**
+  - `https://reactnative.dev/blog` (`6b28771776cf8246f6409653`): HTTP 200, 189,517 B → **10 Detected posts** (`Title`, `Meta`, `Excerpt`, `Link`, `Image`).
+  - `https://books.toscrape.com/` (`6b28771d76cf8246f6409657`): HTTP 200, 51,294 B → **20 Detected products** (`Title`, `Price`, `Meta`, `Link`, `Image`).
+  - `https://webscraper.io/test-sites/e-commerce/allinone` (`6b28772476cf8246f640965b`): HTTP 200, 31,480 B → **3 Detected products** (`Title`, `Price`, `Excerpt`, `Link`, `Image`).
+  - `https://api.github.com/repos/facebook/react-native` (`6b28772a76cf8246f640965f`): HTTP 200, 6,302 B JSON.
+  - `https://httpbingo.org/status/500` (`6b28773176cf8246f6409663`): `failed`, HTTP 500 → plain-English server error banner, zero empty tables.
