@@ -42,7 +42,10 @@ import { runTransaction } from '../lib/mongoTransaction.js';
 import config from '../config/env.js';
 import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
-import { notifyOnce } from './notificationService.js';
+import { emitUserEvent, notifyAndPush, notifyOnce } from './notificationService.js';
+import { describeMonitorFailure } from './monitorFailureReasons.js';
+import { isCloudFetchDevAllowedUrl } from './cloudFetchDevAllowlist.js';
+import logger from '../lib/logger.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -407,7 +410,7 @@ export const validateContentChangeMonitorSubmission = input => {
   if (parsed.username || parsed.password || parsed.hash) {
     throw fail('Monitor targets must be URLs without credentials or fragments');
   }
-  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname) || isCloudFetchDevAllowedUrl(parsed);
   if (!devLocalhost && (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443'))) {
     throw fail('Monitor targets must be public HTTPS URLs on port 443 without credentials or fragments');
   }
@@ -488,7 +491,8 @@ export const validateContentChangeMonitorSubmission = input => {
 
 export const validateContentChangeMonitorTarget = async targetUrl => {
   const parsed = new URL(targetUrl);
-  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname) || isCloudFetchDevAllowedUrl(parsed);
+  if (isCloudFetchDevAllowedUrl(parsed)) return { valid: true, isLocalhostDevTarget: true };
   const result = await validateTarget(targetUrl, devLocalhost ? {} : { allowedPorts: [443] });
   if (!result.valid) throw fail(`Target rejected: ${result.reason}`, 400, 'TARGET_REJECTED');
   return result;
@@ -500,7 +504,27 @@ const publicMonitor = monitor => {
   const value = monitor.toObject ? monitor.toObject() : { ...monitor };
   delete value.__v;
   delete value.clientId;
+  value.lastFailure = value.lastErrorReason
+    ? describeMonitorFailure({ failureCategory: value.lastFailureCategory, errorReason: value.lastErrorReason })
+    : null;
   return value;
+};
+
+const publicRun = ({ __v, taskId, pendingAlert, ...run }) => ({
+  ...run,
+  sourceLabel: run.observedExitCountryCode === 'CLOUD' || run.region === 'Cloud' ? 'Cloud' : (run.nodeRegion || run.region || null),
+  failure: run.status === 'failed'
+    ? describeMonitorFailure({ failureCategory: run.failureCategory, errorReason: run.errorReason, httpStatus: run.httpStatus })
+    : null,
+});
+
+/** Stores why a run failed on the run and its monitor. The page baseline is left untouched. */
+const recordRunFailure = ({ run, monitor, reason }) => {
+  run.status = 'failed';
+  run.errorReason = safeError(reason);
+  run.failureCategory = describeMonitorFailure({ errorReason: run.errorReason, httpStatus: run.httpStatus }).code;
+  monitor.lastErrorReason = run.errorReason;
+  monitor.lastFailureCategory = run.failureCategory;
 };
 
 // ─── Credit accounting helpers ────────────────────────────────────────────────
@@ -817,10 +841,9 @@ export const settleContentChangeRun = async ({
 
   // ── Failure path ───────────────────────────────────────────────────────────
   if (!hasHttpResp || !hasContent) {
-    run.status = 'failed';
     run.httpStatus = Number.isInteger(httpStatus) ? httpStatus : null;
     run.responseLatencyMs = latency;
-    run.errorReason = safeError(resultData.error || `Non-2xx or empty response (HTTP ${httpStatus ?? 'none'})`);
+    recordRunFailure({ run, monitor, reason: resultData.error || `Non-2xx or empty response (HTTP ${httpStatus ?? 'none'})` });
     run.nodeRegion = (node?.egressVerified && node.egressCountryName && node.egressCountryName !== 'Unknown')
       ? node.egressCountryName
       : (node?.region || resultData.observedExitCountry || null);
@@ -977,7 +1000,8 @@ export const settleContentChangeRun = async ({
     monitor.lastContentHash = contentHash;
     monitor.lastContentType = contentType;
   }
-  await run.save({ session });
+  monitor.lastErrorReason = null;
+  monitor.lastFailureCategory = null;
 
   const prefs = normalizeContentAlertPreferences(monitor.alertPreferences, monitor.alertOnCategories);
   let alertDecision = null;
@@ -1005,6 +1029,13 @@ export const settleContentChangeRun = async ({
     }
   }
 
+  // Device results are announced by the settlement service. Cloud results have no such step.
+  if (alertDecision?.shouldAlert && !emitNotifications && !node) {
+    const { shouldAlert, ...event } = alertDecision;
+    run.pendingAlert = event;
+  }
+  await run.save({ session });
+
   monitor.inFlightRuns -= 1;
   monitor.inFlightCredits -= run.costCredits;
   monitor.completedRuns += 1;
@@ -1029,6 +1060,29 @@ export const settleContentChangeRun = async ({
 };
 
 /**
+ * Delivers alerts of cloud results after their settlement has committed. The unique event key makes
+ * a retry harmless.
+ */
+export const dispatchPendingContentChangeAlerts = async ({ limit = 100 } = {}) => {
+  const pending = await ContentChangeRun.find({ 'pendingAlert.eventKey': { $exists: true } }).sort({ completedAt: 1 }).limit(limit).lean();
+  let sent = 0;
+  for (const run of pending) {
+    try {
+      const monitor = await ContentChangeMonitor.findById(run.monitorId).select('clientId deletedAt').lean();
+      if (monitor && !monitor.deletedAt) {
+        await notifyAndPush({ userId: monitor.clientId, ...run.pendingAlert });
+        emitUserEvent(monitor.clientId, 'monitor:updated', { kind: 'content_change', monitorId: String(run.monitorId) });
+        sent += 1;
+      }
+      await ContentChangeRun.updateOne({ _id: run._id }, { $unset: { pendingAlert: 1 } });
+    } catch (error) {
+      logger.warn({ err: error, runId: String(run._id) }, 'Content change alert delivery will be retried');
+    }
+  }
+  return sent;
+};
+
+/**
  * Mark a run as failed when the task worker encounters a routing or
  * node assignment error before any settlement payload is available.
  */
@@ -1045,8 +1099,7 @@ export const failContentChangeRun = async ({ task, reason, session }) => {
   const monitor = await ContentChangeMonitor.findById(run.monitorId).session(session);
   if (!monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < run.costCredits) return false;
 
-  run.status = 'failed';
-  run.errorReason = safeError(reason);
+  recordRunFailure({ run, monitor, reason });
   run.completedAt = new Date();
   await run.save({ session });
 
@@ -1218,7 +1271,7 @@ export const getContentChangeMonitor = async ({ monitorId, clientId, historyLimi
   return {
     monitor: publicMonitor(monitor),
     summary: changeSummary(allRuns, monitor),
-    runs: filteredRuns.slice(start, start + limit).map(({ __v, taskId, ...run }) => run),
+    runs: filteredRuns.slice(start, start + limit).map(publicRun),
     pagination: { total: filteredRuns.length, page: safePage, limit, pages: Math.max(1, Math.ceil(filteredRuns.length / limit)) },
   };
 };
@@ -1239,10 +1292,7 @@ export const listContentChangeMonitors = async ({ clientId, limit = 100, page = 
     .skip((safePage - 1) * safeLimit)
     .limit(safeLimit)
     .lean();
-  return monitors.map(monitor => {
-    const { __v, clientId: ownerId, ...safe } = monitor;
-    return safe;
-  });
+  return monitors.map(publicMonitor);
 };
 
 export const triggerContentChangeCheckNow = async ({ monitorId, clientId, now = new Date() }) => {
@@ -1636,6 +1686,7 @@ export default {
   markContentChangeRunStarted,
   settleContentChangeRun,
   failContentChangeRun,
+  dispatchPendingContentChangeAlerts,
   pauseContentChangeMonitor,
   resumeContentChangeMonitor,
   cancelContentChangeMonitor,

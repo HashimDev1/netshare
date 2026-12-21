@@ -17,6 +17,7 @@ import config from '../config/env.js';
 import logger from '../lib/logger.js';
 import { enqueueTask } from './taskQueueService.js';
 import {
+  dispatchPendingContentChangeAlerts,
   scheduleNextContentChangeRun,
   isContentChangeMonitorExecutable,
   recoverStaleContentChangeRuns,
@@ -34,6 +35,11 @@ export const runContentChangeSchedulerTick = async (now = new Date()) => {
     await recoverStaleContentChangeRuns(now, 10);
   } catch (error) {
     logger.warn({ err: error }, 'Content change stale recovery check failed');
+  }
+  try {
+    await dispatchPendingContentChangeAlerts();
+  } catch (error) {
+    logger.warn({ err: error }, 'Content change alert delivery check failed');
   }
   const enqueuedTaskIds = new Set();
 

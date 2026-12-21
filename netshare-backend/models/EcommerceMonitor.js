@@ -34,6 +34,9 @@ const ecommerceMonitorSchema = new mongoose.Schema({
   stockFieldPath: { type: String, default: null, maxlength: 256 },
   currency: { type: String, required: true, match: /^[A-Z]{3}$/ },
   currencyFractionDigits: { type: Number, required: true, min: 0, max: 4 },
+  // 'pending': the client left the currency open, so the first check adopts the page's own currency.
+  currencySource: { type: String, enum: ['user', 'pending', 'detected'], default: 'user' },
+  lastDetectedCurrency: { type: String, default: null, match: /^[A-Z]{3}$/ },
 
   intervalMinutes: { type: Number, required: true, min: 5, max: 1440 },
   maxRuns: { type: Number, required: true, min: 1, max: 500 },
@@ -60,6 +63,7 @@ const ecommerceMonitorSchema = new mongoose.Schema({
   priceChangeBasisPoints: { type: Number, default: null, min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER },
   stockAvailable: { type: Boolean, default: null },
   previousStockAvailable: { type: Boolean, default: null },
+  stockQuantity: { type: Number, default: null, min: 0 },
   websiteDomain: { type: String, default: null, maxlength: 255 },
   extractedTitle: { type: String, default: null, maxlength: 240 },
   productImageUrl: { type: String, default: null, maxlength: 1024 },

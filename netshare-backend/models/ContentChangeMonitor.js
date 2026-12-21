@@ -87,6 +87,8 @@ const contentChangeMonitorSchema = new mongoose.Schema({
   lastMeaningfulSummary:{ type: String, maxlength: 500, default: null },
   lastDiffSummary:     { type: mongoose.Schema.Types.Mixed, default: null },
   totalChanges:        { type: Number, default: 0, min: 0 },
+  lastFailureCategory: { type: String, maxlength: 64, default: null },
+  lastErrorReason:     { type: String, maxlength: 1000, default: null },
 
   // Lifecycle
   status:     { type: String, enum: ['active', 'paused', 'completed', 'budget_exhausted', 'cancelled'], default: 'active', index: true },

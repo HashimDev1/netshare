@@ -21,13 +21,14 @@ import { runTransaction } from '../lib/mongoTransaction.js';
 import config from '../config/env.js';
 import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
-import { notifyOnce } from './notificationService.js';
+import { emitUserEvent, notifyAndPush, notifyOnce } from './notificationService.js';
 import { enqueueTask } from './taskQueueService.js';
 import {
   CONDITION_VALUES,
   MATCH_STATUS_VALUES,
   buildCanonicalProductKey,
   buildPriceComparisonGroups,
+  describeListingMatch,
   discoverCandidateListingsForClient,
   evaluateListingMatch,
   extractShippingDetails,
@@ -36,6 +37,20 @@ import {
   normalizeIdentifiers,
   selectPrimaryOffer,
 } from './ecommerceIdentityService.js';
+import {
+  detectPageCurrency,
+  extractMicrodataProduct,
+  findProductImage,
+  findVisiblePrice,
+  findVisibleStock,
+  loadPage,
+  parseStockText,
+  resolveProductTitle,
+} from './ecommercePageParsing.js';
+import { describeMonitorFailure } from './monitorFailureReasons.js';
+import { getServiceCapabilityRegistry } from './executionPlannerService.js';
+import { isCloudFetchDevAllowedUrl } from './cloudFetchDevAllowlist.js';
+import logger from '../lib/logger.js';
 
 export const ECOMMERCE_MONITOR = 'ECOMMERCE_MONITOR';
 export const ECOMMERCE_MONITOR_LIMITS = Object.freeze({
@@ -57,6 +72,8 @@ const currencyCodes = new Set([
   'CLF', 'XAF', 'XAG', 'XAU', 'XBA', 'XBB', 'XBC', 'XBD', 'XCD', 'XDR', 'XOF', 'XPD', 'XPF', 'XPT', 'XSU', 'XTS', 'XUA', 'XXX',
 ]);
 const fractionDigitOverrides = Object.freeze({ PKR: 2 });
+/** ISO 4217 code for "no currency": stored while a monitor waits for its first detected currency. */
+const CURRENCY_PENDING = 'XXX';
 
 const fail = (message, status = 400, code = 'INVALID_ECOMMERCE_MONITOR', failureCategory = null) =>
   Object.assign(new Error(message), { status, code, ...(failureCategory ? { failureCategory } : {}) });
@@ -239,33 +256,26 @@ const percentFromBasisPoints = value => {
   return `${sign}${Math.floor(absolute / 100)}.${String(absolute % 100).padStart(2, '0')}`;
 };
 
-const classifyStock = value => {
-  if (typeof value === 'boolean') return value;
+/** Reads a stock field into { available, quantity }. Throws when the value says nothing about stock. */
+const readStockValue = value => {
+  const fromNumber = number => ({ available: number > 0, quantity: Number.isInteger(number) ? number : null });
+  if (typeof value === 'boolean') return { available: value, quantity: null };
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || value < 0) throw fail('Stock field must be a non-negative quantity or availability value');
-    return value > 0;
+    return fromNumber(value);
   }
   if (value && typeof value === 'object' && typeof value[jsonNumberText] === 'string') {
     const decimal = expandScientific(value[jsonNumberText]);
     if (decimal == null || !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(decimal)) throw fail('Stock field must be a non-negative quantity');
-    return Number(decimal) > 0;
+    return fromNumber(Number(decimal));
   }
   if (typeof value === 'string') {
     const text = value.trim().toLowerCase();
-    const schemaTail = text.includes('/') ? text.split('/').pop() : text;
-    if (/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text)) return Number(text) > 0;
-    if ([
-      'true', 'yes', 'available', 'in stock', 'in_stock', 'instock',
-      'available for order', 'onlineonly', 'preorder', 'limitedavailability',
-    ].includes(schemaTail || text)) return true;
-    if ([
-      'false', 'no', 'unavailable', 'out of stock', 'out_of_stock', 'outofstock',
-      'sold out', 'sold_out', 'soldout', 'discontinued',
-    ].includes(schemaTail || text)) return false;
-    if (text.length <= 100) {
-      if (/\b(?:out\s+of\s+stock|sold\s+out|currently\s+unavailable|not\s+available|not\s+in\s+stock|discontinued)\b/i.test(text)) return false;
-      if (/\b(?:in\s+stock|available\s+for\s+order|only\s+\d+\s+left)\b/i.test(text)) return true;
-    }
+    if (/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text)) return fromNumber(Number(text));
+    if (['true', 'yes'].includes(text)) return { available: true, quantity: null };
+    if (['false', 'no'].includes(text)) return { available: false, quantity: null };
+    const parsed = parseStockText(value);
+    if (parsed.available !== null) return parsed;
   }
   throw fail('Stock field must be a boolean, non-negative quantity, or recognized availability string');
 };
@@ -300,6 +310,8 @@ const shortOptionalText = (value, max = 240) => {
 
 const hashText = value => value ? crypto.createHash('sha256').update(value, 'utf8').digest('hex') : null;
 
+const REFERENCE_LISTING_REASON = 'Primary reference listing';
+
 const publicMonitor = monitor => {
   const value = monitor.toObject ? monitor.toObject() : { ...monitor };
   delete value.__v;
@@ -314,6 +326,23 @@ const publicMonitor = monitor => {
   value.highestObservedPrice = minorUnitsToDecimal(value.highestObservedPriceMinorUnits, value.currencyFractionDigits);
   value.priceChangePercent = percentFromBasisPoints(value.priceChangeBasisPoints);
   value.isStale = isMonitorObservationStale(value);
+  value.currencyPending = value.currencySource === 'pending';
+  value.match = describeListingMatch({
+    matchStatus: value.matchStatus,
+    confidence: value.matchConfidence,
+    reason: value.matchReason,
+    isReference: value.matchReason === REFERENCE_LISTING_REASON,
+    reviewedByClient: Boolean(value.matchReviewedByClient),
+  });
+  value.matchConfidence = value.match.confidence;
+  value.lastFailure = value.lastFailureCategory || value.lastErrorReason
+    ? describeMonitorFailure({
+      failureCategory: value.lastFailureCategory,
+      errorReason: value.lastErrorReason,
+      detectedCurrency: value.lastDetectedCurrency,
+      monitorCurrency: value.currency,
+    })
+    : null;
   value.stockVerificationStatus = typeof value.stockAvailable === 'boolean' ? 'verified' : 'unverified';
   value.availabilityLabel = value.stockAvailable === true ? 'In Stock' : value.stockAvailable === false ? 'Out of Stock' : 'Unverified';
   if (value.alertRules && value.alertRules.priceBelowMinorUnits != null) {
@@ -339,6 +368,18 @@ const publicObservation = observation => {
   value.stockVerificationStatus = typeof value.stockAvailable === 'boolean' ? 'verified' : 'unverified';
   value.availabilityLabel = value.stockAvailable === true ? 'In Stock' : value.stockAvailable === false ? 'Out of Stock' : 'Unverified';
   value.stockWarning = value.sourceEvidence?.stockWarning || null;
+  value.sourceLabel = value.executionSource === 'cloud' || value.observedExitCountryCode === 'CLOUD'
+    ? 'Cloud'
+    : (value.nodeRegion || value.region || null);
+  value.failure = value.status === 'failed'
+    ? describeMonitorFailure({
+      failureCategory: value.failureCategory,
+      errorReason: value.errorReason,
+      httpStatus: value.httpStatus,
+      detectedCurrency: value.detectedCurrency,
+      monitorCurrency: value.currency,
+    })
+    : null;
   return value;
 };
 
@@ -411,7 +452,7 @@ export const validateEcommerceMonitorSubmission = input => {
   if (parsed.username || parsed.password || parsed.hash) {
     throw failRun('Product URL must be a URL without credentials or fragments');
   }
-  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname) || isCloudFetchDevAllowedUrl(parsed);
   if (!devLocalhost && (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443'))) {
     throw failRun('Product URL must be a public HTTPS URL on port 443 without credentials or fragments');
   }
@@ -435,8 +476,11 @@ export const validateEcommerceMonitorSubmission = input => {
   }
   if (!Number.isInteger(input.maxRuns) || input.maxRuns < 1 || input.maxRuns > ECOMMERCE_MONITOR_LIMITS.maxRuns) throw failRun(`Maximum runs must be between 1 and ${ECOMMERCE_MONITOR_LIMITS.maxRuns}`);
   if (!Number.isInteger(input.creditBudget) || input.creditBudget < 1 || input.creditBudget > ECOMMERCE_MONITOR_LIMITS.maxBudgetCredits) throw failRun(`Credit budget must be between 1 and ${ECOMMERCE_MONITOR_LIMITS.maxBudgetCredits}`);
-  const currency = typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : '';
-  const currencyFractionDigits = fractionDigitsFor(currency);
+  // Leaving the currency out means "use the page's own currency", which the first check detects.
+  const chosenCurrency = input.currency == null ? '' : typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : 'INVALID';
+  const currencySource = chosenCurrency ? 'user' : 'pending';
+  const currency = chosenCurrency || CURRENCY_PENDING;
+  const currencyFractionDigits = chosenCurrency ? fractionDigitsFor(chosenCurrency) : 2;
   const priceFieldPath = validateEcommerceFieldPath(input.priceFieldPath);
   const stockFieldPath = validateEcommerceFieldPath(input.stockFieldPath, { optional: true });
   if (stockFieldPath && stockFieldPath !== 'auto' && stockFieldPath === priceFieldPath) throw failRun('Price and stock paths must be different');
@@ -452,7 +496,8 @@ export const validateEcommerceMonitorSubmission = input => {
   const condition = input.condition ? normalizeCondition(input.condition) : 'unknown';
   if (input.condition && !CONDITION_VALUES.includes(condition)) throw failRun('Unsupported product condition');
   const identifiers = normalizeIdentifiers({ explicit: input.identifiers });
-  const alertRules = normalizeAlertRules(input.alertRules, currency);
+  // While the currency is open, a target price is held with two decimals and rescaled on detection.
+  const alertRules = normalizeAlertRules(input.alertRules, chosenCurrency || 'USD');
   const seller = typeof input.seller === 'string' && input.seller.trim() ? input.seller.trim().slice(0, 160) : null;
   const variant = typeof input.variant === 'string' && input.variant.trim() ? input.variant.trim().slice(0, 160) : null;
 
@@ -467,6 +512,7 @@ export const validateEcommerceMonitorSubmission = input => {
     stockFieldPath,
     currency,
     currencyFractionDigits,
+    currencySource,
     intervalMinutes: input.intervalMinutes,
     maxRuns: input.maxRuns,
     creditBudget: input.creditBudget,
@@ -481,7 +527,8 @@ export const validateEcommerceMonitorSubmission = input => {
 
 export const validateEcommerceMonitorTarget = async productUrl => {
   const parsed = new URL(productUrl);
-  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname) || isCloudFetchDevAllowedUrl(parsed);
+  if (isCloudFetchDevAllowedUrl(parsed)) return { valid: true, isLocalhostDevTarget: true };
   const result = await validateTarget(productUrl, devLocalhost ? {} : { allowedPorts: [443] });
   if (!result.valid) throw failRun(`Product URL rejected: ${result.reason}`, 400, 'TARGET_REJECTED');
   return result;
@@ -629,6 +676,7 @@ export const scheduleNextEcommerceObservation = async (monitorId, now = new Date
       monitorId: monitor._id, sequence, taskId: task._id, region: resolvedExec.targetRegion || monitor.targetRegion,
       costCredits, scheduledAt: now, currency: monitor.currency,
       currencyFractionDigits: monitor.currencyFractionDigits, status: 'queued',
+      executionSource: resolvedExec.executionSource,
     }], { session });
     task.ecommerceObservationId = observation._id;
     await task.save({ session });
@@ -656,9 +704,13 @@ const normalizeHtmlPriceToken = raw => {
   if (raw && typeof raw === 'object' && typeof raw[jsonNumberText] === 'string') return raw;
   if (typeof raw === 'number') return raw;
   let cleaned = decodeBasicEntities(raw);
+  // "Rs.12,500": the dot belongs to the currency, not to the number.
+  cleaned = cleaned.replace(/\b(Rs|Dhs?)\.\s*(?=\d)/gi, '$1 ');
+  // "1 299,99 €": spaces used as thousands separators.
+  cleaned = cleaned.replace(/(\d) (?=\d{3}(?:\s?\d{3})*[,.]\d{1,2}(?!\d))/g, '$1');
   // Support European decimal comma (e.g., "19,99 €" or "1.299,99") before stripping thousands commas
   cleaned = cleaned.replace(/(\d)\.(\d{3})(?=[,\s]|$)/g, '$1$2');
-  cleaned = cleaned.replace(/(\d),(\d{1,2})(?!\d)/g, '$1.$2');
+  cleaned = cleaned.replace(/(\d),(\d{1,2})(?![\d,.])/g, '$1.$2');
   cleaned = cleaned.replace(/,/g, '');
   const match = /(?:^|[^\d.-])((?:0|[1-9]\d*)(?:\.\d+)?)(?:$|[^\d.])/.exec(cleaned);
   if (!match) throw fail('HTML price field does not contain a valid decimal price');
@@ -768,16 +820,21 @@ export const querySimpleCssValue = (html, rawSelector) => {
   return null;
 };
 
-const extractHtmlValue = (html, { docs, products }, meta, fieldPath, isStock = false, currency = null) => {
+const extractHtmlValue = (html, { docs, products }, meta, fieldPath, isStock = false, currency = null, page = null) => {
   if (!fieldPath) return { found: false, value: undefined, source: null };
   if (fieldPath === 'auto') {
     for (const prod of products) {
       const offer = selectPrimaryOffer(prod.offers, { targetCurrency: currency });
       if (!isStock) {
         const candidate = offer?.priceSpecification?.price ?? offer?.price ?? offer?.lowPrice ?? prod.price;
-        if (candidate !== undefined) return { found: true, value: candidate, source: 'json_ld_product_offer' };
+        if (candidate !== undefined) {
+          return {
+            found: true, value: candidate, source: 'json_ld_product_offer',
+            currency: offer?.priceCurrency ?? offer?.priceSpecification?.priceCurrency ?? null,
+          };
+        }
       } else if (offer?.availability !== undefined) {
-        return { found: true, value: offer.availability, source: 'json_ld_product_offer' };
+        return { found: true, value: offer.availability, source: 'json_ld_product_offer', quantity: offer.inventoryLevel?.value ?? null };
       }
     }
     const metaKeys = isStock
@@ -786,8 +843,12 @@ const extractHtmlValue = (html, { docs, products }, meta, fieldPath, isStock = f
     for (const key of metaKeys) {
       if (meta[key] !== undefined) return { found: true, value: meta[key], source: `meta:${key}` };
     }
+    const microValue = isStock ? page?.microdata?.availability : page?.microdata?.price;
+    if (microValue) return { found: true, value: microValue, source: isStock ? 'microdata:availability' : 'microdata:price' };
     const itempropVal = querySimpleCssValue(html, isStock ? '[itemprop=availability]' : '[itemprop=price]');
     if (itempropVal != null) return { found: true, value: itempropVal, source: isStock ? 'microdata:availability' : 'microdata:price' };
+    const visible = page ? (isStock ? findVisibleStock(page.$) : findVisiblePrice(page.$)) : null;
+    if (visible) return { found: true, value: visible.text, source: visible.source };
     return { found: false, value: undefined, source: null };
   }
   if (fieldPath.startsWith('meta:')) {
@@ -894,14 +955,14 @@ const pickJsonMetadata = (document, baseUrl) => {
   };
 };
 
-const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl, currency = null) => {
-  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  let extractedTitle = meta['og:title'] || meta['twitter:title'] || (titleMatch ? titleMatch[1] : null);
-  let productImageUrl = sanitizeHttpUrl(meta['og:image'] || meta['twitter:image'] || '', baseUrl);
-  let productDescription = meta['product:description'] || meta['og:description'] || meta.description || null;
+const pickHtmlMetadata = (html, { products }, meta, baseUrl, currency, page) => {
+  const { $, microdata } = page;
+  const { title: extractedTitle } = resolveProductTitle({ $, products, microdata, meta });
+  // Microdata describes the product itself; share images and texts may describe the whole site.
+  let productImageUrl = sanitizeHttpUrl(microdata?.image || meta['og:image'] || meta['twitter:image'] || '', baseUrl);
+  let productDescription = microdata?.description || meta['product:description'] || meta['og:description'] || meta.description || null;
   let originalPriceCandidate = meta['product:original_price:amount'] || meta['og:price:standard_amount'] || meta['price:original'] || null;
   let promotionText = meta['product:sale'] || meta.discount || null;
-  let declaredCurrency = meta['product:price:currency'] || meta['og:price:currency'] || null;
   let brand = meta['product:brand'] || meta['og:brand'] || meta.brand || null;
   let model = meta['product:retailer_item_id'] || meta.sku || meta.model || null;
   let variant = meta['product:color'] || meta['product:size'] || null;
@@ -912,7 +973,6 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl, currency = nu
   const specifications = {};
 
   for (const prod of products) {
-    if (!extractedTitle && typeof prod.name === 'string') extractedTitle = prod.name;
     if (!productImageUrl) productImageUrl = pickImageFromValue(prod.image, baseUrl);
     if (!productDescription && typeof prod.description === 'string') productDescription = prod.description;
     if (!brand) brand = typeof prod.brand === 'string' ? prod.brand : prod.brand?.name || null;
@@ -927,7 +987,6 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl, currency = nu
       }
     }
     const offer = selectPrimaryOffer(prod.offers, { targetCurrency: currency });
-    if (!declaredCurrency && typeof offer?.priceCurrency === 'string') declaredCurrency = offer.priceCurrency;
     if (!seller) seller = typeof offer?.seller === 'string' ? offer.seller : offer?.seller?.name || null;
     if (!rawCondition && offer?.itemCondition) rawCondition = offer.itemCondition;
     if (!warrantyInfo && offer?.warranty) warrantyInfo = typeof offer.warranty === 'string' ? offer.warranty : offer.warranty?.name || null;
@@ -947,15 +1006,20 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl, currency = nu
     const itemImg = querySimpleCssValue(html, '[itemprop=image]');
     productImageUrl = sanitizeHttpUrl(itemImg || '', baseUrl);
   }
+  if (!productImageUrl) productImageUrl = sanitizeHttpUrl(findProductImage($, extractedTitle) || '', baseUrl);
   if (!productDescription) productDescription = querySimpleCssValue(html, '[itemprop=description]');
   if (!promotionText) promotionText = querySimpleCssValue(html, '[itemprop=discount]');
+  if (!promotionText) {
+    const promo = $('main [class*="promo" i], [class*="product" i] [class*="promo" i]')
+      .filter((_, el) => !$(el).closest('nav, header, footer, aside, form').length && $(el).text().trim().length > 2).first();
+    if (promo.length && promo.text().trim().length <= 160) promotionText = promo.text();
+  }
   if (!brand) brand = querySimpleCssValue(html, '[itemprop=brand]');
   if (!model) model = querySimpleCssValue(html, '[itemprop=sku]') || querySimpleCssValue(html, '[itemprop=model]');
   if (!rawCondition) rawCondition = querySimpleCssValue(html, '[itemprop=itemCondition]');
 
   // Extract visible specification table key-values and stated warranty/delivery lines if absent
   try {
-    const $ = cheerio.load(html);
     $('table tr').slice(0, 20).each((_, tr) => {
       if (Object.keys(specifications).length >= 20) return false;
       const cells = $(tr).children('th, td');
@@ -993,7 +1057,6 @@ const pickHtmlMetadata = (html, { docs, products }, meta, baseUrl, currency = nu
     productDescription: shortOptionalText(productDescription, 600),
     originalPriceCandidate,
     promotionText: shortOptionalText(promotionText, 160),
-    declaredCurrency: typeof declaredCurrency === 'string' ? declaredCurrency.trim().toUpperCase() : null,
     brand: shortOptionalText(brand, 120),
     model: shortOptionalText(model, 120),
     variant: shortOptionalText(variant, 160),
@@ -1041,7 +1104,7 @@ const classifyFailureCategory = ({ publicFetch, errorCategory, reason }) => {
   const challenge = detectHtmlChallengeOrJsShell(content);
   if (challenge) return challenge.category;
   if (httpStatus === 401) return 'login_required';
-  if (httpStatus === 403 || httpStatus === 429) return 'captcha_blocked';
+  if (httpStatus === 403 || httpStatus === 429) return `http_${httpStatus}`;
   if (Number.isInteger(httpStatus) && (httpStatus < 200 || httpStatus >= 300)) return 'http_error';
   if (/currency/i.test(String(reason || ''))) return 'currency_mismatch';
   if (/missing|selector|stock field must be|price field|decimal price/i.test(String(reason || ''))) return 'selector_missing';
@@ -1068,12 +1131,41 @@ const computeOriginalAndDiscount = ({ originalPriceCandidate, priceMinorUnits, c
   }
 };
 
+const JSON_CURRENCY_PATHS = [
+  'currency', 'priceCurrency', 'currencyCode', 'price_currency', 'product.currency', 'product.priceCurrency',
+  'data.currency', 'offers.priceCurrency', 'price.currency', 'price.currencyCode',
+];
+
+const plainPriceText = value => (value && typeof value === 'object' && typeof value[jsonNumberText] === 'string'
+  ? value[jsonNumberText]
+  : value == null ? null : String(value));
+
+const supportedCurrencyOrNull = code => { try { fractionDigitsFor(code); return code; } catch { return null; } };
+
+/**
+ * Decides which currency a price is read in. A page in another currency than the monitor is never
+ * converted or compared; a monitor without a chosen currency adopts the detected one.
+ */
+const resolveObservedCurrency = ({ monitor, detected, priceText }) => {
+  if (monitor.currencySource === 'pending') {
+    if (!detected) throw failRun('The page does not state the currency of its price', 400, 'INVALID_ECOMMERCE_MONITOR', 'currency_not_detected');
+    return detected;
+  }
+  if (detected && detected !== monitor.currency) {
+    throw Object.assign(
+      failRun(`Page currency (${detected}) does not match monitor currency (${monitor.currency})`, 400, 'INVALID_ECOMMERCE_MONITOR', 'currency_mismatch'),
+      { detectedCurrency: detected, detectedPriceText: shortOptionalText(priceText, 80) }
+    );
+  }
+  return monitor.currency;
+};
+
 const parseObservation = ({ monitor, publicFetch }) => {
   if (!publicFetch || !Number.isInteger(publicFetch.httpStatus) || publicFetch.httpStatus < 200 || publicFetch.httpStatus >= 300 || typeof publicFetch.content !== 'string') {
     const challenge = detectHtmlChallengeOrJsShell(publicFetch?.content || '');
     if (challenge) throw failRun(challenge.reason, 400, 'INVALID_ECOMMERCE_MONITOR', challenge.category);
     const httpCat = Number.isInteger(publicFetch?.httpStatus)
-      ? ([403, 429].includes(publicFetch.httpStatus) ? 'captcha_blocked' : publicFetch.httpStatus === 401 ? 'login_required' : 'http_error')
+      ? ([403, 429].includes(publicFetch.httpStatus) ? `http_${publicFetch.httpStatus}` : publicFetch.httpStatus === 401 ? 'login_required' : 'http_error')
       : 'network_error';
     throw failRun(publicFetch?.error || `Product endpoint returned HTTP ${publicFetch?.httpStatus || 'error'}`, 400, 'INVALID_ECOMMERCE_MONITOR', httpCat);
   }
@@ -1086,7 +1178,10 @@ const parseObservation = ({ monitor, publicFetch }) => {
   const baseUrl = sanitizeHttpUrl(publicFetch.finalUrl || monitor.productUrl) || monitor.productUrl;
   let priceMinorUnits;
   let stockAvailable = null;
+  let stockQuantity = null;
   let stockWarning = null;
+  let detectedCurrency = null;
+  let currency = monitor.currency;
   let metaDetails;
   let priceSource = monitor.priceFieldPath;
   let stockSource = null;
@@ -1095,7 +1190,11 @@ const parseObservation = ({ monitor, publicFetch }) => {
     try { document = parseJsonExactNumbers(publicFetch.content); } catch { throw failRun('Product endpoint returned malformed JSON', 400, 'INVALID_ECOMMERCE_MONITOR', 'unsupported_content'); }
     const priceField = readOwnPath(document, monitor.priceFieldPath);
     if (!priceField.found) throw failRun('Configured price field was missing from the JSON response', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
-    priceMinorUnits = priceToMinorUnits(priceField.value, monitor.currency);
+    const priceText = plainPriceText(priceField.value);
+    const stated = JSON_CURRENCY_PATHS.map(path => readOwnPath(document, path)).find(field => field.found && typeof field.value === 'string');
+    detectedCurrency = supportedCurrencyOrNull(detectPageCurrency({ offerCurrency: stated?.value, priceText, url: baseUrl }).currency);
+    currency = resolveObservedCurrency({ monitor, detected: detectedCurrency, priceText });
+    priceMinorUnits = priceToMinorUnits(priceField.value, currency);
     priceSource = `json:${monitor.priceFieldPath}`;
     if (monitor.stockFieldPath) {
       const stockField = readOwnPath(document, monitor.stockFieldPath);
@@ -1106,7 +1205,7 @@ const parseObservation = ({ monitor, publicFetch }) => {
         stockWarning = `Configured stock field (${monitor.stockFieldPath}) was missing from the JSON response; availability marked Unverified.`;
       } else {
         try {
-          stockAvailable = classifyStock(stockField.value);
+          ({ available: stockAvailable, quantity: stockQuantity } = readStockValue(stockField.value));
           stockSource = `json:${monitor.stockFieldPath}`;
         } catch (stockErr) {
           stockAvailable = null;
@@ -1119,20 +1218,26 @@ const parseObservation = ({ monitor, publicFetch }) => {
   } else {
     const jsonLd = collectJsonLdProducts(publicFetch.content);
     const meta = collectMetaTags(publicFetch.content);
-    metaDetails = pickHtmlMetadata(publicFetch.content, jsonLd, meta, baseUrl, monitor.currency);
-    if (metaDetails.declaredCurrency && /^[A-Z]{3}$/.test(metaDetails.declaredCurrency) && metaDetails.declaredCurrency !== monitor.currency) {
-      throw failRun(`Page currency (${metaDetails.declaredCurrency}) does not match monitor currency (${monitor.currency})`, 400, 'INVALID_ECOMMERCE_MONITOR', 'currency_mismatch');
-    }
-    const priceField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.priceFieldPath, false, monitor.currency);
+    const $ = loadPage(publicFetch.content);
+    const page = { $, microdata: extractMicrodataProduct($) };
+    const priceField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.priceFieldPath, false, monitor.currency, page);
     if (!priceField.found) {
       const challenge = detectHtmlChallengeOrJsShell(publicFetch.content);
       if (challenge) throw failRun(challenge.reason, 400, 'INVALID_ECOMMERCE_MONITOR', challenge.category);
       throw failRun('Configured price selector/metadata was missing from the HTML page', 400, 'INVALID_ECOMMERCE_MONITOR', 'selector_missing');
     }
-    priceMinorUnits = priceToMinorUnits(normalizeHtmlPriceToken(priceField.value), monitor.currency);
+    const priceText = plainPriceText(priceField.value);
+    const offerCurrency = priceField.currency
+      ?? jsonLd.products.map(product => selectPrimaryOffer(product.offers, { targetCurrency: monitor.currency })?.priceCurrency).find(Boolean);
+    detectedCurrency = supportedCurrencyOrNull(detectPageCurrency({
+      offerCurrency, meta, microdata: page.microdata, priceText, url: baseUrl, lang: $('html').attr('lang'),
+    }).currency);
+    currency = resolveObservedCurrency({ monitor, detected: detectedCurrency, priceText });
+    metaDetails = pickHtmlMetadata(publicFetch.content, jsonLd, meta, baseUrl, currency, page);
+    priceMinorUnits = priceToMinorUnits(normalizeHtmlPriceToken(priceField.value), currency);
     priceSource = priceField.source || monitor.priceFieldPath;
     if (monitor.stockFieldPath) {
-      const stockField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.stockFieldPath, true, monitor.currency);
+      const stockField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.stockFieldPath, true, currency, page);
       if (!stockField.found) {
         // Optional stock extraction failed: preserve the valid price observation and mark availability Unverified.
         stockAvailable = null;
@@ -1140,8 +1245,15 @@ const parseObservation = ({ monitor, publicFetch }) => {
         stockWarning = `Configured stock selector/metadata (${monitor.stockFieldPath}) was missing from the HTML page; availability marked Unverified.`;
       } else {
         try {
-          stockAvailable = classifyStock(stockField.value);
+          ({ available: stockAvailable, quantity: stockQuantity } = readStockValue(stockField.value));
           stockSource = stockField.source || monitor.stockFieldPath;
+          if (stockAvailable && stockQuantity == null) {
+            // Structured data rarely gives a number. Use the printed one only if both agree on availability.
+            const listed = stockField.quantity == null ? NaN : Number(plainPriceText(stockField.quantity));
+            const printed = parseStockText(findVisibleStock($)?.text);
+            if (Number.isInteger(listed) && listed > 0) stockQuantity = listed;
+            else if (printed.available === true) stockQuantity = printed.quantity;
+          }
         } catch (stockErr) {
           stockAvailable = null;
           stockSource = null;
@@ -1153,12 +1265,13 @@ const parseObservation = ({ monitor, publicFetch }) => {
   const { originalPriceMinorUnits, discountPercent } = computeOriginalAndDiscount({
     originalPriceCandidate: metaDetails.originalPriceCandidate,
     priceMinorUnits,
-    currency: monitor.currency,
+    currency,
   });
   const shippingMinorUnits = Number.isInteger(metaDetails.shippingMinorUnits) ? metaDetails.shippingMinorUnits : null;
   const totalDeliveredMinorUnits = shippingMinorUnits != null ? priceMinorUnits + shippingMinorUnits : null;
   return {
-    priceMinorUnits, stockAvailable, httpStatus: publicFetch.httpStatus,
+    priceMinorUnits, stockAvailable, stockQuantity, httpStatus: publicFetch.httpStatus,
+    currency, currencyFractionDigits: fractionDigitsFor(currency), detectedCurrency,
     originalPriceMinorUnits, discountPercent,
     promotionText: metaDetails.promotionText || null,
     extractedTitle: metaDetails.extractedTitle || null,
@@ -1198,37 +1311,36 @@ export const extractEcommerceProductFromResponse = ({
 } = {}) => {
   const html = typeof publicFetch?.content === 'string' ? publicFetch.content : '';
   const baseUrl = sanitizeHttpUrl(publicFetch?.finalUrl || targetUrl) || targetUrl;
-  let detectedCurrency = typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase() : null;
-  let metaDetails = null;
-  if (!detectedCurrency && /html/i.test(String(publicFetch?.contentType || ''))) {
-    const jsonLd = collectJsonLdProducts(html);
-    const meta = collectMetaTags(html);
-    metaDetails = pickHtmlMetadata(html, jsonLd, meta, baseUrl, null);
-    detectedCurrency = metaDetails.declaredCurrency || 'USD';
-  }
-  const activeCurrency = detectedCurrency || 'USD';
+  // Same rule as a monitor without a chosen currency: use what the page states, never assume one.
+  const chosen = typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase() : null;
+  const readIdentity = () => {
+    if (!/html/i.test(String(publicFetch?.contentType || ''))) return null;
+    const $ = loadPage(html);
+    return pickHtmlMetadata(html, collectJsonLdProducts(html), collectMetaTags(html), baseUrl, chosen, { $, microdata: extractMicrodataProduct($) });
+  };
   try {
     const parsed = parseObservation({
       monitor: {
         productUrl: baseUrl,
-        currency: activeCurrency,
+        currency: chosen || CURRENCY_PENDING,
+        currencySource: chosen ? 'user' : 'pending',
         priceFieldPath,
         stockFieldPath,
       },
       publicFetch,
     });
-    const digits = fractionDigitsFor(activeCurrency);
+    const digits = parsed.currencyFractionDigits;
     return {
       ok: true,
-      currency: activeCurrency,
       ...parsed,
       listedPrice: parsed.priceMinorUnits != null ? Number(minorUnitsToDecimal(parsed.priceMinorUnits, digits)) : null,
       originalPrice: parsed.originalPriceMinorUnits != null ? Number(minorUnitsToDecimal(parsed.originalPriceMinorUnits, digits)) : null,
     };
   } catch (err) {
+    const metaDetails = readIdentity();
     return {
       ok: false,
-      currency: activeCurrency,
+      currency: err.detectedCurrency || chosen,
       error: err.message,
       failureCategory: err.failureCategory || classifyFailureCategory({ publicFetch, reason: err.message }),
       extractedTitle: metaDetails?.extractedTitle || null,
@@ -1291,11 +1403,68 @@ const evaluateMonitorAlertRules = ({ monitor, observation, now }) => {
   return { fired, nextAlertedAt };
 };
 
-const setFailedObservation = async ({ observation, monitor, reason, failureCategory = null, httpStatus = null, latency = null, responseSizeBytes = null, node, publicFetch = null, session }) => {
+const buildEcommerceAlertEvents = ({ monitor, observation }) => {
+  const triggered = new Set(observation.triggeredAlerts || []);
+  const money = minor => `${observation.currency} ${minorUnitsToDecimal(minor, observation.currencyFractionDigits)}`;
+  const name = observation.extractedTitle || monitor.extractedTitle || monitor.productName;
+  const event = (key, title, message) => ({
+    userId: monitor.clientId,
+    eventKey: `ecommerce_monitor:${monitor._id}:${key}:${observation._id}`,
+    type: 'monitor_change',
+    title,
+    message,
+    relatedType: 'ecommerce_monitor',
+    relatedId: monitor._id,
+    ...(monitor.alertPreferences?.emailEnabled === false ? { skipEmail: true } : {}),
+  });
+  const events = [];
+  if (triggered.has('price_drop')) {
+    events.push(event('price', 'Price Drop Detected', `${name} dropped from ${money(observation.previousPriceMinorUnits)} to ${money(observation.priceMinorUnits)}.`));
+  }
+  if (triggered.has('price_below')) {
+    events.push(event('price_below', 'Target Price Threshold Reached', `${name} hit ${money(observation.priceMinorUnits)} (target ${money(monitor.alertRules?.priceBelowMinorUnits)}).`));
+  }
+  if (triggered.has('price_increase')) {
+    events.push(event('price', 'Price Increase Detected', `${name} increased from ${money(observation.previousPriceMinorUnits)} to ${money(observation.priceMinorUnits)}.`));
+  }
+  if (triggered.has('restock') || triggered.has('out_of_stock')) {
+    events.push(event('stock', observation.stockAvailable ? 'Product Back In Stock' : 'Product Out Of Stock', `${name} is now ${observation.stockAvailable ? 'in stock' : 'out of stock'}.`));
+  }
+  return events;
+};
+
+/**
+ * Delivers alerts of cloud results. Cloud settlement runs inside a transaction without sending
+ * anything, so the scheduler sends them after commit. The unique event key makes a retry harmless.
+ */
+export const dispatchPendingEcommerceAlerts = async ({ limit = 100 } = {}) => {
+  const pending = await EcommerceObservation.find({ alertsPending: true }).sort({ completedAt: 1 }).limit(limit).lean();
+  let sent = 0;
+  for (const observation of pending) {
+    try {
+      const monitor = await EcommerceMonitor.findById(observation.monitorId).lean();
+      if (monitor && !monitor.deletedAt) {
+        for (const event of buildEcommerceAlertEvents({ monitor, observation })) {
+          await notifyAndPush(event);
+          sent += 1;
+        }
+        emitUserEvent(monitor.clientId, 'monitor:updated', { kind: 'ecommerce', monitorId: String(monitor._id) });
+      }
+      await EcommerceObservation.updateOne({ _id: observation._id }, { $set: { alertsPending: false } });
+    } catch (error) {
+      logger.warn({ err: error, observationId: String(observation._id) }, 'E-commerce alert delivery will be retried');
+    }
+  }
+  return sent;
+};
+
+const setFailedObservation = async ({ observation, monitor, reason, failureCategory = null, httpStatus = null, latency = null, responseSizeBytes = null, node, publicFetch = null, detectedCurrency = null, detectedPriceText = null, session }) => {
   const safeMsg = safeError(reason);
   observation.status = 'failed';
   observation.failureCategory = failureCategory || null;
   observation.errorReason = safeMsg;
+  observation.detectedCurrency = detectedCurrency;
+  observation.detectedPriceText = detectedPriceText;
   observation.httpStatus = Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null;
   observation.responseLatencyMs = Number.isFinite(latency) ? latency : null;
   observation.responseSizeBytes = Number.isInteger(responseSizeBytes) ? responseSizeBytes : null;
@@ -1316,6 +1485,7 @@ const setFailedObservation = async ({ observation, monitor, reason, failureCateg
   monitor.failedRuns += 1;
   monitor.lastFailureCategory = failureCategory || null;
   monitor.lastErrorReason = safeMsg;
+  if (detectedCurrency) monitor.lastDetectedCurrency = detectedCurrency;
   // Preserve lastObservedAt and last valid currentPriceMinorUnits / stockAvailable cleanly (isStale marks them stale on reads).
   if (monitor.status === 'active') monitor.availableCredits += observation.costCredits;
   else {
@@ -1340,7 +1510,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   const monitor = await EcommerceMonitor.findOne({ _id: task.ecommerceMonitorId, clientId: task.clientId }).session(session);
   if (!observation || !monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < observation.costCredits ||
     observation.costCredits !== task.ecommerceObservationCost || observation.currency !== monitor.currency ||
-    task.targetUrl !== monitor.productUrl || task.targetRegion !== monitor.targetRegion || task.serviceType !== 'PUBLIC_DATA_FETCH') {
+    task.targetUrl !== monitor.productUrl || task.targetRegion !== observation.region || task.serviceType !== 'PUBLIC_DATA_FETCH') {
     throw failRun('E-commerce observation binding or reserved budget is invalid', 409, 'ECOMMERCE_OBSERVATION_BINDING');
   }
   let parsed;
@@ -1349,11 +1519,24 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
     const category = classifyFailureCategory({ publicFetch, errorCategory: error.failureCategory, reason: error.message });
     return setFailedObservation({
       observation, monitor, reason: error.message, failureCategory: category, httpStatus: publicFetch?.httpStatus,
-      latency: publicFetch?.totalTimeMs, responseSizeBytes: publicFetch?.responseSizeBytes, node, publicFetch, session
+      latency: publicFetch?.totalTimeMs, responseSizeBytes: publicFetch?.responseSizeBytes, node, publicFetch,
+      detectedCurrency: error.detectedCurrency || null, detectedPriceText: error.detectedPriceText || null, session
     });
   }
 
   const now = new Date();
+  if (monitor.currencySource === 'pending') {
+    const target = monitor.alertRules?.priceBelowMinorUnits;
+    if (target != null) {
+      monitor.alertRules.priceBelowMinorUnits = Math.round(target * 10 ** (parsed.currencyFractionDigits - monitor.currencyFractionDigits));
+    }
+    monitor.currency = parsed.currency;
+    monitor.currencyFractionDigits = parsed.currencyFractionDigits;
+    monitor.currencySource = 'detected';
+    observation.currency = parsed.currency;
+    observation.currencyFractionDigits = parsed.currencyFractionDigits;
+  }
+  if (parsed.detectedCurrency) monitor.lastDetectedCurrency = parsed.detectedCurrency;
   const previousPriceMinorUnits = monitor.currentPriceMinorUnits;
   const priceDirection = previousPriceMinorUnits == null ? 'initial'
     : parsed.priceMinorUnits > previousPriceMinorUnits ? 'increase'
@@ -1384,6 +1567,8 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   observation.priceDirection = priceDirection;
   observation.priceChangeBasisPoints = priceChangeBasisPoints;
   observation.stockAvailable = parsed.stockAvailable;
+  observation.stockQuantity = parsed.stockQuantity;
+  observation.detectedCurrency = parsed.detectedCurrency;
   observation.stockChanged = stockChanged;
   observation.extractedTitle = parsed.extractedTitle;
   observation.productImageUrl = parsed.productImageUrl;
@@ -1420,6 +1605,8 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
 
   const { fired: triggeredAlerts, nextAlertedAt } = evaluateMonitorAlertRules({ monitor, observation, now });
   observation.triggeredAlerts = triggeredAlerts;
+  // Device results are announced by the settlement service. Cloud results have no such step.
+  observation.alertsPending = triggeredAlerts.length > 0 && !emitNotifications && !node;
   await observation.save({ session });
 
   monitor.previousPriceMinorUnits = previousPriceMinorUnits;
@@ -1438,6 +1625,7 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
   }
   if (typeof monitor.stockAvailable === 'boolean') monitor.previousStockAvailable = monitor.stockAvailable;
   monitor.stockAvailable = parsed.stockAvailable;
+  monitor.stockQuantity = parsed.stockQuantity;
   if (parsed.extractedTitle) monitor.extractedTitle = parsed.extractedTitle;
   if (parsed.productImageUrl) monitor.productImageUrl = parsed.productImageUrl;
   if (parsed.brand) monitor.brand = parsed.brand;
@@ -1506,71 +1694,46 @@ export const settleEcommerceObservation = async ({ task, node, publicFetch, sess
       monitor.matchEvidence = m.evidence;
     } else if (refMonitor) {
       monitor.matchStatus = 'verified';
-      monitor.matchConfidence = 100;
-      monitor.matchReason = 'Primary reference listing';
+      monitor.matchConfidence = null;
+      monitor.matchReason = REFERENCE_LISTING_REASON;
     }
   }
 
   await maybeFinishMonitor(monitor, session);
 
   if (emitNotifications) {
-    const emailOptOut = monitor?.alertPreferences?.emailEnabled === false ? { skipEmail: true } : {};
-    if (triggeredAlerts.includes('price_drop')) {
-      const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
-      const oldPriceStr = `${monitor.currency} ${minorUnitsToDecimal(previousPriceMinorUnits, monitor.currencyFractionDigits)}`;
-      await notifyOnce({
-        userId: monitor.clientId,
-        eventKey: `ecommerce_monitor:${monitor._id}:price:${observation._id}`,
-        type: 'monitor_change',
-        title: 'Price Drop Detected',
-        relatedType: 'ecommerce_monitor',
-        relatedId: monitor._id,
-        ...emailOptOut,
-        message: `${monitor.extractedTitle || monitor.productName} dropped from ${oldPriceStr} to ${newPriceStr}.`,
-      }, session).catch(() => { });
-    }
-    if (triggeredAlerts.includes('price_below')) {
-      const targetStr = `${monitor.currency} ${minorUnitsToDecimal(monitor.alertRules?.priceBelowMinorUnits, monitor.currencyFractionDigits)}`;
-      const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
-      await notifyOnce({
-        userId: monitor.clientId,
-        eventKey: `ecommerce_monitor:${monitor._id}:price_below:${observation._id}`,
-        type: 'monitor_change',
-        title: 'Target Price Threshold Reached',
-        relatedType: 'ecommerce_monitor',
-        relatedId: monitor._id,
-        ...emailOptOut,
-        message: `${monitor.extractedTitle || monitor.productName} hit ${newPriceStr} (target ${targetStr}).`,
-      }, session).catch(() => { });
-    }
-    if (triggeredAlerts.includes('price_increase')) {
-      const newPriceStr = `${monitor.currency} ${minorUnitsToDecimal(parsed.priceMinorUnits, monitor.currencyFractionDigits)}`;
-      const oldPriceStr = `${monitor.currency} ${minorUnitsToDecimal(previousPriceMinorUnits, monitor.currencyFractionDigits)}`;
-      await notifyOnce({
-        userId: monitor.clientId,
-        eventKey: `ecommerce_monitor:${monitor._id}:price:${observation._id}`,
-        type: 'monitor_change',
-        title: 'Price Increase Detected',
-        relatedType: 'ecommerce_monitor',
-        relatedId: monitor._id,
-        ...emailOptOut,
-        message: `${monitor.extractedTitle || monitor.productName} increased from ${oldPriceStr} to ${newPriceStr}.`,
-      }, session).catch(() => { });
-    }
-    if (triggeredAlerts.includes('restock') || triggeredAlerts.includes('out_of_stock')) {
-      await notifyOnce({
-        userId: monitor.clientId,
-        eventKey: `ecommerce_monitor:${monitor._id}:stock:${observation._id}`,
-        type: 'monitor_change',
-        title: parsed.stockAvailable ? 'Product Back In Stock' : 'Product Out Of Stock',
-        relatedType: 'ecommerce_monitor',
-        relatedId: monitor._id,
-        ...emailOptOut,
-        message: `${monitor.extractedTitle || monitor.productName} is now ${parsed.stockAvailable ? 'in stock' : 'out of stock'}.`,
-      }, session).catch(() => { });
+    for (const event of buildEcommerceAlertEvents({ monitor, observation })) {
+      await notifyOnce(event, session).catch(() => { });
     }
   }
   return observation;
+};
+
+/**
+ * "auto" monitors prefer a device in the chosen country. When none takes the check in time, the same
+ * observation moves to a new cloud task instead of failing: its reserved credits stay reserved, and
+ * the result is labelled "Cloud". Monitors set to "node" never move.
+ */
+const moveObservationToCloud = async ({ task, observation, monitor, reason, session }) => {
+  if (!/^pending_allocation_timeout\b/.test(String(reason || ''))) return false;
+  if ((monitor.executionMode || 'auto') !== 'auto' || monitor.status !== 'active') return false;
+  if (observation.cloudFallbackAt || task.executionSource === 'cloud') return false;
+  if (!getServiceCapabilityRegistry()[ECOMMERCE_MONITOR]?.supportedModes?.includes('cloud')) return false;
+  const [replacement] = await TestingTask.create([{
+    clientId: monitor.clientId, targetUrl: monitor.productUrl, method: 'GET', serviceType: 'PUBLIC_DATA_FETCH',
+    targetRegion: 'Cloud', executionSource: 'cloud', requestedExecutionMode: 'auto', executionLimit: 1,
+    estimatedCost: observation.costCredits, pricingSnapshot: monitor.pricingSnapshot, status: 'pending',
+    ecommerceMonitorId: monitor._id, ecommerceObservationId: observation._id, ecommerceObservationCost: observation.costCredits,
+  }], { session });
+  observation.taskId = replacement._id;
+  observation.region = 'Cloud';
+  observation.executionSource = 'cloud';
+  observation.cloudFallbackAt = new Date();
+  observation.status = 'queued';
+  observation.startedAt = null;
+  await observation.save({ session });
+  // The scheduler enqueues every queued observation whose task is still pending.
+  return true;
 };
 
 export const failEcommerceObservation = async ({ task, reason, session, emitNotifications = true }) => {
@@ -1582,7 +1745,9 @@ export const failEcommerceObservation = async ({ task, reason, session, emitNoti
   if (!observation) return false;
   const monitor = await EcommerceMonitor.findById(observation.monitorId).session(session);
   if (!monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < observation.costCredits) return false;
-  await setFailedObservation({ observation, monitor, reason, failureCategory: 'network_error', session });
+  if (await moveObservationToCloud({ task, observation, monitor, reason, session })) return true;
+  const failure = describeMonitorFailure({ failureCategory: 'network_error', errorReason: reason });
+  await setFailedObservation({ observation, monitor, reason, failureCategory: failure.code, session });
   if (emitNotifications) {
     const emailPrefDisabled = monitor?.alertPreferences?.emailEnabled === false;
     await notifyOnce({
@@ -1592,7 +1757,7 @@ export const failEcommerceObservation = async ({ task, reason, session, emitNoti
       title: 'E-Commerce Check Failed',
       relatedType: 'ecommerce_monitor',
       relatedId: monitor._id,
-      message: `${monitor.productName}: ${safeError(reason)}`,
+      message: `${monitor.extractedTitle || monitor.productName}: ${failure.message} ${failure.suggestedAction}`,
       ...(emailPrefDisabled ? { skipEmail: true } : {}),
     }, session).catch(() => { });
   }
@@ -1614,6 +1779,7 @@ export const recoverStaleEcommerceObservations = async (now = new Date(), staleM
     try {
       const task = await TestingTask.findById(obs.taskId);
       if (!task || ['settled', 'completed'].includes(task.status)) continue;
+      if (obs.cloudFallbackAt && new Date(obs.cloudFallbackAt) > cutoff) continue;
       const reason = 'Scheduled observation timed out or stalled during node allocation / backend restart recovery';
       await runTransaction(async (session) => {
         const done = await failEcommerceObservation({ task, reason, session, emitNotifications: false });
@@ -2108,7 +2274,7 @@ export const buildEcommerceExport = async ({ clientId, projectId = null, monitor
         const delivered = minorUnitsToDecimal(l.deliveredPriceMinorUnits, l.currencyFractionDigits);
         return `<tr>
           <td>${escHtml(l.seller)}<br/><small>${escHtml(l.websiteDomain || '')}</small></td>
-          <td>${escHtml(l.matchStatus)} (${l.matchConfidence ?? 0}%)</td>
+          <td>${escHtml(l.match.label)}</td>
           <td>${escHtml(l.condition)} / ${escHtml(l.variant || 'default')}</td>
           <td>${listed != null ? `${escHtml(l.currency)} ${escHtml(listed)}` : 'Not observed'}</td>
           <td>${delivered != null ? `${escHtml(l.currency)} ${escHtml(delivered)}` : escHtml(l.deliveryInfo || 'Not disclosed')}</td>
@@ -2160,7 +2326,7 @@ export const buildEcommerceExport = async ({ clientId, projectId = null, monitor
         const priceLabel = p != null ? `${l.currency} ${p}` : 'Pending';
         const stockLabel = typeof l.stockAvailable === 'boolean' ? (l.stockAvailable ? 'In Stock' : 'Out of Stock') : 'Unverified';
         doc.fontSize(9).fillColor('#18181b').text(
-          `• ${l.seller} | ${priceLabel} | ${stockLabel} | Match: ${l.matchStatus} | ${l.isStale ? 'Stale' : 'Fresh'}`
+          `• ${l.seller} | ${priceLabel} | ${stockLabel} | Match: ${l.match.label} | ${l.isStale ? 'Stale' : 'Fresh'}`
         );
       }
       doc.moveDown(0.8);
@@ -2175,7 +2341,7 @@ export default {
   minorUnitsToDecimal, validateEcommerceMonitorSubmission, validateEcommerceMonitorTarget,
   ensureEcommerceMonitorEnabled, isEcommerceMonitorExecutable, createEcommerceMonitor,
   scheduleNextEcommerceObservation, markEcommerceObservationStarted, settleEcommerceObservation,
-  failEcommerceObservation, pauseEcommerceMonitor, resumeEcommerceMonitor, cancelEcommerceMonitor,
+  failEcommerceObservation, dispatchPendingEcommerceAlerts, pauseEcommerceMonitor, resumeEcommerceMonitor, cancelEcommerceMonitor,
   getEcommerceMonitor, listEcommerceMonitors, getEcommerceHistory,
   createEcommerceProject, listEcommerceProjects, getEcommerceProjectDetails, updateEcommerceProject,
   archiveEcommerceProject, softDeleteEcommerceMonitor, updateMonitorAlertRules,

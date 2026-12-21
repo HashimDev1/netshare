@@ -5,7 +5,7 @@ import TestingTask from '../models/TestingTask.js';
 import config from '../config/env.js';
 import logger from '../lib/logger.js';
 import { enqueueTask } from './taskQueueService.js';
-import { isEcommerceMonitorExecutable, recoverStaleEcommerceObservations, scheduleNextEcommerceObservation } from './ecommerceMonitorService.js';
+import { dispatchPendingEcommerceAlerts, isEcommerceMonitorExecutable, recoverStaleEcommerceObservations, scheduleNextEcommerceObservation } from './ecommerceMonitorService.js';
 
 const BATCH_SIZE = 25;
 const RECONCILE_LIMIT = 100;
@@ -23,6 +23,11 @@ export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
     recovered = await recoverStaleEcommerceObservations(now, 10);
   } catch (error) {
     logger.warn({ err: error }, 'Stale e-commerce observation recovery check failed');
+  }
+  try {
+    await dispatchPendingEcommerceAlerts();
+  } catch (error) {
+    logger.warn({ err: error }, 'E-commerce alert delivery check failed');
   }
   const enqueuedTaskIds = new Set();
   const due = await EcommerceMonitor.find({

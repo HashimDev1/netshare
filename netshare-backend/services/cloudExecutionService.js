@@ -20,6 +20,9 @@ import { extractCollectedDocument } from './intelligenceExtractionService.js';
 import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
 import { hashContent, normalizeComparableText } from './contentChangeMonitorService.js';
 import { extractEcommerceProductFromResponse } from './ecommerceMonitorService.js';
+import { isCloudFetchDevAllowedUrl, logCloudFetchDevAllowlist } from './cloudFetchDevAllowlist.js';
+
+logCloudFetchDevAllowlist();
 
 const computeLatencyStatistics = (latencies = []) => {
   const valid = latencies.filter((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
@@ -149,10 +152,12 @@ export const safeCloudHttpRequest = async (
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const parsed = new URL(currentUrl);
-    if (!['http:', 'https:'].includes(parsed.protocol) || (!allowHttp && parsed.protocol !== 'https:')) {
+    // Exact host:port of a local test server, never honoured in production.
+    const devAllowed = isCloudFetchDevAllowedUrl(parsed);
+    if (!['http:', 'https:'].includes(parsed.protocol) || (!allowHttp && !devAllowed && parsed.protocol !== 'https:')) {
       throw Object.assign(new Error(`Protocol ${parsed.protocol} not allowed for this cloud check`), { code: 'SSRF_BLOCKED' });
     }
-    if (!allowLocalTestTarget) {
+    if (!allowLocalTestTarget && !devAllowed) {
       const check = await validateTarget(currentUrl, { allowedPorts });
       if (!check.valid) {
         throw Object.assign(new Error(check.reason || 'Target blocked by SSRF guard'), { code: 'SSRF_BLOCKED' });
@@ -185,7 +190,7 @@ export const safeCloudHttpRequest = async (
           path: `${parsed.pathname || '/'}${parsed.search || ''}`,
           method: safeMethod,
           timeout: remainingMs,
-          lookup: buildPinnedLookup({ allowLocalTestTarget }),
+          lookup: buildPinnedLookup({ allowLocalTestTarget: allowLocalTestTarget || devAllowed }),
           headers: {
             'User-Agent': SAFE_USER_AGENT,
             Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5',
@@ -462,6 +467,12 @@ export const inspectCloudTlsCertificate = async (
     });
   });
 };
+
+const describeHttpFailure = (statusCode, body) => (
+  /cf-browser-verification|checking your browser|just a moment|g-recaptcha|hcaptcha|verify you are human|robot or human/i.test(body.slice(0, 200000))
+    ? `captcha_detected: HTTP ${statusCode}`
+    : `HTTP ${statusCode}`
+);
 
 const extractLocalizationFromResponse = (resp) => {
   const html = resp.body.toString('utf8');
@@ -870,6 +881,8 @@ export const executeCloudTask = async ({
         observedExitCountry: 'Cloud',
         observedExitCountryCode: 'CLOUD',
         observedConnectionClass: 'cloud',
+        // Without this, a failed monitor check only reports "cloud execution failed".
+        ...(isHttpOk ? {} : { error: describeHttpFailure(resp.statusCode, rawText) }),
         publicFetch: publicFetchPayload,
         resultData: {
           schemaVersion: 2,
