@@ -9,7 +9,8 @@
     "start": "node server.js",
     "geoip:update": "node scripts/updateGeoIpDb.mjs",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "fixtures:shop": "node dev-fixtures/test-shop/server.js"
   },
   "dependencies": {
     "@sfpy/node-core": "^0.3.7",

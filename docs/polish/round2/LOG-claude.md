@@ -45,3 +45,11 @@ Decisions made while working unattended, newest phase last.
   for a confirmed or likely match that was computed from evidence.
 - New backend files outside the listed paths, because the phase needs them: `services/monitorFailureReasons.js`,
   `services/ecommercePageParsing.js`, `services/cloudFetchDevAllowlist.js`.
+
+## Phase 3: local test shop
+
+- `npm run fixtures:shop` serves three sellers and two content pages on `127.0.0.1:8099`. `POST /admin/state` changes them.
+- `CLOUD_FETCH_DEV_ALLOW_HOSTS` accepts exact loopback `host:port` pairs only. It is ignored in production and
+  logged when the cloud executor loads. Redirects from other sites to the local host stay blocked.
+- Not changed, but worth knowing: with the existing `ALLOW_LOCALHOST_TESTING=true`, the backend already opens any
+  port on `127.0.0.1` outside production. The new setting is stricter and does not depend on it.
