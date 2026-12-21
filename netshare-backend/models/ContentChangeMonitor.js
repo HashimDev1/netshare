@@ -38,6 +38,8 @@ const contentChangeMonitorSchema = new mongoose.Schema({
   sensitivity:      { type: String, enum: ['low', 'medium', 'high'], default: 'medium' },
   watchKeywords:    { type: [String], default: [] },
   alertOnCategories:{ type: [String], default: undefined },
+  // Headings of page sections the client doesn't want to hear about.
+  mutedSections:    { type: [String], default: [] },
   alertPreferences: {
     notifyOnMeaningfulChange: { type: Boolean, default: true },
     alertOnKeywords: { type: Boolean, default: true },

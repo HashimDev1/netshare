@@ -24,10 +24,9 @@ export function RemindMenu({ onChoose, disabled }) {
   );
 }
 
-/** A ready message with the measured facts. */
-export function CopyReport({ item, title = "Message for your hosting company" }) {
+/** A ready message with the measured facts: `text`, or the outage of `item`. */
+export function CopyReport({ item, text = hostReport(item), title = "Message for your hosting company" }) {
   const [state, setState] = useState("idle");
-  const text = hostReport(item);
   const copy = async () => {
     try { await navigator.clipboard.writeText(text); setState("copied"); }
     catch { setState("failed"); }

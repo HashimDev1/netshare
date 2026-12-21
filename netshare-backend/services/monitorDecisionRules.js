@@ -149,7 +149,7 @@ const HUNKS = 4;
 const isRead = run => ['first_observation', 'no_change', 'changed'].includes(run.status);
 
 /** Recent changes worth a look, newest first. Small wording and layout changes stay on the monitor's own page. */
-export const importantChanges = (runs, now = Date.now()) => newestFirst(runs).filter(run => run.status === 'changed' && !run.visualOrNoiseOnly
+export const importantChanges = (runs, now = Date.now()) => newestFirst(runs).filter(run => run.status === 'changed' && !run.visualOrNoiseOnly && !run.muted && !run.reviewedAt
   && now - timeOf(atOf(run)) <= DECISION_RULES.changeMaxAgeMs
   && (['medium', 'high', 'critical'].includes(run.changeImportance) || run.matchedKeywords?.length > 0));
 
@@ -166,6 +166,7 @@ const contentItems = (entries, now) => entries.flatMap(({ monitor, runs }) => {
     // Which of these are still unread depends on the last decision, so the service counts them.
     changeSequences: important.map(run => run.sequence),
     facts: {
+      change: latest.sequence,
       headline: latest.headline || latest.meaningfulSummary || null,
       category: latest.changeCategory || null,
       importance: latest.changeImportance || null,

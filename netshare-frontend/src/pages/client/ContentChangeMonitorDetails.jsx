@@ -30,6 +30,7 @@ import {
   getChangeStatusMeta,
   isContentChangeMonitorCreationEnabled,
 } from "./contentChangeMonitorView";
+import { reviewPath } from "./changeReview/changeReviewView";
 import ContentDashboard from "./live/ContentDashboard";
 import { LiveBar, LiveShell } from "./live/LiveParts";
 import useMonitorLive from "./live/useMonitorLive";
@@ -373,7 +374,8 @@ function ContentChangeMonitorDetails() {
                     exportLabel="JSON"
                     leadingActions={
                       <>
-                        <button type="button" className="ps-btn-white" style={{ height: 34, fontSize: 12.5 }} onClick={() => handleDownloadReport("pdf")}>
+                        {runs.some((run) => run.status === "changed") && <Link className="ps-btn-white" style={{ height: 34, fontSize: 12.5 }} to={reviewPath(monitor._id)}>Review changes</Link>}
+                        <button type="button" className="ps-btn-dark" style={{ height: 34, fontSize: 12.5 }} onClick={() => handleDownloadReport("pdf")}>
                           <Download size={13} /> PDF
                         </button>
                         {monitor.status === "active" && monitor.inFlightRuns === 0 && featureEnabled && (

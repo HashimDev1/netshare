@@ -33,7 +33,7 @@ const byMonitor = (monitors, runs) => {
 const ids = monitors => monitors.map(monitor => monitor._id);
 
 const UPTIME_FIELDS = 'monitorId sequence status outcomeCategory availabilitySuccess contentMatched httpStatus expectedStatusCode failureCategory errorReason responseLatencyMs dnsLookupMs tcpConnectMs tlsHandshakeMs ttfbMs executionSource nodeRegion region scheduledAt startedAt completedAt';
-const CONTENT_FIELDS = 'monitorId sequence status visualOrNoiseOnly changeImportance changeCategory matchedKeywords headline meaningfulSummary relevanceReason recommendedAction failureCategory errorReason httpStatus scheduledAt completedAt';
+const CONTENT_FIELDS = 'monitorId sequence status visualOrNoiseOnly muted reviewedAt changeImportance changeCategory matchedKeywords headline meaningfulSummary relevanceReason recommendedAction failureCategory errorReason httpStatus scheduledAt completedAt';
 const PRICE_FIELDS = 'monitorId sequence status currency currencyFractionDigits priceMinorUnits previousPriceMinorUnits priceDirection stockAvailable stockChanged triggeredAlerts failureCategory errorReason httpStatus detectedCurrency scheduledAt completedAt';
 
 /**

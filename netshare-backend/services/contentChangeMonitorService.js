@@ -48,6 +48,7 @@ import {
   describeChange,
   describeNoise,
   diffLines,
+  isMutedChange,
   linesToText,
   pageToLines,
 } from './contentDiffEngine.js';
@@ -789,6 +790,7 @@ export const settleContentChangeRun = async ({
         run.matchedKeywords = classified.matchedKeywords;
         run.priceDelta = classified.priceDelta;
         run.diffHunks = classified.diffHunks;
+        run.muted = isMutedChange(classified.diffHunks, monitor.mutedSections);
         run.visualOrNoiseOnly = classified.visualOrNoiseOnly;
         run.addedLinesCount = classified.addedCount;
         run.removedLinesCount = classified.removedCount;
@@ -832,7 +834,9 @@ export const settleContentChangeRun = async ({
     const cooldownMs = (prefs.cooldownMinutes || 0) * 60_000;
     const inCooldown = monitor.lastAlertedAt && (run.completedAt.getTime() - new Date(monitor.lastAlertedAt).getTime()) < cooldownMs;
 
-    if (prefs.notifyOnMeaningfulChange && categoryAllowed && sigOk && !inCooldown && !(run.visualOrNoiseOnly && sensitivity !== 'high')) {
+    // A decision that says no also stops the plain notification of device results.
+    if (run.muted) alertDecision = { shouldAlert: false };
+    else if (prefs.notifyOnMeaningfulChange && categoryAllowed && sigOk && !inCooldown && !(run.visualOrNoiseOnly && sensitivity !== 'high')) {
       monitor.lastAlertedAt = run.completedAt;
       alertDecision = {
         shouldAlert: true,
@@ -841,6 +845,7 @@ export const settleContentChangeRun = async ({
         title: run.headline || `${run.changeCategory || 'Content'} Change Detected`,
         relatedType: 'content_change_monitor',
         relatedId: monitor._id,
+        link: `/client/content-monitors/${monitor._id}/review?change=${run.sequence}`,
         skipEmail: prefs.emailEnabled === false,
         message: `${monitor.targetUrl}: ${run.meaningfulSummary || 'Page content changed from prior observation.'}`,
       };
@@ -869,6 +874,7 @@ export const settleContentChangeRun = async ({
       title: alertDecision.title,
       relatedType: alertDecision.relatedType,
       relatedId: alertDecision.relatedId,
+      link: alertDecision.link,
       skipEmail: alertDecision.skipEmail,
       message: alertDecision.message,
     }, session).catch(() => {});
