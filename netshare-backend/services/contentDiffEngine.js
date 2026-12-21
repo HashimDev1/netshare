@@ -281,8 +281,14 @@ export const diffLines = (previousText, currentText, { literal = false } = {}) =
       if (best) partner.set(best.candidate, at);
     }
     const paired = new Set(partner.values());
-    removed.filter((at) => !paired.has(at)).forEach((at) => add('removed', at, null));
-    added.forEach((at) => (partner.has(at) ? add('modified', partner.get(at), at) : add('added', null, at)));
+    // Page order: a removed line is reported where it stood, before the next edit that was below it.
+    const unpaired = removed.filter((at) => !paired.has(at));
+    for (const at of added) {
+      if (!partner.has(at)) { add('added', null, at); continue; }
+      while (unpaired.length && unpaired[0] < partner.get(at)) add('removed', unpaired.shift(), null);
+      add('modified', partner.get(at), at);
+    }
+    unpaired.forEach((at) => add('removed', at, null));
   }
   return hunks;
 };
@@ -317,12 +323,21 @@ const changedText = (hunk) => {
 
 const stockState = (line) => (/\b(?:out of stock|sold out|unavailable)\b/i.test(line || '') ? 'out' : STOCK.test(line || '') ? 'in' : null);
 
+/** The first number that differs when nothing but numbers changed, such as "7,281,803 articles". */
+const numberChange = (hunk) => {
+  if (shape(hunk.before).join(' ') !== shape(hunk.after).join(' ')) return null;
+  const [from, to] = [hunk.before, hunk.after].map((line) => line.match(/\d[\d,.]*/g) || []);
+  const at = from.findIndex((value, index) => value !== to[index]);
+  return at >= 0 && to[at] ? { from: from[at], to: to[at] } : null;
+};
+
 const kindOf = (hunk) => {
   if (hunk.type === 'modified') {
     const delta = isPriceLine(hunk.after) || isPriceLine(hunk.before) ? priceDeltaOf(hunk.before, hunk.after) : null;
     if (delta) return { kind: 'price_change', delta };
     if (stockState(hunk.before) !== stockState(hunk.after)) return { kind: 'stock' };
-    return { kind: 'reworded' };
+    const numbers = numberChange(hunk);
+    return numbers ? { kind: 'number', numbers } : { kind: 'reworded' };
   }
   const line = hunk.after || hunk.before;
   if (isPriceLine(line)) return { kind: hunk.type === 'added' ? 'price_added' : 'price_removed' };
@@ -354,6 +369,8 @@ const headlineFor = (items, deltas) => {
   if (added.length === 1) return `New text: ${quote(lead)}`;
   if (added.length) return `${plural(added.length, 'new line')}, for example ${quote(lead)}`;
   if (removed.length) return removed.length === 1 ? `Text removed: ${quote(removed[0].hunk.before)}` : `${removed.length} lines removed, for example ${quote(removed[0].hunk.before)}`;
+  const number = items.find((item) => item.kind === 'number');
+  if (number) return `Number changed from ${number.numbers.from} to ${number.numbers.to}: ${quote(number.hunk.after)}`;
   const reworded = items[0].hunk;
   return reworded.section ? `Wording changed under ${quote(reworded.section, 60)}` : `Wording changed: ${quote(reworded.after)}`;
 };
@@ -369,6 +386,7 @@ const summaryFor = (items, deltas) => {
   const texts = [
     count(['added']) ? `${plural(count(['added']), 'line')} added` : null,
     count(['removed']) ? `${plural(count(['removed']), 'line')} removed` : null,
+    count(['number']) ? `${plural(count(['number']), 'line')} with a new number` : null,
     count(['reworded']) ? `${plural(count(['reworded']), 'line')} reworded` : null,
   ].filter(Boolean);
   if (texts.length) parts.push(`${parts.length ? 'Other text' : 'On this page'}: ${texts.join(', ')}.`);
@@ -388,6 +406,7 @@ const ACTIONS = {
   Announcements: 'Read the new entries and share the relevant ones with your team.',
   'Public business information': 'Update your records if you use these contact details.',
   reworded: 'No action needed unless the exact wording matters to you.',
+  number: 'No action needed unless you follow this number.',
   other: 'Look at the highlighted lines and decide whether they matter to you.',
 };
 
@@ -398,7 +417,7 @@ export const describeChange = (hunks, { objective = '', objectiveCategory = 'gen
   const fullText = hunks.map((hunk) => `${hunk.before || ''} ${hunk.after || ''}`).join('\n');
   const topicText = hunks.map(changedText).join('\n');
   const matchedKeywords = matchKeywords(fullText, watchKeywords);
-  const onlyReworded = kinds.size === 1 && kinds.has('reworded');
+  const onlyReworded = [...kinds].every((kind) => kind === 'reworded' || kind === 'number');
   const isPrice = ['price_change', 'price_added', 'price_removed'].some((kind) => kinds.has(kind));
 
   let category = 'Other content';
@@ -435,9 +454,9 @@ export const describeChange = (hunks, { objective = '', objectiveCategory = 'gen
     relevanceReason: matchedKeywords.length
       ? `Matched your watched keywords: ${matchedKeywords.join(', ')}.`
       : matchesObjective ? 'Related to the goal you set for this monitor.'
-        : onlyReworded ? 'Only wording changed. No price, stock or new section was found.'
+        : onlyReworded ? `Only ${kinds.has('number') ? 'a number' : 'wording'} changed. No price, stock or new section was found.`
           : `Classified as ${category.toLowerCase()} from the lines that changed.`,
-    recommendedAction: isPrice ? ACTIONS.price : onlyReworded && category !== 'Policies' ? ACTIONS.reworded : (ACTIONS[category] || ACTIONS.other),
+    recommendedAction: isPrice ? ACTIONS.price : onlyReworded && category !== 'Policies' ? (kinds.has('number') ? ACTIONS.number : ACTIONS.reworded) : (ACTIONS[category] || ACTIONS.other),
     priceDelta: deltas[0] || null,
     matchedKeywords,
     addedCount: count(['added', 'modified']),

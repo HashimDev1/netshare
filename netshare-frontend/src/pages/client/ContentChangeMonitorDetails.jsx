@@ -10,8 +10,8 @@ import {
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
 import { useSocket } from "../../context/socketState";
-import MonitorEvidence from "./monitors/MonitorEvidence";
 import ContentDiffViewer from "./monitors/content/ContentDiffViewer";
+import { formatBytes } from "../../components/client/results/helpers";
 import { buildSideBySideDiff, downloadCsv, downloadJson, triggerBlobDownload } from "./monitorExport";
 import ServiceResultActionsBar from "../../components/client/ServiceResultActionsBar";
 import ServiceResultShell from "../../components/client/ServiceResultShell";
@@ -29,6 +29,16 @@ import {
 } from "./contentChangeMonitorView";
 import "../../styles/clientShared.css";
 import "./ContentChangeMonitorDetails.css";
+
+const CHECK_RESULT = {
+  first_observation: "First snapshot",
+  no_change: "No change",
+  changed: "Changed",
+  failed: "Failed",
+  queued: "Waiting",
+  running: "Running",
+  cancelled: "Cancelled",
+};
 
 const TABS = [
   { id: "changes", label: "Changes" },
@@ -414,7 +424,32 @@ function ContentChangeMonitorDetails() {
 
             {activeTab === "evidence" && (
               <div className="rp-content-stack">
-                <MonitorEvidence kind="content" data={data} />
+                <section className="ps-card rp-content-card">
+                  <h3 className="rp-content-checks-title">Recent checks</h3>
+                  <div className="ps-table-wrapper">
+                    <table className="ps-monitor-table rp-content-checks">
+                      <thead>
+                        <tr><th>Check</th><th>Time</th><th>Checked from</th><th>Result</th><th>HTTP</th><th>Response time</th><th>Page size</th></tr>
+                      </thead>
+                      <tbody>
+                        {runs.slice(0, 50).map((run) => (
+                          <tr key={run.sequence}>
+                            <td>#{run.sequence}</td>
+                            <td>{run.completedAt || run.scheduledAt ? new Date(run.completedAt || run.scheduledAt).toLocaleString() : "Not recorded"}</td>
+                            <td>{run.sourceLabel || run.region}</td>
+                            <td className="rp-content-check-result">
+                              <strong>{CHECK_RESULT[run.status] || run.status}</strong>
+                              <span>{run.failure ? `${run.failure.message} ${run.failure.suggestedAction}` : run.headline}</span>
+                            </td>
+                            <td>{run.httpStatus ?? "Not measured"}</td>
+                            <td>{Number.isFinite(run.responseLatencyMs) ? `${run.responseLatencyMs} ms` : "Not measured"}</td>
+                            <td>{Number.isFinite(run.responseSizeBytes) ? formatBytes(run.responseSizeBytes) : "Not measured"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
 
                 <details className="ps-card rp-content-card">
                   <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13.5 }}>Content hashes (SHA-256)</summary>

@@ -72,6 +72,13 @@ describe('edits', () => {
     expect(result.diffHunks).toHaveLength(1);
   });
 
+  it('a counter in the text is a number change, not a wording change', () => {
+    const page = (count) => `<p>${count} articles in English</p><p>Welcome</p>`;
+    expect(classifyContentChange(page('7,281,803'), page('7,281,786'))).toMatchObject({
+      importance: 'low', headline: 'Number changed from 7,281,803 to 7,281,786: "7,281,786 articles in English"',
+    });
+  });
+
   it('stock change is high importance', () => {
     expect(classifyContentChange('<p>In stock</p><p>Blue lamp</p>', '<p>Out of stock</p><p>Blue lamp</p>')).toMatchObject({ category: 'Availability', importance: 'high' });
   });
@@ -102,6 +109,12 @@ describe('news feed', () => {
 });
 
 describe('diffLines', () => {
+  it('reports edits in page order', () => {
+    const before = ['Starter plan $9', 'Pro plan $29', 'Team plan costs a lot and has support', 'End'].join('\n');
+    const after = ['Starter plan $12', 'Pro plan $39', 'End'].join('\n');
+    expect(diffLines(before, after).map((hunk) => hunk.before)).toEqual(['Starter plan $9', 'Pro plan $29', 'Team plan costs a lot and has support']);
+  });
+
   it('does not report moved lines and pairs edits within their own block', () => {
     expect(diffLines('a one\nb two\nc three', 'c three\na one\nb two')).toEqual([]);
     const hunks = diffLines(linesToText(['# A', 'Red shoes cost 10', 'Same', '# B', 'Blue hats cost 20']), linesToText(['# A', 'Red shoes cost 12', 'Same', '# B', 'Blue hats cost 25']));

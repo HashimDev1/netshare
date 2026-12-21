@@ -442,3 +442,9 @@
   .ns-res-verdict { padding: 16px; }
   .ns-res-trend-values { gap: 8px; }
 }
+
+/* Long prices stay on one line in the two-column phone layout. */
+@media (max-width: 480px) {
+  .ns-res-kpi { padding: 12px; }
+  .ns-res-kpi dd:not(.is-missing) { font-size: 18px; }
+}

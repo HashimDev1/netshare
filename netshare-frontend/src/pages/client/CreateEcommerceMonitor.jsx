@@ -82,6 +82,7 @@ export default function CreateEcommerceMonitor() {
   const [wallet, setWallet] = useState(null);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [submitTried, setSubmitTried] = useState(false);
 
   const availableCountries = getAvailableCountries(availability.regions);
   const hasAvailableCountry = availableCountries.length > 0;
@@ -92,6 +93,11 @@ export default function CreateEcommerceMonitor() {
     () => validateEcommerceInput({ ...form, targetRegion: activeRegion }),
     [form, activeRegion]
   );
+
+  // Empty fields are only marked after the first attempt to submit.
+  const shownErrors = submitTried
+    ? fieldErrors
+    : Object.fromEntries(Object.entries(fieldErrors).filter(([key]) => String(form[key] ?? "").trim()));
 
   useEffect(() => {
     let active = true;
@@ -157,6 +163,7 @@ export default function CreateEcommerceMonitor() {
   const submit = async (event) => {
     event.preventDefault();
     setError("");
+    setSubmitTried(true);
     if (Object.keys(fieldErrors).length) {
       setError("Review the highlighted fields before submitting.");
       return;
@@ -321,9 +328,9 @@ export default function CreateEcommerceMonitor() {
                   value={form.productName}
                   placeholder="Wireless mechanical keyboard"
                   onChange={change("productName")}
-                  aria-invalid={Boolean(fieldErrors.productName)}
+                  aria-invalid={Boolean(shownErrors.productName)}
                 />
-                {fieldErrors.productName && <small className="ec-field-error">{fieldErrors.productName}</small>}
+                {shownErrors.productName && <small className="ec-field-error">{shownErrors.productName}</small>}
               </label>
 
               <label className="ec-field">
@@ -333,9 +340,9 @@ export default function CreateEcommerceMonitor() {
                   value={form.productUrl}
                   placeholder="https://shop.example/product/42"
                   onChange={change("productUrl")}
-                  aria-invalid={Boolean(fieldErrors.productUrl)}
+                  aria-invalid={Boolean(shownErrors.productUrl)}
                 />
-                {fieldErrors.productUrl && <small className="ec-field-error">{fieldErrors.productUrl}</small>}
+                {shownErrors.productUrl && <small className="ec-field-error">{shownErrors.productUrl}</small>}
                 <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4, flexWrap: "wrap" }}>
                   <button
                     type="button"
@@ -352,7 +359,7 @@ export default function CreateEcommerceMonitor() {
 
               <label className="ec-field">
                 <span>Execution region</span>
-                <select value={activeRegion} onChange={change("targetRegion")} disabled={!hasExecutionCapacity} aria-invalid={Boolean(fieldErrors.targetRegion)}>
+                <select value={activeRegion} onChange={change("targetRegion")} disabled={!hasExecutionCapacity} aria-invalid={Boolean(shownErrors.targetRegion)}>
                   {cloudSupported && (
                     <option value="Cloud">NetShare Cloud (Direct Server)</option>
                   )}
@@ -371,7 +378,7 @@ export default function CreateEcommerceMonitor() {
                     </option>
                   ) : null}
                 </select>
-                {fieldErrors.targetRegion && <small className="ec-field-error">{fieldErrors.targetRegion}</small>}
+                {shownErrors.targetRegion && <small className="ec-field-error">{shownErrors.targetRegion}</small>}
               </label>
 
               <label className="ec-field">
@@ -393,10 +400,10 @@ export default function CreateEcommerceMonitor() {
                   placeholder="Same as the page"
                   maxLength={3}
                   onChange={change("currency")}
-                  aria-invalid={Boolean(fieldErrors.currency)}
+                  aria-invalid={Boolean(shownErrors.currency)}
                 />
-                {fieldErrors.currency
-                  ? <small className="ec-field-error">{fieldErrors.currency}</small>
+                {shownErrors.currency
+                  ? <small className="ec-field-error">{shownErrors.currency}</small>
                   : <small>Leave empty to use the currency shown on the page.</small>}
               </label>
 
@@ -408,9 +415,9 @@ export default function CreateEcommerceMonitor() {
                   min={1}
                   max={50000}
                   onChange={change("creditBudget")}
-                  aria-invalid={Boolean(fieldErrors.creditBudget)}
+                  aria-invalid={Boolean(shownErrors.creditBudget)}
                 />
-                {fieldErrors.creditBudget && <small className="ec-field-error">{fieldErrors.creditBudget}</small>}
+                {shownErrors.creditBudget && <small className="ec-field-error">{shownErrors.creditBudget}</small>}
               </label>
             </div>
 
@@ -426,9 +433,9 @@ export default function CreateEcommerceMonitor() {
                     value={form.priceFieldPath}
                     placeholder="auto"
                     onChange={change("priceFieldPath")}
-                    aria-invalid={Boolean(fieldErrors.priceFieldPath)}
+                    aria-invalid={Boolean(shownErrors.priceFieldPath)}
                   />
-                  {fieldErrors.priceFieldPath && <small className="ec-field-error">{fieldErrors.priceFieldPath}</small>}
+                  {shownErrors.priceFieldPath && <small className="ec-field-error">{shownErrors.priceFieldPath}</small>}
                   <small>Use auto, product.price, meta:og:price:amount, or css:.price</small>
                 </label>
 
@@ -439,9 +446,9 @@ export default function CreateEcommerceMonitor() {
                     value={form.stockFieldPath}
                     placeholder="auto"
                     onChange={change("stockFieldPath")}
-                    aria-invalid={Boolean(fieldErrors.stockFieldPath)}
+                    aria-invalid={Boolean(shownErrors.stockFieldPath)}
                   />
-                  {fieldErrors.stockFieldPath && <small className="ec-field-error">{fieldErrors.stockFieldPath}</small>}
+                  {shownErrors.stockFieldPath && <small className="ec-field-error">{shownErrors.stockFieldPath}</small>}
                 </label>
 
                 <label className="ec-field">
@@ -452,9 +459,9 @@ export default function CreateEcommerceMonitor() {
                     min={1}
                     max={500}
                     onChange={change("maxRuns")}
-                    aria-invalid={Boolean(fieldErrors.maxRuns)}
+                    aria-invalid={Boolean(shownErrors.maxRuns)}
                   />
-                  {fieldErrors.maxRuns && <small className="ec-field-error">{fieldErrors.maxRuns}</small>}
+                  {shownErrors.maxRuns && <small className="ec-field-error">{shownErrors.maxRuns}</small>}
                 </label>
 
                 <label className="ec-field">

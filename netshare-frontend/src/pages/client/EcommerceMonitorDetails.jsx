@@ -340,7 +340,7 @@ export default function EcommerceMonitorDetails() {
             statusLabel={monitor.status ? monitor.status.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Active'}
             statusTone={monitor.status === 'active' ? 'good' : monitor.status === 'budget_exhausted' ? 'warn' : 'neutral'}
             sourceSummary={`Tracking ${pricePos.total || 1} seller${(pricePos.total || 1) === 1 ? '' : 's'}, checked every ${formatInterval(monitor.intervalMinutes)}`}
-            costSummary={`${summary?.completedObservations || 0} checks, ${monitor.spentCredits ?? 0} credits spent`}
+            costSummary={`${summary?.completedObservations || 0} successful checks, ${monitor.spentCredits ?? 0} credits spent`}
             scheduleNotice={monitor.status === 'budget_exhausted' ? 'New checks are paused because the monitor credit budget has been exhausted.' : null}
             lastExecutedAt={monitor.lastObservedAt ? displayTimestamp(monitor.lastObservedAt) : 'Pending'}
             lastExecutedLabel="Last price"
@@ -389,14 +389,14 @@ export default function EcommerceMonitorDetails() {
               <div className="rp-ecom-stack">
                 <ResultVerdict
                   tone={diagnostic ? 'bad' : pricePos.rank === 1 && pricePos.total > 1 ? 'good' : pricePos.total > 1 ? 'warn' : 'neutral'}
-                  grade={pricePos.rank != null ? `#${pricePos.rank}` : '—'}
+                  grade={pricePos.total > 1 ? `#${pricePos.rank}` : null}
                   headline={diagnostic?.headline || pricePos.headline}
                   explanation={diagnostic?.detail || pricePos.explanation}
                   chips={[
                     pricePos.total > 1 ? `Rank #${pricePos.rank} of ${pricePos.total}` : null,
                     monitor.lastObservedAt ? `Last checked ${displayTimestamp(monitor.lastObservedAt)}` : null,
                     `All prices in ${monitor.currency}`,
-                    monitor.stockAvailable == null ? 'Stock not stated' : formatStock(monitor),
+                    monitor.lastObservedAt ? (monitor.stockAvailable == null ? 'Stock not stated' : formatStock(monitor)) : null,
                   ]}
                 />
 
@@ -406,7 +406,7 @@ export default function EcommerceMonitorDetails() {
                     {
                       label: 'Tracked price',
                       value: pricePos.trackedPriceMinor != null ? formatMinorUnits(pricePos.trackedPriceMinor, monitor.currency, monitor.currencyFractionDigits) : null,
-                      hint: formatStock(monitor),
+                      hint: monitor.lastObservedAt ? (monitor.stockAvailable == null ? 'Stock not stated' : formatStock(monitor)) : undefined,
                     },
                     {
                       label: 'Cheapest',
