@@ -19,7 +19,7 @@ function Life({ life, left }) {
       <div className="ov-band"><i style={{ width: `${life.today}%` }} /><em style={{ left: `${life.renew}%` }} /><b style={{ left: `${life.today}%` }} /></div>
       <ol>
         <li><span>Issued</span>{dateText(life.from)}</li>
-        <li><span>Renew from</span>{dateText(life.renewAt)}</li>
+        <li className={life.renew > 22 && life.renew < 74 ? "is-placed" : undefined} style={{ "--at": `${life.renew}%` }}><span>Renew from</span>{dateText(life.renewAt)}</li>
         <li><span>Expires</span>{dateText(life.to)}</li>
       </ol>
     </section>
@@ -34,7 +34,7 @@ export default function CertificateOverview() {
   const words = monitor && describeCertificate({ monitor, cert, now: live.now });
   const life = monitor && certificateLife(cert, live.now, monitor.warningDays);
   const left = monitor && daysLeft(cert, live.now);
-  const names = cert ? coveredNames(cert) : [];
+  const names = cert ? coveredNames(cert).filter((entry) => entry.name !== cert.hostname) : [];
   const seen = data ? certificateHistory(data.runs || []) : [];
   return (
     <MonitorFrame page={page} variant="certificate" title="Certificate" section="SSL monitors" backTo="/client/ssl-monitors" serviceType="SSL_CERTIFICATE_MONITOR" historyTo={`/client/ssl-monitors/${id}/history`}

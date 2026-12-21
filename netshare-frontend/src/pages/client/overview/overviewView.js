@@ -248,8 +248,8 @@ export function describeCertificate({ monitor, cert, now }) {
   if (problem) return { tone: "bad", label: problem.label, title: problem.title(host), lead: problem.lead, steps: problem.steps };
   const warnDays = monitor.warningDays || 30;
   const days = left === 0 ? "today" : `in ${plural(left, "day")}`;
-  if (left <= warnDays) return { tone: "warn", label: "Renew soon", title: `The certificate of ${host} expires ${days}`, lead: `After ${dateText(cert.validTo)} visitors see a security warning.`, steps: ["Check with your hosting company that automatic renewal is switched on.", "If it is not, renew the certificate now."] };
-  return { tone: "good", label: "Secure", title: `${host} is secure for ${plural(left, "more day")}`, lead: `Browsers accept the certificate. NetShare warns you ${warnDays} days before it expires.`, steps: null };
+  if (left <= warnDays) return { tone: "warn", label: "Renew soon", title: `Renew the certificate of ${host} soon`, lead: `It expires ${days}. After that visitors see a security warning.`, steps: ["Check with your hosting company that automatic renewal is switched on.", "If it is not, renew the certificate now."] };
+  return { tone: "good", label: "Secure", title: `${host} is secure`, lead: `Browsers accept the certificate. NetShare warns you ${warnDays} days before it expires.`, steps: null };
 }
 
 /** The life of the certificate as positions from 0 to 100 on one line. */

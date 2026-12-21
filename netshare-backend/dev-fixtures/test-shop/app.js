@@ -87,7 +87,7 @@ const merge = (target, patch) => {
 const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 const layout = (title, body, head = '') => `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title>${head}</head>
+<html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title>${/ \| /.test(title) ? `<meta property="og:site_name" content="${esc(title.split(" | ").pop())}">` : ""}${head}</head>
 <body><nav><a href="/">Home</a> <a href="/pricing">Pricing</a> <a href="/news">News</a></nav>${body}
 <footer><p>Test shop for local development</p></footer></body></html>`;
 

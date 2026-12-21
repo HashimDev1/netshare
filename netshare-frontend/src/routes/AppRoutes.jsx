@@ -35,7 +35,8 @@ import ContentChangeMonitorDetails from "../pages/client/ContentChangeMonitorDet
 import ContentOverview from "../pages/client/overview/ContentOverview";
 import PriceDecision from "../pages/client/priceDecision/PriceDecision";
 import ChangeReview from "../pages/client/changeReview/ChangeReview";
-import EcommerceMonitors from "../pages/client/EcommerceMonitors";
+import PriceBoard from "../pages/client/priceBoard/PriceBoard";
+import AddProducts from "../pages/client/priceBoard/AddProducts";
 import CreateEcommerceMonitor from "../pages/client/CreateEcommerceMonitor";
 import EcommerceMonitorDetails from "../pages/client/EcommerceMonitorDetails";
 import ProductOverview from "../pages/client/overview/ProductOverview";
@@ -345,7 +346,8 @@ function AppRoutes() {
 
       <Route path="/client/content-monitors/:id/review" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><ChangeReview /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors/:id/decision" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><PriceDecision /></RoleRoute></ProtectedRoute>} />
-      <Route path="/client/ecommerce-monitors" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitors /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ecommerce-monitors" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><PriceBoard /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ecommerce-monitors/add" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><AddProducts /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors/new" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><CreateEcommerceMonitor /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><ProductOverview /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors/:id/history" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitorDetails /></RoleRoute></ProtectedRoute>} />

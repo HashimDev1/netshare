@@ -306,7 +306,37 @@ export function redline(before, after) {
     else if (i < a.length && (j >= b.length || table[i + 1][j] >= table[i][j + 1])) { push("removed", a[i]); i += 1; }
     else { push("added", b[j]); j += 1; }
   }
-  return parts;
+  return joinCloseEdits(parts);
+}
+
+/** One or two equal words between two edits make a rewritten sentence unreadable, so they join the edit around them. */
+function joinCloseEdits(parts) {
+  const isEdit = (part) => part && part.type !== "same";
+  const wordsIn = (part) => part.text.split(/\s+/).filter(Boolean).length;
+  const edits = parts.filter(isEdit).length;
+  if (edits < 4) return parts;
+  const joined = [];
+  let open = null;
+  const close = () => {
+    if (!open) return;
+    if (open.removed) joined.push({ type: "removed", text: open.removed });
+    if (open.added) joined.push({ type: "added", text: open.added });
+    open = null;
+  };
+  parts.forEach((part, index) => {
+    if (part.type !== "same") {
+      open ||= { removed: "", added: "" };
+      open[part.type] += part.text;
+    } else if (open && isEdit(parts[index + 1]) && wordsIn(part) <= 2) {
+      open.removed += part.text;
+      open.added += part.text;
+    } else {
+      close();
+      joined.push(part);
+    }
+  });
+  close();
+  return joined;
 }
 
 // ── E-commerce ───────────────────────────────────────────────────────────────

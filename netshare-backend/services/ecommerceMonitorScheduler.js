@@ -11,7 +11,7 @@ import { dispatchPendingEcommerceAlerts, isEcommerceMonitorExecutable, recoverSt
 const BATCH_SIZE = 100;
 const RECONCILE_LIMIT = 100;
 const MIN_DOMAIN_INTERVAL_MS = 10_000;
-// A category puts many products of one shop on the list. They go out in small groups with a pause between them.
+// A category puts many products of one shop on the list. NetShare Cloud reads them in small groups with a pause between them.
 const DOMAIN_GROUP_SIZE = 5;
 const DOMAIN_PAUSE_MS = process.env.NODE_ENV === 'test' ? 0 : 1_000;
 let schedulerTimer = null;
@@ -42,7 +42,7 @@ export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
   })
     .sort({ nextRunAt: 1 })
     .limit(BATCH_SIZE)
-    .select('_id websiteDomain productUrl')
+    .select('_id websiteDomain productUrl targetRegion')
     .lean();
 
   const nowMs = now.getTime();
@@ -55,7 +55,7 @@ export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
       if (domain) {
         const lastAt = recentDomainDispatch.get(domain) || 0;
         const sent = sentNow.get(domain) || 0;
-        if (sent >= DOMAIN_GROUP_SIZE || (!sent && (nowMs - lastAt) < MIN_DOMAIN_INTERVAL_MS)) {
+        if (sent >= (candidate.targetRegion === 'Cloud' ? DOMAIN_GROUP_SIZE : 1) || (!sent && (nowMs - lastAt) < MIN_DOMAIN_INTERVAL_MS)) {
           rateLimited += 1;
           continue;
         }

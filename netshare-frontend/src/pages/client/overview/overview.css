@@ -16,6 +16,7 @@
 .ov-menu li a:hover, .ov-menu li button:hover { background: color-mix(in srgb, var(--ps-text-muted) 16%, transparent); }
 .ov .ny-toast { top: auto; bottom: 24px; }
 .ov:has(.ny-actions) .ny-toast { bottom: 88px; }
+.ov .ny-do > .ny-aside { margin: 12px 0 0; font-size: 13px; }
 .ov .ny-aside a { color: var(--ps-text-primary); font-weight: 600; }
 .ov h1 { margin: 14px 0 0; font-size: clamp(23px, 2.3vw, 31px); font-weight: 700; line-height: 1.22; letter-spacing: -0.024em; text-wrap: balance; overflow-wrap: anywhere; }
 .ov .ny-notice { background: color-mix(in srgb, var(--ps-text-muted) 13%, transparent); }
@@ -62,6 +63,7 @@
 .ov-diary li { position: relative; display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 36px; padding-bottom: 26px; }
 .ov-diary li::before { content: ""; position: absolute; left: 136px; top: 6px; width: 11px; height: 11px; border-radius: 50%; background: var(--ny-tone); }
 .ov-diary li:not(:last-child)::after { content: ""; position: absolute; left: 141px; top: 22px; bottom: -4px; width: 1px; background: var(--ps-card-border); }
+.ov-diary li.is-muted { --ny-tone: var(--ps-text-muted); }
 .ov-diary .is-quiet { padding-bottom: 20px; color: var(--ps-text-secondary); }
 .ov-diary .is-quiet::before { left: 138px; width: 7px; height: 7px; top: 8px; box-sizing: border-box; border: 1.5px solid var(--ps-text-muted); background: var(--ps-card-bg); }
 .ov-diary time { font-size: 13px; line-height: 23px; text-align: right; color: var(--ps-text-secondary); font-variant-numeric: tabular-nums; }
@@ -123,7 +125,9 @@
 .ov-band em { position: absolute; top: -6px; bottom: -6px; width: 2px; background: var(--ps-text-secondary); }
 .ov-band b { position: absolute; top: 50%; width: 26px; height: 26px; box-sizing: border-box; transform: translate(-50%, -50%); border: 6px solid var(--ps-card-bg); border-radius: 50%; background: var(--ny-tone); box-shadow: 0 0 0 2px var(--ny-tone); }
 .ny-do.ov-life ol { display: flex; justify-content: space-between; gap: 16px; margin-top: 20px; padding: 0; list-style: none; font-size: 14.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ov-life ol { position: relative; }
 .ov-life li:nth-child(2) { margin-left: auto; }
+.ov-life li.is-placed { position: absolute; left: var(--at); margin: 0; transform: translateX(-50%); text-align: center; white-space: nowrap; }
 .ov-life li span { display: block; font-size: 13px; font-weight: 400; color: var(--ps-text-secondary); }
 .ov-life li:last-child { text-align: right; }
 .ov-asks { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--ps-border-subtle); }

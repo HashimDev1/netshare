@@ -1998,7 +1998,7 @@ const ecommercePositions = monitors => {
   // Oldest first: the first listing of a product is its reference, as on the detail page.
   for (const group of buildPriceComparisonGroups(newestPerPage([...monitors].reverse()), { excludeStale: true })) {
     const priceOf = listing => (group.comparisonBasis === 'delivered_total' ? listing.deliveredPriceMinorUnits : listing.listedPriceMinorUnits);
-    const comparable = group.listings.filter(listing => listing.match.status !== 'different' && !listing.isStale && priceOf(listing) != null);
+    const comparable = group.listings.filter(listing => listing.match.status !== 'different' && !listing.isStale && listing.stockAvailable !== false && priceOf(listing) != null);
     if (comparable.length < 2) continue;
     const prices = comparable.map(priceOf);
     const [low, high] = [Math.min(...prices), Math.max(...prices)];
@@ -2023,7 +2023,7 @@ const ecommercePositions = monitors => {
 export const listEcommerceMonitors = async ({ clientId, projectId = null, limit = 100 }) => {
   const query = { clientId, deletedAt: null };
   if (projectId) query.projectId = projectId;
-  const monitors = await EcommerceMonitor.find(query).sort({ createdAt: -1 }).limit(Math.min(100, Math.max(1, Number(limit) || 100))).lean();
+  const monitors = await EcommerceMonitor.find(query).sort({ createdAt: -1 }).limit(Math.min(500, Math.max(1, Number(limit) || 100))).lean();
   const named = withSharedProductNames(monitors);
   const [activity, positions] = [await ecommerceActivity(monitors.map(monitor => monitor._id)), ecommercePositions(named)];
   return monitors.map((monitor, index) => ({
