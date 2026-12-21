@@ -91,7 +91,7 @@ const researchProjectSchema = new mongoose.Schema(
       type: Number,
       default: 2,
       min: 0,
-      max: 3,
+      max: 10,
     },
     maxPageBytes: {
       type: Number,

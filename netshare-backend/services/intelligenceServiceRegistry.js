@@ -42,7 +42,7 @@ const SERVICE_REGISTRY_LIST = [
     supportedInputs: {
       url: { type: 'string', required: true, description: 'Public http:// or https:// URL' },
       targetRegion: { type: 'string', required: false, description: 'Preferred exit country' },
-      crawlDepth: { type: 'integer', min: 0, max: 3, default: 1 },
+      crawlDepth: { type: 'integer', min: 0, max: 10, default: 1 },
       maxPages: { type: 'integer', min: 1, max: 100, default: 15 },
       preferDocumentFetch: { type: 'boolean', default: false },
     },

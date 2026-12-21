@@ -856,8 +856,8 @@ export const executeCloudTask = async ({
       method: 'GET',
       timeoutMs: Math.min(15000, task?.timeoutMs || 15000),
       maxResponseBytes: maxBytes,
-      allowedPorts: ['PUBLIC_DATA_FETCH', 'INTELLIGENCE_DOCUMENT_FETCH'].includes(serviceType) ? [443] : [80, 443, 8080, 8443],
-      allowHttp: allowLocalTestTarget || !['PUBLIC_DATA_FETCH', 'INTELLIGENCE_DOCUMENT_FETCH'].includes(serviceType),
+      allowedPorts: { PUBLIC_DATA_FETCH: [443], INTELLIGENCE_DOCUMENT_FETCH: [80, 443] }[serviceType] || [80, 443, 8080, 8443],
+      allowHttp: allowLocalTestTarget || serviceType !== 'PUBLIC_DATA_FETCH',
       allowLocalTestTarget,
       signal,
     });
