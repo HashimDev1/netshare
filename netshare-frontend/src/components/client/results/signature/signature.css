@@ -392,6 +392,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
+  /* Sections scroll sideways, so without this their rows would shrink to the panel height. */
+  grid-auto-rows: max-content;
   gap: 14px;
   padding: 16px 20px 28px;
 }

@@ -106,7 +106,7 @@ export default function BrowserInspectReport({ data, id, ctx, onReload, onDownlo
   const view = useMemo(() => prepareBrowserPageInspectResult(inspected, result?.success === true), [inspected, result?.success]);
   const isReady = view.state === "ready";
   const checks = useMemo(
-    () => (isReady ? buildBrowserHealthChecks({ browser: view.browser, metrics: view.metrics, pageInspection: view.pageInspection ? buildStructuredInspectionModel(view.browser, view.text, task, detail) : null }) : []),
+    () => (isReady ? buildBrowserHealthChecks({ browser: view.browser, metrics: view.metrics, pageInspection: buildStructuredInspectionModel(view.browser, view.text, task, detail) }) : []),
     [isReady, view, task, detail]
   );
   const health = gradeBrowserHealth(checks);

@@ -9,7 +9,7 @@
  *   visual    the signature visual (left; first on narrow screens after the title)
  *   verdict   { seal?, lead, sub? }: lead is one plain sentence
  *   side      extra node under the verdict (gauges, ladder, ring...)
- *   pills     array of { tone, label, drawerSection? }
+ *   pills     array of { tone, label, drawerSection? | onClick? }
  *   footnote  scope note (string or node)
  *
  * Images inside `visual` should respect the CSS variable --ns-sig-visual-max (PhoneFrame, BrowserFrame and

@@ -138,18 +138,8 @@ export function buildStructuredInspectionModel(browser, text, task, detail) {
       externalLinks: [],
       totalLinks: 0,
     },
-    seo: {
-      title: browser?.pageTitle || "",
-      metaDescription: "",
-      canonicalUrl: "",
-      robotsMeta: "",
-      language: "",
-      openGraph: {},
-      twitterCard: {},
-      structuredData: [],
-      issues: [],
-      recommendations: [],
-    },
+    // Older runs did not record this. Empty texts would read as "missing on the page".
+    seo: null,
     technical: {
       contentType: "text/html",
       httpStatus: browser?.httpStatus ?? null,

@@ -23,11 +23,7 @@
 .rp-sig-footnote { margin-top: 14px; }
 
 /* ── Details drawer ──
-   Each section keeps its own height and the panel scrolls. The shared rows shrink to the panel height instead
-   (docs/polish/round3/REQUESTS-track-a.md); remove this rule when the shared file has it. */
-.rp-sig .ns-sig-drawer-body { grid-auto-rows: max-content; }
-
-/* The drawer section is already a card, so existing report blocks lose their own frame, and the panel is narrow on
+   The drawer section is already a card, so existing report blocks lose their own frame, and the panel is narrow on
    every screen, so their two-column rows become one column. */
 .rp-sig .ns-sig-drawer-card :is(.ps-card, .rp-perf-card, .rp-fetch-card, .rp-a11y-card, .rp-l10n-card, .rp-bpi-card, .ev-panel) {
   padding: 0;

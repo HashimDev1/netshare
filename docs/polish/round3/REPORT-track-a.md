@@ -44,7 +44,7 @@ Example of a full drawer: [performance](screens/track-a/drawer-performance.png).
 | Drawer keeps focus, Escape closes it, focus returns to the opener | Pass, 19 openers on 5 pages |
 | Light theme | Pass, 5 results |
 | `npm run lint`, `npm run build` | Pass |
-| `npm test -- --test-concurrency=1` | **252 of 258 pass, 6 fail.** The same 6 fail on `master` without this branch. |
+| `npm test -- --test-concurrency=1` | **252 of 258 pass, 6 fail.** The same 6 fail on `master` without this branch. After the merge of both tracks: 258 of 264, same 6. |
 
 The 6 failing tests are in `clientIntegrationView`, `phase2ServicesView`, `phase5CustomerExperience`, `regionAvailabilityView` (2) and
 `themeContext`. They expect older texts, or load files from the main checkout. Those files are not track A's, so they were not changed.

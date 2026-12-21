@@ -1,6 +1,6 @@
 # Requests from track A (round 3)
 
-Each item has a workaround in track A's own files, so nothing here blocks the merge.
+**All six are DONE.** They were applied when both tracks were merged, and track A's workarounds were removed.
 
 | File | What is needed | Why | Smallest change |
 |---|---|---|---|

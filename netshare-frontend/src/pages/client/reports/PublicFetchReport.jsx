@@ -49,25 +49,18 @@ function FetchLens({ dataset, url }) {
   const nameOf = (row) => columns.map((column) => row[column]).find((value) => String(value || "").trim()) || "(empty)";
   return (
     <div className="rp-fetch-lens">
-      <figure className="ns-sig-frame">
-        <div className="ns-sig-browser">
-          <div className="ns-sig-browser-bar">
-            <span aria-hidden="true"><i /><i /><i /></span>
-            <p title={url}>{url}</p>
-          </div>
-          <div className="rp-fetch-page">
-            <div className="rp-fetch-line" style={{ width: "60%" }} />
-            <ol aria-label="First items found on the page">
-              {dataset.rows.slice(0, OUTLINE_ITEMS).map((row, index) => (
-                <li key={index} className="rp-fetch-block"><b>{index + 1}</b><span>{nameOf(row)}</span></li>
-              ))}
-            </ol>
-            <div className="rp-fetch-line" style={{ width: "80%" }} />
-            <div className="rp-fetch-line" style={{ width: "45%" }} />
-          </div>
+      <BrowserFrame url={url} caption="Simplified outline of the page, not its real layout">
+        <div className="rp-fetch-page">
+          <div className="rp-fetch-line" style={{ width: "60%" }} />
+          <ol aria-label="First items found on the page">
+            {dataset.rows.slice(0, OUTLINE_ITEMS).map((row, index) => (
+              <li key={index} className="rp-fetch-block"><b>{index + 1}</b><span>{nameOf(row)}</span></li>
+            ))}
+          </ol>
+          <div className="rp-fetch-line" style={{ width: "80%" }} />
+          <div className="rp-fetch-line" style={{ width: "45%" }} />
         </div>
-        <figcaption className="ns-sig-small">Simplified outline of the page, not its real layout</figcaption>
-      </figure>
+      </BrowserFrame>
       <ArrowRight className="rp-fetch-lens-arrow" size={28} aria-hidden="true" />
       <div className="rp-fetch-sheet">
         <table>
@@ -244,6 +237,8 @@ export default function PublicFetchReport({ data, id, ctx, setError, onReload, o
   else verdict = { lead: "The page is being collected", sub: "The extracted data appears here when the run is finished." };
 
   const pills = [
+    dataset ? { id: "csv", label: "Download rows (CSV)", onClick: () => saveCsv(dataset, id) } : null,
+    dataset ? { id: "json", label: "Download rows (JSON)", onClick: () => saveJson(dataset, id) } : null,
     ...buildFetchPills({ dataset, datasets, doc, error: publicFetch.error }),
     httpStatus ? {
       id: "response",
@@ -310,12 +305,6 @@ export default function PublicFetchReport({ data, id, ctx, setError, onReload, o
           ? <FetchLens dataset={dataset} url={pageUrl} />
           : <BrowserFrame url={pageUrl} missingText={ctx.isTerminal ? "No rows were extracted on this run" : "Waiting for the page"} />,
         verdict,
-        side: dataset ? (
-          <div className="rp-fetch-downloads">
-            <button type="button" className="ps-btn-white" onClick={() => saveCsv(dataset, id)}><Download size={14} aria-hidden="true" /> Download rows (CSV)</button>
-            <button type="button" className="ps-btn-dark" onClick={() => saveJson(dataset, id)}>Rows as JSON</button>
-          </div>
-        ) : null,
         pills,
       }}
       footnote="JavaScript isn't run, so content that loads after the page opens may be missing. Use Browser Page Inspection for dynamic pages."

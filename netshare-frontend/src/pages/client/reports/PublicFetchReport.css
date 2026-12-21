@@ -293,15 +293,10 @@
 .rp-fetch-sheet td { border-top: 1px solid var(--ps-border-subtle); color: var(--ps-text-primary); }
 .rp-fetch-sheet .is-number { width: 34px; color: var(--ps-text-muted); font-variant-numeric: tabular-nums; }
 .rp-fetch-sheet .is-rest { color: var(--ps-text-muted); }
-.rp-fetch-downloads { display: flex; flex-wrap: wrap; gap: 8px; }
 .rp-fetch-fields { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .rp-fetch-fields li { display: flex; justify-content: space-between; gap: 12px; }
 .rp-fetch-fields strong { color: var(--ps-text-primary); }
 .rp-sig .ns-sig-drawer-card .rp-fetch-found { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
-@media (min-width: 900px) {
-  .rp-fetch-sig .ns-sig-side { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px 24px; align-items: center; }
-  .rp-fetch-sig .ns-sig-pills { grid-column: 1 / -1; }
-}
 @media (max-width: 760px) {
   .rp-fetch-lens { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .rp-fetch-lens-arrow { justify-self: center; transform: rotate(90deg); }

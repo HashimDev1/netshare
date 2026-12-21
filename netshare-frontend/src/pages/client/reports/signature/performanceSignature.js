@@ -157,8 +157,7 @@ export const buildPerformanceVerdict = ({ mode, ctx, conclusion = null } = {}) =
     return {
       seal: { value: grade, caption: 'Server grade' },
       lead: verdict.headline,
-      // The shared text still points to the old Evidence tab.
-      sub: verdict.explanation.replace('See the Evidence tab', 'See "Execution details"'),
+      sub: verdict.explanation,
     };
   }
   const verdict = buildBrowserVerdict({ mode, pageLoad, cloudPerformance, pageLoadAnalysis, locationLabel: place });

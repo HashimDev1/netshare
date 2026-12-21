@@ -70,30 +70,23 @@ function PageOutline({ issues, url }) {
     </div>
   );
   return (
-    <figure className="ns-sig-frame">
-      <div className="ns-sig-browser">
-        <div className="ns-sig-browser-bar">
-          <span aria-hidden="true"><i /><i /><i /></span>
-          <p title={url}>{url}</p>
-        </div>
-        <div className="rp-a11y-outline">
-          {area("header")}
-          {area("nav")}
-          {area("main", (
-            <>
-              <div className="rp-a11y-line" style={{ width: "85%" }} />
-              <div className="rp-a11y-line" style={{ width: "60%" }} />
-              {area("form")}
-            </>
-          ))}
-          {area("footer")}
-        </div>
+    <BrowserFrame
+      url={url}
+      caption={`Screenshot not captured on this run, so this is a simplified outline.${issues.some((issue) => issue.area) ? " Pins show roughly where each problem is." : ""}`}
+    >
+      <div className="rp-a11y-outline">
+        {area("header")}
+        {area("nav")}
+        {area("main", (
+          <>
+            <div className="rp-a11y-line" style={{ width: "85%" }} />
+            <div className="rp-a11y-line" style={{ width: "60%" }} />
+            {area("form")}
+          </>
+        ))}
+        {area("footer")}
       </div>
-      <figcaption className="ns-sig-small">
-        Screenshot not captured on this run, so this is a simplified outline.
-        {issues.some((issue) => issue.area) && " Pins show roughly where each problem is."}
-      </figcaption>
-    </figure>
+    </BrowserFrame>
   );
 }
 
