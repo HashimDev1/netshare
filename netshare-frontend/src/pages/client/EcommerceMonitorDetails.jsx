@@ -7,14 +7,16 @@ import { useSocket } from '../../context/socketState';
 import {
   actualRefundCredits,
   buildEcommerceBusinessInsights,
-  buildEcommerceChangeTimeline,
+  buildAxisLabels,
+  buildSellerSeries,
+  buildSellerTimeline,
   buildFailureExplanation,
   classifyEcommerceHealth,
   compute30DayLow,
   computePricePosition,
   displayTimestamp,
   formatMinorUnits,
-  getAvailabilityBadgeMeta,
+  formatStock,
   observedPrice,
   observedStock,
 } from './ecommerceMonitorView';
@@ -28,6 +30,9 @@ import Timeline from '../../components/client/results/Timeline';
 import LineChart from '../../components/client/results/LineChart';
 import '../../styles/clientShared.css';
 import './EcommerceMonitorDetails.css';
+
+const formatInterval = (minutes) => (minutes % 1440 === 0 ? (minutes === 1440 ? 'day' : `${minutes / 1440} days`)
+  : minutes % 60 === 0 ? (minutes === 60 ? 'hour' : `${minutes / 60} hours`) : `${minutes} minutes`);
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
@@ -128,7 +133,7 @@ export default function EcommerceMonitorDetails() {
     setNotice('');
     try {
       const res = await axiosInstance.post(`/ecommerce-monitors/${encodeURIComponent(id)}/check-now`);
-      setNotice(res.data?.queued ? 'Scheduled immediate check across available regional nodes.' : 'A check is already in flight for this listing.');
+      setNotice(res.data?.queued ? 'Check started. The page updates when it is done.' : 'A check is already running for this listing.');
       setRevision((v) => v + 1);
     } catch (err) {
       setCancelError(err.response?.data?.message || err.message || 'Check-now failed.');
@@ -144,7 +149,7 @@ export default function EcommerceMonitorDetails() {
     try {
       const res = await axiosInstance.put(`/ecommerce-monitors/${encodeURIComponent(id)}/match`, { matchStatus: nextMatchStatus });
       if (res.data?.monitor) setData((prev) => ({ ...prev, monitor: res.data.monitor }));
-      setNotice(`Product match status updated to "${nextMatchStatus}".`);
+      setNotice(nextMatchStatus === 'different' ? 'Marked as a different product. It is no longer compared.' : 'Confirmed as the same product.');
     } catch (err) {
       setCancelError(err.response?.data?.message || 'Could not update product match status.');
     } finally {
@@ -277,25 +282,38 @@ export default function EcommerceMonitorDetails() {
     [primaryGroup, comparisonGroups]
   );
   const pricePos = useMemo(
-    () => (primaryGroup ? computePricePosition({ group: primaryGroup, currentMonitorId: id }) : null),
+    () => (primaryGroup ? computePricePosition({
+      group: primaryGroup,
+      currentMonitorId: id,
+      trackedName: primaryGroup.listings.find((l) => l.monitorId === id)?.seller || null,
+    }) : null),
     [primaryGroup, id]
   );
+  const sellerHistory = useMemo(() => {
+    if (data?.sellerHistory?.length) return data.sellerHistory;
+    return monitor ? [{ monitorId: id, seller: monitor.seller || monitor.websiteDomain, observations }] : [];
+  }, [data, monitor, observations, id]);
   const changeTimeline = useMemo(
-    () => (monitor ? buildEcommerceChangeTimeline(observations, monitor.currency, monitor.currencyFractionDigits) : []),
-    [observations, monitor]
+    () => (monitor ? buildSellerTimeline(sellerHistory, monitor.currency, monitor.currencyFractionDigits) : []),
+    [sellerHistory, monitor]
   );
   const low30d = useMemo(() => compute30DayLow(observations), [observations]);
   const failedObservations = useMemo(() => observations.filter((o) => o.status === 'failed'), [observations]);
 
-  // Chart points leave explicit null gaps when out of stock or failed
-  const orderedObs = useMemo(() => [...observations].sort((a, b) => (a.sequence || 0) - (b.sequence || 0)), [observations]);
-  const chartValues = useMemo(
-    () => orderedObs.map((o) => (o.status === 'observed' && o.stockAvailable !== false && Number.isSafeInteger(o.priceMinorUnits) ? o.priceMinorUnits : null)),
-    [orderedObs]
-  );
-  const chartLabels = useMemo(
-    () => orderedObs.map((o) => new Date(o.completedAt || o.scheduledAt).toLocaleDateString([], { month: 'short', day: 'numeric' })),
-    [orderedObs]
+  const history = useMemo(() => buildSellerSeries(sellerHistory, id), [sellerHistory, id]);
+  const priceChart = (height) => (
+    <>
+      <LineChart
+        title="Price history"
+        series={history.series}
+        labels={buildAxisLabels(history.times)}
+        formatValue={(v) => formatMinorUnits(Math.round(v), monitor.currency, monitor.currencyFractionDigits)}
+        height={height}
+      />
+      <p className="rp-ecom-formula">
+        {history.series.length > 1 ? 'One line per seller. ' : ''}A gap means that the product was out of stock or the check failed.
+      </p>
+    </>
   );
 
   return (
@@ -321,17 +339,19 @@ export default function EcommerceMonitorDetails() {
             targetUrl={monitor.productUrl}
             statusLabel={monitor.status ? monitor.status.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Active'}
             statusTone={monitor.status === 'active' ? 'good' : monitor.status === 'budget_exhausted' ? 'warn' : 'neutral'}
-            sourceSummary={`${summary?.completedObservations || 0} observation(s)`}
-            costSummary={`${monitor.spentCredits ?? 0} credits spent`}
+            sourceSummary={`Tracking ${pricePos.total || 1} seller${(pricePos.total || 1) === 1 ? '' : 's'}, checked every ${formatInterval(monitor.intervalMinutes)}`}
+            costSummary={`${summary?.completedObservations || 0} checks, ${monitor.spentCredits ?? 0} credits spent`}
             scheduleNotice={monitor.status === 'budget_exhausted' ? 'New checks are paused because the monitor credit budget has been exhausted.' : null}
             lastExecutedAt={monitor.lastObservedAt ? displayTimestamp(monitor.lastObservedAt) : 'Pending'}
+            lastExecutedLabel="Last price"
             region={monitor.targetRegion}
+            regionLabel="Checked from"
             tabs={TABS}
             activeTab={activeTab}
             onTabChange={setActiveTab}
             footnote={[
-              `Prices are never compared across different currencies (${monitor.currency} only).`,
-              'Missing or unrecognized stock selectors remain Unverified and are never treated as Out of Stock.',
+              monitor.currencyPending ? 'The currency is set by the first successful check.' : `Only prices in ${monitor.currency} are compared.`,
+              'If a page does not state its stock, NetShare shows "Not stated" and never assumes that it is out of stock.',
             ]}
             headerActions={
               <ServiceResultActionsBar
@@ -373,10 +393,10 @@ export default function EcommerceMonitorDetails() {
                   headline={diagnostic?.headline || pricePos.headline}
                   explanation={diagnostic?.detail || pricePos.explanation}
                   chips={[
-                    pricePos.total > 0 ? `Rank #${pricePos.rank} of ${pricePos.total}` : null,
+                    pricePos.total > 1 ? `Rank #${pricePos.rank} of ${pricePos.total}` : null,
                     monitor.lastObservedAt ? `Last checked ${displayTimestamp(monitor.lastObservedAt)}` : null,
-                    `Same currency (${monitor.currency})`,
-                    getAvailabilityBadgeMeta(monitor.stockAvailable).label,
+                    `All prices in ${monitor.currency}`,
+                    monitor.stockAvailable == null ? 'Stock not stated' : formatStock(monitor),
                   ]}
                 />
 
@@ -386,7 +406,7 @@ export default function EcommerceMonitorDetails() {
                     {
                       label: 'Tracked price',
                       value: pricePos.trackedPriceMinor != null ? formatMinorUnits(pricePos.trackedPriceMinor, monitor.currency, monitor.currencyFractionDigits) : null,
-                      hint: getAvailabilityBadgeMeta(monitor.stockAvailable).label,
+                      hint: formatStock(monitor),
                     },
                     {
                       label: 'Cheapest',
@@ -431,18 +451,7 @@ export default function EcommerceMonitorDetails() {
                   </section>
                 </div>
 
-                <section className="ps-card rp-ecom-card">
-                  <p className="rp-ecom-card-sub" style={{ marginTop: 0 }}>
-                    Tracked price over time. Gaps mark out-of-stock or failed observations.
-                  </p>
-                  <LineChart
-                    title="Price history"
-                    values={chartValues}
-                    labels={chartLabels}
-                    formatValue={(v) => formatMinorUnits(Math.round(v), monitor.currency, monitor.currencyFractionDigits)}
-                    height={180}
-                  />
-                </section>
+                <section className="ps-card rp-ecom-card">{priceChart(180)}</section>
               </div>
             )}
 
@@ -452,9 +461,9 @@ export default function EcommerceMonitorDetails() {
                   <section className="ps-card rp-ecom-card">
                     <div className="ec-panel-heading">
                       <div>
-                        <h2>Seller comparison — {primaryGroup.productGroupName || monitor.productName}</h2>
+                        <h2>Sellers of {primaryGroup.productGroupName || monitor.productName}</h2>
                         <span style={{ fontSize: 12, color: 'var(--ps-text-muted)' }}>
-                          {primaryGroup.currency} · {primaryGroup.condition || 'unknown'} · {primaryGroup.variant || 'default'}
+                          {[primaryGroup.currency, primaryGroup.condition !== 'unknown' && `condition: ${primaryGroup.condition}`, primaryGroup.variant && primaryGroup.variant !== 'default' && `variant: ${primaryGroup.variant}`].filter(Boolean).join(' · ')}
                         </span>
                       </div>
                     </div>
@@ -462,13 +471,12 @@ export default function EcommerceMonitorDetails() {
                       <table className="ec-table">
                         <thead>
                           <tr>
-                            <th>Store</th>
-                            <th>Product Title</th>
+                            <th>Seller</th>
+                            <th>Product title on the page</th>
                             <th>Price</th>
-                            <th>Currency</th>
-                            <th>Availability</th>
-                            <th>Match Confidence</th>
-                            <th>Last Checked</th>
+                            <th>Stock</th>
+                            <th>Same product?</th>
+                            <th>Last price</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -477,11 +485,10 @@ export default function EcommerceMonitorDetails() {
                               <td><strong>{row.store}</strong>{row.domain && row.domain !== row.store ? <small>{row.domain}</small> : null}</td>
                               <td style={{ maxWidth: 260 }}>{row.productTitle}</td>
                               <td><strong>{row.priceFormatted}</strong></td>
-                              <td>{row.currency}</td>
-                              <td><span className={`ps-badge ${row.availability.tone}`}>{row.availability.label}</span></td>
+                              <td>{row.availability.label === 'Unverified' ? 'Not stated' : <span className={`ps-badge ${row.availability.tone}`}>{row.stockText}</span>}</td>
                               <td>
-                                <span className={`ps-badge ${row.matchTone === 'good' ? 'completed' : row.matchTone === 'bad' ? 'failed' : ''}`}>
-                                  {row.matchConfidence}
+                                <span title={row.matchReason || undefined} className={`ps-badge ${row.matchTone === 'good' ? 'completed' : row.matchTone === 'bad' ? 'failed' : 'pending'}`}>
+                                  {row.matchLabel}
                                 </span>
                                 {row.excludedFromComparison && <small style={{ color: 'var(--ps-amber)' }}>Excluded</small>}
                               </td>
@@ -495,8 +502,8 @@ export default function EcommerceMonitorDetails() {
                       <p className="rp-ecom-formula"><strong>Recommended next action:</strong> {biz.recommendedAction}</p>
                     )}
                     <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-                      <button type="button" className="ps-btn-dark" style={{ height: 30, fontSize: 12 }} disabled={stateBusy} onClick={() => handleMatchReview('verified')}>Verify Match</button>
-                      <button type="button" className="ps-btn-dark" style={{ height: 30, fontSize: 12 }} disabled={stateBusy} onClick={() => handleMatchReview('different')}>Mark Different</button>
+                      <button type="button" className="ps-btn-dark" style={{ height: 30, fontSize: 12 }} disabled={stateBusy} onClick={() => handleMatchReview('verified')}>This is the same product</button>
+                      <button type="button" className="ps-btn-dark" style={{ height: 30, fontSize: 12 }} disabled={stateBusy} onClick={() => handleMatchReview('different')}>This is a different product</button>
                     </div>
                   </section>
                 )}
@@ -511,15 +518,7 @@ export default function EcommerceMonitorDetails() {
 
             {activeTab === 'history' && (
               <div className="rp-ecom-stack">
-                <section className="ps-card rp-ecom-card">
-                  <LineChart
-                    title="Price history"
-                    values={chartValues}
-                    labels={chartLabels}
-                    formatValue={(v) => formatMinorUnits(Math.round(v), monitor.currency, monitor.currencyFractionDigits)}
-                    height={190}
-                  />
-                </section>
+                <section className="ps-card rp-ecom-card">{priceChart(220)}</section>
 
                 <section className="ps-card rp-ecom-card">
                   <Timeline
@@ -573,8 +572,7 @@ export default function EcommerceMonitorDetails() {
                 {failedObservations.length > 0 && (
                   <section className="ps-card rp-ecom-card">
                     <div className="ec-panel-heading">
-                      <div><h2>Failed observations ({failedObservations.length})</h2></div>
-                      <span>Plain-English diagnostics</span>
+                      <div><h2>Failed checks ({failedObservations.length})</h2></div>
                     </div>
                     <div className="ec-table-wrap">
                       <table className="ec-table">
@@ -585,7 +583,7 @@ export default function EcommerceMonitorDetails() {
                               <td>#{row.sequence}</td>
                               <td>{displayTimestamp(row.completedAt || row.scheduledAt)}</td>
                               <td>{row.httpStatus ?? 'Not measured'}</td>
-                              <td>{buildFailureExplanation(row.failureCategory, row.errorReason)}</td>
+                              <td>{buildFailureExplanation(row.failureCategory, row.errorReason, row.failure)}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -596,26 +594,26 @@ export default function EcommerceMonitorDetails() {
 
                 <section className="ps-card rp-ecom-card">
                   <div className="ec-panel-heading">
-                    <div><h2>Observation log ({observations.length})</h2></div>
+                    <div><h2>All checks ({observations.length})</h2></div>
                     <button type="button" className="ps-btn-dark" onClick={exportObservationsCsv}>Export CSV</button>
                   </div>
                   {observations.length ? (
                     <>
                       <div className="ec-table-wrap">
                         <table className="ec-table ec-observations">
-                          <thead><tr><th>Check</th><th>Observed at</th><th>Region</th><th>Price</th><th>Change</th><th>Availability</th><th>HTTP</th><th>Latency</th><th>State</th></tr></thead>
+                          <thead><tr><th>Check</th><th>Observed at</th><th>Checked from</th><th>Price</th><th>Change</th><th>Availability</th><th>HTTP</th><th>Latency</th><th>State</th></tr></thead>
                           <tbody>
                             {observations.slice((obsPage - 1) * 25, obsPage * 25).map((row) => (
                               <tr key={`${row.sequence}-${row.status}`} className={row.status === 'failed' ? 'rp-ecom-fail-row' : undefined}>
                                 <td>#{row.sequence}</td>
                                 <td>{displayTimestamp(row.completedAt || row.scheduledAt)}</td>
-                                <td>{row.nodeRegion || monitor.targetRegion || '—'}</td>
+                                <td>{row.sourceLabel || row.nodeRegion || monitor.targetRegion}</td>
                                 <td>{observedPrice(row, monitor.currency, monitor.currencyFractionDigits)}</td>
                                 <td>{row.status !== 'observed' ? '—' : row.direction === 'increase' ? `↑ ${row.priceChangePercent ?? '—'}%` : row.direction === 'decrease' ? `↓ ${String(row.priceChangePercent ?? '—').replace(/^-/, '')}%` : row.direction === 'initial' ? 'Initial' : row.direction === 'unchanged' ? 'Unchanged' : 'Unknown'}</td>
-                                <td>{observedStock(row)}</td>
+                                <td>{row.status === 'observed' ? formatStock(row) : '—'}</td>
                                 <td>{row.httpStatus ?? 'Not measured'}</td>
                                 <td>{Number.isFinite(row.responseLatencyMs) ? `${row.responseLatencyMs} ms` : 'Not measured'}</td>
-                                <td><span className={`ec-status ${row.status}`}>{row.status}</span>{row.errorReason && <small className="ec-observation-error">{row.errorReason}</small>}</td>
+                                <td><span className={`ec-status ${row.status}`}>{row.status}</span>{row.failure && <small className="ec-observation-error">{row.failure.message}</small>}</td>
                               </tr>
                             ))}
                           </tbody>

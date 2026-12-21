@@ -188,7 +188,9 @@ function ContentChangeMonitorDetails() {
     if (!selectedLeftRun || !selectedRightRun) return null;
     const prevText = selectedRightRun.normalizedPreview || selectedRightRun.contentPreview || "";
     const currText = selectedLeftRun.normalizedPreview || selectedLeftRun.contentPreview || "";
-    return buildSideBySideDiff(prevText, currText);
+    // Stored text marks headings with "# ". The mark is for the comparison, not for reading.
+    const readable = (text) => text.replace(/^# /gm, "");
+    return buildSideBySideDiff(readable(prevText), readable(currText));
   }, [selectedLeftRun, selectedRightRun]);
 
   return (
@@ -235,17 +237,19 @@ function ContentChangeMonitorDetails() {
             targetUrl={monitor.targetUrl}
             statusLabel={changeMeta?.label || statusMeta?.label}
             statusTone={verdict.tone}
-            sourceSummary={`${monitor.completedRuns || 0} snapshot(s)`}
+            sourceSummary={`${monitor.completedRuns || 0} checks`}
             costSummary={`${monitor.spentCredits ?? 0} credits spent`}
             scheduleNotice={monitor.status === "budget_exhausted" ? "Scheduled checks paused because monitor credit budget is exhausted." : null}
             lastExecutedAt={monitor.lastRunAt ? new Date(monitor.lastRunAt).toLocaleString() : "Pending first snapshot"}
+            lastExecutedLabel="Last checked"
             region={monitor.targetRegion}
+            regionLabel="Checked from"
             tabs={TABS}
             activeTab={activeTab}
             onTabChange={setActiveTab}
             footnote={[
-              `Objective: ${formatObjectiveLabel(monitor.objectiveCategory)}.`,
-              "No screenshots are stored for Content Change monitors; comparisons use normalized text snapshots.",
+              `Watching for: ${formatObjectiveLabel(monitor.objectiveCategory)}.`,
+              "NetShare compares the text of the page. It does not store screenshots.",
               !monitor.baselineContentHash ? "No baseline snapshot captured yet." : null,
             ]}
             headerActions={
@@ -302,7 +306,7 @@ function ContentChangeMonitorDetails() {
                         r.contentHash || "",
                         r.nodeRegion || r.region || monitor.targetRegion || "",
                         r.completedAt || r.scheduledAt || "",
-                        r.errorReason || "",
+                        r.failure?.message || r.errorReason || "",
                       ])
                     ),
                   },
@@ -329,16 +333,6 @@ function ContentChangeMonitorDetails() {
                 {verdict.recommendedAction && (
                   <section className="ps-card rp-content-action-card" aria-label="Suggested action">
                     <p><strong>Suggested action:</strong> {verdict.recommendedAction}</p>
-                  </section>
-                )}
-
-                {verdict.priceDelta?.fromAmount != null && verdict.priceDelta?.toAmount != null && (
-                  <section className="ps-card rp-content-card" aria-label="Verified price change">
-                    <span className="ccm-hash-box-label">Verified Price Change</span>
-                    <strong style={{ display: "block", fontSize: 16, marginTop: 4 }}>
-                      {verdict.priceDelta.currency} {verdict.priceDelta.fromAmount} → {verdict.priceDelta.toAmount}
-                      {verdict.priceDelta.percentChange != null ? ` (${verdict.priceDelta.percentChange >= 0 ? "+" : ""}${verdict.priceDelta.percentChange}%)` : ""}
-                    </strong>
                   </section>
                 )}
 
