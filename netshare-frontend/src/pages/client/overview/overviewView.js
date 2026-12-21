@@ -50,7 +50,7 @@ export function describeUptime({ monitor, incidents = [], latest, now }) {
     const seen = stopped ? timeOf(last?.lastObservedAt || latest.completedAt) : now;
     return { tone: "bad", label: "Down", title: stopped ? `${name} was down at the last check` : `${name} has been down for ${span(seen - since)}`, lead: last ? `${capital(incidentFailure(last))}. It started ${clock(since)}.` : "The last check failed.", incident: last };
   }
-  const quiet = last?.resolvedAt ? `It works since ${clock(last.resolvedAt)}. The last outage took ${span(last.durationMs)}.` : "No outage was found since you started watching it.";
+  const quiet = last?.resolvedAt ? `It has worked since ${clock(last.resolvedAt)}. The last outage took ${span(last.durationMs)}.` : "No outage was found since you started watching it.";
   if (state === "slow") return { tone: "warn", label: "Slow", title: `${name} works, but it is slow`, lead: `The last answer took ${formatMs(latest.responseLatencyMs)}. You want at most ${formatMs(monitor.latencyThresholdMs)}. ${quiet}`, incident: null };
   if (state === "check_error") return { tone: "warn", label: "Not checked", title: `NetShare could not check ${name}`, lead: "The last check did not run, so it says nothing about your website. The next one tries again.", incident: null };
   return { tone: "good", label: stopped ? "Not watching" : "Working", title: stopped ? `${name} worked at the last check` : `${name} is working`, lead: quiet, incident: null };

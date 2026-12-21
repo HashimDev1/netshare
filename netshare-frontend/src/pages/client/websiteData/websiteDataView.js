@@ -10,7 +10,8 @@ export const DEPTH_CHOICES = [
   { value: 10, label: "Every link it can find" },
 ];
 
-export const highestCost = (quote, pages) => (quote ? (pages + quote.extraPages) * quote.creditsPerPage : null);
+export const highestCost = (quote, pages) => (quote ? (pages + quote.extraPages) * quote.highestPerPage : null);
+export const usualCost = (quote, pages) => (quote ? pages * quote.creditsPerPage : null);
 
 export const withProtocol = (address) => (/^https?:\/\//i.test(address.trim()) ? address.trim() : `https://${address.trim()}`);
 

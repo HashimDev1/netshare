@@ -165,12 +165,18 @@ describe('dashboard and seller history', () => {
     await EcommerceMonitor.updateOne({ _id: id }, { $set: { projectId: project._id } });
     await cloudCheck(id, page('$20.00'));
     await cloudCheck(id, page('$25.00'));
-    await cloudCheck(id, page('$25.00', 'Out of stock'));
     await cloudCheck(second.monitor._id, page('$20.00'));
-    const rows = await listEcommerceMonitors({ clientId: user._id });
-    const [a, b] = ['Shop A', 'Shop B'].map(seller => rows.find(row => row.seller === seller));
+    const listed = async () => {
+      const rows = await listEcommerceMonitors({ clientId: user._id });
+      return ['Shop A', 'Shop B'].map(seller => rows.find(row => row.seller === seller));
+    };
+    let [a, b] = await listed();
     expect(a.position).toMatchObject({ rank: 2, total: 2, place: 'most_expensive', cheapestSeller: 'Shop B', gapMinorUnits: 500, gapPercent: 25 });
     expect(b.position).toMatchObject({ rank: 1, place: 'cheapest', gapMinorUnits: 0 });
+    // A shop that has nothing to sell has no place among the sellers.
+    await cloudCheck(id, page('$25.00', 'Out of stock'));
+    [a, b] = await listed();
+    expect([a.position, b.position]).toEqual([null, null]);
     expect(a.activity.priceTrend.map(point => point.priceMinorUnits)).toEqual([2000, 2500, null]);
     expect(a.activity).toMatchObject({ priceChanges24h: 1, lastChange: { kind: 'out_of_stock' } });
     const detail = await getEcommerceMonitor({ monitorId: id, clientId: user._id });

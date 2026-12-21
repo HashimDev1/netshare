@@ -17,11 +17,17 @@ const PAGE_FILTER = { isRobotsFile: { $ne: true }, isSitemapFile: { $ne: true } 
 // The rules of the website (robots.txt) are read first and cost as much as one page.
 const EXTRA_PAGES = 1;
 
-const pageCost = async () => (await estimateTaskPrice({ targetRegion: 'Cloud', executionLimit: 1, executionMode: 'cloud' })).quote.totalCredits;
+// The price of a page goes up by at most half while the network is busy (see pricingService).
+const BUSIEST = 1.5;
+const pageCost = async () => {
+  const { quote } = await estimateTaskPrice({ targetRegion: 'Cloud', executionLimit: 1, executionMode: 'cloud' });
+  const demand = Number(quote.factors?.demandMultiplier) || 1;
+  return { creditsPerPage: quote.totalCredits, highestPerPage: Math.ceil((quote.totalCredits / demand) * BUSIEST) };
+};
 
 export const websiteDataQuote = async ({ clientId }) => {
-  const [creditsPerPage, wallet] = await Promise.all([pageCost(), Wallet.findOne({ userId: clientId }).lean()]);
-  return { creditsPerPage, extraPages: EXTRA_PAGES, balance: wallet?.balance ?? 0, maxPages: COLLECTION_LIMITS.maxPages, maxDepth: COLLECTION_LIMITS.maxDepth };
+  const [price, wallet] = await Promise.all([pageCost(), Wallet.findOne({ userId: clientId }).lean()]);
+  return { ...price, extraPages: EXTRA_PAGES, balance: wallet?.balance ?? 0, maxPages: COLLECTION_LIMITS.maxPages, maxDepth: COLLECTION_LIMITS.maxDepth };
 };
 
 export const startWebsiteData = async ({ clientId, input = {} }) => {
@@ -32,8 +38,8 @@ export const startWebsiteData = async ({ clientId, input = {} }) => {
   const depth = Number(input.depth);
   if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > COLLECTION_LIMITS.maxPages) throw fail(`Choose between 1 and ${COLLECTION_LIMITS.maxPages} pages`);
   if (!Number.isInteger(depth) || depth < 0 || depth > COLLECTION_LIMITS.maxDepth) throw fail(`Links can be followed up to ${COLLECTION_LIMITS.maxDepth} steps`);
-  const { creditsPerPage, balance } = await websiteDataQuote({ clientId });
-  const budget = creditsPerPage * (maxPages + EXTRA_PAGES);
+  const { highestPerPage, balance } = await websiteDataQuote({ clientId });
+  const budget = highestPerPage * (maxPages + EXTRA_PAGES);
   if (balance < budget) throw fail(`This can cost up to ${budget} credits and you have ${balance}. Choose fewer pages.`);
   const site = new URL(checked.url).hostname.replace(/^www\./, '');
   const { project } = await createResearchProject({

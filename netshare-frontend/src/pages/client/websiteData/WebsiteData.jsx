@@ -4,7 +4,7 @@ import { ArrowRight, LoaderCircle } from "lucide-react";
 import axiosInstance from "../../../api/axiosInstance";
 import ClientLayout from "../../../layouts/ClientLayout";
 import { ago } from "../live/format";
-import { count, DEPTH_CHOICES, highestCost, PAGE_CHOICES, pathOf, withProtocol } from "./websiteDataView";
+import { count, DEPTH_CHOICES, highestCost, PAGE_CHOICES, pathOf, usualCost, withProtocol } from "./websiteDataView";
 import "../needsYou/NeedsYou.css";
 import "./websiteData.css";
 
@@ -51,7 +51,7 @@ export default function WebsiteData() {
           <label>How far<select className="ps-select" value={depth} onChange={(event) => setDepth(Number(event.target.value))}>{DEPTH_CHOICES.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>
           <label>At most<select className="ps-select" disabled={depth === 0} value={pages} onChange={(event) => setMaxPages(Number(event.target.value))}>{(depth === 0 ? [1] : PAGE_CHOICES).map((value) => <option key={value} value={value}>{count(value, "page")}</option>)}</select></label>
           <button type="submit" className="ps-btn-white" disabled={!url.trim() || busy || tooExpensive || !quote}>{busy ? <LoaderCircle className="ny-spin" size={15} /> : null}Get the data</button>
-          {quote && <p className={tooExpensive ? "is-warn" : undefined}>{tooExpensive ? `This can cost up to ${cost.toLocaleString("en-US")} credits and you have ${quote.balance.toLocaleString("en-US")}. ` : <>Costs at most <b>{cost.toLocaleString("en-US")} credits</b>. You only pay for pages that are opened. </>}{tooExpensive && <Link to="/client/wallet">Add credits</Link>}</p>}
+          {quote && <p className={tooExpensive ? "is-warn" : undefined}>{tooExpensive ? `This can cost up to ${cost.toLocaleString("en-US")} credits and you have ${quote.balance.toLocaleString("en-US")}. ` : <>Costs about <b>{usualCost(quote, pages).toLocaleString("en-US")} credits</b>, and never more than {cost.toLocaleString("en-US")}. You only pay for pages that are opened. </>}{tooExpensive && <Link to="/client/wallet">Add credits</Link>}</p>}
           {error && <p className="ny-error" role="alert">{error}</p>}
         </form>
         {websites?.length > 0 && (

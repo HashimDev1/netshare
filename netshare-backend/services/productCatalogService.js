@@ -108,7 +108,8 @@ const printedProducts = ($, baseUrl) => {
     const name = cardName($, card, $(el));
     if (!name) continue;
     seen.add(url);
-    const text = clean(card.text());
+    // Elements side by side have no space between their texts: "5,200" and "Sold out" must stay two words.
+    const text = clean(card.find('*').addBack().contents().map((_, node) => (node.type === 'text' ? node.data : ' ')).get().join(' '));
     const classes = `${card.attr('class') || ''} ${card.children().map((_, child) => $(child).attr('class') || '').get().join(' ')}`;
     const picture = card.find('img').first();
     found.push({
