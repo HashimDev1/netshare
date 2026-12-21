@@ -412,8 +412,11 @@ function UptimeMonitors() {
                   const dot = classifyDotState(monitor, detail);
                   const statusMeta = getMonitorStatusMeta(monitor.status);
                   const isPaused = monitor.status === "paused";
-                  const w24 = computeWindowUptime(runs, 24 * 3600_000);
-                  const w7d = computeWindowUptime(runs, 7 * 24 * 3600_000);
+                  const measuredRuns = runs.filter(
+                    (r) => !["node_unavailable", "measurement_failed"].includes(String(r?.outcomeCategory || r?.failureCategory || "").toLowerCase())
+                  );
+                  const w24 = computeWindowUptime(measuredRuns, 24 * 3600_000);
+                  const w7d = computeWindowUptime(measuredRuns, 7 * 24 * 3600_000);
                   const stripItems = buildStripItems(detail);
                   const latestRun = runs[0] || null;
                   const lastLat = latestRun?.latencyMs ?? null;

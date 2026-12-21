@@ -109,3 +109,10 @@ Branch: `polish/round2-antigravity`
 - **Changes (within ownership):**
   - `src/pages/client/UptimeMonitors.jsx` + `UptimeMonitors.css`: Better Stack / UptimeRobot style dashboard using `--ps-*` tokens (light & dark): status dot, name/URL/region/interval, 24h & 7d uptime % (via `computeWindowUptime` with real run window ms; shows `—` when < 2 checks), compact `StatusStrip` from real run history, response time, last issue sentence, quick Check now / Pause / Actions.
   - `src/pages/client/SslMonitors.jsx`: CertView style dashboard with `gradeCertificate()` badge, urgency-colored days-left progress bar, readable issuer, expiry date, last check, and default sort by soonest expiry.
+  - Committed as `f034c1b`.
+
+## Phase 6 · Screenshots, Report & Push
+- Built production bundle (`npm run build` against `http://localhost:8001/api`, `2058` modules, `BUILD_EXIT=0`).
+- Captured 30 full-page light + dark screenshots (1440×900) into `docs/polish/round2/screenshots/antigravity/` using Playwright (`channel="chrome"`) via `vite preview --port 5174`.
+- Screenshot inspection caught one honest metric bug in `UptimeMonitors.jsx`: `measurement_failed` runs showed `0%` uptime instead of `—`. Fixed by excluding `node_unavailable`/`measurement_failed` before calling `computeWindowUptime`, rebuilt, and re-captured.
+- Wrote `docs/polish/round2/LIVE-TEST-REPORT-antigravity.md`.
