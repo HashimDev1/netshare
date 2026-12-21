@@ -5,6 +5,7 @@ import TestingTask from '../models/TestingTask.js';
 import config from '../config/env.js';
 import logger from '../lib/logger.js';
 import { enqueueTask } from './taskQueueService.js';
+import { emitMonitorActivity } from './monitorLiveEvents.js';
 import { dispatchPendingEcommerceAlerts, isEcommerceMonitorExecutable, recoverStaleEcommerceObservations, scheduleNextEcommerceObservation } from './ecommerceMonitorService.js';
 
 const BATCH_SIZE = 25;
@@ -61,6 +62,7 @@ export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
         recentDomainDispatch.set(domain, nowMs);
       }
       scheduled += 1;
+      emitMonitorActivity(claimed.task, 'queued');
       await enqueueTask(claimed.task);
       enqueued += 1;
       enqueuedTaskIds.add(String(claimed.task._id));

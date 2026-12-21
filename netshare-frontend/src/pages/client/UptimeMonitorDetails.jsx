@@ -18,12 +18,9 @@ import LineChart from "../../components/client/results/LineChart";
 import Timeline from "../../components/client/results/Timeline";
 import StackedBar from "../../components/client/results/StackedBar";
 import {
-  SignatureStage,
   DetailsDrawer,
   DetailsButton,
-  StatusStrip,
 } from "../../components/client/results/signature";
-import { toneStyle } from "../../components/client/results/tones";
 import {
   RUN_STATUS_MAP,
   CONNECTION_CLASS_MAP,
@@ -40,12 +37,10 @@ import {
   RUN_STATE_META,
   getRunState,
 } from "./regionalUptimeView";
-import {
-  buildUptime90DayStrip,
-  buildUptimeStatusHeadline,
-  computeUptime30dStats,
-  buildUptimeIncidentPills,
-} from "./trackBSignatureHelpers";
+import { buildUptimeStatusHeadline } from "./trackBSignatureHelpers";
+import { LiveBar, LiveShell } from "./live/LiveParts";
+import UptimeDashboard from "./live/UptimeDashboard";
+import useMonitorLive from "./live/useMonitorLive";
 import "../../styles/clientShared.css";
 import "./UptimeMonitorDetails.css";
 
@@ -53,7 +48,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 function UptimeMonitorDetails() {
   const { id } = useParams();
-  const { socket } = useSocket();
+  const { socket, isConnected } = useSocket();
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -98,14 +93,7 @@ function UptimeMonitorDetails() {
     return () => { active = false; };
   }, [fetchDetails]);
 
-  useEffect(() => {
-    if (!socket) return undefined;
-    const onMonitorUpdated = (event) => {
-      if (!event?.monitorId || event.monitorId === id) void fetchDetails();
-    };
-    socket.on("monitor:updated", onMonitorUpdated);
-    return () => socket.off("monitor:updated", onMonitorUpdated);
-  }, [socket, id, fetchDetails]);
+  const refreshSilently = useCallback(() => fetchDetails({ silent: true }), [fetchDetails]);
 
   const handleTogglePause = async (action) => {
     try {
@@ -183,15 +171,9 @@ function UptimeMonitorDetails() {
     return Number.isFinite(ts) ? Math.max(ts, mountNow) : mountNow;
   }, [latestRun, mountNow]);
 
-  const strip90 = useMemo(() => buildUptime90DayStrip(runs, nowRef), [runs, nowRef]);
   const statusLine = useMemo(
     () => buildUptimeStatusHeadline({ monitor, runs, incidents: summary?.incidents || [] }),
     [monitor, runs, summary]
-  );
-  const stats30d = useMemo(() => computeUptime30dStats(runs, nowRef), [runs, nowRef]);
-  const incidentPills = useMemo(
-    () => buildUptimeIncidentPills(summary?.incidents || [], runs),
-    [summary, runs]
   );
   const report = useMemo(() => (monitor ? buildUptimeExecutiveReport(monitor, summary, runs) : null), [monitor, summary, runs]);
 
@@ -209,9 +191,18 @@ function UptimeMonitorDetails() {
     [chartRuns]
   );
 
-  const lastCheckLabel = monitor?.lastRunAt
-    ? new Date(monitor.lastRunAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
-    : "Pending";
+  const latestDone = [...orderedAsc].reverse().find((r) => ["completed", "failed"].includes(r.status)) || null;
+  const live = useMonitorLive({
+    monitorId: id,
+    monitor,
+    socket,
+    connected: isConnected,
+    refresh: refreshSilently,
+    latestSequence: latestDone?.sequence ?? null,
+  });
+  const restartTo = monitor
+    ? `/client/uptime-monitors/new?${new URLSearchParams({ targetUrl: monitor.targetUrl, targetRegion: monitor.targetRegion, intervalMinutes: monitor.intervalMinutes })}`
+    : null;
 
   const drawerSections = monitor && report ? [
     {
@@ -403,7 +394,7 @@ function UptimeMonitorDetails() {
 
         {monitor && report && (
           <>
-            <SignatureStage
+            <LiveShell
               eyebrow={[
                 "Uptime",
                 monitor.targetUrl,
@@ -473,51 +464,11 @@ function UptimeMonitorDetails() {
                   <DetailsButton className="ps-btn-dark" />
                 </>
               }
-              visual={
-                <div className="ps-card r3-up-visual">
-                  <div className="r3-up-statusline" style={toneStyle(statusLine.tone)}>
-                    <span className="r3-up-dot" aria-hidden="true" />
-                    <div>
-                      <p className="r3-up-big">{statusLine.label}</p>
-                      <p className="r3-up-sub">{statusLine.sub}</p>
-                    </div>
-                  </div>
-                  <div className="r3-up-strip-block">
-                    <div className="r3-up-strip-head">
-                      <span>Last 90 days</span>
-                      <span>Green up · amber slow · red down · grey no data or check error</span>
-                    </div>
-                    <StatusStrip items={strip90} legend />
-                    <div className="r3-up-strip-foot">
-                      <span>90 days ago</span>
-                      <span>Today</span>
-                    </div>
-                  </div>
-                </div>
-              }
-              side={
-                <div className="r3-up-nums">
-                  <div className="r3-up-num">
-                    <strong>{stats30d.display}</strong>
-                    <span>{stats30d.note}</span>
-                  </div>
-                  <div className="r3-up-num">
-                    <strong>{stats30d.avgMs != null ? `${stats30d.avgMs} ms` : "—"}</strong>
-                    <span>Average response</span>
-                  </div>
-                  <div className="r3-up-num">
-                    <strong>{(summary?.incidents || []).length}</strong>
-                    <span>Incidents</span>
-                  </div>
-                  <div className="r3-up-num">
-                    <strong>{lastCheckLabel}</strong>
-                    <span>Last check</span>
-                  </div>
-                </div>
-              }
-              pills={incidentPills}
-              footnote="Checks that NetShare could not run (grey) are left out of the uptime percentage and the incidents."
-            />
+              bar={<LiveBar live={live} lastCheckedAt={latestDone?.completedAt || latestDone?.scheduledAt} restartTo={restartTo} />}
+              footnote="Checks that NetShare could not run are left out of the uptime percentage and the outages. Outage lengths are measured from check to check."
+            >
+              <UptimeDashboard monitor={monitor} summary={summary} runs={runs} status={statusLine} live={live} />
+            </LiveShell>
 
             <DetailsDrawer title="Uptime details" sections={drawerSections} />
 

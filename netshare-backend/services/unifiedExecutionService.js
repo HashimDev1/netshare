@@ -6,6 +6,7 @@ import { refundFailedTaskCredits } from './walletService.js';
 import { enqueueTask } from './taskQueueService.js';
 import { notifyAndPush, emitUserEvent } from './notificationService.js';
 import { executeCloudTask } from './cloudExecutionService.js';
+import { emitMonitorUpdated } from './monitorLiveEvents.js';
 import { getRegionAvailability, ensureRegionAvailable } from './regionAvailabilityService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import {
@@ -403,6 +404,8 @@ export const persistNonNodeTaskOutcome = async (task, outcome) => {
       serviceType: persisted.task.serviceType,
       executionSource: source,
     });
+    // Without this an open monitor page never learns that a cloud check has finished.
+    emitMonitorUpdated(persisted.task);
     if (!completed) {
       emitUserEvent(persisted.task.clientId, 'wallet:updated', { reason: 'task_refunded' });
     }
