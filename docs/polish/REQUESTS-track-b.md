@@ -1,6 +1,6 @@
 # Track B — Frozen Shared File Requests
 
-## 1. Optional multi-series support in `LineChart` (for B3 E-commerce)
+## 1. Optional multi-series support in `LineChart` (for B3 E-commerce) — DONE (round 2)
 
 - **File:** `netshare-frontend/src/components/client/results/LineChart.jsx`
 - **What we need:** Support plotting multiple sellers/series on the same shared Y-scale while keeping `null` gaps for missing, out-of-stock, or failed observations.
@@ -13,7 +13,7 @@
   // Existing `values` prop remains unchanged for backwards compatibility.
   ```
 
-## 2. Accept Unicode minus (`−`) in `normalizeGrade` (for B4 SSL `A−`)
+## 2. Accept Unicode minus (`−`) in `normalizeGrade` (for B4 SSL `A−`) — DONE (round 2)
 
 - **File:** `netshare-frontend/src/pages/client/resultScoring.js`
 - **What we need:** Accept typographic minus `−` (`\u2212`) as equivalent to ASCII `-` in `normalizeGrade` (returning normalized `'A-'` or displaying `A−`).

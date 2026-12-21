@@ -9,6 +9,7 @@ import {
   formatPercent,
   hbarRows,
   linePaths,
+  multiLinePaths,
   normalizeStatus,
   sortChecksFailedFirst,
   sortIssues,
@@ -107,4 +108,19 @@ test('clientBillingRows keeps only the client wallet entries', () => {
     ['task_charge', 12], ['refund', 12], ['other', 1],
   ]);
   assert.deepEqual(clientBillingRows(null), []);
+});
+
+test('multiLinePaths shares one y-scale and keeps null gaps per series', () => {
+  const chart = multiLinePaths([
+    { id: 'a', label: 'A', values: [10, null, 30] },
+    { id: 'b', label: 'B', values: [20, 20, 20] },
+    { id: 'c', label: 'C', values: [null, null, null] },
+  ], { width: 100, height: 50, padding: 0 });
+  assert.equal(chart.min, 10);
+  assert.equal(chart.max, 30);
+  assert.equal(chart.series[0].paths.length, 2);
+  assert.equal(chart.series[1].paths.length, 1);
+  assert.equal(chart.series[1].points[0].y, 25);
+  assert.deepEqual(chart.series[2].paths, []);
+  assert.deepEqual(multiLinePaths([]).series, []);
 });

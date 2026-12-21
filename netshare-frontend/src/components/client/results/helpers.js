@@ -156,6 +156,27 @@ export const linePaths = (values, { width = 600, height = 160, padding = 8, min 
   };
 };
 
+/**
+ * Several lines on one shared y-scale. Each item: { id, label, values, color? }.
+ * Missing values stay gaps, and a series without any number keeps an empty path list.
+ */
+export const multiLinePaths = (series, options = {}) => {
+  const list = (Array.isArray(series) ? series : []).filter((s) => s && typeof s === 'object');
+  const measured = list.flatMap((s) => (Array.isArray(s.values) ? s.values.filter(isNum) : []));
+  if (!measured.length) return { series: [], min: null, max: null, pointCount: 0 };
+  const min = Math.min(...measured);
+  const max = Math.max(...measured);
+  return {
+    series: list.map((s, index) => {
+      const { paths, points } = linePaths(s.values, { ...options, min, max });
+      return { id: s.id ?? index, label: s.label || `Series ${index + 1}`, color: s.color || null, paths, points };
+    }),
+    min,
+    max,
+    pointCount: measured.length,
+  };
+};
+
 // ── Billing privacy ───────────────────────────────────────────────────────────
 
 /**

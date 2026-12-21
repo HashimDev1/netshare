@@ -379,6 +379,8 @@
 .ns-res-line-grid { stroke: var(--ps-text-muted); stroke-opacity: 0.18; }
 .ns-res-line-path { fill: none; stroke: var(--ps-cyan); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
 .ns-res-line-point { fill: var(--ps-card-bg); stroke: var(--ps-cyan); stroke-width: 1.5; }
+.ns-res-line-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 12.5px; color: var(--ps-text-secondary); }
+.ns-res-line-legend li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .ns-res-line-axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11.5px; color: var(--ps-text-muted); }
 
 /* ── Mode switch: segmented buttons, pressed = solid ── */
