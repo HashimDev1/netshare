@@ -1,14 +1,12 @@
-/** PUBLIC_DATA_FETCH / INTELLIGENCE_DOCUMENT_FETCH task report (Track A). Matches public-data-fetch-mockup.html. */
+/** PUBLIC_DATA_FETCH / INTELLIGENCE_DOCUMENT_FETCH task report (Track A): page outline to table, everything else in the Details drawer. */
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, Copy, Download, Search } from "lucide-react";
-import ServiceResultShell from "../../../components/client/ServiceResultShell";
+import { ArrowRight, Check, Copy, Download, Search } from "lucide-react";
 import ServiceAiInsightCard from "../../../components/client/ServiceAiInsightCard";
-import ResultVerdict from "../../../components/client/results/ResultVerdict";
-import EvidenceDetails from "../../../components/client/results/EvidenceDetails";
+import JsonStructuredViewer from "../../../components/client/JsonStructuredViewer";
+import { BrowserFrame, DetailsButton } from "../../../components/client/results/signature";
 import { clientBillingRows } from "../../../components/client/results/helpers";
 import {
-  PUBLIC_FETCH_TABS,
   buildFetchDatasets,
   extractPublicDocument,
   plainEnglishFetchFailure,
@@ -16,22 +14,15 @@ import {
 } from "../publicDataFetchView.js";
 import { downloadCsv, downloadJson } from "../monitorExport.js";
 import PublicFetchViewer from "../PublicFetchViewer.jsx";
-import ExecutionProgress from "./shared/ExecutionProgress";
 import ReportHeaderActions from "./shared/ReportHeaderActions";
-import {
-  REPORT_TITLES,
-  formatBytesShort,
-  formatContentTypeShort,
-  formatService,
-  presentationBasics,
-} from "./shared/reportContext";
+import { REPORT_TITLES, formatBytesShort, formatContentTypeShort, formatService, presentationBasics } from "./shared/reportContext";
+import SignatureReport from "./signature/SignatureReport";
+import { buildFetchPills, buildFetchVerdict, datasetCountText, extractJsonLd, fieldFill, pickMainDataset, previewColumns } from "./signature/publicFetchSignature";
+import { hostOf, runStatus, secondsText } from "./signature/text";
 import "./PublicFetchReport.css";
 
-const fmtDateTime = (val) => {
-  if (!val) return null;
-  const d = new Date(val);
-  return Number.isNaN(d.getTime()) ? null : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-};
+const PREVIEW_ROWS = 6;
+const OUTLINE_ITEMS = 3;
 
 const safeLink = (url) => {
   if (typeof url !== "string") return null;
@@ -43,355 +34,303 @@ const safeLink = (url) => {
   }
 };
 
-export default function PublicFetchReport({
-  data,
-  id,
-  ctx,
-  activeTab,
-  setActiveTab,
-  setError,
-  onReload,
-  onDownloadReport,
-}) {
-  const { task, result, detail, verifiedExitRegion, requestedRegion, executedTimestamp, executionSource, executionSourceLabel } = ctx;
-  const { evMetrics, isTerminal, isDone, isFailed, httpStatus } = presentationBasics({ ctx, data });
-  const rawFetch = result?.publicFetch || result?.intelligenceFetch;
-  const publicFetch = useMemo(
-    () => preparePublicFetchResult(rawFetch, detail, result?.success === true),
-    [rawFetch, detail, result?.success]
-  );
+const saveCsv = (dataset, id) => downloadCsv(
+  `netshare-extracted-${dataset.id}-${id}.csv`,
+  dataset.columns,
+  dataset.rows.map((row) => dataset.columns.map((column) => row[column] ?? ""))
+);
+const saveJson = (dataset, id) => downloadJson(`netshare-${dataset.id}-${id}.json`, dataset.rows);
 
-  const isReady = publicFetch.state === "ready";
-  const taskTargetUrl = task?.targetUrl || "";
-  const doc = useMemo(
-    () => (isReady ? extractPublicDocument(publicFetch.content, publicFetch.contentType, publicFetch.finalUrl || taskTargetUrl) : null),
-    [isReady, publicFetch.content, publicFetch.contentType, publicFetch.finalUrl, taskTargetUrl]
+/** The page as an outline with the first items marked, and the same items as numbered table rows. */
+function FetchLens({ dataset, url }) {
+  const columns = previewColumns(dataset.columns);
+  const rows = dataset.rows.slice(0, PREVIEW_ROWS);
+  const more = dataset.rows.length - rows.length;
+  const nameOf = (row) => columns.map((column) => row[column]).find((value) => String(value || "").trim()) || "(empty)";
+  return (
+    <div className="rp-fetch-lens">
+      <BrowserFrame url={url} caption="Simplified outline of the page, not its real layout">
+        <div className="rp-fetch-page">
+          <div className="rp-fetch-line" style={{ width: "60%" }} />
+          <ol aria-label="First items found on the page">
+            {dataset.rows.slice(0, OUTLINE_ITEMS).map((row, index) => (
+              <li key={index} className="rp-fetch-block"><b>{index + 1}</b><span>{nameOf(row)}</span></li>
+            ))}
+          </ol>
+          <div className="rp-fetch-line" style={{ width: "80%" }} />
+          <div className="rp-fetch-line" style={{ width: "45%" }} />
+        </div>
+      </BrowserFrame>
+      <ArrowRight className="rp-fetch-lens-arrow" size={28} aria-hidden="true" />
+      <div className="rp-fetch-sheet">
+        <table>
+          <caption className="ns-sig-sr">First {rows.length} of {datasetCountText(dataset)}</caption>
+          <thead><tr><th className="is-number" scope="col">#</th>{columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+          <tbody>
+            {rows.map((row, index) => (
+              <tr key={index}>
+                <td className="is-number">{index + 1}</td>
+                {columns.map((column) => <td key={column} title={row[column] || undefined}>{row[column] || "—"}</td>)}
+              </tr>
+            ))}
+            {more > 0 && <tr><td className="is-rest" colSpan={columns.length + 1}>{more.toLocaleString("en-US")} more {more === 1 ? "row" : "rows"} in Details</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
-  const { datasets, pageFacts } = useMemo(
-    () => (isReady && doc ? buildFetchDatasets({ doc, rawContent: publicFetch.content, mediaType: publicFetch.mediaType, finalUrl: publicFetch.finalUrl, targetUrl: taskTargetUrl }) : { datasets: [], pageFacts: null }),
-    [isReady, doc, publicFetch.content, publicFetch.mediaType, publicFetch.finalUrl, taskTargetUrl]
-  );
+}
 
-  const [selectedDsId, setSelectedDsId] = useState(null);
+function DatasetTable({ dataset, rows }) {
+  return (
+    <div className="rp-fetch-table-wrap">
+      <table className="rp-fetch-table">
+        <thead><tr>{dataset.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={index}>
+              {dataset.columns.map((column) => {
+                const raw = row[column] ?? "";
+                const href = column === "URL" || column === "Link" || column === "Image" ? safeLink(raw) : null;
+                let cell = raw || "—";
+                if (column === "Type") cell = <span className="rp-fetch-tag">{raw}</span>;
+                else if (href) cell = <a href={href} target="_blank" rel="noopener noreferrer">{column === "Image" ? "View image" : raw}</a>;
+                return <td key={column}>{cell}</td>;
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Drawer: every extracted dataset with search, download and copy. */
+function DatasetBrowser({ datasets, initialId, taskId, setError }) {
+  const [selectedId, setSelectedId] = useState(initialId);
   const [search, setSearch] = useState("");
   const [showAll, setShowAll] = useState(false);
-  const [copiedKey, setCopiedKey] = useState("");
-  const [computedSha, setComputedSha] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const active = datasets.find((dataset) => dataset.id === selectedId) || datasets[0];
+  const query = search.trim().toLowerCase();
+  const matching = query ? active.rows.filter((row) => Object.values(row).some((value) => String(value || "").toLowerCase().includes(query))) : active.rows;
+  const button = { height: 32, fontSize: 12 };
 
-  const storedSha = rawFetch?.documentArtifact?.sha256 || null;
-  useEffect(() => {
-    if (storedSha || !isReady || typeof window === "undefined" || !window.crypto?.subtle) return;
-    let active = true;
-    const bytes = new TextEncoder().encode(publicFetch.content || "");
-    window.crypto.subtle.digest("SHA-256", bytes)
-      .then((buf) => {
-        if (!active) return;
-        const hex = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-        setComputedSha(hex);
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [storedSha, isReady, publicFetch.content]);
-
-  const activeDs = datasets.find((d) => d.id === selectedDsId) || datasets.find((d) => d.count > 0) || datasets[0] || null;
-  const currentTab = activeTab === "details" ? "page" : (PUBLIC_FETCH_TABS.some((t) => t.id === activeTab) ? activeTab : "data");
-
-  const sizeBytes = rawFetch?.responseSizeBytes ?? evMetrics.transferredBytes ?? null;
-  const cType = formatContentTypeShort(rawFetch?.contentType || publicFetch?.contentType);
-  const totalTimeMs = rawFetch?.totalTimeMs ?? result?.latencyMs ?? null;
-  const redirected = Boolean(publicFetch.finalUrl && task?.targetUrl && publicFetch.finalUrl !== task.targetUrl);
-  const where = verifiedExitRegion || requestedRegion || "NetShare";
-  const tone = !isDone ? (isFailed ? "bad" : "warn") : (httpStatus >= 400 ? "bad" : "good");
-  const statusLabel = isDone ? "Collected" : isFailed ? "Failed" : "Collecting";
-
-  const bannerExplanation = isDone
-    ? [
-        httpStatus ? `HTTP ${httpStatus}` : null,
-        sizeBytes != null ? `${formatBytesShort(sizeBytes)} ${cType}` : cType,
-        totalTimeMs != null ? `${(totalTimeMs / 1000).toFixed(1)} s` : null,
-        executedTimestamp ? fmtDateTime(executedTimestamp) : null,
-        redirected ? `Redirected to ${publicFetch.finalUrl}` : "No redirect",
-      ].filter(Boolean).join(" · ")
-    : isFailed || (httpStatus != null && httpStatus >= 400)
-      ? plainEnglishFetchFailure({ httpStatus, error: publicFetch.error, fallback: task?.resultSummary?.message })
-      : (publicFetch.error || task?.resultSummary?.message || "Waiting for public document payload.");
-
-  const filteredRows = useMemo(() => {
-    if (!activeDs) return [];
-    const q = search.trim().toLowerCase();
-    if (!q) return activeDs.rows;
-    return activeDs.rows.filter((row) => Object.values(row).some((v) => String(v || "").toLowerCase().includes(q)));
-  }, [activeDs, search]);
-
-  const visibleRows = showAll ? filteredRows : filteredRows.slice(0, 25);
-  const listDs = datasets.find((d) => d.id === "list");
-
-  const handleCopyDataset = async (ds) => {
+  const copy = async () => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(ds.rows, null, 2));
-      setCopiedKey(ds.id);
-      window.setTimeout(() => setCopiedKey(""), 1600);
+      await navigator.clipboard.writeText(JSON.stringify(active.rows, null, 2));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
     } catch {
       setError?.("Could not copy dataset. Check clipboard permissions.");
     }
   };
 
-  const handleDownloadAllCsv = () => {
-    if (!activeDs) return;
-    downloadCsv(
-      `netshare-extracted-${activeDs.id}-${id}.csv`,
-      activeDs.columns,
-      activeDs.rows.map((r) => activeDs.columns.map((c) => r[c] ?? ""))
-    );
-  };
+  return (
+    <div className="rp-fetch-stack">
+      <div className="rp-fetch-found" role="group" aria-label="Extracted datasets">
+        {datasets.map((dataset) => (
+          <button
+            key={dataset.id}
+            type="button"
+            className={`rp-fetch-tile${dataset.count === 0 ? " is-off" : ""}`}
+            aria-pressed={active.id === dataset.id}
+            onClick={() => { setSelectedId(dataset.id); setShowAll(false); setSearch(""); setCopied(false); }}
+          >
+            <b>{dataset.count}</b>
+            <span>{dataset.label}</span>
+          </button>
+        ))}
+      </div>
+      <div className="rp-fetch-controls">
+        <label className="rp-fetch-search">
+          <Search size={13} aria-hidden="true" />
+          <input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setShowAll(false); }} placeholder="Search rows…" aria-label={`Search ${active.label}`} />
+        </label>
+        <button type="button" className="ps-btn-dark" style={button} onClick={() => saveCsv(active, taskId)} disabled={active.rows.length === 0}><Download size={12} /> CSV</button>
+        <button type="button" className="ps-btn-dark" style={button} onClick={() => saveJson(active, taskId)} disabled={active.rows.length === 0}>JSON</button>
+        <button type="button" className="ps-btn-dark" style={button} onClick={copy} disabled={active.rows.length === 0}>
+          {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      {matching.length === 0 ? (
+        <p className="rp-fetch-muted">{active.rows.length === 0 ? "No rows were extracted for this dataset." : `No rows match "${search}".`}</p>
+      ) : (
+        <DatasetTable dataset={active} rows={showAll ? matching : matching.slice(0, 25)} />
+      )}
+      {matching.length > 25 && (
+        <div>
+          <button type="button" className="ps-btn-dark" style={button} onClick={() => setShowAll((value) => !value)}>
+            {showAll ? "Show first 25" : `Show all ${matching.length}`}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FieldList({ dataset, pageFacts }) {
+  return (
+    <div className="rp-fetch-stack">
+      {dataset && (
+        <ul className="rp-fetch-fields">
+          {fieldFill(dataset).fields.map((field) => (
+            <li key={field.column}><strong>{field.column}</strong><span>filled in {field.filled} of {field.total} rows</span></li>
+          ))}
+        </ul>
+      )}
+      {pageFacts?.length > 0 && (
+        <dl className="rp-fetch-dl rp-fetch-facts" aria-label="Page facts">
+          {pageFacts.map((fact) => <div key={fact.label} style={{ display: "contents" }}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+export default function PublicFetchReport({ data, id, ctx, setError, onReload, onDownloadReport }) {
+  const { task, result, detail, verifiedExitRegion, requestedRegion, executionSource, executionSourceLabel } = ctx;
+  const basics = presentationBasics({ ctx, data });
+  const { evMetrics, isDone, isFailed, httpStatus } = basics;
+  const rawFetch = result?.publicFetch || result?.intelligenceFetch;
+  const publicFetch = useMemo(() => preparePublicFetchResult(rawFetch, detail, result?.success === true), [rawFetch, detail, result?.success]);
+  const isReady = publicFetch.state === "ready";
+  const targetUrl = task?.targetUrl || "";
+  const pageUrl = publicFetch.finalUrl || targetUrl;
+
+  const doc = useMemo(
+    () => (isReady ? extractPublicDocument(publicFetch.content, publicFetch.contentType, pageUrl) : null),
+    [isReady, publicFetch.content, publicFetch.contentType, pageUrl]
+  );
+  const { datasets, pageFacts } = useMemo(
+    () => (isReady && doc ? buildFetchDatasets({ doc, rawContent: publicFetch.content, mediaType: publicFetch.mediaType, finalUrl: publicFetch.finalUrl, targetUrl }) : { datasets: [], pageFacts: null }),
+    [isReady, doc, publicFetch.content, publicFetch.mediaType, publicFetch.finalUrl, targetUrl]
+  );
+  const jsonLd = useMemo(() => (isReady && publicFetch.mediaType === "text/html" ? extractJsonLd(publicFetch.content) : { blocks: [], invalid: 0 }), [isReady, publicFetch.mediaType, publicFetch.content]);
+
+  const [computedSha, setComputedSha] = useState(null);
+  const storedSha = rawFetch?.documentArtifact?.sha256 || null;
+  useEffect(() => {
+    if (storedSha || !isReady || !window.crypto?.subtle) return undefined;
+    let active = true;
+    window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(publicFetch.content || ""))
+      .then((buffer) => {
+        if (active) setComputedSha([...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, "0")).join(""));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [storedSha, isReady, publicFetch.content]);
+
+  const dataset = pickMainDataset(datasets);
+  const links = datasets.find((item) => item.id === "links");
+  const host = hostOf(pageUrl);
+  const service = formatService(task.serviceType);
+  const where = verifiedExitRegion || requestedRegion || "NetShare";
+  const sizeBytes = rawFetch?.responseSizeBytes ?? evMetrics.transferredBytes ?? null;
+  const contentType = formatContentTypeShort(rawFetch?.contentType || publicFetch.contentType);
+  const totalTimeMs = rawFetch?.totalTimeMs ?? result?.latencyMs ?? null;
+  const redirected = Boolean(publicFetch.finalUrl && targetUrl && publicFetch.finalUrl !== targetUrl);
+
+  let verdict;
+  if (isReady) verdict = buildFetchVerdict({ dataset, doc, host });
+  else if (isDone || isFailed) verdict = { lead: `The data of ${host} could not be collected`, sub: plainEnglishFetchFailure({ httpStatus, error: publicFetch.error, fallback: task?.resultSummary?.message }) };
+  else verdict = { lead: "The page is being collected", sub: "The extracted data appears here when the run is finished." };
+
+  const pills = [
+    dataset ? { id: "csv", label: "Download rows (CSV)", onClick: () => saveCsv(dataset, id) } : null,
+    dataset ? { id: "json", label: "Download rows (JSON)", onClick: () => saveJson(dataset, id) } : null,
+    ...buildFetchPills({ dataset, datasets, doc, error: publicFetch.error }),
+    httpStatus ? {
+      id: "response",
+      tone: httpStatus < 400 ? "good" : "bad",
+      label: [`HTTP ${httpStatus}`, sizeBytes > 0 ? `${formatBytesShort(sizeBytes)} ${contentType}` : null, secondsText(totalTimeMs)].filter(Boolean).join(" · "),
+      drawerSection: "execution",
+    } : null,
+    redirected ? { id: "redirect", tone: "neutral", label: `Sent on to ${publicFetch.finalUrl.replace(/^https?:\/\//, "")}`, drawerSection: "execution" } : null,
+  ].filter(Boolean);
 
   const billingRows = clientBillingRows(data?.billing?.transactions, { clientUserId: task?.clientId?._id ?? task?.clientId });
-  const service = formatService(task.serviceType);
+  const execution = (
+    <div className="rp-fetch-stack">
+      <dl className="rp-fetch-dl">
+        <dt>Requested URL</dt><dd>{targetUrl}</dd>
+        <dt>Final URL</dt><dd>{redirected ? publicFetch.finalUrl : "Same (no redirect)"}</dd>
+        <dt>Verified exit country</dt><dd>{executionSource === "node" ? (verifiedExitRegion || "Not verified") : "Not applicable"}</dd>
+        <dt>Device / runtime</dt><dd>{executionSourceLabel}</dd>
+        <dt>HTTP status</dt><dd>{httpStatus ?? "Not measured"}</dd>
+        <dt>Response time</dt><dd>{totalTimeMs != null ? `${totalTimeMs} ms` : "Not measured"}</dd>
+        <dt>Size</dt><dd>{sizeBytes != null ? `${sizeBytes.toLocaleString()} bytes${publicFetch.mediaType ? `, ${publicFetch.mediaType}` : ""}` : "Not measured"}</dd>
+        <dt>SHA-256 of content</dt><dd style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}>{storedSha || computedSha || "Not recorded"}</dd>
+        <dt>Task cost</dt><dd>{data?.billing?.estimatedCost ?? task.estimatedCost ?? 0} credits</dd>
+        {billingRows.map((tx, index) => (
+          <div key={tx._id ?? index} style={{ display: "contents" }}>
+            <dt>{tx.description}</dt>
+            <dd style={{ color: tx.type === "credit" ? "var(--ps-emerald)" : "var(--ps-accent-rose)" }}>{tx.type === "credit" ? "+" : "-"}{tx.amount} credits</dd>
+          </div>
+        ))}
+      </dl>
+      <Link to="/client/wallet" className="rp-sig-open">View wallet</Link>
+    </div>
+  );
 
   return (
-    <ServiceResultShell
-      backTo="/client/tasks"
-      backLabel="My Tasks"
-      serviceTitle={service}
-      reportTitle="Extracted data"
-      targetTitle={task.targetUrl}
-      targetUrl={task.targetUrl}
-      statusLabel={statusLabel}
-      statusTone={tone}
-      lastExecutedLabel={executedTimestamp ? "Executed" : "Submitted"}
-      lastExecutedAt={executedTimestamp ? fmtDateTime(executedTimestamp) : fmtDateTime(task.createdAt)}
-      region={verifiedExitRegion || requestedRegion}
-      regionLabel={verifiedExitRegion ? "Verified exit" : "Target region"}
-      sourceSummary={executionSourceLabel}
-      activeTab={currentTab}
-      onTabChange={setActiveTab}
-      tabs={PUBLIC_FETCH_TABS}
-      headerActions={
-        <ReportHeaderActions
-          task={task}
-          id={id}
-          ctx={ctx}
-          onReload={onReload}
-          onDownloadReport={onDownloadReport}
-          extraFormats={["html", "md"]}
-          showAssistantActions={ctx.hasCompletedResult}
-          title={`${REPORT_TITLES[task.serviceType] || service}: ${task.targetUrl}`}
-          objective={`Analyze extracted data for ${task.targetUrl} from ${where}.`}
-          askAiPrompt={`Summarize the extracted content from ${task.targetUrl} and suggest follow-up research.`}
-          onExport={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
-        />
-      }
+    <SignatureReport
+      ctx={ctx}
+      task={task}
+      data={data}
+      className="rp-fetch-sig"
+      service="Public data"
+      status={runStatus(basics)}
+      stage={{
+        title: `Data from ${host}`,
+        actions: (
+          <>
+            <DetailsButton className="ps-btn-dark rp-sig-action" />
+            <ReportHeaderActions
+              task={task}
+              id={id}
+              ctx={ctx}
+              onReload={onReload}
+              onDownloadReport={onDownloadReport}
+              extraFormats={["html", "md"]}
+              showAssistantActions={ctx.hasCompletedResult}
+              title={`${REPORT_TITLES[task.serviceType] || service}: ${targetUrl}`}
+              objective={`Analyze extracted data for ${targetUrl} from ${where}.`}
+              askAiPrompt={`Summarize the extracted content from ${targetUrl} and suggest follow-up research.`}
+              onExport={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
+            />
+          </>
+        ),
+        visual: dataset
+          ? <FetchLens dataset={dataset} url={pageUrl} />
+          : <BrowserFrame url={pageUrl} missingText={ctx.isTerminal ? "No rows were extracted on this run" : "Waiting for the page"} />,
+        verdict,
+        pills,
+      }}
       footnote="JavaScript isn't run, so content that loads after the page opens may be missing. Use Browser Page Inspection for dynamic pages."
-    >
-      {!isTerminal && currentTab === "data" && (
-        <ExecutionProgress task={task} data={data} stages={ctx.executionStages} />
-      )}
-
-      {currentTab === "data" && (
-        <div className="rp-fetch-stack">
-          <ResultVerdict
-            tone={tone}
-            headline={isDone ? `Collected and structured 1 page from ${where}` : isFailed ? "Content retrieval failed" : "Collection in progress"}
-            explanation={bannerExplanation}
-          />
-
-          {isReady && datasets.length > 0 && (
-            <>
-              <div className="rp-fetch-found" role="group" aria-label="Extracted datasets">
-                {datasets.map((ds) => {
-                  const isActive = activeDs?.id === ds.id;
-                  return (
-                    <button
-                      key={ds.id}
-                      type="button"
-                      className={`rp-fetch-tile${ds.count === 0 ? " is-off" : ""}`}
-                      aria-pressed={isActive}
-                      onClick={() => { setSelectedDsId(ds.id); setShowAll(false); setSearch(""); }}
-                    >
-                      <b>{ds.count}</b>
-                      <span>{ds.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {activeDs && (
-                <section className="rp-fetch-card" aria-label={activeDs.label}>
-                  <div className="rp-fetch-card-head">
-                    <h3 className="rp-fetch-card-title">
-                      {activeDs.label}
-                      <span className="rp-fetch-badge">{activeDs.badge}</span>
-                    </h3>
-                    <div className="rp-fetch-controls">
-                      <label className="rp-fetch-search">
-                        <Search size={13} aria-hidden="true" />
-                        <input
-                          type="search"
-                          value={search}
-                          onChange={(e) => { setSearch(e.target.value); setShowAll(false); }}
-                          placeholder="Search rows…"
-                          aria-label={`Search ${activeDs.label}`}
-                        />
-                      </label>
-                      <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={handleDownloadAllCsv} disabled={activeDs.rows.length === 0}>
-                        <Download size={12} /> CSV
-                      </button>
-                      <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={() => downloadJson(`netshare-${activeDs.id}-${id}.json`, activeDs.rows)} disabled={activeDs.rows.length === 0}>
-                        JSON
-                      </button>
-                      <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={() => handleCopyDataset(activeDs)} disabled={activeDs.rows.length === 0}>
-                        {copiedKey === activeDs.id ? <Check size={12} /> : <Copy size={12} />}
-                        {copiedKey === activeDs.id ? "Copied" : "Copy"}
-                      </button>
-                    </div>
-                  </div>
-
-                  {visibleRows.length === 0 ? (
-                    <p className="rp-fetch-muted">
-                      {activeDs.rows.length === 0 ? "No rows were extracted for this dataset." : `No rows match "${search}".`}
-                    </p>
-                  ) : (
-                    <>
-                      <div className="rp-fetch-table-wrap">
-                        <table className="rp-fetch-table">
-                          <thead>
-                            <tr>
-                              {activeDs.columns.map((col) => <th key={col}>{col}</th>)}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {visibleRows.map((row, rIdx) => (
-                              <tr key={rIdx}>
-                                {activeDs.columns.map((col) => {
-                                  const raw = row[col] ?? "";
-                                  const href = col === "URL" || col === "Link" || col === "Image" ? safeLink(raw) : null;
-                                  return (
-                                    <td key={col}>
-                                      {col === "Type" ? (
-                                        <span className="rp-fetch-tag">{raw}</span>
-                                      ) : col === "Image" && href ? (
-                                        <a href={href} target="_blank" rel="noopener noreferrer">View image</a>
-                                      ) : href ? (
-                                        <a href={href} target="_blank" rel="noopener noreferrer">{raw}</a>
-                                      ) : (
-                                        raw || "—"
-                                      )}
-                                    </td>
-                                  );
-                                })}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      {filteredRows.length > 25 && (
-                        <div style={{ marginTop: 10 }}>
-                          <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={() => setShowAll((v) => !v)}>
-                            {showAll ? "Show first 25" : `Show all ${filteredRows.length}`}
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </section>
-              )}
-
-              <div className="rp-fetch-two">
-                <section className="rp-fetch-card" aria-label="Page facts">
-                  <h3 className="rp-fetch-card-title" style={{ marginBottom: 12 }}>Page facts</h3>
-                  {pageFacts && pageFacts.length > 0 ? (
-                    <dl className="rp-fetch-dl rp-fetch-facts">
-                      {pageFacts.map((fact) => (
-                        <div key={fact.label} style={{ display: "contents" }}>
-                          <dt>{fact.label}</dt>
-                          <dd>{fact.value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : (
-                    <p className="rp-fetch-muted">No HTML page metadata was present in this response.</p>
-                  )}
-                </section>
-
-                <section className="rp-fetch-card" aria-label="AI summary">
-                  <ServiceAiInsightCard
-                    compact
-                    title="AI summary"
-                    serviceType={String(task.serviceType || "").toUpperCase()}
-                    targetId={id}
-                    targetLabel={task.targetUrl}
-                    enabled={ctx.hasCompletedResult}
-                    disabledMessage={ctx.insightDisabledMessage}
-                  />
-                  <div className="rp-fetch-actions">
-                    <Link className="ps-btn-white" to={`/client/content-monitors/new?targetUrl=${encodeURIComponent(task.targetUrl || "")}`}>
-                      Monitor this page
-                    </Link>
-                    {listDs && listDs.count > 0 && (
-                      <Link className="ps-btn-dark" to={`/client/intelligence/new?startUrl=${encodeURIComponent(publicFetch.finalUrl || task.targetUrl || "")}`}>
-                        Fetch these {listDs.count} pages
-                      </Link>
-                    )}
-                  </div>
-                </section>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {currentTab === "page" && (
-        <div className="rp-fetch-stack">
-          {result ? (
-            <PublicFetchViewer task={task} taskId={id} detail={detail} publicFetch={publicFetch} onError={setError} />
-          ) : (
-            <section className="rp-fetch-card">
-              <p className="rp-fetch-muted">No page content has been recorded yet.</p>
-            </section>
-          )}
-        </div>
-      )}
-
-      {currentTab === "evidence" && (
-        <div className="rp-fetch-stack">
-          <div className="rp-fetch-two">
-            <section className="rp-fetch-card" aria-label="Where and how this was fetched">
-              <h3 className="rp-fetch-card-title" style={{ marginBottom: 12 }}>Where and how this was fetched</h3>
-              <dl className="rp-fetch-dl">
-                <dt>Requested URL</dt><dd>{task.targetUrl}</dd>
-                <dt>Final URL</dt><dd>{redirected ? publicFetch.finalUrl : "Same (no redirect)"}</dd>
-                <dt>Verified exit country</dt><dd>{executionSource === "node" ? (verifiedExitRegion || "Not verified") : "Not applicable"}</dd>
-                <dt>Device / runtime</dt><dd>{executionSourceLabel}</dd>
-                <dt>HTTP status</dt><dd>{httpStatus ?? "Not measured"}</dd>
-                <dt>Response time</dt><dd>{totalTimeMs != null ? `${totalTimeMs} ms` : "Not measured"}</dd>
-                <dt>Size</dt><dd>{sizeBytes != null ? `${sizeBytes.toLocaleString()} bytes${publicFetch.mediaType ? `, ${publicFetch.mediaType}` : ""}` : "Not measured"}</dd>
-                <dt>SHA-256 of content</dt><dd style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}>{storedSha || computedSha || "Not recorded"}</dd>
-              </dl>
-            </section>
-
-            <section className="rp-fetch-card" aria-label="Cost">
-              <div className="rp-fetch-card-head">
-                <h3 className="rp-fetch-card-title">Cost</h3>
-                <Link to="/client/wallet" style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ps-cyan)" }}>View wallet</Link>
-              </div>
-              <dl className="rp-fetch-dl">
-                <dt>Task cost</dt><dd>{data?.billing?.estimatedCost ?? task.estimatedCost ?? 0} credits</dd>
-                {billingRows.map((tx, idx) => (
-                  <div key={tx._id ?? idx} style={{ display: "contents" }}>
-                    <dt>{tx.description}</dt>
-                    <dd style={{ color: tx.type === "credit" ? "var(--ps-emerald)" : "var(--ps-accent-rose)" }}>
-                      {tx.type === "credit" ? "+" : "-"}{tx.amount} credits
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          </div>
-
-          <EvidenceDetails
-            title="Raw response record (JSON)"
-            dataTitle="Stored fetch payload"
-            data={{
+      sections={[
+        { id: "table", title: "Full table", content: datasets.length > 0 ? <DatasetBrowser datasets={datasets} initialId={dataset?.id} taskId={id} setError={setError} /> : null },
+        { id: "fields", title: "Fields and page facts", content: dataset || pageFacts?.length ? <FieldList dataset={dataset} pageFacts={pageFacts} /> : null },
+        { id: "links", title: "Links", content: links?.rows.length > 0 ? <DatasetTable dataset={links} rows={links.rows} /> : null },
+        {
+          id: "jsonld",
+          title: "Structured data (JSON-LD)",
+          content: jsonLd.blocks.length || jsonLd.invalid ? (
+            <div className="rp-fetch-stack">
+              {jsonLd.blocks.length > 0 && <JsonStructuredViewer title="JSON-LD on the page" data={jsonLd.blocks} />}
+              {jsonLd.invalid > 0 && <p className="rp-fetch-muted">{jsonLd.invalid} {jsonLd.invalid === 1 ? "block" : "blocks"} could not be read because the JSON is not valid.</p>}
+            </div>
+          ) : null,
+        },
+        { id: "text", title: "Page content", content: result ? <PublicFetchViewer task={task} taskId={id} detail={detail} publicFetch={publicFetch} onError={setError} /> : null },
+        {
+          id: "execution",
+          title: "Execution details",
+          content: execution,
+          evidence: {
+            title: "Raw response record (JSON)",
+            dataTitle: "Stored fetch payload",
+            data: {
               httpStatus: publicFetch.httpStatus,
               contentType: publicFetch.contentType,
               responseSizeBytes: publicFetch.responseSizeBytes,
@@ -400,19 +339,38 @@ export default function PublicFetchReport({
               finalUrl: publicFetch.finalUrl,
               sha256: storedSha || computedSha || null,
               observedExitCountry: verifiedExitRegion,
-            }}
-            methodNotes={[
-              executionSource === "node"
-                ? "Fetched by a real Android device in the requested country."
-                : "Fetched via NetShare Cloud executor.",
+            },
+            methodNotes: [
+              executionSource === "node" ? "Fetched by a real Android device in the requested country." : "Fetched via NetShare Cloud executor.",
               "Structured datasets are extracted strictly from the stored response body without inventing fields.",
-            ]}
-            limitations={[
-              "JavaScript isn't run, so content rendered after page load may be missing. Use Browser Page Inspection for dynamic pages.",
-            ]}
-          />
-        </div>
-      )}
-    </ServiceResultShell>
+            ],
+            limitations: ["JavaScript isn't run, so content rendered after page load may be missing. Use Browser Page Inspection for dynamic pages."],
+          },
+        },
+        {
+          id: "ai",
+          title: "AI insight and next steps",
+          content: (
+            <>
+              <ServiceAiInsightCard
+                compact
+                title="AI summary"
+                serviceType={String(task.serviceType || "").toUpperCase()}
+                targetId={id}
+                targetLabel={targetUrl}
+                enabled={ctx.hasCompletedResult}
+                disabledMessage={ctx.insightDisabledMessage}
+              />
+              <div className="rp-fetch-actions">
+                <Link className="ps-btn-white" to={`/client/content-monitors/new?targetUrl=${encodeURIComponent(targetUrl)}`}>Monitor this page</Link>
+                {dataset?.id === "list" && (
+                  <Link className="ps-btn-dark" to={`/client/intelligence/new?startUrl=${encodeURIComponent(pageUrl)}`}>Fetch these {dataset.count} pages</Link>
+                )}
+              </div>
+            </>
+          ),
+        },
+      ]}
+    />
   );
 }

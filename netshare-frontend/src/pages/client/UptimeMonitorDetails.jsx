@@ -1,11 +1,12 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, Link } from "react-router-dom";
 import {
   ShieldAlert,
   AlertTriangle,
   RefreshCw,
   Ban,
   Download,
+  ArrowLeft,
 } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
 import ClientLayout from "../../layouts/ClientLayout";
@@ -13,13 +14,16 @@ import { useSocket } from "../../context/socketState";
 import MonitorEvidence from "./monitors/MonitorEvidence";
 import { downloadCsv, downloadJson } from "./monitorExport";
 import ServiceResultActionsBar from "../../components/client/ServiceResultActionsBar";
-import ServiceResultShell from "../../components/client/ServiceResultShell";
-import ResultVerdict from "../../components/client/results/ResultVerdict";
-import KpiRow from "../../components/client/results/KpiRow";
-import StatusStrip from "../../components/client/results/StatusStrip";
 import LineChart from "../../components/client/results/LineChart";
 import Timeline from "../../components/client/results/Timeline";
 import StackedBar from "../../components/client/results/StackedBar";
+import {
+  SignatureStage,
+  DetailsDrawer,
+  DetailsButton,
+  StatusStrip,
+} from "../../components/client/results/signature";
+import { toneStyle } from "../../components/client/results/tones";
 import {
   RUN_STATUS_MAP,
   CONNECTION_CLASS_MAP,
@@ -27,31 +31,25 @@ import {
   buildIncidentTimelineItems,
   buildUptimeExecutiveReport,
   buildUptimeLatestPhases,
-  buildUptimeStatusStrip,
   checkErrorReason,
-  computeResponseStats,
-  computeUptimeVerdict,
-  computeWindowUptime,
   deriveProbeSourceLabel,
   formatLatency,
-  formatRelativeTime,
   getMonitorStatusMeta,
   getMonitorLifecycleActions,
   isRegionalUptimeMonitorEnabled,
   RUN_STATE_META,
   getRunState,
 } from "./regionalUptimeView";
+import {
+  buildUptime90DayStrip,
+  buildUptimeStatusHeadline,
+  computeUptime30dStats,
+  buildUptimeIncidentPills,
+} from "./trackBSignatureHelpers";
 import "../../styles/clientShared.css";
 import "./UptimeMonitorDetails.css";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-const TABS = [
-  { id: "overview", label: "Overview" },
-  { id: "incidents", label: "Incidents" },
-  { id: "checks", label: "Checks" },
-  { id: "evidence", label: "Evidence" },
-];
 
 function UptimeMonitorDetails() {
   const { id } = useParams();
@@ -66,7 +64,6 @@ function UptimeMonitorDetails() {
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelError, setCancelError] = useState("");
   const [runPage, setRunPage] = useState(1);
-  const [activeTab, setActiveTab] = useState("overview");
   const [checkNowBusy, setCheckNowBusy] = useState(false);
   const [actionNotice, setActionNotice] = useState("");
 
@@ -76,8 +73,7 @@ function UptimeMonitorDetails() {
       setError("");
 
       const capRes = await axiosInstance.get("/tasks/capabilities").catch(() => ({ data: {} }));
-      const enabled = isRegionalUptimeMonitorEnabled(capRes.data);
-      setFeatureEnabled(enabled);
+      setFeatureEnabled(isRegionalUptimeMonitorEnabled(capRes.data));
 
       const res = await axiosInstance.get(`/uptime-monitors/${id}?limit=500`);
       if (!res.data?.monitor || !res.data?.summary || !Array.isArray(res.data?.runs)) {
@@ -88,11 +84,7 @@ function UptimeMonitorDetails() {
       if (err.response?.status === 404 && err.response?.data?.message?.includes("unavailable")) {
         setFeatureEnabled(false);
       }
-      setError(
-        err.response?.data?.message ||
-        err.message ||
-        "Failed to load uptime monitor details."
-      );
+      setError(err.response?.data?.message || err.message || "Failed to load uptime monitor details.");
     } finally {
       setLoading(false);
     }
@@ -103,17 +95,13 @@ function UptimeMonitorDetails() {
     void Promise.resolve().then(() => {
       if (active) fetchDetails();
     });
-    return () => {
-      active = false;
-    };
+    return () => { active = false; };
   }, [fetchDetails]);
 
   useEffect(() => {
     if (!socket) return undefined;
     const onMonitorUpdated = (event) => {
-      if (!event?.monitorId || event.monitorId === id) {
-        void fetchDetails();
-      }
+      if (!event?.monitorId || event.monitorId === id) void fetchDetails();
     };
     socket.on("monitor:updated", onMonitorUpdated);
     return () => socket.off("monitor:updated", onMonitorUpdated);
@@ -124,9 +112,7 @@ function UptimeMonitorDetails() {
       setStateBusy(true);
       setCancelError("");
       const res = await axiosInstance.put(`/uptime-monitors/${id}/${action}`);
-      if (res.data?.monitor) {
-        setData((prev) => ({ ...prev, monitor: res.data.monitor }));
-      }
+      if (res.data?.monitor) setData((prev) => ({ ...prev, monitor: res.data.monitor }));
       await fetchDetails({ silent: true });
     } catch (err) {
       setCancelError(err.response?.data?.message || `Failed to ${action} monitor.`);
@@ -140,9 +126,7 @@ function UptimeMonitorDetails() {
       setCancelling(true);
       setCancelError("");
       const res = await axiosInstance.delete(`/uptime-monitors/${id}`);
-      if (res.data?.monitor) {
-        setData((prev) => ({ ...prev, monitor: res.data.monitor }));
-      }
+      if (res.data?.monitor) setData((prev) => ({ ...prev, monitor: res.data.monitor }));
       setShowCancelModal(false);
       await fetchDetails({ silent: true });
     } catch (err) {
@@ -187,10 +171,8 @@ function UptimeMonitorDetails() {
   const meta = monitor ? getMonitorStatusMeta(monitor.status) : null;
   const actions = monitor ? getMonitorLifecycleActions(monitor.status) : null;
 
-  const stats = useMemo(() => computeResponseStats(runs), [runs]);
   const orderedAsc = useMemo(() => [...runs].sort((a, b) => (a.sequence || 0) - (b.sequence || 0)), [runs]);
   const latestRun = orderedAsc.length ? orderedAsc[orderedAsc.length - 1] : null;
-  const stripItems = useMemo(() => buildUptimeStatusStrip(runs, stats.p95, 90), [runs, stats.p95]);
   const incidentTimeline = useMemo(() => buildIncidentTimelineItems(summary?.incidents || [], runs), [summary, runs]);
   const latestPhases = useMemo(() => buildUptimeLatestPhases(latestRun), [latestRun]);
 
@@ -201,26 +183,23 @@ function UptimeMonitorDetails() {
     return Number.isFinite(ts) ? Math.max(ts, mountNow) : mountNow;
   }, [latestRun, mountNow]);
 
-  const verdict = useMemo(
-    () => (monitor ? computeUptimeVerdict(monitor, summary, runs, nowRef) : null),
-    [monitor, summary, runs, nowRef]
+  const strip90 = useMemo(() => buildUptime90DayStrip(runs, nowRef), [runs, nowRef]);
+  const statusLine = useMemo(
+    () => buildUptimeStatusHeadline({ monitor, runs, incidents: summary?.incidents || [] }),
+    [monitor, runs, summary]
   );
-
-  const report = useMemo(
-    () => (monitor ? buildUptimeExecutiveReport(monitor, summary, runs) : null),
-    [monitor, summary, runs]
+  const stats30d = useMemo(() => computeUptime30dStats(runs, nowRef), [runs, nowRef]);
+  const incidentPills = useMemo(
+    () => buildUptimeIncidentPills(summary?.incidents || [], runs),
+    [summary, runs]
   );
-
-  const win24h = useMemo(() => computeWindowUptime(runs, DAY_MS, nowRef), [runs, nowRef]);
-  const win7d = useMemo(() => computeWindowUptime(runs, 7 * DAY_MS, nowRef), [runs, nowRef]);
-  const win30d = useMemo(() => computeWindowUptime(runs, 30 * DAY_MS, nowRef), [runs, nowRef]);
+  const report = useMemo(() => (monitor ? buildUptimeExecutiveReport(monitor, summary, runs) : null), [monitor, summary, runs]);
 
   const chartRuns = useMemo(() => {
     const cutoff = nowRef - DAY_MS;
     const in24 = orderedAsc.filter((r) => new Date(r.completedAt || r.scheduledAt).getTime() >= cutoff);
     return in24.length >= 2 ? in24 : orderedAsc;
   }, [orderedAsc, nowRef]);
-
   const chartValues = useMemo(
     () => chartRuns.map((r) => (typeof r.responseLatencyMs === "number" && Number.isFinite(r.responseLatencyMs) ? r.responseLatencyMs : null)),
     [chartRuns]
@@ -230,26 +209,174 @@ function UptimeMonitorDetails() {
     [chartRuns]
   );
 
-  const stripOldestLabel = useMemo(() => {
-    const slice = orderedAsc.slice(-90);
-    if (!slice.length) return "";
-    return formatRelativeTime(slice[0].completedAt || slice[0].scheduledAt, nowRef) || "";
-  }, [orderedAsc, nowRef]);
+  const lastCheckLabel = monitor?.lastRunAt
+    ? new Date(monitor.lastRunAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+    : "Pending";
+
+  const drawerSections = monitor && report ? [
+    {
+      id: "incidents",
+      title: `Incidents (${incidentTimeline.length})`,
+      content: (
+        <Timeline
+          items={incidentTimeline}
+          emptyText="No target downtime incidents recorded."
+        />
+      ),
+    },
+    {
+      id: "regions",
+      title: "Per-region results",
+      content: report.evidenceRows.length === 0 ? (
+        <p className="ns-res-empty">No probe measurements stored yet.</p>
+      ) : (
+        <div className="rp-uptime-table-wrap">
+          <table className="rp-uptime-table">
+            <thead>
+              <tr>
+                <th>Region</th>
+                <th>Source</th>
+                <th>Latency</th>
+                <th>Status / Reason</th>
+                <th>Verification</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.evidenceRows.map((row) => (
+                <tr key={row.key} className={row.isNodeFail ? "is-check-error" : row.verification.tone === "failed" ? "is-failed" : undefined}>
+                  <td className="rp-uptime-nowrap"><strong>{row.region}</strong></td>
+                  <td className="rp-uptime-nowrap">{row.probeSource}</td>
+                  <td className="rp-uptime-nowrap">{row.responseTime}</td>
+                  <td className="rp-uptime-reason-col">{row.statusOrReason}</td>
+                  <td className="rp-uptime-nowrap"><span className={`ps-badge ${row.verification.tone}`}>{row.verification.label}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ),
+    },
+    {
+      id: "response",
+      title: "Response time & latest check",
+      content: (
+        <div className="r3-up-drawer-stack">
+          <LineChart
+            values={chartValues}
+            labels={chartLabels}
+            formatValue={(v) => `${Math.round(v)} ms`}
+            height={170}
+          />
+          <StackedBar
+            title="Latest check breakdown"
+            segments={latestPhases}
+            formatValue={(v) => `${Math.round(v)} ms`}
+            totalLabel="Total"
+          />
+          <dl className="rp-uptime-dl">
+            <dt>Node / Source</dt>
+            <dd>
+              {latestRun
+                ? `${deriveProbeSourceLabel(latestRun)} · ${latestRun.nodeRegion || latestRun.region || monitor.targetRegion}${latestRun.observedConnectionClass && latestRun.observedConnectionClass !== "unknown" ? ` (${CONNECTION_CLASS_MAP[latestRun.observedConnectionClass] || latestRun.observedConnectionClass})` : ""}`
+                : "Not measured"}
+            </dd>
+            <dt>HTTP status</dt>
+            <dd>{latestRun?.httpStatus ?? "Not measured"}</dd>
+            <dt>Keyword check</dt>
+            <dd>
+              {monitor.expectedContent
+                ? (latestRun?.contentMatched === true ? `"${monitor.expectedContent}" found` : latestRun?.contentMatched === false ? `"${monitor.expectedContent}" missing` : "Not measured")
+                : "Not configured"}
+            </dd>
+          </dl>
+        </div>
+      ),
+    },
+    {
+      id: "checks",
+      title: `Check history (${runs.length})`,
+      content: runs.length === 0 ? (
+        <p className="ns-res-empty">No checks recorded yet.</p>
+      ) : (
+        <>
+          <div className="rp-uptime-table-wrap">
+            <table className="rp-uptime-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Status</th>
+                  <th>Outcome</th>
+                  <th>HTTP</th>
+                  <th>Latency</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.slice((runPage - 1) * 15, runPage * 15).map((run) => {
+                  const state = getRunState(run);
+                  const isErr = state === "check_error";
+                  return (
+                    <tr key={run._id || run.sequence} className={state === "down" ? "is-failed" : isErr ? "is-check-error" : undefined}>
+                      <td className="rp-uptime-nowrap">#{run.sequence}</td>
+                      <td className="rp-uptime-nowrap"><span className={`ps-badge ${RUN_STATE_META[state].badge}`}>{state === "pending" ? (RUN_STATUS_MAP[run.status] || run.status) : RUN_STATE_META[state].label}</span></td>
+                      <td className="rp-uptime-nowrap">{OUTCOME_CATEGORY_MAP[run.outcomeCategory]?.label || RUN_STATE_META[state].label}</td>
+                      <td className="rp-uptime-nowrap">{run.httpStatus ?? "—"}</td>
+                      <td className="rp-uptime-nowrap">{formatLatency(run.responseLatencyMs)}</td>
+                      <td className="rp-uptime-reason-col">{isErr ? checkErrorReason(run) : run.errorReason || (state === "slow" ? `Slower than ${monitor.latencyThresholdMs} ms` : run.availabilitySuccess ? "Passed" : "Pending")}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {runs.length > 15 && (
+            <div className="ev-pagination" style={{ marginTop: 10 }}>
+              <button type="button" className="ps-btn-dark" disabled={runPage <= 1} onClick={() => setRunPage((p) => p - 1)}>Previous</button>
+              <span>Page {runPage} of {Math.ceil(runs.length / 15)}</span>
+              <button type="button" className="ps-btn-dark" disabled={runPage >= Math.ceil(runs.length / 15)} onClick={() => setRunPage((p) => p + 1)}>Next</button>
+            </div>
+          )}
+        </>
+      ),
+    },
+    {
+      id: "evidence",
+      title: "Evidence & raw data",
+      content: <MonitorEvidence kind="uptime" data={data} />,
+      evidence: { data, title: "Raw uptime monitor JSON" },
+    },
+    {
+      id: "settings",
+      title: "Monitor settings",
+      content: (
+        <dl className="rp-uptime-dl" style={{ marginTop: 0 }}>
+          <dt>Status</dt><dd>{meta?.label || monitor.status}</dd>
+          <dt>Target URL</dt><dd>{monitor.targetUrl}</dd>
+          <dt>Region</dt><dd>{monitor.targetRegion}</dd>
+          <dt>Interval</dt><dd>Every {monitor.intervalMinutes} min</dd>
+          <dt>Expected HTTP</dt><dd>{monitor.expectedStatusCode}</dd>
+          <dt>Credits spent</dt><dd>{monitor.spentCredits ?? 0} / {monitor.creditBudget ?? 0}</dd>
+          <dt>Checks run</dt><dd>{monitor.scheduledRuns ?? 0} / {monitor.maxRuns ?? 0}</dd>
+        </dl>
+      ),
+    },
+  ] : [];
 
   return (
     <ClientLayout pageTitle="Regional Uptime Intelligence" pageSubtitle="Regional availability & latency checks">
-      <div className="ps-details-page uptime-details-page">
+      <div className="ps-details-page uptime-details-page r3-up-wrap">
+        <div className="r3-back-row">
+          <Link to="/client/uptime-monitors" className="r3-back-link">
+            <ArrowLeft size={14} aria-hidden="true" /> Uptime Monitors
+          </Link>
+        </div>
+
         {!featureEnabled && (
           <div className="ps-alert error" role="alert">
-            <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
-              <ShieldAlert size={20} style={{ flexShrink: 0, marginTop: 2 }} />
-              <div>
-                <strong>Regional Uptime Monitoring is Currently Disabled</strong>
-                <p style={{ margin: "4px 0 0", fontSize: 12.5, opacity: 0.9 }}>
-                  Monitors cannot execute until the regional uptime service is enabled.
-                </p>
-              </div>
-            </div>
+            <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <ShieldAlert size={18} />
+              <span>Regional Uptime Monitoring is currently disabled by platform settings.</span>
+            </span>
           </div>
         )}
 
@@ -264,332 +391,135 @@ function UptimeMonitorDetails() {
           <div className="ps-alert error" role="alert" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
             <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <AlertTriangle size={18} />
-              <span>{cancelError || error}{monitor && !cancelError ? " Showing previously loaded records." : ""}</span>
+              <span>{cancelError || error}</span>
             </span>
             <button type="button" className="ps-btn-dark" onClick={() => void fetchDetails()}>Retry</button>
           </div>
         )}
+
         {actionNotice && (
-          <div className="ps-alert success" role="status">
-            <span>{actionNotice}</span>
-          </div>
+          <div className="ps-alert success" role="status"><span>{actionNotice}</span></div>
         )}
 
-        {monitor && verdict && report && (
-          <ServiceResultShell
-            backTo="/client/uptime-monitors"
-            backLabel="Uptime Monitors"
-            serviceTitle="Regional Uptime Monitoring"
-            reportTitle={monitor.name || monitor.targetUrl}
-            targetTitle={`Checked every ${monitor.intervalMinutes} min from ${monitor.targetRegion} · expects HTTP ${monitor.expectedStatusCode}`}
-            targetUrl={monitor.targetUrl}
-            statusLabel={runs.length > 0 ? verdict.badge : (meta?.label || monitor.status)}
-            statusTone={verdict.tone}
-            sourceSummary={`${summary?.targetMeasuredChecks ?? 0} checks${summary?.checkErrors ? ` · ${summary.checkErrors} could not run` : ""}`}
-            costSummary={`${monitor.spentCredits ?? 0} credits spent`}
-            scheduleNotice={monitor.status === "budget_exhausted" ? "Scheduled checks paused because monitor credit budget is exhausted." : null}
-            lastExecutedAt={monitor.lastRunAt ? new Date(monitor.lastRunAt).toLocaleString() : "Pending first probe"}
-            region={monitor.targetRegion}
-            tabs={TABS}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            footnote={[
-              "Checks that NetShare could not run (grey) are left out of the uptime percentage and the incidents.",
-              summary?.testedRegionsCount === 1
-                ? `Only 1 region (${summary.testedRegions[0]}) was tested; multi-region verification has not occurred.`
-                : null,
-            ]}
-            headerActions={
-              <ServiceResultActionsBar
-                compact
-                serviceType="REGIONAL_UPTIME_MONITOR"
-                targetId={id}
-                title={`Regional Uptime: ${monitor.targetUrl}`}
-                objective={`Analyze regional availability, HTTP status, latency, and incidents for ${monitor.targetUrl} from ${monitor.targetRegion}.`}
-                askAiPrompt={`Why did any regional uptime probes fail for ${monitor.targetUrl} (${monitor.targetRegion}), and what are the latency and availability findings?`}
-                onExport={() => downloadJson(`uptime-monitor-${monitor._id}.json`, data)}
-                exportLabel="Export JSON"
-                leadingActions={
-                  <>
-                    <button type="button" className="ps-btn-white" style={{ height: 32, fontSize: 12 }} onClick={() => handleExportFormat("pdf")}>
-                      <Download size={13} /> Download report
-                    </button>
-                    {monitor.status === "active" && featureEnabled && (
-                      <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} onClick={handleCheckNow} disabled={checkNowBusy || monitor.inFlightRuns > 0}>
-                        {checkNowBusy ? "Scheduling..." : monitor.inFlightRuns > 0 ? "Running" : "Check now"}
-                      </button>
-                    )}
-                    {actions?.canPause && featureEnabled && (
-                      <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} disabled={stateBusy} onClick={() => handleTogglePause("pause")}>
-                        {stateBusy ? "Pausing..." : "Pause"}
-                      </button>
-                    )}
-                    {actions?.canResume && featureEnabled && (
-                      <button type="button" className="ps-btn-dark" style={{ height: 32, fontSize: 12 }} disabled={stateBusy} onClick={() => handleTogglePause("resume")}>
-                        {stateBusy ? "Resuming..." : "Resume"}
-                      </button>
-                    )}
-                    {actions?.canCancel && (
-                      <button type="button" className="ps-btn-danger" style={{ height: 32, fontSize: 12 }} onClick={() => setShowCancelModal(true)}>
-                        <Ban size={13} /> Cancel
-                      </button>
-                    )}
-                  </>
-                }
-                moreExports={[
-                  { id: "html", label: "Export HTML", onClick: () => handleExportFormat("html") },
-                  {
-                    id: "csv",
-                    label: "Export CSV",
-                    onClick: () => downloadCsv(
-                      `uptime-monitor-${monitor._id}.csv`,
-                      ["Sequence", "Status", "Outcome", "Verification", "Available", "HTTP Status", "Expected", "Latency (ms)", "Region", "Probe Source", "Timestamp", "Error"],
-                      runs.map((r) => [
-                        r.sequence,
-                        r.status,
-                        r.outcomeCategory || "",
-                        r.verificationLabel || "",
-                        r.availabilitySuccess === true ? "Yes" : r.availabilitySuccess === false ? "No" : "",
-                        r.httpStatus ?? "",
-                        r.expectedStatusCode ?? monitor.expectedStatusCode ?? "",
-                        r.responseLatencyMs ?? "",
-                        r.nodeRegion || r.region || monitor.targetRegion || "",
-                        deriveProbeSourceLabel(r),
-                        r.completedAt || r.scheduledAt || "",
-                        r.errorReason || "",
-                      ])
-                    ),
-                  },
-                ]}
-              />
-            }
-          >
-            {activeTab === "overview" && (
-              <div className="rp-uptime-stack">
-                <ResultVerdict
-                  tone={verdict.tone}
-                  grade={verdict.badge}
-                  headline={verdict.headline}
-                  explanation={verdict.explanation}
-                />
-
-                <KpiRow
-                  label="Uptime and latency summary"
-                  items={[
-                    {
-                      label: "Last 24 hours",
-                      value: win24h.display,
-                      hint: win24h.sufficient ? `${win24h.passed} of ${win24h.total} checks` : `${win24h.total} measured check(s)`,
-                      tone: !win24h.sufficient ? "neutral" : win24h.percent >= 99.5 ? "good" : win24h.percent >= 95 ? "warn" : "bad",
-                    },
-                    {
-                      label: "Last 7 days",
-                      value: win7d.display,
-                      hint: win7d.sufficient ? `${win7d.failed} failed of ${win7d.total}` : `${win7d.total} measured check(s)`,
-                      tone: !win7d.sufficient ? "neutral" : win7d.percent >= 99.5 ? "good" : win7d.percent >= 95 ? "warn" : "bad",
-                    },
-                    {
-                      label: "Last 30 days",
-                      value: win30d.display,
-                      hint: win30d.sufficient ? `${(summary?.incidents || []).length} incident(s)` : `${win30d.total} measured check(s)`,
-                      tone: !win30d.sufficient ? "neutral" : win30d.percent >= 99.5 ? "good" : win30d.percent >= 95 ? "warn" : "bad",
-                    },
-                    {
-                      label: "Response time",
-                      value: stats.current != null ? `${Math.round(stats.current)} ms` : null,
-                      hint: stats.p95 != null ? `p95 ${Math.round(stats.p95)} ms` : "p95 needs 2+ checks",
-                    },
-                  ]}
-                />
-
-                <section className="ps-card rp-uptime-card">
-                  <div className="rp-uptime-card-head">
-                    <h3>Last {Math.min(90, Math.max(stripItems.length, 0)) || 90} checks</h3>
-                    <span className="rp-uptime-card-sub" style={{ margin: 0 }}>Green up · amber slow · red down · grey check error</span>
-                  </div>
-                  <StatusStrip items={stripItems} legend />
-                  {stripItems.length > 0 && (
-                    <div className="rp-uptime-strip-foot">
-                      <span>{stripOldestLabel}</span>
-                      <span>Now</span>
-                    </div>
-                  )}
-                </section>
-
-                <section className="ps-card rp-uptime-card">
-                  <div className="rp-uptime-card-head">
-                    <h3>Response time{chartRuns.length !== orderedAsc.length ? "" : ", recorded checks"}</h3>
-                    {stats.count > 0 && (
-                      <span className="rp-uptime-card-sub" style={{ margin: 0 }}>
-                        Typical {Math.round(stats.typical)} ms · best {Math.round(stats.best)} ms · worst {Math.round(stats.worst)} ms
-                      </span>
-                    )}
-                  </div>
-                  <LineChart
-                    values={chartValues}
-                    labels={chartLabels}
-                    formatValue={(v) => `${Math.round(v)} ms`}
-                    height={180}
+        {monitor && report && (
+          <>
+            <SignatureStage
+              eyebrow={[
+                "Uptime",
+                monitor.targetUrl,
+                `every ${monitor.intervalMinutes} min from ${monitor.targetRegion}`,
+              ]}
+              title={monitor.name || monitor.targetUrl}
+              actions={
+                <>
+                  <ServiceResultActionsBar
+                    compact
+                    serviceType="REGIONAL_UPTIME_MONITOR"
+                    targetId={id}
+                    title={`Regional Uptime: ${monitor.targetUrl}`}
+                    objective={`Analyze regional availability, HTTP status, latency, and incidents for ${monitor.targetUrl} from ${monitor.targetRegion}.`}
+                    askAiPrompt={`Why did any regional uptime probes fail for ${monitor.targetUrl} (${monitor.targetRegion}), and what are the latency and availability findings?`}
+                    onExport={() => downloadJson(`uptime-monitor-${monitor._id}.json`, data)}
+                    exportLabel="JSON"
+                    leadingActions={
+                      <>
+                        <button type="button" className="ps-btn-white" style={{ height: 34, fontSize: 12.5 }} onClick={() => handleExportFormat("pdf")}>
+                          <Download size={13} /> PDF
+                        </button>
+                        {monitor.status === "active" && featureEnabled && (
+                          <button type="button" className="ps-btn-dark" style={{ height: 34, fontSize: 12.5 }} onClick={handleCheckNow} disabled={checkNowBusy || monitor.inFlightRuns > 0}>
+                            {checkNowBusy ? "Scheduling..." : monitor.inFlightRuns > 0 ? "Running" : "Check now"}
+                          </button>
+                        )}
+                        {actions?.canPause && featureEnabled && (
+                          <button type="button" className="ps-btn-dark" style={{ height: 34, fontSize: 12.5 }} disabled={stateBusy} onClick={() => handleTogglePause("pause")}>
+                            {stateBusy ? "Pausing..." : "Pause"}
+                          </button>
+                        )}
+                        {actions?.canResume && featureEnabled && (
+                          <button type="button" className="ps-btn-dark" style={{ height: 34, fontSize: 12.5 }} disabled={stateBusy} onClick={() => handleTogglePause("resume")}>
+                            {stateBusy ? "Resuming..." : "Resume"}
+                          </button>
+                        )}
+                        {actions?.canCancel && (
+                          <button type="button" className="ps-btn-danger" style={{ height: 34, fontSize: 12.5 }} onClick={() => setShowCancelModal(true)}>
+                            <Ban size={13} /> Cancel
+                          </button>
+                        )}
+                      </>
+                    }
+                    moreExports={[
+                      { id: "html", label: "Export HTML", onClick: () => handleExportFormat("html") },
+                      {
+                        id: "csv",
+                        label: "Export CSV",
+                        onClick: () => downloadCsv(
+                          `uptime-monitor-${monitor._id}.csv`,
+                          ["Sequence", "Status", "Outcome", "HTTP Status", "Latency (ms)", "Region", "Timestamp", "Error"],
+                          runs.map((r) => [
+                            r.sequence,
+                            r.status,
+                            r.outcomeCategory || "",
+                            r.httpStatus ?? "",
+                            r.responseLatencyMs ?? "",
+                            r.nodeRegion || r.region || monitor.targetRegion || "",
+                            r.completedAt || r.scheduledAt || "",
+                            r.errorReason || "",
+                          ])
+                        ),
+                      },
+                    ]}
                   />
-                </section>
-
-                <div className="rp-uptime-two">
-                  <section className="ps-card rp-uptime-card">
-                    <Timeline
-                      title="Incidents"
-                      items={incidentTimeline.slice(0, 8)}
-                      emptyText="No target downtime incidents recorded."
-                    />
-                  </section>
-
-                  <section className="ps-card rp-uptime-card">
-                    <StackedBar
-                      title="Latest check, where the time went"
-                      segments={latestPhases}
-                      formatValue={(v) => `${Math.round(v)} ms`}
-                      totalLabel="Total"
-                    />
-                    <dl className="rp-uptime-dl">
-                      <dt>Node</dt>
-                      <dd>
-                        {latestRun
-                          ? `${deriveProbeSourceLabel(latestRun)} · ${latestRun.nodeRegion || latestRun.region || monitor.targetRegion}${latestRun.observedConnectionClass && latestRun.observedConnectionClass !== "unknown" ? ` (${CONNECTION_CLASS_MAP[latestRun.observedConnectionClass] || latestRun.observedConnectionClass})` : ""}`
-                          : "Not measured"}
-                      </dd>
-                      <dt>HTTP</dt>
-                      <dd>{latestRun?.httpStatus ?? "Not measured"}</dd>
-                      <dt>Keyword check</dt>
-                      <dd className={latestRun?.contentMatched === true ? "is-good" : latestRun?.contentMatched === false ? "is-bad" : undefined}>
-                        {monitor.expectedContent
-                          ? (latestRun?.contentMatched === true ? `"${monitor.expectedContent}" found` : latestRun?.contentMatched === false ? `"${monitor.expectedContent}" missing` : "Not measured")
-                          : "Not configured"}
-                      </dd>
-                    </dl>
-                  </section>
-                </div>
-              </div>
-            )}
-
-            {activeTab === "incidents" && (
-              <div className="rp-uptime-stack">
-                <section className="ps-card rp-uptime-card">
-                  <Timeline
-                    title={`All incidents (${incidentTimeline.length})`}
-                    items={incidentTimeline}
-                    emptyText="No target downtime incidents recorded."
-                  />
-                </section>
-
-                <section className="ps-card rp-uptime-card">
-                  <div className="rp-uptime-card-head">
-                    <h3>Regional evidence</h3>
-                    <span className="rp-uptime-card-sub" style={{ margin: 0 }}>
-                      Expected HTTP {monitor.expectedStatusCode} · Interval {monitor.intervalMinutes} min
-                    </span>
+                  <DetailsButton className="ps-btn-dark" />
+                </>
+              }
+              visual={
+                <div className="ps-card r3-up-visual">
+                  <div className="r3-up-statusline" style={toneStyle(statusLine.tone)}>
+                    <span className="r3-up-dot" aria-hidden="true" />
+                    <div>
+                      <p className="r3-up-big">{statusLine.label}</p>
+                      <p className="r3-up-sub">{statusLine.sub}</p>
+                    </div>
                   </div>
-                  {report.evidenceRows.length === 0 ? (
-                    <p className="ns-res-empty">No probe measurements stored yet.</p>
-                  ) : (
-                    <div className="rp-uptime-table-wrap">
-                      <table className="rp-uptime-table">
-                        <thead>
-                          <tr>
-                            <th>Region</th>
-                            <th>Probe Source</th>
-                            <th>Response Time</th>
-                            <th>HTTP Status / Failure Reason</th>
-                            <th>Timestamp</th>
-                            <th>Consecutive Failures</th>
-                            <th>Verification Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {report.evidenceRows.map((row) => (
-                            <tr key={row.key} className={row.isNodeFail ? "is-check-error" : row.verification.tone === "failed" ? "is-failed" : undefined}>
-                              <td className="rp-uptime-nowrap"><strong>{row.region}</strong></td>
-                              <td className="rp-uptime-nowrap">{row.probeSource}</td>
-                              <td className="rp-uptime-nowrap">{row.responseTime}</td>
-                              <td className="rp-uptime-reason-col">{row.statusOrReason}</td>
-                              <td className="rp-uptime-nowrap">{row.timestamp}</td>
-                              <td className="rp-uptime-nowrap">{row.consecutiveFailures}</td>
-                              <td className="rp-uptime-nowrap">
-                                <span className={`ps-badge ${row.verification.tone}`}>{row.verification.label}</span>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                  <div className="r3-up-strip-block">
+                    <div className="r3-up-strip-head">
+                      <span>Last 90 days</span>
+                      <span>Green up · amber slow · red down · grey no data or check error</span>
                     </div>
-                  )}
-                </section>
-              </div>
-            )}
-
-            {activeTab === "checks" && (
-              <section className="ps-card rp-uptime-card">
-                <div className="rp-uptime-card-head">
-                  <h3>Check history ({runs.length})</h3>
-                  <span className="rp-uptime-card-sub" style={{ margin: 0 }}>Failed checks are highlighted</span>
+                    <StatusStrip items={strip90} legend />
+                    <div className="r3-up-strip-foot">
+                      <span>90 days ago</span>
+                      <span>Today</span>
+                    </div>
+                  </div>
                 </div>
-                {runs.length === 0 ? (
-                  <p className="ns-res-empty">No checks recorded yet.</p>
-                ) : (
-                  <>
-                    <div className="rp-uptime-table-wrap">
-                      <table className="rp-uptime-table">
-                        <thead>
-                          <tr>
-                            <th>#</th>
-                            <th>Status</th>
-                            <th>Outcome</th>
-                            <th>HTTP</th>
-                            <th>Latency</th>
-                            <th>Region</th>
-                            <th>Details</th>
-                            <th>Timestamp</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {runs.slice((runPage - 1) * 25, runPage * 25).map((run) => {
-                            const state = getRunState(run);
-                            const isErr = state === "check_error";
-                            return (
-                              <tr key={run._id || run.sequence} className={state === "down" ? "is-failed" : isErr ? "is-check-error" : undefined}>
-                                <td className="rp-uptime-nowrap">#{run.sequence}</td>
-                                <td className="rp-uptime-nowrap"><span className={`ps-badge ${RUN_STATE_META[state].badge}`}>{state === "pending" ? (RUN_STATUS_MAP[run.status] || run.status) : RUN_STATE_META[state].label}</span></td>
-                                <td className="rp-uptime-nowrap">{OUTCOME_CATEGORY_MAP[run.outcomeCategory]?.label || RUN_STATE_META[state].label}</td>
-                                <td className="rp-uptime-nowrap">{run.httpStatus ?? "Not measured"}</td>
-                                <td className="rp-uptime-nowrap">{formatLatency(run.responseLatencyMs)}</td>
-                                <td className="rp-uptime-nowrap">{run.nodeRegion || run.region || monitor.targetRegion}</td>
-                                <td className="rp-uptime-reason-col">{isErr ? checkErrorReason(run) : run.errorReason || (state === "slow" ? `Slower than ${monitor.latencyThresholdMs} ms` : run.availabilitySuccess ? "Passed" : "Pending")}</td>
-                                <td className="rp-uptime-nowrap">{run.completedAt ? new Date(run.completedAt).toLocaleString() : "Pending"}</td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                    {runs.length > 25 && (
-                      <div className="ev-pagination" style={{ marginTop: 12 }}>
-                        <button type="button" className="ps-btn-dark" disabled={runPage <= 1} onClick={() => setRunPage((p) => p - 1)}>Previous</button>
-                        <span>Page {runPage} of {Math.ceil(runs.length / 25)}</span>
-                        <button type="button" className="ps-btn-dark" disabled={runPage >= Math.ceil(runs.length / 25)} onClick={() => setRunPage((p) => p + 1)}>Next</button>
-                      </div>
-                    )}
-                  </>
-                )}
-              </section>
-            )}
+              }
+              side={
+                <div className="r3-up-nums">
+                  <div className="r3-up-num">
+                    <strong>{stats30d.display}</strong>
+                    <span>{stats30d.note}</span>
+                  </div>
+                  <div className="r3-up-num">
+                    <strong>{stats30d.avgMs != null ? `${stats30d.avgMs} ms` : "—"}</strong>
+                    <span>Average response</span>
+                  </div>
+                  <div className="r3-up-num">
+                    <strong>{(summary?.incidents || []).length}</strong>
+                    <span>Incidents</span>
+                  </div>
+                  <div className="r3-up-num">
+                    <strong>{lastCheckLabel}</strong>
+                    <span>Last check</span>
+                  </div>
+                </div>
+              }
+              pills={incidentPills}
+              footnote="Checks that NetShare could not run (grey) are left out of the uptime percentage and the incidents."
+            />
 
-            {activeTab === "evidence" && (
-              <div className="rp-uptime-stack">
-                <MonitorEvidence kind="uptime" data={data} />
-                <details className="ps-card rp-uptime-card">
-                  <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13.5 }}>Raw JSON response</summary>
-                  <pre className="rp-uptime-raw-json">{JSON.stringify(data, null, 2)}</pre>
-                </details>
-              </div>
-            )}
+            <DetailsDrawer title="Uptime details" sections={drawerSections} />
 
             {showCancelModal && (
               <div className="uptime-modal-backdrop" onClick={() => !cancelling && setShowCancelModal(false)}>
@@ -607,7 +537,7 @@ function UptimeMonitorDetails() {
                 </div>
               </div>
             )}
-          </ServiceResultShell>
+          </>
         )}
       </div>
     </ClientLayout>

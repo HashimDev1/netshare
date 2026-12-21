@@ -436,3 +436,128 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* =====================================================================
+   Round 3 Signature View (.r3-up-*) — --ps-* tokens only
+   ===================================================================== */
+.r3-up-wrap {
+  max-width: 1200px;
+  margin-inline: auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.r3-back-row {
+  margin-bottom: -10px;
+}
+
+.r3-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ps-text-muted);
+  text-decoration: none;
+}
+
+.r3-back-link:hover {
+  color: var(--ps-text-primary);
+}
+
+.r3-up-visual {
+  padding: 22px;
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.r3-up-statusline {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.r3-up-dot {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--ns-res-tone);
+  box-shadow: 0 0 0 7px var(--ns-res-tone-soft);
+}
+
+.r3-up-big {
+  margin: 0;
+  font-size: clamp(22px, 2.5vw, 32px);
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--ns-res-tone);
+  overflow-wrap: anywhere;
+}
+
+.r3-up-sub {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: var(--ps-text-secondary);
+}
+
+.r3-up-strip-block {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.r3-up-strip-head,
+.r3-up-strip-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ps-text-muted);
+}
+
+.r3-up-strip-block .ns-res-strip {
+  height: 36px;
+  gap: 2px;
+}
+
+.r3-up-nums {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.r3-up-num {
+  padding-top: 10px;
+  border-top: 2px solid var(--ps-border-subtle);
+  min-width: 0;
+}
+
+.r3-up-num strong {
+  display: block;
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--ps-text-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.r3-up-num span {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ps-text-muted);
+}
+
+.r3-up-drawer-stack {
+  display: grid;
+  gap: 14px;
+}
+
+@media (max-width: 520px) {
+  .r3-up-visual { padding: 16px; }
+  .r3-up-nums { gap: 12px; }
+  .r3-up-num strong { font-size: 18px; }
+}

@@ -85,6 +85,14 @@ test('SignatureStage has one h1, the verdict and pills; optional parts disappear
   assert.ok(!bare.includes('Findings') && !bare.includes('Verdict'));
 });
 
+test('BrowserFrame draws an outline instead of a screenshot, and a pill can run an action', () => {
+  const outline = render('BrowserFrame', { url: 'https://example.com', caption: 'Simplified outline', children: 'OUTLINE' });
+  assert.ok(outline.includes('OUTLINE') && outline.includes('Simplified outline') && !outline.includes('not captured'));
+  const action = render('FindingPill', { label: 'Download CSV', onClick: () => {} });
+  assert.ok(action.startsWith('<button') && !action.includes('data-details-opener'), 'an action pill does not announce a dialog');
+  assert.ok(render('FindingPill', { label: 'Only text' }).startsWith('<span'));
+});
+
 test('DetailsDrawer renders its sections only when the address opens it', () => {
   const sections = [{ id: 'history', title: 'History', content: 'All runs' }, { id: 'raw', title: 'Raw data', evidence: { methodNotes: 'Measured once.' } }, { id: 'empty', title: 'Empty' }];
   assert.ok(!render('DetailsDrawer', { sections }).includes('All runs'));

@@ -264,12 +264,17 @@ export default function BrowserPageInspectResult({
             <h3 className="rp-bpi-card-title">SEO &amp; metadata</h3>
             <dl className="rp-bpi-dl">
               <dt>Title</dt><dd>{seo.title || ov.pageTitle || browser.pageTitle || "Not present"}</dd>
-              <dt>Meta description</dt><dd>{seo.metaDescription || "Not present"}</dd>
-              <dt>Canonical URL</dt><dd>{seo.canonicalUrl || "Not specified"}</dd>
-              <dt>Robots</dt><dd>{seo.robotsMeta || "Default"}</dd>
-              <dt>Language</dt><dd>{seo.language || "Not declared"}</dd>
-              <dt>Headings (H1 / H2 / H3)</dt><dd>{seo.h1Count ?? 0} / {seo.h2Count ?? 0} / {seo.h3Count ?? 0}</dd>
+              {inspection?.seo && (
+                <>
+                  <dt>Meta description</dt><dd>{seo.metaDescription || "Not present"}</dd>
+                  <dt>Canonical URL</dt><dd>{seo.canonicalUrl || "Not specified"}</dd>
+                  <dt>Robots</dt><dd>{seo.robotsMeta || "Default"}</dd>
+                  <dt>Language</dt><dd>{seo.language || "Not declared"}</dd>
+                  <dt>Headings (H1 / H2 / H3)</dt><dd>{seo.h1Count ?? 0} / {seo.h2Count ?? 0} / {seo.h3Count ?? 0}</dd>
+                </>
+              )}
             </dl>
+            {!inspection?.seo && <p className="rp-bpi-muted" style={{ marginTop: 10 }}>Other search information was not recorded on this run.</p>}
           </section>
 
           <section className="rp-bpi-card" aria-label="Extracted content">

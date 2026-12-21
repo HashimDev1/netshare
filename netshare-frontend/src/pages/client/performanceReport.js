@@ -203,7 +203,7 @@ export const buildVerdict = ({ metrics = {}, httpStatus = null, grade = null, co
     return { headline: 'The test is still running', explanation: 'Results will appear here when the device returns its measurements.', tone: 'neutral', usedConclusion: false };
   }
   if (recorded <= 0 && ['failed', 'cancelled'].includes(taskStatus)) {
-    return { headline: 'The test did not complete', explanation: 'No request could be made, so there is nothing to grade. See the Evidence tab for what happened.', tone: 'bad', usedConclusion: false };
+    return { headline: 'The test did not complete', explanation: 'No request could be made, so there is nothing to grade. See Execution details for what happened.', tone: 'bad', usedConclusion: false };
   }
   if (recorded <= 0) {
     headline = 'No request was recorded for this test';

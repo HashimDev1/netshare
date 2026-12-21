@@ -470,3 +470,12 @@
     grid-template-columns: minmax(90px, 130px) minmax(0, 1fr) 56px;
   }
 }
+
+/* Grade rules inside the Details drawer */
+.rp-perf-rules {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ps-text-secondary);
+}
