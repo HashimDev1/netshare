@@ -297,6 +297,8 @@ export default function SslMonitorDetails() {
                   )}
 
                   <ServiceAiInsightCard
+                    compact
+                    title="AI summary"
                     serviceType="SSL_CERTIFICATE_MONITOR"
                     targetId={id}
                     targetLabel={monitor.hostname}

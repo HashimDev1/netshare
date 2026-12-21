@@ -9,7 +9,7 @@
  *   data          the GET /tasks/:id response
  *   aiInsight     optional compact AI summary node
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Copy, Info } from "lucide-react";
 import axiosInstance from "../../api/axiosInstance";
@@ -119,6 +119,50 @@ function FilmstripImage({ taskId, frame }) {
   return <span className="rp-perf-frame-placeholder">{failed ? "Unavailable" : "Loading…"}</span>;
 }
 
+// Small text link opening a popover explaining how the performance grade works
+function GradeRulesPopover() {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDocClick = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="rp-perf-popover-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className="rp-perf-info-link"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Info size={12} aria-hidden="true" />
+        How the grade works
+      </button>
+      {open && (
+        <div className="rp-perf-popover" role="dialog" aria-label="How the grade works">
+          <strong>Network grading rules</strong>
+          <ul>
+            {GRADE_RULES.map((rule) => <li key={rule}>{rule}</li>)}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Report tab ─────────────────────────────────────────────────────────────────
 
 function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
@@ -164,9 +208,13 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
     ].filter(Boolean);
   }
 
+  const { timings, measuredCount } = derivePerformanceTimings(metrics);
+  const netTimingSegs = mode === "net" && measuredCount >= 2 ? timingSegmentsFrom(timings) : [];
+  const summaryTimingOnly = mode === "net" && recorded > 0 && netTimingSegs.length < 2;
+
   const labVsDevRows = mode === "both" ? buildLabVsDeviceRows({ pageLoad, cloudPerformance }) : [];
   const kpiItems = mode === "net"
-    ? buildNetworkKpiItems({ metrics, httpStatus, executions })
+    ? buildNetworkKpiItems({ metrics, httpStatus, executions, summaryTimingOnly })
     : (mode === "dev" || mode === "lab")
       ? buildBrowserKpiList(mode, pageLoad, cloudPerformance)
       : [];
@@ -183,9 +231,9 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
     performanceAnalysis: data?.performanceAnalysis,
   });
 
-  const { timings, measuredCount } = derivePerformanceTimings(metrics);
-  const netTimingSegs = mode === "net" && measuredCount >= 2 ? timingSegmentsFrom(timings) : [];
   const networkBars = buildRealNetworkBars(data?.groupComparison);
+  const showAiInsight = Boolean(aiInsight) && (isBrowserMode || recorded > 0);
+  const hasRightRail = (isBrowserMode && resources.segments.length > 0) || (networkBars && networkBars.length >= 2) || showAiInsight;
 
   return (
     <div className="rp-perf-tab">
@@ -203,16 +251,11 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
         score={scoreProps}
         chips={chips}
       >
-        {mode === "net" && (
-          <details className="rp-perf-grade-rules">
-            <summary><Info size={12} aria-hidden="true" /> How the grade works</summary>
-            <ul>{GRADE_RULES.map((rule) => <li key={rule}>{rule}</li>)}</ul>
-          </details>
-        )}
+        {mode === "net" && <GradeRulesPopover />}
       </ResultVerdict>
 
       {mode === "both" ? (
-        <section className="rp-perf-card" aria-label="Lab vs real device">
+        <section className="ps-card rp-perf-card" aria-label="Lab vs real device">
           <h3 className="rp-perf-h3">Lab vs real device</h3>
           <p className="rp-perf-sub">Google&apos;s thresholds: green is good, amber needs improvement, red is poor.</p>
           <div className="rp-perf-scroll">
@@ -248,7 +291,7 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
       )}
 
       {isBrowserMode && filmstrip.frames.length > 0 && (
-        <section className="rp-perf-card" aria-label="How the page loaded">
+        <section className="ps-card rp-perf-card" aria-label="How the page loaded">
           <h3 className="rp-perf-h3">
             How the page loaded
             {filmstrip.sourceLabel && <span className="rp-perf-tag">{filmstrip.sourceLabel}</span>}
@@ -266,40 +309,30 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
         </section>
       )}
 
-      {mode === "net" && (
-        <section className="rp-perf-card" aria-label="Where the time went">
-          {netTimingSegs.length >= 2 ? (
-            <StackedBar
-              segments={netTimingSegs}
-              title="Where the time went"
-              formatValue={(v) => formatMs(v)}
-              totalLabel="Measured"
-            />
-          ) : (
-            <>
-              <h3 className="rp-perf-h3">Where the time went</h3>
-              <p className="rp-perf-muted">Only summary timing was measured on this network run.</p>
-            </>
-          )}
-          <div className="rp-perf-cta-box">
-            <span>
-              Want LCP, a filmstrip and a waterfall? <strong>Run a real-device page load</strong> from an Android node.
-            </span>
-            <Link className="ps-btn-dark" to={submitLink(task, requestedRegion, "&performanceProfile=pageload")}>
-              Run page load
-            </Link>
-          </div>
+      {mode === "net" && netTimingSegs.length >= 2 && (
+        <section className="ps-card rp-perf-card" aria-label="Where the time went">
+          <StackedBar
+            segments={netTimingSegs}
+            title="Where the time went"
+            formatValue={(v) => formatMs(v)}
+            totalLabel="Measured"
+          />
         </section>
       )}
 
-      <div className="rp-perf-two">
-        <section className="rp-perf-card" aria-label="Top issues">
+      <div className={hasRightRail ? "rp-perf-two" : "rp-perf-stack"}>
+        <section className="ps-card rp-perf-card" aria-label="Top issues">
           <IssueList
             issues={issues}
             title="Top issues"
             emptyText="No problems found"
           />
           <div className="rp-perf-actions">
+            {mode === "net" && (
+              <Link className="ps-btn-dark" to={submitLink(task, requestedRegion, "&performanceProfile=pageload")}>
+                Run page load
+              </Link>
+            )}
             <Link className="ps-btn-dark" to={submitLink(task, requestedRegion)}>Run again</Link>
             <Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>Compare regions</Link>
             <Link
@@ -311,35 +344,37 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
           </div>
         </section>
 
-        <div className="rp-perf-stack">
-          {isBrowserMode && resources.segments.length > 0 && (
-            <section className="rp-perf-card" aria-label="Page size breakdown">
-              <StackedBar
-                segments={resources.segments}
-                title={`Page size${resources.totalRequests != null ? ` · ${resources.totalRequests} requests` : ""}`}
-                formatValue={(v) => formatBytes(v)}
-                totalLabel="Total"
-              />
-            </section>
-          )}
+        {hasRightRail && (
+          <div className="rp-perf-stack">
+            {isBrowserMode && resources.segments.length > 0 && (
+              <section className="ps-card rp-perf-card" aria-label="Page size breakdown">
+                <StackedBar
+                  segments={resources.segments}
+                  title={`Page size${resources.totalRequests != null ? ` · ${resources.totalRequests} requests` : ""}`}
+                  formatValue={(v) => formatBytes(v)}
+                  totalLabel="Total"
+                />
+              </section>
+            )}
 
-          {networkBars && networkBars.length >= 2 && (
-            <section className="rp-perf-card" aria-label="From real networks">
-              <HBarList rows={networkBars} title="From real networks" />
-              <div style={{ marginTop: 10 }}>
-                <Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>
-                  Test from another country
-                </Link>
-              </div>
-            </section>
-          )}
+            {networkBars && networkBars.length >= 2 && (
+              <section className="ps-card rp-perf-card" aria-label="From real networks">
+                <HBarList rows={networkBars} title="From real networks" />
+                <div className="rp-perf-actions" style={{ borderTop: 0, paddingTop: 0, marginTop: 10 }}>
+                  <Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>
+                    Test from another country
+                  </Link>
+                </div>
+              </section>
+            )}
 
-          {aiInsight && (
-            <aside className="rp-perf-card" aria-label="AI summary">
-              {aiInsight}
-            </aside>
-          )}
-        </div>
+            {showAiInsight && (
+              <aside className="ps-card rp-perf-card" aria-label="AI summary">
+                {aiInsight}
+              </aside>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -364,7 +399,7 @@ function DetailsTab({ ctx, mode }) {
       {waterfall.rows.length > 0 ? (
         <>
           {waterfall.maxEndMs > 0 && (
-            <section className="rp-perf-card" aria-label="Request waterfall">
+            <section className="ps-card rp-perf-card" aria-label="Request waterfall">
               <div className="rp-perf-card-head">
                 <h3 className="rp-perf-h3">Waterfall {waterfall.sourceLabel && <span className="rp-perf-tag">{waterfall.sourceLabel}</span>}</h3>
                 <span className="rp-perf-muted">0 ms → {formatMs(waterfall.maxEndMs)}</span>
@@ -397,7 +432,7 @@ function DetailsTab({ ctx, mode }) {
             </section>
           )}
 
-          <section className="rp-perf-card" aria-label="Requests">
+          <section className="ps-card rp-perf-card" aria-label="Requests">
             <h3 className="rp-perf-h3">Requests ({waterfall.rows.length})</h3>
             <div className="rp-perf-scroll">
               <table className="rp-perf-table">
@@ -429,7 +464,7 @@ function DetailsTab({ ctx, mode }) {
         </>
       ) : (
         <>
-          <section className="rp-perf-card" aria-label="Timing breakdown">
+          <section className="ps-card rp-perf-card" aria-label="Timing breakdown">
             {netTimingSegs.length >= 2 ? (
               <StackedBar
                 segments={netTimingSegs}
@@ -451,7 +486,7 @@ function DetailsTab({ ctx, mode }) {
             )}
           </section>
 
-          <section className="rp-perf-card" aria-label="Requests">
+          <section className="ps-card rp-perf-card" aria-label="Requests">
             <h3 className="rp-perf-h3">Requests</h3>
             {executions.length === 0 ? (
               <p className="rp-perf-muted">No individual requests were recorded.</p>
@@ -526,7 +561,7 @@ function HistoryTab({ data, ctx }) {
   return (
     <div className="rp-perf-tab">
       {hasLabTrend && (
-        <section className="rp-perf-card" aria-label="Performance score history">
+        <section className="ps-card rp-perf-card" aria-label="Performance score history">
           <LineChart
             title="Lab performance score over time"
             values={labScores}
@@ -537,7 +572,7 @@ function HistoryTab({ data, ctx }) {
       )}
 
       {hasLcpTrend && (
-        <section className="rp-perf-card" aria-label="LCP history">
+        <section className="ps-card rp-perf-card" aria-label="LCP history">
           <LineChart
             title="Lab LCP over time"
             values={labLcp}
@@ -547,7 +582,7 @@ function HistoryTab({ data, ctx }) {
         </section>
       )}
 
-      <section className="rp-perf-card" aria-label="Response time trend">
+      <section className="ps-card rp-perf-card" aria-label="Response time trend">
         <h3 className="rp-perf-h3">Response time trend</h3>
         {stats.show && hasExecTrend ? (
           <>
@@ -579,7 +614,7 @@ function HistoryTab({ data, ctx }) {
         )}
       </section>
 
-      <section className="rp-perf-card" aria-label="Region comparison">
+      <section className="ps-card rp-perf-card" aria-label="Region comparison">
         <h3 className="rp-perf-h3">Region comparison</h3>
         {regions && networkBars && networkBars.length >= 2 ? (
           <HBarList rows={networkBars} />
@@ -648,7 +683,7 @@ function EvidenceTab({ data, ctx, mode }) {
 
   return (
     <div className="rp-perf-tab">
-      <section className="rp-perf-card" aria-label="Provenance">
+      <section className="ps-card rp-perf-card" aria-label="Provenance">
         <h3 className="rp-perf-h3">Where and how this was measured</h3>
         <dl className="rp-perf-kv">
           {rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
@@ -664,7 +699,7 @@ function EvidenceTab({ data, ctx, mode }) {
         </dl>
       </section>
 
-      <section className="rp-perf-card" aria-label="Cost">
+      <section className="ps-card rp-perf-card" aria-label="Cost">
         <div className="rp-perf-card-head">
           <h3 className="rp-perf-h3">Cost</h3>
           <Link to="/client/wallet" className="rp-perf-link">View wallet</Link>

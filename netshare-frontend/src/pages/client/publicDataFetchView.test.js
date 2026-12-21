@@ -107,3 +107,34 @@ test("buildFetchDatasets extracts real HTML facts, links, JSON records, and neve
   assert.equal(jsonBuilt.datasets[0].label, "products");
   assert.equal(jsonBuilt.datasets[0].count, 2);
 });
+
+test("buildFetchDatasets detects repeating blog articles, product_pod items, schema products, and plain-English failures", async () => {
+  const { buildFetchDatasets, plainEnglishFetchFailure } = await import("./publicDataFetchView.js");
+
+  const blogHtml = `<html><body>
+    <article><h2><a href="/blog/post-1">Post One</a></h2><time>December 10, 2026</time><p>First blog post summary text here.</p></article>
+    <article><h2><a href="/blog/post-2">Post Two</a></h2><time>December 11, 2026</time><p>Second blog post summary text here.</p></article>
+  </body></html>`;
+  const blogDoc = extractPublicDocument(blogHtml, "text/html", "https://example.com/blog");
+  const blogDs = buildFetchDatasets({ doc: blogDoc, rawContent: blogHtml, mediaType: "text/html", finalUrl: "https://example.com/blog" }).datasets.find((d) => d.id === "list");
+  assert.equal(blogDs.label, "Detected posts");
+  assert.equal(blogDs.count, 2);
+  assert.equal(blogDs.rows[0].Title, "Post One");
+  assert.equal(blogDs.rows[0].Meta, "December 10, 2026");
+
+  const bookHtml = `<html><body>
+    <article class="product_pod"><img src="/img/a.jpg" alt="Book A"><h3><a href="/a" title="Book A">Book...</a></h3><p class="price_color">£51.77</p><p class="instock availability">In stock</p><p class="star-rating Three"></p></article>
+    <article class="product_pod"><img src="/img/b.jpg" alt="Book B"><h3><a href="/b" title="Book B">Book...</a></h3><p class="price_color">£19.99</p><p class="instock availability">In stock</p><p class="star-rating Five"></p></article>
+  </body></html>`;
+  const bookDoc = extractPublicDocument(bookHtml, "text/html", "https://books.example.com/");
+  const bookDs = buildFetchDatasets({ doc: bookDoc, rawContent: bookHtml, mediaType: "text/html", finalUrl: "https://books.example.com/" }).datasets.find((d) => d.id === "list");
+  assert.equal(bookDs.label, "Detected products");
+  assert.equal(bookDs.count, 2);
+  assert.equal(bookDs.rows[0].Price, "£51.77");
+  assert.equal(bookDs.rows[0].Title, "Book A");
+  assert.ok(!bookDs.columns.includes("Excerpt"));
+
+  const msg500 = plainEnglishFetchFailure({ httpStatus: 500, error: "cloud execution failed" });
+  assert.match(msg500, /HTTP 500/);
+  assert.ok(!/cloud execution failed/i.test(msg500));
+});

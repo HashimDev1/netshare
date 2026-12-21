@@ -356,111 +356,234 @@ export const inspectCloudTlsCertificate = async (
     connectHostIp = records[0].address;
   }
 
-  const startedAt = performance.now();
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const socket = tls.connect(
-      {
-        host: connectHostIp,
+  const boundedTimeout = clampInt(timeoutMs, 1000, 15000);
+  const formatDistName = (dn) => {
+    if (!dn || typeof dn !== 'object') return null;
+    return Object.entries(dn)
+      .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join('/') : v}`)
+      .join(', ')
+      .slice(0, 500);
+  };
+
+  const TLS_VERIFY_ERROR_CODES = new Set([
+    'DEPTH_ZERO_SELF_SIGNED_CERT',
+    'SELF_SIGNED_CERT_IN_CHAIN',
+    'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+    'UNABLE_TO_GET_ISSUER_CERT',
+    'CERT_HAS_EXPIRED',
+    'CERT_NOT_YET_VALID',
+    'ERR_TLS_CERT_ALTNAME_INVALID',
+    'CERT_UNTRUSTED',
+    'CERT_REJECTED',
+    'CERT_REVOKED',
+    'UNABLE_TO_DECRYPT_CERT_SIGNATURE',
+    'CERT_SIGNATURE_FAILURE',
+    'INVALID_CA',
+    'PATH_LENGTH_EXCEEDED',
+    'INVALID_PURPOSE',
+    'ERR_TLS_HANDSHAKE_TIMEOUT',
+  ]);
+
+  const isVerifyError = (err) => {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
+    if (TLS_VERIFY_ERROR_CODES.has(code)) return true;
+    return /certificate|self[- ]signed|expired|not yet valid|hostname|altnames?|unable to verify|unable to get local issuer|untrusted/i.test(msg);
+  };
+
+  const extractCertPayload = (cert, protocol, handshakeMs, { verified, verifyError = null }) => {
+    if (!cert || !Object.keys(cert).length) {
+      return {
+        success: false,
+        hostname,
         port,
-        servername: net.isIP(hostname) ? undefined : hostname,
-        rejectUnauthorized: false, // inspect cert even if untrusted/expired and report truth accurately!
-        timeout: clampInt(timeoutMs, 1000, 15000),
-      },
-      () => {
-        if (settled) return;
-        settled = true;
-        try {
-          const handshakeMs = Math.max(0, Math.round(performance.now() - startedAt));
-          const cert = socket.getPeerCertificate(true);
-          const protocol = socket.getProtocol() || null;
-          const trusted = Boolean(socket.authorized);
-          const trustError = socket.authorizationError ? String(socket.authorizationError) : null;
-          socket.end();
+        trusted: false,
+        chainTrusted: false,
+        trustError: verifyError?.message || 'No peer certificate presented by server',
+        tlsHandshakeMs: handshakeMs,
+        tlsProtocol: protocol,
+        failureCategory: 'tls_handshake_failure',
+      };
+    }
 
-          if (!cert || !Object.keys(cert).length) {
-            return resolve({
-              success: false,
-              hostname,
-              port,
-              trusted: false,
-              trustError: 'No peer certificate presented by server',
-              tlsHandshakeMs: handshakeMs,
-              tlsProtocol: protocol,
-              failureCategory: 'tls_handshake_failure',
-            });
-          }
+    const nowMs = Date.now();
+    const validFrom = cert.valid_from ? new Date(cert.valid_from) : null;
+    const validTo = cert.valid_to ? new Date(cert.valid_to) : null;
+    const validFromOk = validFrom && Number.isFinite(validFrom.getTime());
+    const validToOk = validTo && Number.isFinite(validTo.getTime());
+    const daysRemaining = validToOk
+      ? Math.floor((validTo.getTime() - nowMs) / 86400000)
+      : null;
+    const isExpired = Boolean(validToOk && validTo.getTime() <= nowMs);
+    const isNotYetValid = Boolean(validFromOk && validFrom.getTime() > nowMs);
 
-          const formatDistName = (dn) => {
-            if (!dn || typeof dn !== 'object') return null;
-            return Object.entries(dn)
-              .map(([k, v]) => `${k}=${v}`)
-              .join(', ')
-              .slice(0, 500);
-          };
+    const subjectAltNames = String(cert.subjectaltname || '')
+      .split(',')
+      .map((part) => part.trim().replace(/^(DNS|IP Address):/i, ''))
+      .filter(Boolean)
+      .slice(0, 60);
 
-          const validFrom = cert.valid_from ? new Date(cert.valid_from) : null;
-          const validTo = cert.valid_to ? new Date(cert.valid_to) : null;
-          const daysRemaining = validTo && Number.isFinite(validTo.getTime())
-            ? Math.ceil((validTo.getTime() - Date.now()) / 86400000)
-            : null;
-          const subjectAltNames = String(cert.subjectaltname || '')
-            .split(',')
-            .map((part) => part.trim().replace(/^(DNS|IP Address):/i, ''))
-            .filter(Boolean)
-            .slice(0, 60);
-          const fingerprint = cert.fingerprint256
-            ? String(cert.fingerprint256).replace(/:/g, '').toLowerCase()
-            : null;
-          const subjectStr = formatDistName(cert.subject);
-          const issuerStr = formatDistName(cert.issuer);
-          const isSelfSigned = Boolean(
-            (subjectStr && issuerStr && subjectStr === issuerStr) ||
-            /self[- ]signed/i.test(trustError || '')
-          );
-          const hostnameMatch = tls.checkServerIdentity(hostname, cert) === undefined;
+    const fingerprint = cert.fingerprint256
+      ? String(cert.fingerprint256).replace(/:/g, '').toLowerCase()
+      : null;
+    const subjectStr = formatDistName(cert.subject);
+    const issuerStr = formatDistName(cert.issuer);
 
-          return resolve({
-            success: true,
-            finalUrl: parsed.toString(),
-            hostname,
-            port,
-            trusted,
-            trustError,
-            subject: subjectStr,
-            issuer: issuerStr,
-            fingerprintSha256: fingerprint,
-            validFrom: validFrom ? validFrom.toISOString() : null,
-            validTo: validTo ? validTo.toISOString() : null,
-            daysRemaining,
-            tlsProtocol: protocol,
-            tlsHandshakeMs: handshakeMs,
-            subjectAltNames,
-            hostnameMatch,
-            chainTrusted: trusted,
-            isSelfSigned,
-            totalTimeMs: handshakeMs,
-          });
-        } catch (err) {
-          socket.destroy();
-          return reject(err);
-        }
-      }
+    const errCode = String(verifyError?.code || '');
+    const errMsg = String(verifyError?.message || '');
+
+    let identityErr;
+    try {
+      identityErr = tls.checkServerIdentity(hostname, cert);
+    } catch (e) {
+      identityErr = e;
+    }
+    const hostnameMatch = identityErr === undefined;
+
+    const isSelfSigned = Boolean(
+      (subjectStr && issuerStr && subjectStr === issuerStr) ||
+      errCode === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+      /self[- ]signed certificate$/i.test(errMsg)
     );
 
-    socket.on('timeout', () => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      reject(Object.assign(new Error('TLS handshake timed out'), { code: 'ETIMEDOUT' }));
-    });
+    // Strictly never mark an unverified handshake or invalid-date/mismatch cert as trusted.
+    const trusted = Boolean(verified && !isExpired && !isNotYetValid && hostnameMatch && !isSelfSigned);
+    const chainTrusted = Boolean(verified && !isSelfSigned);
 
-    socket.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      reject(err);
+    let failureCategory = null;
+    let trustError = null;
+    if (!trusted) {
+      if (isExpired || errCode === 'CERT_HAS_EXPIRED') {
+        failureCategory = 'expired';
+        trustError = errMsg || `Certificate expired${validToOk ? ` on ${validTo.toISOString()}` : ''}`;
+      } else if (isNotYetValid || errCode === 'CERT_NOT_YET_VALID') {
+        failureCategory = 'not_yet_valid';
+        trustError = errMsg || `Certificate is not yet valid${validFromOk ? ` until ${validFrom.toISOString()}` : ''}`;
+      } else if (!hostnameMatch || errCode === 'ERR_TLS_CERT_ALTNAME_INVALID') {
+        failureCategory = 'hostname_mismatch';
+        trustError = errMsg || identityErr?.message || `Certificate does not match hostname ${hostname}`;
+      } else if (isSelfSigned) {
+        failureCategory = 'self_signed';
+        trustError = errMsg || 'self signed certificate';
+      } else if (
+        errCode === 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' ||
+        errCode === 'UNABLE_TO_GET_ISSUER_CERT' ||
+        errCode === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+        errCode === 'SELF_SIGNED_CERT_IN_CHAIN'
+      ) {
+        failureCategory = 'untrusted_root';
+        trustError = errMsg || errCode || 'Unable to verify certificate issuer chain';
+      } else {
+        failureCategory = 'untrusted_chain';
+        trustError = errMsg || errCode || 'Certificate chain trust verification failed';
+      }
+    }
+
+    return {
+      success: true,
+      finalUrl: parsed.toString(),
+      hostname,
+      port,
+      trusted,
+      trustError,
+      subject: subjectStr,
+      issuer: issuerStr,
+      fingerprintSha256: fingerprint,
+      validFrom: validFromOk ? validFrom.toISOString() : null,
+      validTo: validToOk ? validTo.toISOString() : null,
+      daysRemaining,
+      tlsProtocol: protocol,
+      tlsHandshakeMs: handshakeMs,
+      subjectAltNames,
+      hostnameMatch,
+      chainTrusted,
+      isSelfSigned,
+      failureCategory,
+      totalTimeMs: handshakeMs,
+    };
+  };
+
+  const performHandshakeOnce = (rejectUnauthorized) => {
+    const startedAt = performance.now();
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const socket = tls.connect(
+        {
+          host: connectHostIp,
+          port,
+          servername: net.isIP(hostname) ? undefined : hostname,
+          rejectUnauthorized,
+          timeout: boundedTimeout,
+        },
+        () => {
+          if (settled) return;
+          settled = true;
+          try {
+            const handshakeMs = Math.max(0, Math.round(performance.now() - startedAt));
+            const cert = socket.getPeerCertificate(true);
+            const protocol = socket.getProtocol() || null;
+            const authorized = Boolean(socket.authorized);
+            const authErr = socket.authorizationError || null;
+            socket.end();
+            resolve({ cert, protocol, handshakeMs, authorized, authErr });
+          } catch (err) {
+            socket.destroy();
+            reject(err);
+          }
+        }
+      );
+
+      socket.on('timeout', () => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        reject(Object.assign(new Error('TLS handshake timed out'), { code: 'ETIMEDOUT' }));
+      });
+
+      socket.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        reject(err);
+      });
     });
-  });
+  };
+
+  // Single bounded retry only for transient TCP resets during handshake (never weakens TLS verification).
+  const isTransientSocketError = (err) => {
+    const code = String(err?.code || '');
+    return code === 'ECONNRESET' || code === 'EPIPE' || code === 'ETIMEDOUT';
+  };
+  const performHandshake = async (rejectUnauthorized) => {
+    try {
+      return await performHandshakeOnce(rejectUnauthorized);
+    } catch (err) {
+      if (!isTransientSocketError(err)) throw err;
+      await new Promise((r) => setTimeout(r, 450));
+      return performHandshakeOnce(rejectUnauthorized);
+    }
+  };
+
+  // Stage 1: strict verified TLS handshake against platform CA trust store.
+  try {
+    const verifiedResult = await performHandshake(true);
+    return extractCertPayload(verifiedResult.cert, verifiedResult.protocol, verifiedResult.handshakeMs, {
+      verified: verifiedResult.authorized,
+      verifyError: verifiedResult.authErr ? new Error(String(verifiedResult.authErr)) : null,
+    });
+  } catch (verifyErr) {
+    if (!isVerifyError(verifyErr)) {
+      throw verifyErr;
+    }
+    // Stage 2: verification-off handshake used ONLY to inspect peer certificate metadata.
+    // Never mark anything trusted that failed Stage 1 verification.
+    const inspectResult = await performHandshake(false);
+    return extractCertPayload(inspectResult.cert, inspectResult.protocol, inspectResult.handshakeMs, {
+      verified: false,
+      verifyError: verifyErr,
+    });
+  }
 };
 
 const extractLocalizationFromResponse = (resp) => {

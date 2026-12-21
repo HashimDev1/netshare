@@ -16,6 +16,8 @@ import {
   buildSslChecks,
   computeCertLifetime,
   buildSslTimelineEvents,
+  formatReadableDn,
+  plainEnglishSslError,
   SSL_SERVICE_TAGLINE,
   SSL_TABS,
   SSL_SCOPE_LIMIT,
@@ -192,4 +194,23 @@ test('hostMatchesSan, verdict, checks, lifetime, and timeline helpers produce ho
   assert.equal(events[0].title, 'Renewed');
   assert.equal(events[1].title, 'TLS handshake failed');
   assert.equal(events[2].title, 'Monitoring started');
+});
+
+test('formatReadableDn and plainEnglishSslError keep SSL verdicts readable without repeating raw codes', () => {
+  assert.equal(formatReadableDn('CN=github.com, O=GitHub, Inc., C=US'), 'github.com (GitHub, Inc.)');
+  assert.equal(formatReadableDn('CN=*.badssl.com, O=BadSSL'), '*.badssl.com (BadSSL)');
+  assert.match(plainEnglishSslError({ failureCategory: 'self_signed', isSelfSigned: true }), /self-signed/i);
+  assert.match(plainEnglishSslError({ failureCategory: 'expired', daysRemaining: -10 }), /expired/i);
+  assert.match(plainEnglishSslError({ failureCategory: 'hostname_mismatch', hostnameMatch: false }), /domain name/i);
+  assert.match(plainEnglishSslError({ failureCategory: 'untrusted_root' }), /untrusted root/i);
+
+  const selfSignedVerdict = buildSslVerdict({
+    cert: { hostname: 'self-signed.badssl.com', trusted: false, chainTrusted: false, isSelfSigned: true, failureCategory: 'self_signed', errorReason: 'DEPTH_ZERO_SELF_SIGNED_CERT' },
+  });
+  assert.equal(selfSignedVerdict.grade.value, 'F');
+  assert.equal(selfSignedVerdict.explanation, 'This certificate is self-signed, so browsers will show a security warning.');
+  assert.ok(!/DEPTH_ZERO_SELF_SIGNED_CERT/.test(selfSignedVerdict.explanation));
+
+  const checks = buildSslChecks({ hostname: 'self-signed.badssl.com', trusted: false, chainTrusted: false, isSelfSigned: true, hostnameMatch: true, errorReason: 'DEPTH_ZERO_SELF_SIGNED_CERT' });
+  assert.equal(checks.find(c => c.id === 'trusted').detail, undefined, 'do not repeat error inside checks');
 });

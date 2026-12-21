@@ -12,6 +12,7 @@ import {
   displayTimestamp,
   formatColonFingerprint,
   formatIssuerShort,
+  formatReadableDn,
   formatShortMonthDay,
   hostMatchesSan,
 } from '../../sslMonitorView';
@@ -79,15 +80,21 @@ export function SslCertificateCard({ cert, title = 'Certificate', showFullMeta =
       <h3 className="rp-ssl-card-title">{title}</h3>
       <dl className="rp-ssl-dl">
         <dt>Issued to</dt>
-        <dd>{cert.hostname || cert.subject || 'Not recorded'}</dd>
+        <dd title={cert.subject || ''}>{cert.subject ? formatReadableDn(cert.subject) : (cert.hostname || 'Not recorded')}</dd>
         {showFullMeta && cert.subject && (
           <>
-            <dt>Subject</dt>
+            <dt>Full Subject DN</dt>
             <dd>{cert.subject}</dd>
           </>
         )}
         <dt>Issuer</dt>
         <dd title={cert.issuer || ''}>{cert.issuer ? formatIssuerShort(cert.issuer) : 'Not recorded'}</dd>
+        {showFullMeta && cert.issuer && (
+          <>
+            <dt>Full Issuer DN</dt>
+            <dd>{cert.issuer}</dd>
+          </>
+        )}
         <dt>Protocol</dt>
         <dd>{cert.tlsProtocol || 'Not measured'}</dd>
         {showFullMeta && (

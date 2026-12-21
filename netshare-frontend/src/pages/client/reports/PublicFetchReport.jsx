@@ -11,6 +11,7 @@ import {
   PUBLIC_FETCH_TABS,
   buildFetchDatasets,
   extractPublicDocument,
+  plainEnglishFetchFailure,
   preparePublicFetchResult,
 } from "../publicDataFetchView.js";
 import { downloadCsv, downloadJson } from "../monitorExport.js";
@@ -111,7 +112,9 @@ export default function PublicFetchReport({
         executedTimestamp ? fmtDateTime(executedTimestamp) : null,
         redirected ? `Redirected to ${publicFetch.finalUrl}` : "No redirect",
       ].filter(Boolean).join(" · ")
-    : (publicFetch.error || task?.resultSummary?.message || "Waiting for public document payload.");
+    : isFailed || (httpStatus != null && httpStatus >= 400)
+      ? plainEnglishFetchFailure({ httpStatus, error: publicFetch.error, fallback: task?.resultSummary?.message })
+      : (publicFetch.error || task?.resultSummary?.message || "Waiting for public document payload.");
 
   const filteredRows = useMemo(() => {
     if (!activeDs) return [];
@@ -261,11 +264,13 @@ export default function PublicFetchReport({
                               <tr key={rIdx}>
                                 {activeDs.columns.map((col) => {
                                   const raw = row[col] ?? "";
-                                  const href = col === "URL" || col === "Link" ? safeLink(raw) : null;
+                                  const href = col === "URL" || col === "Link" || col === "Image" ? safeLink(raw) : null;
                                   return (
                                     <td key={col}>
                                       {col === "Type" ? (
                                         <span className="rp-fetch-tag">{raw}</span>
+                                      ) : col === "Image" && href ? (
+                                        <a href={href} target="_blank" rel="noopener noreferrer">View image</a>
                                       ) : href ? (
                                         <a href={href} target="_blank" rel="noopener noreferrer">{raw}</a>
                                       ) : (

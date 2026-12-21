@@ -193,6 +193,7 @@ export const validateSslCheckResult = async (task, route, payload) => {
       ...(typeof data.hostnameMatch === 'boolean' ? { hostnameMatch: data.hostnameMatch } : {}),
       ...(typeof data.chainTrusted === 'boolean' ? { chainTrusted: data.chainTrusted } : {}),
       ...(typeof data.isSelfSigned === 'boolean' ? { isSelfSigned: data.isSelfSigned } : {}),
+      ...(data.failureCategory ? { failureCategory: shortText(data.failureCategory, 64) } : {}),
       totalTimeMs: data.totalTimeMs,
       tunForwarding: sanitizeTunForwarding(data.tunForwarding),
       error: data.error != null ? shortText(data.error, 500) : null,

@@ -419,7 +419,7 @@ export const buildVitalKpiTiles = ({ mode, pageLoad = null, cloudPerformance = n
 };
 
 /** 4 KPI tiles matching the network-only mock-up: Result, TTFB, Response time, Consistency. */
-export const buildNetworkOnlyKpiTiles = ({ metrics = {}, httpStatus = null, executions = [] } = {}) => {
+export const buildNetworkOnlyKpiTiles = ({ metrics = {}, httpStatus = null, executions = [], summaryTimingOnly = false } = {}) => {
   const m = metrics || {};
   const recorded = Number.isInteger(m.recordedExecutions) ? m.recordedExecutions : 0;
   const status = isMeasured(httpStatus) && httpStatus > 0 ? httpStatus : null;
@@ -428,6 +428,17 @@ export const buildNetworkOnlyKpiTiles = ({ metrics = {}, httpStatus = null, exec
   const samples = Number.isInteger(m.latencySamples) ? m.latencySamples : 0;
   const responseMs = samples >= 2 ? nonNegative(m.medianLatencyMs) : nonNegative(m.averageLatencyMs);
   const consistency = isMeasured(m.consistencyScorePercent) ? m.consistencyScorePercent : null;
+
+  const baseTtfbHint = ttfb.value === null
+    ? 'Not recorded on this run'
+    : ttfb.basis === 'median'
+      ? `Median of ${ttfb.samples}`
+      : ttfb.basis === 'single'
+        ? 'Single request'
+        : 'Average';
+  const ttfbHint = summaryTimingOnly
+    ? `${baseTtfbHint} · summary timing only`
+    : baseTtfbHint;
 
   return [
     {
@@ -445,7 +456,7 @@ export const buildNetworkOnlyKpiTiles = ({ metrics = {}, httpStatus = null, exec
       id: 'ttfb',
       label: 'Server wait (TTFB)',
       value: ttfb.value !== null ? formatMs(ttfb.value) : null,
-      hint: ttfb.value === null ? 'Not recorded on this run' : ttfb.basis === 'median' ? `Median of ${ttfb.samples}` : ttfb.basis === 'single' ? 'Single request' : 'Average',
+      hint: ttfbHint,
       tone: toneForVital('ttfbMs', ttfb.value),
     },
     {

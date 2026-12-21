@@ -1,5 +1,5 @@
 export { decodeHtmlEntities, extractStructuredHtmlDocument, inspectPreviewHtml, resolveSafeHttpUrl } from "./readerHtmlParser.js";
-import { extractStructuredHtmlDocument, inspectPreviewHtml, resolveSafeHttpUrl } from "./readerHtmlParser.js";
+import { extractRepeatingItemsFromHtml, extractStructuredHtmlDocument, inspectPreviewHtml, resolveSafeHttpUrl } from "./readerHtmlParser.js";
 
 export const PUBLIC_FETCH_MAX_BYTES = 1024 * 1024; // 1 MiB
 export const PUBLIC_FETCH_TABS = Object.freeze([
@@ -256,7 +256,17 @@ export function buildFetchDatasets({ doc, rawContent = "", mediaType = "", final
     const headings = Array.isArray(doc.toc) ? doc.toc : [];
     const links = Array.isArray(doc.links) ? doc.links : [];
 
-    if (cards.length > 0) {
+    const repeating = extractRepeatingItemsFromHtml(rawContent, finalUrl || targetUrl);
+    if (repeating && repeating.rows.length >= 2) {
+      datasets.push({
+        id: "list",
+        label: repeating.label,
+        badge: repeating.badge,
+        count: repeating.rows.length,
+        columns: repeating.columns,
+        rows: repeating.rows,
+      });
+    } else if (cards.length > 0) {
       datasets.push({
         id: "list",
         label: "Detected items",
@@ -361,4 +371,31 @@ export function buildFetchDatasets({ doc, rawContent = "", mediaType = "", final
     rows: textLines.map((t) => ({ Text: t })),
   });
   return { datasets, pageFacts: null };
+}
+
+/** Converts HTTP or execution errors into clear plain-English explanations (never raw stack/runner strings). */
+export function plainEnglishFetchFailure({ httpStatus = null, error = "", fallback = "" } = {}) {
+  const code = Number(httpStatus);
+  if (Number.isFinite(code) && code >= 500) {
+    return `The website returned a server error (HTTP ${code}). The problem is on the remote server, not your request.`;
+  }
+  if (code === 404) {
+    return "The page was not found (HTTP 404). Check the URL and try again.";
+  }
+  if (code === 403 || code === 401) {
+    return `The website blocked access (HTTP ${code}). Public Data Fetch cannot bypass logins or bot protection.`;
+  }
+  if (code === 429) {
+    return "The website rate-limited the request (HTTP 429). Wait a moment and try again.";
+  }
+  if (Number.isFinite(code) && code >= 400) {
+    return `The website rejected the request (HTTP ${code}).`;
+  }
+  const raw = String(error || fallback || "").trim();
+  if (/timeout|timed out/i.test(raw)) return "The request timed out before the website finished responding.";
+  if (/dns|enotfound|host/i.test(raw)) return "The domain could not be resolved. Check the spelling of the URL.";
+  if (/cloud execution failed|no response content/i.test(raw) || !raw) {
+    return "The page could not be retrieved. Check the URL and try again.";
+  }
+  return raw;
 }

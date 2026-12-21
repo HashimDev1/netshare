@@ -16,10 +16,12 @@ import {
   certStatusLabel,
   displayTimestamp,
   formatIssuerShort,
-  formatSslExpiration,
+  formatShortDate,
+  gradeCertificate,
   isSslMonitorCreationEnabled,
   summarizeSslMonitors,
 } from "./sslMonitorView";
+import "./UptimeMonitors.css";
 
 const HELP_SECTIONS = [
   {
@@ -61,7 +63,7 @@ export default function SslMonitors() {
   const [searchQuery, setSearchQuery] = useState("");
   const [healthFilter, setHealthFilter] = useState("all");
   const [regionFilter, setRegionFilter] = useState("all");
-  const [sortBy, setSortBy] = useState("newest");
+  const [sortBy, setSortBy] = useState("expiry");
 
   const load = useCallback(async (signal) => {
     setLoading(true);
@@ -357,8 +359,8 @@ export default function SslMonitors() {
             sortValue={sortBy}
             onSortChange={setSortBy}
             sortOptions={[
-              { value: "newest", label: "Sort: Newest" },
               { value: "expiry", label: "Sort: Expiring soonest" },
+              { value: "newest", label: "Sort: Newest" },
               { value: "domain", label: "Sort: Domain A–Z" },
             ]}
           />
@@ -384,10 +386,11 @@ export default function SslMonitors() {
               <table className="ps-monitor-table">
                 <thead>
                   <tr>
+                    <th>Grade</th>
                     <th>Domain</th>
-                    <th>Certificate status</th>
-                    <th>Expiration</th>
-                    <th>Region</th>
+                    <th>Days left</th>
+                    <th>Issuer</th>
+                    <th>Expires</th>
                     <th>Last checked</th>
                     <th style={{ textAlign: "right" }}>Actions</th>
                   </tr>
@@ -399,6 +402,30 @@ export default function SslMonitors() {
                     const monitorExhausted = monitor.status === "budget_exhausted";
                     const monitorEnded = ["completed", "cancelled"].includes(monitor.status);
                     const issuerOrg = formatIssuerShort(monitor.lastIssuer);
+                    const hasCertData = monitor.lastRunAt && (monitor.lastTrusted != null || monitor.lastDaysRemaining != null);
+                    const grade = hasCertData
+                      ? gradeCertificate({
+                          trusted: monitor.lastTrusted,
+                          chainTrusted: monitor.lastChainTrusted,
+                          hostnameMatch: monitor.lastHostnameMatch,
+                          isSelfSigned: monitor.lastIsSelfSigned,
+                          daysRemaining: monitor.lastDaysRemaining,
+                          tlsProtocol: monitor.lastTlsProtocol,
+                          validTo: monitor.lastValidTo,
+                        })
+                      : null;
+                    const gradeCls = grade?.tone === "good" ? "is-good" : grade?.tone === "warn" ? "is-warn" : grade?.tone === "bad" ? "is-bad" : "";
+                    const days = typeof monitor.lastDaysRemaining === "number" ? monitor.lastDaysRemaining : null;
+                    const isBadCert = ["expired", "untrusted", "hostname_mismatch", "untrusted_chain", "self_signed", "tls_handshake_failure", "failed"].includes(certStatus);
+                    const barTone = isBadCert || (days != null && days <= 0)
+                      ? "is-bad"
+                      : days != null && days <= 30
+                        ? "is-warn"
+                        : days != null
+                          ? "is-good"
+                          : "";
+                    const barPct = days == null ? 0 : days <= 0 ? 100 : Math.max(6, Math.min(100, Math.round((days / 90) * 100)));
+                    const daysText = days == null ? "Not checked" : days < 0 ? `Expired ${Math.abs(days)}d ago` : days === 0 ? "Expires today" : `${days}d left`;
 
                     const rowActions = [
                       {
@@ -475,27 +502,36 @@ export default function SslMonitors() {
                         }}
                       >
                         <td>
-                          <span className="ps-cell-primary" title={monitor.targetUrl || monitor.hostname}>
-                            {monitor.hostname || monitor.targetUrl}
-                          </span>
-                          <span className="ps-cell-secondary" title={monitor.lastIssuer || ""}>
-                            {issuerOrg !== "Not yet checked" ? `Issuer: ${issuerOrg}` : monitor.targetUrl}
+                          <span className={`ssl-dash-grade ${gradeCls}`} title={grade?.reason || certStatusLabel(certStatus)}>
+                            {grade ? (grade.isLetterGrade ? grade.value : "!") : "—"}
                           </span>
                         </td>
                         <td>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                            <span className={`ps-badge ${statusToneClass(certStatus)}`}>
-                              {certStatusLabel(certStatus)}
+                          <span className="ps-cell-primary" title={monitor.targetUrl || monitor.hostname}>
+                            {monitor.hostname || monitor.targetUrl}
+                          </span>
+                          <span className="ps-cell-secondary">
+                            {monitor.targetRegion || "—"} · {certStatusLabel(certStatus)}
+                            {(monitorPaused || monitorExhausted || monitorEnded) ? ` · ${monitor.status?.replaceAll("_", " ")}` : ""}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="ssl-dash-bar-wrap">
+                            <span className={`ssl-dash-bar-label ${barTone}`}>
+                              <span>{daysText}</span>
+                              {monitor.lastTlsProtocol && <span style={{ color: "var(--ps-text-muted)", fontWeight: 500 }}>{monitor.lastTlsProtocol}</span>}
                             </span>
-                            {(monitorPaused || monitorExhausted || monitorEnded) && (
-                              <span className="ps-badge pending" style={{ fontSize: 10.5 }}>
-                                {monitor.status?.replaceAll("_", " ")}
-                              </span>
-                            )}
+                            <div className="ssl-dash-bar" aria-hidden="true">
+                              <i className={barTone} style={{ width: `${barPct}%` }} />
+                            </div>
                           </div>
                         </td>
-                        <td style={{ whiteSpace: "nowrap" }}>{formatSslExpiration(monitor)}</td>
-                        <td style={{ whiteSpace: "nowrap" }}>{monitor.targetRegion || "—"}</td>
+                        <td style={{ maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={monitor.lastIssuer || ""}>
+                          {issuerOrg}
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          {monitor.lastValidTo ? formatShortDate(monitor.lastValidTo) : "Not recorded"}
+                        </td>
                         <td style={{ whiteSpace: "nowrap", color: "var(--ps-text-muted)" }}>
                           {monitor.lastRunAt ? displayTimestamp(monitor.lastRunAt) : "Not yet checked"}
                         </td>

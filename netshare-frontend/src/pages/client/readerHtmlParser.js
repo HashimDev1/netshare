@@ -771,6 +771,140 @@ export function extractStructuredHtmlDocument(html, baseUrl = '') {
   };
 }
 
+const PRICE_PATTERN = /(?:(?:US|CA|AU)?\$\s?\d[\d,]*(?:\.\d{1,2})?|£\s?\d[\d,]*(?:\.\d{1,2})?|€\s?\d[\d,]*(?:\.\d{1,2})?|¥\s?\d[\d,]*|(?:PKR|Rs\.?|USD|EUR|GBP|INR|AED)\s?\d[\d,]*(?:\.\d{1,2})?)/i;
+
+function extractRepeatingCardRow(node, baseUrl) {
+  const headingEl =
+    findElements(node, n => /^h[1-4]$/.test(n.tag) && !/\bprice\b/i.test(n.attrs?.class || ''))[0] ||
+    findElements(node, n => /\b(?:title|product[-_]?name|post[-_]?title)\b/i.test(n.attrs?.class || '') && n.tag !== 'p')[0];
+
+  const linkEl =
+    (headingEl ? findElements(headingEl, n => n.tag === 'a' && n.attrs?.href)[0] : null) ||
+    findElements(node, n => n.tag === 'a' && n.attrs?.href && (n.attrs?.title || collapseInline(collectPlainText(n)).length >= 2))[0];
+
+  const rawTitle =
+    collapseInline(linkEl?.attrs?.title || '') ||
+    collapseInline(collectPlainText(headingEl)) ||
+    collapseInline(collectPlainText(linkEl));
+  const title = rawTitle.slice(0, 180);
+  if (!title) return null;
+
+  const href = linkEl ? resolveSafeHttpUrl(linkEl.attrs.href, baseUrl) : null;
+
+  const priceEl = findElements(
+    node,
+    n => /\bprice(?:_color)?\b/i.test(n.attrs?.class || '') || /price/i.test(n.attrs?.itemprop || '')
+  )[0];
+  let price = priceEl ? collapseInline(collectPlainText(priceEl)).slice(0, 40) : '';
+  if (!price) {
+    const fullText = collapseInline(collectPlainText(node));
+    const m = PRICE_PATTERN.exec(fullText);
+    if (m) price = m[0].trim();
+  }
+
+  const timeEl = findElements(node, n => n.tag === 'time')[0];
+  const dateText = timeEl ? collapseInline(collectPlainText(timeEl)).slice(0, 60) : '';
+
+  const availEl = findElements(node, n => /\b(?:instock|availability|out[-_]?of[-_]?stock|stock)\b/i.test(n.attrs?.class || ''))[0];
+  const availability = availEl ? collapseInline(collectPlainText(availEl)).slice(0, 40) : '';
+
+  const ratingEl = findElements(node, n => /\bstar-rating\b/i.test(n.attrs?.class || ''))[0];
+  let rating = '';
+  if (ratingEl) {
+    const words = String(ratingEl.attrs.class || '').split(/\s+/).filter(w => w && !/^star-rating$/i.test(w));
+    if (words.length) rating = `${words[0]} star`;
+  }
+
+  const metaParts = [dateText, availability, rating].filter(Boolean);
+  const meta = metaParts.join(' · ');
+
+  const pEls = findElements(node, n => n.tag === 'p');
+  const excerptCandidate = pEls
+    .filter(p => {
+      const cls = p.attrs?.class || '';
+      if (/\b(?:price|availability|instock|star-rating)\b/i.test(cls)) return false;
+      const t = collapseInline(collectPlainText(p));
+      if (!t || t === price || t === title || t.length < 12) return false;
+      return true;
+    })
+    .map(p => collapseInline(collectPlainText(p)))[0] || '';
+  const excerpt = excerptCandidate.slice(0, 220);
+
+  const imgEl = findElements(node, n => n.tag === 'img')[0];
+  const image = imgEl ? (pickImageUrl(imgEl.attrs, baseUrl) || '') : '';
+  const validImage = image && imgEl && !isTinyPixelImage(imgEl.attrs, image) ? image : '';
+
+  return { Title: title, Price: price, Meta: meta, Excerpt: excerpt, Link: href || '', Image: validImage };
+}
+
+/**
+ * Extracts genuine repeating structured items (blog posts, books, product cards)
+ * directly from parsed HTML AST. Never invents fields; returns only columns with real data.
+ */
+export function extractRepeatingItemsFromHtml(rawHtml, baseUrl = '') {
+  const root = buildHtmlTree(rawHtml);
+
+  const buildResult = (nodes, badge, label) => {
+    const seen = new Set();
+    const rows = [];
+    for (const node of nodes) {
+      const row = extractRepeatingCardRow(node, baseUrl);
+      if (!row) continue;
+      const dedupeKey = `${row.Title.toLowerCase()}|${row.Link}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      rows.push(row);
+    }
+    if (rows.length < 2) return null;
+    const candidateCols = ['Title', 'Price', 'Meta', 'Excerpt', 'Link', 'Image'];
+    const columns = candidateCols.filter(col => rows.some(r => Boolean(r[col])));
+    return {
+      label,
+      badge,
+      columns,
+      rows: rows.map(r => Object.fromEntries(columns.map(c => [c, r[c] || '']))),
+    };
+  };
+
+  // Strategy 1: Semantic <article> items (blogs, product_pod listings, news feeds)
+  const articles = findElements(root, n => n.tag === 'article' && !isHiddenOrChromeNode(n, true));
+  if (articles.length >= 2) {
+    const hasPrices = articles.some(a =>
+      findElements(a, n => /\bprice(?:_color)?\b/i.test(n.attrs?.class || '') || /price/i.test(n.attrs?.itemprop || '')).length > 0
+    );
+    const hasTime = articles.some(a => findElements(a, n => n.tag === 'time').length > 0);
+    const label = hasPrices ? 'Detected products' : hasTime ? 'Detected posts' : 'Detected articles';
+    const badge = hasPrices ? 'Product list' : hasTime ? 'Blog posts' : 'Repeating articles';
+    const built = buildResult(articles, badge, label);
+    if (built) return built;
+  }
+
+  // Strategy 2: Schema.org Product items
+  const schemaProducts = findElements(
+    root,
+    n => /schema\.org\/Product\b/i.test(n.attrs?.itemtype || '') && !isHiddenOrChromeNode(n, true)
+  );
+  if (schemaProducts.length >= 2) {
+    const built = buildResult(schemaProducts, 'Schema.org Product', 'Detected products');
+    if (built) return built;
+  }
+
+  // Strategy 3: Repeated card/thumbnail/product sibling blocks inside a container
+  const cardCandidates = findElements(
+    root,
+    n => /^(?:div|li)$/.test(n.tag) &&
+      /(?:^|[\s_-])(?:product[-_]?card|product[-_]?item|product[-_]?pod|card\b|thumbnail|listing[-_]?item|post[-_]?card)(?:$|[\s_-])/i.test(n.attrs?.class || '') &&
+      !isHiddenOrChromeNode(n, true)
+  );
+  if (cardCandidates.length >= 2) {
+    const hasPrices = cardCandidates.some(a => PRICE_PATTERN.test(collapseInline(collectPlainText(a))));
+    const built = buildResult(cardCandidates, hasPrices ? 'Product cards' : 'Card list', hasPrices ? 'Detected products' : 'Detected items');
+    if (built) return built;
+  }
+
+  return null;
+}
+
 export function inspectPreviewHtml(rawHtml) {
   const html = String(rawHtml || '');
   const stripped = html
