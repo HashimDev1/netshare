@@ -73,6 +73,8 @@ const contentChangeMonitorSchema = new mongoose.Schema({
   //   'changed'   → content hash differs from baseline
   changeStatus:       { type: String, enum: ['no_change', 'changed'], default: null },
   baselineContentHash: { type: String, match: /^[a-f0-9]{64}$/, default: null },
+  // Version of the text extraction that produced the stored snapshots (see contentDiffEngine.js).
+  normalizerVersion:   { type: Number, default: 1 },
   baselineNormalizedHash: { type: String, match: /^[a-f0-9]{64}$/, default: null },
   baselineContentPreview: { type: String, maxlength: 2048, default: null },
   baselineNormalizedText: { type: String, maxlength: 32000, default: null },

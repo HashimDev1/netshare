@@ -21,7 +21,6 @@ import { percentile } from './resultEvidenceService.js';
 
 import mongoose from 'mongoose';
 import crypto from 'crypto';
-import * as cheerio from 'cheerio';
 import PDFDocument from 'pdfkit';
 import ContentChangeProject from '../models/ContentChangeProject.js';
 import ContentChangeMonitor from '../models/ContentChangeMonitor.js';
@@ -43,6 +42,15 @@ import config from '../config/env.js';
 import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
 import { emitUserEvent, notifyAndPush, notifyOnce } from './notificationService.js';
+import {
+  CONTENT_NORMALIZER_VERSION,
+  comparableHash,
+  describeChange,
+  describeNoise,
+  diffLines,
+  linesToText,
+  pageToLines,
+} from './contentDiffEngine.js';
 import { describeMonitorFailure } from './monitorFailureReasons.js';
 import { isCloudFetchDevAllowedUrl } from './cloudFetchDevAllowlist.js';
 import logger from '../lib/logger.js';
@@ -134,10 +142,6 @@ export const CHANGE_CATEGORIES = Object.freeze([
   'Other content',
 ]);
 
-/**
- * Produces normalized readable text from HTML or plain text while stripping scripts,
- * volatile nonces/csrf meta tags, and whitespace jitter so content classification compares meaningful text.
- */
 const sanitizeSectionSelector = (sel) => {
   if (typeof sel !== 'string') return null;
   const trimmed = sel.trim().slice(0, 160);
@@ -147,225 +151,30 @@ const sanitizeSectionSelector = (sel) => {
   return trimmed;
 };
 
-const stripTrackingAndEphemeralNoise = (text = '') =>
-  String(text || '')
-    .replace(/([?&])(utm_[a-z0-9_]+|fbclid|gclid|yclid|mc_cid|mc_eid|_ga|sessionid|jsessionid|phpsessid|nonce|_t|_ts|cachebust)=[^&\s#]*/gi, '$1')
-    .replace(/[?&]+(?=\s|$|#)/g, '')
-    .replace(/\bnonce=[a-zA-Z0-9_-]{8,}\b/gi, '')
-    .replace(/\b(?:session|request|trace)[_-]?id[:=\s]+[a-zA-Z0-9-]{8,}\b/gi, '')
-    .replace(/\bupdated\s+\d+\s+(?:second|minute)s?\s+ago\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-const extractCurrencyAmounts = (lines = []) => {
-  const found = [];
-  const regex = /(?:(\$|USD|EUR|€|GBP|£|PKR|Rs\.?)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?))|(?:([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(USD|EUR|GBP|PKR))/gi;
-  for (const line of lines) {
-    let m;
-    while ((m = regex.exec(line)) !== null) {
-      const rawCur = (m[1] || m[4] || '').toUpperCase().replace('.', '');
-      const rawAmt = (m[2] || m[3] || '').replace(/,/g, '');
-      const amount = Number(rawAmt);
-      if (!Number.isFinite(amount)) continue;
-      const currency = rawCur === '$' ? 'USD' : rawCur === '€' ? 'EUR' : rawCur === '£' ? 'GBP' : rawCur === 'RS' ? 'PKR' : rawCur;
-      found.push({ currency, amount, line });
-    }
-  }
-  return found;
-};
-
-const extractComparablePriceDelta = (removedLines = [], addedLines = []) => {
-  const prevPrices = extractCurrencyAmounts(removedLines);
-  const currPrices = extractCurrencyAmounts(addedLines);
-  if (!prevPrices.length || !currPrices.length) return null;
-  for (const prev of prevPrices) {
-    const matchCurr = currPrices.find((c) => c.currency === prev.currency && c.amount !== prev.amount);
-    if (matchCurr && prev.amount > 0) {
-      const diff = Number((matchCurr.amount - prev.amount).toFixed(2));
-      const percentChange = Number((((matchCurr.amount - prev.amount) / prev.amount) * 100).toFixed(2));
-      return {
-        currency: prev.currency,
-        previous: prev.amount,
-        current: matchCurr.amount,
-        fromAmount: prev.amount,
-        toAmount: matchCurr.amount,
-        diff,
-        percentChange,
-        direction: diff < 0 ? 'decrease' : 'increase',
-      };
-    }
-  }
-  return null;
-};
+/**
+ * Readable text of a page, one line per visible block. Scripts, ads, navigation, tracking
+ * parameters and spacing are left out; prices, dates and product details stay.
+ */
+export const normalizeComparableText = (raw = '', options = {}) =>
+  linesToText(pageToLines(raw, { sectionSelector: sanitizeSectionSelector(options?.sectionSelector) }));
 
 /**
- * Produces normalized readable text from HTML or plain text while stripping scripts,
- * tracking params, ad containers, navigation chrome, session nonces, and whitespace jitter
- * without stripping pricing, publication, or product details.
+ * Compares two versions of a page. With `literal`, dates and counters count as changes too.
  */
-export const normalizeComparableText = (raw = '', options = {}) => {
-  const input = String(raw || '').trim();
-  if (!input) return '';
-  const selector = sanitizeSectionSelector(options?.sectionSelector);
-  if (/<[a-z][\s\S]*>/i.test(input)) {
-    try {
-      const $ = cheerio.load(input);
-      $(
-        'script, style, noscript, template, svg, iframe, ' +
-        'meta[name="csrf-token"], input[type="hidden"], ' +
-        '[aria-hidden="true"], [data-ad], [data-ads], [data-tracking], ' +
-        '.advertisement, .ad-banner, .ad-slot, .cookie-banner, #cookie-banner, ' +
-        '[class*="cookie-consent"], [id*="cookie-consent"]'
-      ).remove();
-      if (!selector) {
-        $('nav, [role="navigation"]').remove();
-      }
-      const scope = selector && $(selector).length > 0 ? $(selector) : $.root();
-      const lines = [];
-      scope.find('h1, h2, h3, h4, h5, p, li, th, td, blockquote, pre, caption, figcaption, strong, span[class*="price"], [data-price]').each((_, el) => {
-        const text = stripTrackingAndEphemeralNoise($(el).text() || '');
-        if (text && !lines.includes(text)) lines.push(text);
-      });
-      if (lines.length > 0) return lines.join('\n').slice(0, 32000);
-      const fallbackText = stripTrackingAndEphemeralNoise(scope.text() || $('body').text() || '');
-      if (fallbackText) return fallbackText.slice(0, 32000);
-    } catch {
-      // Fall through to plain-text normalization
-    }
-  }
-  return input
-    .split(/\r?\n/)
-    .map((l) => stripTrackingAndEphemeralNoise(l))
-    .filter(Boolean)
-    .join('\n')
-    .slice(0, 32000);
-};
-
 export const classifyContentChange = (previousRaw = '', currentRaw = '', objective = '', options = {}) => {
-  const normOpts = options?.sectionSelector ? { sectionSelector: options.sectionSelector } : {};
-  const prevNorm = normalizeComparableText(previousRaw, normOpts);
-  const currNorm = normalizeComparableText(currentRaw, normOpts);
-  const prevLines = prevNorm ? prevNorm.split('\n') : [];
-  const currLines = currNorm ? currNorm.split('\n') : [];
-  const prevSet = new Set(prevLines);
-  const currSet = new Set(currLines);
-  const addedLines = currLines.filter(l => !prevSet.has(l));
-  const removedLines = prevLines.filter(l => !currSet.has(l));
-  const combinedChanged = `${addedLines.join(' ')} ${removedLines.join(' ')}`.trim();
-
-  const priceDelta = extractComparablePriceDelta(removedLines, addedLines);
-  const objectiveCategory = options?.objectiveCategory || 'general';
-  const watchKeywords = Array.isArray(options?.watchKeywords)
-    ? options.watchKeywords.map((k) => String(k || '').trim()).filter(Boolean)
-    : [];
-  const matchedKeywords = watchKeywords.filter((kw) =>
-    combinedChanged.toLowerCase().includes(kw.toLowerCase())
-  );
-
-  let category = 'Other content';
-  let importance = 'low';
-  if (priceDelta || /(?:price|pricing|rs\.?|pkr|\$|usd|eur|gbp|discount|sale|fee|plan|tier|\d+\s*%)/i.test(combinedChanged)) {
-    category = 'Pricing';
-    importance = 'high';
-  } else if (/(?:out of stock|in stock|available|availability|sold out|preorder|delivery|shipping)/i.test(combinedChanged)) {
-    category = 'Availability';
-    importance = 'high';
-  } else if (/(?:privacy|terms|policy|sla|warranty|refund|compliance|legal)/i.test(combinedChanged)) {
-    category = 'Policies';
-    importance = 'high';
-  } else if (/(?:doc|documentation|api|endpoint|sdk|guide|changelog|release notes|version\s+\d)/i.test(combinedChanged)) {
-    category = 'Documentation';
-    importance = 'medium';
-  } else if (/(?:product|model|sku|feature|specification|release|catalog|launch)/i.test(combinedChanged)) {
-    category = 'Products';
-    importance = 'medium';
-  } else if (/(?:announcement|update|notice|launched|breaking|new\b|alert)/i.test(combinedChanged)) {
-    category = 'Announcements';
-    importance = 'medium';
-  } else if (/(?:contact|email|phone|address|office|company|about|team)/i.test(combinedChanged)) {
-    category = 'Public business information';
-    importance = 'medium';
-  }
-
-  if (objectiveCategory === 'competitor_pricing' && ['Pricing', 'Availability'].includes(category)) {
-    importance = 'critical';
-  } else if (objectiveCategory === 'policy_changes' && category === 'Policies') {
-    importance = 'critical';
-  } else if (objectiveCategory === 'documentation_updates' && category === 'Documentation') {
-    importance = 'high';
-  } else if (objectiveCategory === 'product_launches' && category === 'Products') {
-    importance = 'high';
-  }
-
-  if (objective) {
-    const objWords = String(objective).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4);
-    if (objWords.some(w => combinedChanged.toLowerCase().includes(w))) {
-      importance = importance === 'high' ? 'critical' : importance === 'medium' ? 'high' : 'high';
-    }
-  }
-  if (matchedKeywords.length > 0) {
-    importance = importance === 'critical' ? 'critical' : 'high';
-  }
-
-  const diffHunks = [];
-  const pairCount = Math.max(removedLines.length, addedLines.length);
-  for (let i = 0; i < Math.min(25, pairCount); i++) {
-    const before = removedLines[i] ?? null;
-    const after = addedLines[i] ?? null;
-    diffHunks.push({
-      type: before && after ? 'modified' : after ? 'added' : 'removed',
-      before: before ? before.slice(0, 400) : null,
-      after: after ? after.slice(0, 400) : null,
-    });
-  }
-
-  const visualOrNoiseOnly = addedLines.length === 0 && removedLines.length === 0;
-  const priceLabel = priceDelta
-    ? `${priceDelta.currency} ${priceDelta.previous} -> ${priceDelta.current} (${priceDelta.diff > 0 ? '+' : ''}${priceDelta.diff}, ${priceDelta.percentChange > 0 ? '+' : ''}${priceDelta.percentChange}%)`
-    : '';
-  const headline = visualOrNoiseOnly
-    ? 'Markup or dynamic page chrome changed without visible text edits'
-    : priceDelta
-      ? `Price ${priceDelta.direction} detected: ${priceLabel}`
-      : matchedKeywords.length > 0
-        ? `${category} update affecting keyword(s): ${matchedKeywords.slice(0, 3).join(', ')}`
-        : `${category} update detected (+${addedLines.length} added, -${removedLines.length} removed)`;
-
-  const meaningfulSummary = visualOrNoiseOnly
-    ? 'Byte-level HTML signature shifted with no visible text changes (likely minor markup or metadata update).'
-    : `${headline}${addedLines[0] ? ` — "${addedLines[0].slice(0, 120)}"` : ''}`.slice(0, 480);
-
-  const relevanceReason = matchedKeywords.length > 0
-    ? `Matched watched keyword(s): ${matchedKeywords.join(', ')}.`
-    : objectiveCategory !== 'general'
-      ? `Classified under ${category} aligned with ${objectiveCategory.replace(/_/g, ' ')} objective.`
-      : `Classified as ${category} (${importance} significance).`;
-
-  const recommendedAction = category === 'Pricing'
-    ? 'Review updated competitor pricing tiers and verify your catalog or promotional positioning.'
-    : category === 'Availability'
-      ? 'Check stock availability changes and update customer expectations or fulfillment alerts.'
-      : category === 'Policies'
-        ? 'Inspect changed terms or policy clauses carefully before trusting downstream compliance assumptions.'
-        : category === 'Documentation'
-          ? 'Review updated documentation/API notes and check whether client integrations are affected.'
-          : 'Inspect highlighted Before vs After lines to confirm the relevance of this update.';
-
+  const normalize = raw => normalizeComparableText(raw, { sectionSelector: options?.sectionSelector });
+  const previous = normalize(previousRaw);
+  const current = normalize(currentRaw);
+  const hunks = diffLines(previous, current, { literal: options?.literal === true });
+  if (!hunks.length) return { ...describeNoise(previous, current), visualOrNoiseOnly: true };
   return {
-    category,
-    importance,
-    addedCount: addedLines.length,
-    removedCount: removedLines.length,
-    addedLines: addedLines.slice(0, 25),
-    removedLines: removedLines.slice(0, 25),
-    diffHunks,
-    priceDelta,
-    matchedKeywords,
-    headline,
-    relevanceReason,
-    recommendedAction,
-    visualOrNoiseOnly,
-    meaningfulSummary,
+    ...describeChange(hunks, {
+      objective,
+      objectiveCategory: options?.objectiveCategory || 'general',
+      watchKeywords: (Array.isArray(options?.watchKeywords) ? options.watchKeywords : [])
+        .map(keyword => String(keyword || '').trim()).filter(Boolean),
+    }),
+    visualOrNoiseOnly: false,
   };
 };
 
@@ -522,6 +331,7 @@ const publicRun = ({ __v, taskId, pendingAlert, ...run }) => ({
 const recordRunFailure = ({ run, monitor, reason }) => {
   run.status = 'failed';
   run.errorReason = safeError(reason);
+  run.httpStatus ??= Number(/\bHTTP (\d{3})\b/.exec(run.errorReason)?.[1]) || null;
   run.failureCategory = describeMonitorFailure({ errorReason: run.errorReason, httpStatus: run.httpStatus }).code;
   monitor.lastErrorReason = run.errorReason;
   monitor.lastFailureCategory = run.failureCategory;
@@ -881,7 +691,7 @@ export const settleContentChangeRun = async ({
   // ── Valid HTTP response path ──────────────────────────────────────────────
   const contentHash = hashContent(rawContent);
   const normalizedText = normalizeComparableText(rawContent, { sectionSelector: monitor.sectionSelector });
-  const normalizedContentHash = hashContent(normalizedText);
+  const normalizedContentHash = comparableHash(normalizedText);
   const contentType = typeof resultData.contentType === 'string'
     ? resultData.contentType.slice(0, 100) : null;
 
@@ -908,13 +718,15 @@ export const settleContentChangeRun = async ({
   const normalizedPreview = normalizedText.slice(0, 8192);
   run.normalizedPreview = normalizedPreview;
 
+  const comparableSnapshots = monitor.normalizerVersion === CONTENT_NORMALIZER_VERSION;
+  monitor.normalizerVersion = CONTENT_NORMALIZER_VERSION;
   if (!monitor.baselineContentHash) {
     // First valid observation — establish baseline without reporting a change.
     run.status = 'first_observation';
     run.contentPreview = contentPreview;
     run.comparedAgainstHash = null;
-    run.headline = 'Baseline snapshot captured';
-    run.meaningfulSummary = 'Baseline created on first valid observation.';
+    run.headline = 'First snapshot saved';
+    run.meaningfulSummary = 'This check is the reference. Later checks are compared with it.';
     monitor.baselineContentHash = contentHash;
     monitor.baselineNormalizedHash = normalizedContentHash;
     monitor.baselineContentPreview = contentPreview;
@@ -926,10 +738,10 @@ export const settleContentChangeRun = async ({
     monitor.lastNormalizedText = normalizedText;
     monitor.lastContentType = contentType;
     monitor.changeStatus = 'no_change';
-    monitor.lastMeaningfulSummary = 'Baseline created on first valid observation.';
+    monitor.lastMeaningfulSummary = run.meaningfulSummary;
   } else {
     const previousHash = monitor.lastContentHash || monitor.baselineContentHash;
-    const previousNormHash = monitor.lastNormalizedHash || (monitor.lastNormalizedText ? hashContent(monitor.lastNormalizedText) : null);
+    const previousNormHash = monitor.lastNormalizedHash;
     const previousComparable = monitor.lastNormalizedText || monitor.lastContentPreview || monitor.baselineNormalizedText || monitor.baselineContentPreview || '';
     run.comparedAgainstHash = previousHash;
     run.contentPreview = contentPreview;
@@ -938,26 +750,32 @@ export const settleContentChangeRun = async ({
     const normEqual = Boolean(previousNormHash && normalizedContentHash === previousNormHash);
     const sensitivity = monitor.sensitivity || 'medium';
 
-    if (rawEqual || (normEqual && sensitivity !== 'high')) {
+    if (!rawEqual && !comparableSnapshots) {
+      // The stored text came from an older extraction, so a line diff would report a page-wide rewrite.
+      run.status = 'no_change';
+      run.headline = 'New reference snapshot saved';
+      run.meaningfulSummary = 'The way pages are read was improved, so this check is the new reference. It was not compared with the previous check.';
+      monitor.lastMeaningfulSummary = run.meaningfulSummary;
+      monitor.baselineNormalizedHash = normalizedContentHash;
+      monitor.baselineNormalizedText = normalizedText;
+    } else if (rawEqual || (normEqual && sensitivity !== 'high')) {
       run.status = 'no_change';
       run.visualOrNoiseOnly = !rawEqual && normEqual;
-      run.headline = run.visualOrNoiseOnly
-        ? 'No meaningful content change (dynamic markup/tracking jitter filtered)'
-        : 'No change detected';
-      run.meaningfulSummary = run.visualOrNoiseOnly
-        ? 'HTML differed only in dynamic tracking/formatting attributes; normalized content is unchanged.'
-        : 'Content matches previous observation cleanly.';
+      const noise = run.visualOrNoiseOnly ? describeNoise(previousComparable, normalizedText) : null;
+      run.headline = noise?.headline || 'No change detected';
+      run.meaningfulSummary = noise?.meaningfulSummary || 'The page is the same as at the previous check.';
       monitor.lastMeaningfulSummary = run.meaningfulSummary;
     } else {
       const classified = classifyContentChange(previousComparable, rawContent, monitor.objective || '', {
         sectionSelector: monitor.sectionSelector,
         objectiveCategory: monitor.objectiveCategory,
         watchKeywords: monitor.watchKeywords,
+        literal: sensitivity === 'high',
       });
-      if (classified.visualOrNoiseOnly && sensitivity === 'low') {
+      if (classified.visualOrNoiseOnly && sensitivity !== 'high') {
         run.status = 'no_change';
         run.visualOrNoiseOnly = true;
-        run.headline = 'Ignored minor formatting shift under low sensitivity';
+        run.headline = classified.headline;
         run.meaningfulSummary = classified.meaningfulSummary;
         monitor.lastMeaningfulSummary = classified.meaningfulSummary;
       } else {
@@ -1276,6 +1094,43 @@ export const getContentChangeMonitor = async ({ monitorId, clientId, historyLimi
   };
 };
 
+const ACTIVITY_DAYS = 14;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Stored checks per monitor for the last 14 days (UTC days, oldest first) and the last 24 hours. */
+const contentChangeActivity = async (monitorIds, now = new Date()) => {
+  const today = Date.parse(now.toISOString().slice(0, 10));
+  const start = new Date(today - (ACTIVITY_DAYS - 1) * DAY_MS);
+  const dayAgo = now.getTime() - DAY_MS;
+  const result = new Map(monitorIds.map(id => [String(id), {
+    days: Array.from({ length: ACTIVITY_DAYS }, (_, index) => ({
+      date: new Date(start.getTime() + index * DAY_MS).toISOString().slice(0, 10), changes: 0, checks: 0,
+    })),
+    changes24h: 0, highImportance24h: 0, highImportance14d: 0, failed24h: 0,
+  }]));
+  const runs = await ContentChangeRun.find({
+    monitorId: { $in: monitorIds }, completedAt: { $gte: start }, status: { $in: ['first_observation', 'no_change', 'changed', 'failed'] },
+  }).select('monitorId status completedAt changeImportance').lean();
+  for (const run of runs) {
+    const entry = result.get(String(run.monitorId));
+    const at = new Date(run.completedAt).getTime();
+    const recent = at >= dayAgo;
+    if (run.status === 'failed') { if (recent) entry.failed24h += 1; continue; }
+    const day = entry.days[Math.floor((at - start.getTime()) / DAY_MS)];
+    if (!day) continue;
+    day.checks += 1;
+    if (run.status !== 'changed') continue;
+    day.changes += 1;
+    const important = ['high', 'critical'].includes(run.changeImportance);
+    if (important) entry.highImportance14d += 1;
+    if (recent) {
+      entry.changes24h += 1;
+      if (important) entry.highImportance24h += 1;
+    }
+  }
+  return result;
+};
+
 export const listContentChangeMonitors = async ({ clientId, limit = 100, page = 1, status = null, region = null, projectId = null, q = '' } = {}) => {
   const query = { clientId, deletedAt: null };
   if (status && status !== 'all') query.status = String(status);
@@ -1292,7 +1147,11 @@ export const listContentChangeMonitors = async ({ clientId, limit = 100, page = 
     .skip((safePage - 1) * safeLimit)
     .limit(safeLimit)
     .lean();
-  return monitors.map(publicMonitor);
+  const activity = await contentChangeActivity(monitors.map(monitor => monitor._id));
+  return monitors.map(({ baselineNormalizedText, lastNormalizedText, baselineContentPreview, lastContentPreview, ...monitor }) => ({
+    ...publicMonitor(monitor),
+    activity: activity.get(String(monitor._id)),
+  }));
 };
 
 export const triggerContentChangeCheckNow = async ({ monitorId, clientId, now = new Date() }) => {
