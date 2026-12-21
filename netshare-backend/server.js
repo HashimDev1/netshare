@@ -22,6 +22,7 @@ import regionalUptimeMonitorRoutes from './routes/regionalUptimeMonitorRoutes.js
 import contentChangeMonitorRoutes from './routes/contentChangeMonitorRoutes.js';
 import ecommerceMonitorRoutes from './routes/ecommerceMonitorRoutes.js';
 import sslCertificateMonitorRoutes from './routes/sslCertificateMonitorRoutes.js';
+import monitorDecisionRoutes from './routes/monitorDecisionRoutes.js';
 import sessionRoutes from './routes/sessionRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import marketplaceRoutes from './routes/marketplaceRoutes.js';
@@ -53,6 +54,7 @@ import MarketplaceOrder from './models/MarketplaceOrder.js';
 import PaymentEvent from './models/PaymentEvent.js';
 import ResearchProject from './models/ResearchProject.js';
 import CrawlFrontierItem from './models/CrawlFrontierItem.js';
+import MonitorDecision from './models/MonitorDecision.js';
 import CollectedDocument from './models/CollectedDocument.js';
 import DocumentArtifact from './models/DocumentArtifact.js';
 import CollectionApproval from './models/CollectionApproval.js';
@@ -78,7 +80,7 @@ await Promise.all([AnomalyAlert.init(), Notification.init(), Dispute.init(), Tas
   CreditTransaction.init(), TopUpRequest.init(), TopUpQuote.init(), WithdrawalRequest.init()]);
 await Promise.all([RegionalUptimeMonitor.init(), RegionalUptimeRun.init()]);
 await Promise.all([ContentChangeMonitor.init(), ContentChangeRun.init()]);
-await Promise.all([EcommerceMonitor.init(), EcommerceObservation.init()]);
+await Promise.all([EcommerceMonitor.init(), EcommerceObservation.init(), MonitorDecision.init()]);
 await Promise.all([SslCertificateMonitor.init(), SslCertificateRun.init()]);
 await Promise.all([ScreenshotArtifact.init(), RevokedToken.init(), Cart.init(), MarketplaceOrder.init(), PaymentEvent.init()]);
 await Promise.all([
@@ -191,6 +193,7 @@ app.use('/api/uptime-monitors', regionalUptimeMonitorRoutes);
 app.use('/api/content-change-monitors', contentChangeMonitorRoutes);
 app.use('/api/ecommerce-monitors', ecommerceMonitorRoutes);
 app.use('/api/ssl-monitors', sslCertificateMonitorRoutes);
+app.use('/api/monitor-decisions', monitorDecisionRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/marketplace', marketplaceRoutes);
