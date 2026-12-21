@@ -17,11 +17,8 @@ import { buildSideBySideDiff, downloadCsv, downloadJson, triggerBlobDownload } f
 import ServiceResultActionsBar from "../../components/client/ServiceResultActionsBar";
 import Timeline from "../../components/client/results/Timeline";
 import {
-  SignatureStage,
   DetailsDrawer,
   DetailsButton,
-  BeforeAfterSlider,
-  Seal,
 } from "../../components/client/results/signature";
 import {
   buildCollapsedContentTimeline,
@@ -33,10 +30,9 @@ import {
   getChangeStatusMeta,
   isContentChangeMonitorCreationEnabled,
 } from "./contentChangeMonitorView";
-import {
-  buildContentBeforeAfter,
-  countChangesThisMonth,
-} from "./trackBSignatureHelpers";
+import ContentDashboard from "./live/ContentDashboard";
+import { LiveBar, LiveShell } from "./live/LiveParts";
+import useMonitorLive from "./live/useMonitorLive";
 import "../../styles/clientShared.css";
 import "./ContentChangeMonitorDetails.css";
 
@@ -52,7 +48,7 @@ const CHECK_RESULT = {
 
 function ContentChangeMonitorDetails() {
   const { id } = useParams();
-  const { socket } = useSocket();
+  const { socket, isConnected } = useSocket();
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -93,14 +89,7 @@ function ContentChangeMonitorDetails() {
     return () => { active = false; };
   }, [fetchDetails]);
 
-  useEffect(() => {
-    if (!socket) return undefined;
-    const onMonitorUpdated = (event) => {
-      if (!event?.monitorId || event.monitorId === id) void fetchDetails();
-    };
-    socket.on("monitor:updated", onMonitorUpdated);
-    return () => socket.off("monitor:updated", onMonitorUpdated);
-  }, [socket, id, fetchDetails]);
+  const refreshSilently = useCallback(() => fetchDetails({ silent: true }), [fetchDetails]);
 
   const handleTogglePause = async (action) => {
     try {
@@ -174,9 +163,21 @@ function ContentChangeMonitorDetails() {
     : null;
   const verdict = useMemo(() => computeContentVerdict(monitor, runs), [monitor, runs]);
   const timelineItems = useMemo(() => buildCollapsedContentTimeline(runs), [runs]);
-  const beforeAfter = useMemo(() => buildContentBeforeAfter(runs), [runs]);
-  const [mountNow] = useState(() => Date.now());
-  const changesThisMonth = useMemo(() => countChangesThisMonth(runs, mountNow), [runs, mountNow]);
+  const latestDone = useMemo(
+    () => [...runs].sort((a, b) => b.sequence - a.sequence).find((r) => !["queued", "running", "cancelled"].includes(r.status)) || null,
+    [runs]
+  );
+  const live = useMonitorLive({
+    monitorId: id,
+    monitor,
+    socket,
+    connected: isConnected,
+    refresh: refreshSilently,
+    latestSequence: latestDone?.sequence ?? null,
+  });
+  const restartTo = monitor
+    ? `/client/content-monitors/new?${new URLSearchParams({ targetUrl: monitor.targetUrl, targetRegion: monitor.targetRegion, objectiveCategory: monitor.objectiveCategory, intervalMinutes: monitor.intervalMinutes, ...(monitor.name ? { name: monitor.name } : {}) })}`
+    : null;
 
   const previewRuns = useMemo(() => runs.filter((r) => r.normalizedPreview || r.contentPreview), [runs]);
   const selectedLeftRun = useMemo(
@@ -195,29 +196,6 @@ function ContentChangeMonitorDetails() {
       readable(selectedLeftRun.normalizedPreview || selectedLeftRun.contentPreview)
     );
   }, [selectedLeftRun, selectedRightRun]);
-
-  const pills = useMemo(() => {
-    if (!verdict) return [];
-    const out = [];
-    if (verdict.recommendedAction) {
-      out.push({ id: "action", tone: verdict.tone === "bad" ? "bad" : "warn", label: `Suggested: ${verdict.recommendedAction}`, drawerSection: "diff" });
-    }
-    out.push({
-      id: "timeline",
-      tone: changesThisMonth > 0 ? "warn" : "neutral",
-      label: `Timeline · ${changesThisMonth} change${changesThisMonth === 1 ? "" : "s"} this month`,
-      drawerSection: "timeline",
-    });
-    if (verdict.keywords.length > 0) {
-      out.push({
-        id: "keywords",
-        tone: "neutral",
-        label: `Keywords: ${verdict.keywords.slice(0, 4).join(", ")}`,
-        drawerSection: "diff",
-      });
-    }
-    return out;
-  }, [verdict, changesThisMonth]);
 
   const drawerSections = monitor && verdict ? [
     {
@@ -342,56 +320,6 @@ function ContentChangeMonitorDetails() {
     },
   ] : [];
 
-  const visualNode = (() => {
-    if (beforeAfter.mode === "compare") {
-      return (
-        <BeforeAfterSlider
-          beforeLabel={beforeAfter.beforeLabel}
-          afterLabel={beforeAfter.afterLabel}
-          label="Compare before and after text snapshot"
-          before={
-            <div className="r3-cc-pane">
-              <h4>{beforeAfter.beforeLabel}</h4>
-              {beforeAfter.beforeLines.map((row, idx) => (
-                <div key={idx} className={`r3-cc-line${row.type === "removed" ? " is-del" : ""}`}>{row.text || " "}</div>
-              ))}
-            </div>
-          }
-          after={
-            <div className="r3-cc-pane">
-              <h4 style={{ textAlign: "right" }}>{beforeAfter.afterLabel}</h4>
-              {beforeAfter.afterLines.map((row, idx) => (
-                <div key={idx} className={`r3-cc-line${row.type === "added" ? " is-add" : ""}`}>{row.text || " "}</div>
-              ))}
-            </div>
-          }
-        />
-      );
-    }
-    if (beforeAfter.mode === "single") {
-      return (
-        <div className="ps-card r3-cc-single">
-          <p className="r3-cc-single-msg">{beforeAfter.message}</p>
-          <div className="r3-cc-pane">
-            <h4>Saved snapshot · {beforeAfter.singleDate}</h4>
-            {beforeAfter.snapshotLines.slice(0, 8).map((line, idx) => (
-              <div key={idx} className="r3-cc-line">{line}</div>
-            ))}
-          </div>
-        </div>
-      );
-    }
-    return (
-      <div className="ps-card r3-cc-single">
-        <p className="r3-cc-single-msg">No snapshot stored yet. Changes will appear here after the first two checks.</p>
-      </div>
-    );
-  })();
-
-  const detectedSub = monitor?.lastRunAt
-    ? `Detected ${new Date(monitor.lastRunAt).toLocaleString()}${beforeAfter.mode === "compare" ? " · Drag the handle to compare before and after." : ""}`
-    : "Pending first snapshot.";
-
   return (
     <ClientLayout pageTitle="Content Change Monitoring" pageSubtitle="Snapshot diff & baseline tracking">
       <div className="ps-details-page ccm-details-page r3-cc-wrap">
@@ -429,7 +357,7 @@ function ContentChangeMonitorDetails() {
 
         {monitor && verdict && (
           <>
-            <SignatureStage
+            <LiveShell
               eyebrow={["Content change", monitor.targetUrl, `every ${monitor.intervalMinutes} min from ${monitor.targetRegion}`]}
               title={monitor.name || "Content change report"}
               actions={
@@ -495,21 +423,11 @@ function ContentChangeMonitorDetails() {
                   <DetailsButton className="ps-btn-dark" />
                 </>
               }
-              visual={visualNode}
-              verdict={{
-                seal: verdict.badge ? (
-                  <Seal
-                    text={/baseline/i.test(String(verdict.badge)) ? "NEW" : String(verdict.badge).toUpperCase().slice(0, 4)}
-                    tone={verdict.tone}
-                    caption={/baseline/i.test(String(verdict.badge)) ? "Baseline" : "Change"}
-                  />
-                ) : null,
-                lead: verdict.headline,
-                sub: detectedSub,
-              }}
-              pills={pills}
-              footnote={`Watching for: ${formatObjectiveLabel(monitor.objectiveCategory)}. NetShare compares stored page text (no screenshots stored).`}
-            />
+              bar={<LiveBar live={live} lastCheckedAt={latestDone?.completedAt || latestDone?.scheduledAt} restartTo={restartTo} />}
+              footnote={`Watching for: ${formatObjectiveLabel(monitor.objectiveCategory)}. NetShare compares the text of the page and stores no screenshots.`}
+            >
+              <ContentDashboard monitor={monitor} runs={runs} live={live} />
+            </LiveShell>
 
             <DetailsDrawer title="Change details" sections={drawerSections} />
 

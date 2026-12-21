@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Download, Package } from 'lucide-react';
+import { ArrowLeft, Download } from 'lucide-react';
 import axiosInstance from '../../api/axiosInstance';
 import ClientLayout from '../../layouts/ClientLayout';
 import { useSocket } from '../../context/socketState';
@@ -11,36 +11,30 @@ import {
   buildSellerSeries,
   buildSellerTimeline,
   buildFailureExplanation,
-  classifyEcommerceHealth,
-  compute30DayLow,
   displayTimestamp,
   formatMinorUnits,
   formatStock,
   observedPrice,
   observedStock,
 } from './ecommerceMonitorView';
-import {
-  buildEcommerceLadderData,
-  buildEcommerceTodayMovePill,
-  computeUnchangedDays,
-  extractRealProductImage,
-} from './trackBSignatureHelpers';
+import { extractRealProductImage } from './trackBSignatureHelpers';
+import { LiveBar, LiveShell } from './live/LiveParts';
+import PriceDashboard from './live/PriceDashboard';
+import useMonitorLive from './live/useMonitorLive';
 import { downloadCsv, downloadJson } from './monitorExport';
 import ServiceResultActionsBar from '../../components/client/ServiceResultActionsBar';
 import Timeline from '../../components/client/results/Timeline';
 import LineChart from '../../components/client/results/LineChart';
 import {
-  SignatureStage,
   DetailsDrawer,
   DetailsButton,
-  PriceLadder,
 } from '../../components/client/results/signature';
 import '../../styles/clientShared.css';
 import './EcommerceMonitorDetails.css';
 
 export default function EcommerceMonitorDetails() {
   const { id } = useParams();
-  const { socket } = useSocket();
+  const { socket, isConnected } = useSocket();
   const [data, setData] = useState(null);
   const [capabilities, setCapabilities] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -75,14 +69,16 @@ export default function EcommerceMonitorDetails() {
       setData({ ...response.data, observations: history.data.observations });
       const rules = response.data.monitor?.alertRules;
       if (rules) {
-        setAlertsForm({
+        // This also runs on every live refresh, which must not undo what the client is typing.
+        setAlertsForm((prev) => (prev?.monitorId === id ? prev : {
+          monitorId: id,
           priceBelow: rules.priceBelow || '',
           priceDropPercent: rules.priceDropPercent ?? '',
           priceIncreaseEnabled: Boolean(rules.priceIncreaseEnabled),
           restockAlert: rules.restockAlert !== false,
           outOfStockAlert: rules.outOfStockAlert !== false,
           cooldownMinutes: rules.cooldownMinutes ?? 60,
-        });
+        }));
       }
     } catch (err) {
       if (err.code !== 'ERR_CANCELED') {
@@ -99,25 +95,14 @@ export default function EcommerceMonitorDetails() {
     return () => controller.abort();
   }, [load, revision]);
 
-  useEffect(() => {
-    if (!socket) return undefined;
-    const onMonitorUpdated = (event) => {
-      if (!event?.monitorId || event.monitorId === id) setRevision((v) => v + 1);
-    };
-    socket.on('monitor:updated', onMonitorUpdated);
-    return () => socket.off('monitor:updated', onMonitorUpdated);
-  }, [socket, id]);
-
   useEffect(() => { void Promise.resolve().then(() => setObsPage(1)); }, [id]);
 
   const monitor = data?.monitor;
-  const summary = data?.summary;
   const observations = useMemo(() => (Array.isArray(data?.observations) ? data.observations : []), [data]);
   const enabled = capabilities?.ecommerceMonitorEnabled === true && capabilities?.publicDataFetchEnabled === true;
   const canPause = monitor?.status === 'active' && enabled;
   const canResume = monitor?.status === 'paused' && enabled;
   const canCancel = ['active', 'paused'].includes(monitor?.status) && enabled;
-  const diagnostic = useMemo(() => classifyEcommerceHealth(monitor), [monitor]);
 
   const handleCheckNow = async () => {
     setCheckNowBusy(true); setCancelError(''); setNotice('');
@@ -252,53 +237,30 @@ export default function EcommerceMonitorDetails() {
     () => (monitor ? buildSellerTimeline(sellerHistory, monitor.currency, monitor.currencyFractionDigits) : []),
     [sellerHistory, monitor]
   );
-  const low30d = useMemo(() => compute30DayLow(observations), [observations]);
   const failedObservations = useMemo(() => observations.filter((o) => o.status === 'failed'), [observations]);
   const history = useMemo(() => buildSellerSeries(sellerHistory, id), [sellerHistory, id]);
-  const [mountNow] = useState(() => Date.now());
-
-  const ladder = useMemo(
-    () => (primaryGroup ? buildEcommerceLadderData({ group: primaryGroup, currentMonitorId: id }) : null),
-    [primaryGroup, id]
-  );
+  const sellerIds = useMemo(() => sellerHistory.map((entry) => String(entry.monitorId)), [sellerHistory]);
   const productImage = useMemo(() => extractRealProductImage(monitor, observations), [monitor, observations]);
-  const unchangedDays = useMemo(() => computeUnchangedDays(observations, mountNow), [observations, mountNow]);
-  const todayMovePill = useMemo(
-    () => (monitor ? buildEcommerceTodayMovePill(sellerHistory, monitor.currency, monitor.currencyFractionDigits, mountNow) : null),
-    [sellerHistory, monitor, mountNow]
-  );
-
-  const stockChanged = useMemo(
-    () => observations.some((o) => o.status === 'observed' && typeof o.stockAvailable === 'boolean' && o.previousStockAvailable !== undefined && o.stockAvailable !== o.previousStockAvailable),
+  const latestDone = useMemo(
+    () => [...observations].sort((a, b) => b.sequence - a.sequence).find((o) => ['observed', 'failed'].includes(o.status)) || null,
     [observations]
   );
+  const live = useMonitorLive({
+    monitorId: id,
+    // A new price of any compared seller belongs on this board too.
+    relatedIds: sellerIds,
+    monitor,
+    socket,
+    connected: isConnected,
+    refresh: load,
+    latestSequence: latestDone?.sequence ?? null,
+  });
+  const restartTo = monitor
+    ? `/client/ecommerce-monitors/new?${new URLSearchParams({ productUrl: monitor.productUrl, targetRegion: monitor.targetRegion, intervalMinutes: monitor.intervalMinutes })}`
+    : null;
+  const addSellerTo = `/client/ecommerce-monitors/new?${new URLSearchParams(monitor ? { ...(monitor.projectId ? { projectId: monitor.projectId } : {}), productGroupName: monitor.productGroupName || monitor.productName, targetRegion: monitor.targetRegion } : {})}`;
 
-  const pills = useMemo(() => {
-    const list = [];
-    if (todayMovePill) list.push(todayMovePill);
-    if (stockChanged) {
-      list.push({ id: 'stock-change', tone: 'warn', label: 'Stock status changed recently', drawerSection: 'history' });
-    }
-    list.push({
-      id: 'price-chart',
-      tone: 'neutral',
-      label: low30d && monitor
-        ? `30-day price chart · low ${formatMinorUnits(low30d.priceMinorUnits, monitor.currency, monitor.currencyFractionDigits)}`
-        : '30-day price chart',
-      drawerSection: 'history',
-    });
-    return list;
-  }, [todayMovePill, stockChanged, low30d, monitor]);
-
-  const ownPriceMinor = monitor?.totalDeliveredMinorUnits ?? monitor?.currentPriceMinorUnits ?? null;
-  const ownPriceFormatted = monitor && ownPriceMinor != null
-    ? formatMinorUnits(ownPriceMinor, monitor.currency, monitor.currencyFractionDigits)
-    : 'Not measured';
-  const ownStockLabel = monitor?.lastObservedAt
-    ? (monitor.stockAvailable == null ? 'Stock not stated' : formatStock(monitor))
-    : 'Pending first check';
-
-  const drawerSections = monitor && ladder ? [
+  const drawerSections = monitor ? [
     {
       id: 'history',
       title: 'Price history & changes',
@@ -459,12 +421,12 @@ export default function EcommerceMonitorDetails() {
         {notice && <div className="ec-health-banner is-healthy" role="status" style={{ padding: '10px 14px' }}><span>{notice}</span></div>}
         {loading && !monitor && <div className="ec-empty">Loading persisted product observations…</div>}
 
-        {monitor && ladder && (
+        {monitor && (
           <>
-            <SignatureStage
+            <LiveShell
               eyebrow={[
                 'E-commerce',
-                `${ladder.items.length} seller${ladder.items.length === 1 ? '' : 's'} in ${monitor.targetRegion}`,
+                `${primaryGroup?.listings.length || 1} seller${primaryGroup?.listings.length > 1 ? 's' : ''}, checked from ${monitor.targetRegion}`,
                 `every ${monitor.intervalMinutes} min`,
               ]}
               title={monitor.extractedTitle || monitor.productName}
@@ -502,43 +464,20 @@ export default function EcommerceMonitorDetails() {
                   <DetailsButton className="ps-btn-dark" />
                 </>
               }
-              visual={
-                <div className="ps-card r3-ec-product-card">
-                  <div className="r3-ec-img-box">
-                    {productImage ? (
-                      <img src={productImage} alt={monitor.productName} />
-                    ) : (
-                      <Package size={44} aria-hidden="true" />
-                    )}
-                  </div>
-                  <div className="r3-ec-prod-info">
-                    <span className="r3-ec-price-tag">{ownPriceFormatted}</span>
-                    <p className="r3-ec-prod-meta">
-                      Your price · {ownStockLabel}
-                      {unchangedDays != null ? ` · unchanged ${unchangedDays} day${unchangedDays === 1 ? '' : 's'}` : ''}
-                    </p>
-                    <p className="r3-ec-prod-url">{monitor.websiteDomain || monitor.productUrl}</p>
-                    {summary?.completedObservations === 0 && (
-                      <p className="r3-ec-prod-note">First price observation pending.</p>
-                    )}
-                  </div>
-                </div>
-              }
-              verdict={{
-                lead: diagnostic?.headline || ladder.verdictLead,
-                sub: diagnostic?.detail || ladder.verdictSub,
-              }}
-              side={
-                <PriceLadder
-                  title={`Price ladder (${ladder.currency})`}
-                  items={ladder.items}
-                  formatValue={(v) => formatMinorUnits(v, ladder.currency, ladder.digits)}
-                  height={190}
-                />
-              }
-              pills={pills}
-              footnote={monitor.currencyPending ? 'Currency will be confirmed by the first successful check.' : `All prices compared in ${monitor.currency}. Missing stock is shown as "Not stated".`}
-            />
+              bar={<LiveBar live={live} lastCheckedAt={latestDone?.completedAt || latestDone?.scheduledAt} restartTo={restartTo} />}
+              footnote={monitor.currencyPending ? 'Currency will be confirmed by the first successful check.' : `All prices are compared in ${monitor.currency}. Stock that a page does not state is shown as "Not stated".`}
+            >
+              <PriceDashboard
+                monitor={monitor}
+                listings={primaryGroup?.listings || []}
+                sellerHistory={sellerHistory}
+                observations={observations}
+                changes={changeTimeline}
+                image={productImage}
+                live={live}
+                addSellerTo={addSellerTo}
+              />
+            </LiveShell>
 
             <DetailsDrawer title="Price details" sections={drawerSections} />
 

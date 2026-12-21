@@ -16,6 +16,7 @@ import TestingTask from '../models/TestingTask.js';
 import config from '../config/env.js';
 import logger from '../lib/logger.js';
 import { enqueueTask } from './taskQueueService.js';
+import { emitMonitorActivity } from './monitorLiveEvents.js';
 import {
   dispatchPendingContentChangeAlerts,
   scheduleNextContentChangeRun,
@@ -63,6 +64,7 @@ export const runContentChangeSchedulerTick = async (now = new Date()) => {
       const claimed = await scheduleNextContentChangeRun(candidate._id, now);
       if (!claimed) continue;
       scheduled += 1;
+      emitMonitorActivity(claimed.task, 'queued');
       await enqueueTask(claimed.task);
       enqueued  += 1;
       enqueuedTaskIds.add(String(claimed.task._id));

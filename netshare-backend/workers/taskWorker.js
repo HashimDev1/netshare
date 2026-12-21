@@ -34,6 +34,7 @@ import { markEcommerceObservationStarted } from '../services/ecommerceMonitorSer
 import { markSslCertificateRunStarted } from '../services/sslCertificateMonitorService.js';
 import { notifyAndPush, emitUserEvent } from '../services/notificationService.js';
 import { executeNonNodeTask } from '../services/unifiedExecutionService.js';
+import { emitMonitorActivity } from '../services/monitorLiveEvents.js';
 import {
   ALLOCATION_STRATEGIES,
   MULTI_NODE_LIMITS,
@@ -105,6 +106,7 @@ export const processTaskJob = async (job) => {
   }
 
   if (task.executionSource === "cloud" || task.executionSource === "external") {
+    emitMonitorActivity(task, 'running');
     const nonNodeOutcome = await executeNonNodeTask(task);
     markTaskSettledInQueue(task._id);
     return {
@@ -168,6 +170,7 @@ export const processTaskJob = async (job) => {
   await markContentChangeRunStarted(assignedTask);
   await markEcommerceObservationStarted(assignedTask);
   await markSslCertificateRunStarted(assignedTask);
+  emitMonitorActivity(assignedTask, 'running');
   console.log(`[TaskWorker] Selected node ${selectedNode._id} via ${ranking.source}.`);
 
   notifyAndPush({
