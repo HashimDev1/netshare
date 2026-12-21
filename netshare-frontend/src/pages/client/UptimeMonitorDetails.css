@@ -401,8 +401,8 @@
   background: color-mix(in srgb, var(--ps-accent-rose) 8%, transparent);
 }
 
-.rp-uptime-table tbody tr.is-node-unavailable {
-  background: color-mix(in srgb, var(--ps-amber) 6%, transparent);
+.rp-uptime-table tbody tr.is-check-error {
+  background: color-mix(in srgb, var(--ps-text-secondary) 8%, transparent);
 }
 
 .rp-uptime-reason-col {

@@ -1,3 +1,4 @@
+import { isUptimeCheckError } from './uptimeCheckErrors.js';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import TestingTask from '../models/TestingTask.js';
@@ -703,7 +704,7 @@ export const generateClientServiceInsight = async ({
       : runs.filter(r => ['completed', 'failed'].includes(r.status));
 
     const byRegionConn = new Map();
-    for (const r of peerRuns) {
+    for (const r of peerRuns.filter(run => !isUptimeCheckError(run))) {
       const reg = r.nodeRegion || r.region || monitor.targetRegion;
       const conn = r.observedConnectionClass && r.observedConnectionClass !== 'unknown'
         ? r.observedConnectionClass

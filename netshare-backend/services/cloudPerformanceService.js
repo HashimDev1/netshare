@@ -29,9 +29,13 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const round = (v, digits = 0) => (num(v) === null ? null : Number(v.toFixed(digits)));
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** performance_testing tasks resolved to cloud execution run Lighthouse via PSI. */
-export const isCloudLighthouseRun = ({ serviceType, executionSource } = {}) =>
-  String(serviceType || '') === 'performance_testing' && String(executionSource || '').trim().toLowerCase() === 'cloud';
+/**
+ * performance_testing tasks resolved to cloud execution run Lighthouse via PSI. Uptime checks use the
+ * same service type but only need an HTTP probe, so a task linked to an uptime monitor never does.
+ */
+export const isCloudLighthouseRun = ({ serviceType, executionSource, regionalUptimeMonitorId = null, regionalUptimeRunId = null } = {}) =>
+  String(serviceType || '') === 'performance_testing' && String(executionSource || '').trim().toLowerCase() === 'cloud'
+  && !regionalUptimeMonitorId && !regionalUptimeRunId;
 
 export const normalizeStrategy = (strategy) => (String(strategy || '').toLowerCase() === 'mobile' ? 'mobile' : 'desktop');
 

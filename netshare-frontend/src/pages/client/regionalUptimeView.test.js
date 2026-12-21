@@ -18,6 +18,8 @@ import {
   formatVerificationMeta,
   inferLikelyPhaseCause,
   validateRegionalUptimeInput,
+  getRunState,
+  checkErrorReason,
 } from './regionalUptimeView.js';
 
 describe('regionalUptimeView helpers', () => {
@@ -147,5 +149,45 @@ describe('regionalUptimeView helpers', () => {
     }, 10);
     assert.equal(low.valid, false);
     assert.match(low.errors.creditBudget, /at least 1 run/i);
+  });
+});
+
+describe('check errors', () => {
+  const now = Date.parse('2026-12-21T12:00:00Z');
+  const run = (sequence, extra) => ({ sequence, status: 'completed', completedAt: new Date(now - (10 - sequence) * 60_000).toISOString(), region: 'Cloud', ...extra });
+  const up = run(1, { httpStatus: 200, availabilitySuccess: true, outcomeCategory: 'available', responseLatencyMs: 90 });
+  const slow = run(2, { httpStatus: 200, availabilitySuccess: true, outcomeCategory: 'degraded_performance', responseLatencyMs: 3100 });
+  const down = run(3, { httpStatus: 503, availabilitySuccess: false, outcomeCategory: 'target_unavailable', errorReason: 'Expected HTTP 200; received HTTP 503' });
+  const reason = "NetShare couldn't run this check: cloud checks are switched off on this server.";
+  const error = run(4, { status: 'failed', httpStatus: null, availabilitySuccess: null, outcomeCategory: 'check_error', errorReason: reason });
+
+  it('gives every check one state and a grey block for check errors', () => {
+    assert.deepEqual([up, slow, down, error, run(5, { status: 'queued' })].map(getRunState), ['up', 'slow', 'down', 'check_error', 'pending']);
+    const strip = buildUptimeStatusStrip([up, slow, down, error]);
+    assert.deepEqual(strip.map((item) => item.status), ['pass', 'warn', 'fail', 'check_error']);
+    assert.match(strip[3].label, /NetShare couldn't run this check/);
+  });
+
+  it('leaves check errors out of the uptime percentage', () => {
+    const window = computeWindowUptime([up, slow, down, error], 86_400_000, now);
+    assert.equal(window.total, 3);
+    assert.equal(window.failed, 1);
+  });
+
+  it('says that the check could not run and what the last completed check found', () => {
+    const verdict = computeUptimeVerdict({ targetRegion: 'Cloud' }, { incidents: [] }, [up, error], now);
+    assert.equal(verdict.badge, 'CHECK ERROR');
+    assert.equal(verdict.tone, 'neutral');
+    assert.ok(verdict.explanation.startsWith(reason));
+    assert.match(verdict.explanation, /last completed check.*was up/);
+  });
+
+  it('does not turn the unknown length of an ongoing incident into 0 seconds', () => {
+    const incidents = [{ ongoing: true, durationMs: null, checkCount: 2, startedAt: down.completedAt }];
+    assert.match(computeUptimeVerdict({}, { incidents }, [down], now).explanation, /is ongoing \(2 check\(s\)\)/);
+  });
+
+  it('never shows a setting name as the reason', () => {
+    assert.doesNotMatch(checkErrorReason({ errorReason: 'disabled (PAGESPEED_ENABLED=false)' }), /PAGESPEED/);
   });
 });

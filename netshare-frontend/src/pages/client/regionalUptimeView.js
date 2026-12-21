@@ -111,7 +111,42 @@ export function formatLatency(value) {
   return `${Math.round(Number(value))} ms`;
 }
 
+const CHECK_ERROR_OUTCOMES = new Set(["check_error", "node_unavailable", "measurement_failed"]);
+
+/**
+ * True when NetShare could not run the check, so the run says nothing about the website.
+ * Such runs are shown in grey and never count as uptime, downtime or an incident.
+ */
+export function isCheckError(run) {
+  if (!run || run.httpStatus != null) return false;
+  return CHECK_ERROR_OUTCOMES.has(run.outcomeCategory) || CHECK_ERROR_OUTCOMES.has(run.verificationStatus);
+}
+
+/** Reason in plain English. A reason that still contains a setting name is never shown to the client. */
+export function checkErrorReason(run) {
+  const text = String(run?.errorReason || "");
+  return text.startsWith("NetShare couldn't run this check") ? text : "NetShare couldn't run this check: an internal error stopped it.";
+}
+
+/** One state per check for the dot, the strip and the tables: up | slow | down | check_error | pending. */
+export function getRunState(run) {
+  if (!run || !["completed", "failed"].includes(run.status)) return "pending";
+  if (isCheckError(run)) return "check_error";
+  if (run.outcomeCategory === "degraded_performance") return "slow";
+  if (run.availabilitySuccess === true) return "up";
+  return "down";
+}
+
+export const RUN_STATE_META = Object.freeze({
+  up: { label: "Up", badge: "completed", strip: "pass" },
+  slow: { label: "Slow", badge: "pending", strip: "warn" },
+  down: { label: "Down", badge: "failed", strip: "fail" },
+  check_error: { label: "Check error", badge: "neutral", strip: "check_error" },
+  pending: { label: "Pending", badge: "neutral", strip: "unknown" },
+});
+
 export const OUTCOME_CATEGORY_MAP = Object.freeze({
+  check_error: { label: "Check error", plainCause: "NetShare could not run this check. It says nothing about your website.", tone: "neutral" },
   available: { label: "Available", plainCause: "Target responded with the expected HTTP status.", tone: "good" },
   degraded_performance: { label: "Degraded performance", plainCause: "Target responded successfully, but latency exceeded your threshold.", tone: "warn" },
   target_unavailable: { label: "Target unavailable", plainCause: "Target could not be reached or returned a server error (5xx).", tone: "bad" },
@@ -161,7 +196,7 @@ export const EXECUTION_SOURCE_MAP = Object.freeze({
 });
 
 export function formatDurationHuman(ms) {
-  const value = Number(ms);
+  const value = ms == null ? NaN : Number(ms);
   if (!Number.isFinite(value) || value < 0) return null;
   const totalSec = Math.floor(value / 1000);
   if (totalSec < 60) return `${totalSec} sec`;
@@ -222,7 +257,7 @@ export function computeWindowUptime(runs = [], windowMs, now = Date.now()) {
   const cutoff = nowMs - windowMs;
   const samples = (Array.isArray(runs) ? runs : []).filter((r) => {
     if (!["completed", "failed"].includes(r?.status)) return false;
-    if (r?.outcomeCategory === "node_unavailable" || r?.verificationStatus === "node_unavailable") return false;
+    if (isCheckError(r)) return false;
     const t = new Date(r.completedAt || r.scheduledAt).getTime();
     return Number.isFinite(t) && t >= cutoff && t <= nowMs + 60_000;
   });
@@ -281,16 +316,12 @@ export function buildUptimeStatusStrip(runs = [], p95Ms = null, limit = 90) {
     const httpStr = run.httpStatus != null ? `HTTP ${run.httpStatus}` : "No HTTP";
     const latStr = typeof run.responseLatencyMs === "number" && Number.isFinite(run.responseLatencyMs) ? `${Math.round(run.responseLatencyMs)} ms` : "Latency not measured";
     const regStr = run.nodeRegion || run.region || "Region unknown";
-    let status = "unknown";
-    if (run.outcomeCategory === "node_unavailable" || run.verificationStatus === "node_unavailable" || !["completed", "failed"].includes(run.status)) {
-      status = "unknown";
-    } else if (run.status === "failed" || run.availabilitySuccess === false) {
-      status = "fail";
-    } else if (run.outcomeCategory === "degraded_performance" || (typeof p95Ms === "number" && p95Ms > 0 && typeof run.responseLatencyMs === "number" && run.responseLatencyMs > p95Ms)) {
-      status = "warn";
-    } else if (run.availabilitySuccess === true) {
-      status = "pass";
+    const state = getRunState(run);
+    if (state === "check_error") {
+      return { id: run._id || run.sequence, status: "check_error", label: `Check #${run.sequence ?? "?"} · ${timeStr} · ${checkErrorReason(run)}` };
     }
+    let { strip: status } = RUN_STATE_META[state];
+    if (state === "up" && typeof p95Ms === "number" && p95Ms > 0 && typeof run.responseLatencyMs === "number" && run.responseLatencyMs > p95Ms) status = "warn";
     return {
       id: run._id || run.sequence,
       status,
@@ -371,12 +402,16 @@ export function computeUptimeVerdict(monitor, summary, runs = [], now = Date.now
     ? `Responding in ${Math.round(latest.responseLatencyMs)} ms from ${latest.nodeRegion || latest.region || monitor?.targetRegion || "tested region"}.`
     : `Latest check completed from ${latest.nodeRegion || latest.region || monitor?.targetRegion || "tested region"}.`;
 
-  if (latest.outcomeCategory === "node_unavailable" || latest.verificationStatus === "node_unavailable") {
+  if (isCheckError(latest)) {
+    const lastReal = safeRuns.find((r) => ["up", "slow", "down"].includes(getRunState(r)));
+    const lastRealText = lastReal
+      ? ` The last completed check, ${formatRelativeTime(lastReal.completedAt || lastReal.scheduledAt, nowMs)}, was ${RUN_STATE_META[getRunState(lastReal)].label.toLowerCase()}.`
+      : "";
     return {
-      badge: "NO NODE",
+      badge: "CHECK ERROR",
       tone: "neutral",
-      headline: `Node unavailable${lastCheckRel ? ` · last check ${lastCheckRel}` : ""}`,
-      explanation: `No eligible participant node completed the check — not treated as target downtime. ${incidentSentence}`,
+      headline: `The latest check could not run${lastCheckRel ? ` · ${lastCheckRel}` : ""}`,
+      explanation: `${checkErrorReason(latest)} This does not count against your uptime.${lastRealText}`,
     };
   }
   if (latest.availabilitySuccess === false) {
@@ -399,7 +434,7 @@ export function computeUptimeVerdict(monitor, summary, runs = [], now = Date.now
   // Calculate continuous up streak duration from real completed runs
   let upSince = latest.completedAt || latest.scheduledAt;
   for (const r of safeRuns) {
-    if (r.outcomeCategory === "node_unavailable" || r.verificationStatus === "node_unavailable") continue;
+    if (isCheckError(r)) continue;
     if (r.availabilitySuccess === true) {
       upSince = r.completedAt || r.scheduledAt;
     } else if (r.availabilitySuccess === false) {
@@ -442,6 +477,8 @@ export function getMonitorStatusMeta(status) {
 
 export function formatOutcomeMeta(outcome) {
   switch (outcome) {
+    case "check_error":
+      return { label: "Check error", tone: "neutral" };
     case "available":
       return { label: "Available", tone: "completed" };
     case "degraded_performance":
@@ -473,6 +510,8 @@ export function formatVerificationMeta(status, fallbackLabel = null) {
       return { label: fallbackLabel || "Repeated Probe Failure", tone: "failed" };
     case "probe_failure":
       return { label: fallbackLabel || "Probe Failure", tone: "pending" };
+    case "check_error":
+      return { label: "Check error", tone: "neutral" };
     case "node_unavailable":
       return { label: fallbackLabel || "Node Unavailable", tone: "neutral" };
     case "measurement_failed":
@@ -502,6 +541,7 @@ export function buildUptimeExecutiveReport(monitor, summary, runs = []) {
   const latestRun = [...safeRuns].sort((a, b) => (b.sequence || 0) - (a.sequence || 0))[0] || null;
   const latestVer = summary?.latestVerification || (latestRun ? {
     status: latestRun.verificationStatus || (
+      isCheckError(latestRun) ? "check_error" :
       latestRun.outcomeCategory === "node_unavailable" ? "node_unavailable" :
       latestRun.availabilitySuccess === true ? (latestRun.outcomeCategory === "degraded_performance" ? "degraded" : "operational") :
       latestRun.availabilitySuccess === false ? ((latestRun.consecutiveFailures || 0) >= 2 ? "repeated_probe_failure" : "probe_failure") :
@@ -525,6 +565,8 @@ export function buildUptimeExecutiveReport(monitor, summary, runs = []) {
     headline = `Repeated Probe Failure — ${latestVer.consecutiveFailures} consecutive failure(s) from one monitor`;
   } else if (latestVer.status === "probe_failure") {
     headline = `Probe Failure — single uncorroborated failed check from ${monitor?.targetRegion || "selected region"}`;
+  } else if (latestVer.status === "check_error") {
+    headline = "The latest check could not run. This is not downtime.";
   } else if (latestVer.status === "node_unavailable") {
     headline = "Node Unavailable — participant or execution unavailable (not Target Down)";
   } else if (obsAvail != null) {
@@ -562,9 +604,9 @@ export function buildUptimeExecutiveReport(monitor, summary, runs = []) {
     keyFindings,
     recommendedAction,
     evidenceRows: safeRuns.slice(0, 25).map((run) => {
-      const isNodeFail = run.verificationStatus === "node_unavailable" || run.outcomeCategory === "node_unavailable";
+      const isNodeFail = isCheckError(run);
       const vStatus = run.verificationStatus || (
-        isNodeFail ? "node_unavailable" :
+        isNodeFail ? "check_error" :
         run.availabilitySuccess === true ? (run.outcomeCategory === "degraded_performance" ? "degraded" : "operational") :
         run.availabilitySuccess === false ? ((run.consecutiveFailures || 0) >= 2 ? "repeated_probe_failure" : "probe_failure") :
         "pending"
@@ -575,9 +617,11 @@ export function buildUptimeExecutiveReport(monitor, summary, runs = []) {
         region: run.nodeRegion || run.region || monitor?.targetRegion || "Unknown",
         probeSource: deriveProbeSourceLabel(run),
         responseTime: formatLatency(run.responseLatencyMs),
-        statusOrReason: run.httpStatus != null
+        statusOrReason: isNodeFail
+          ? checkErrorReason(run)
+          : run.httpStatus != null
           ? `HTTP ${run.httpStatus}${run.errorReason ? ` · ${run.errorReason}` : ""}`
-          : (run.errorReason || (isNodeFail ? "Node unavailable" : "No response")),
+          : (run.errorReason || "No response"),
         timestamp: new Date(run.completedAt || run.scheduledAt).toLocaleString(),
         consecutiveFailures: run.consecutiveFailures ?? 0,
         verification: formatVerificationMeta(vStatus, run.verificationLabel),

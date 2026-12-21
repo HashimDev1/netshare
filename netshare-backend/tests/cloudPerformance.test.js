@@ -220,6 +220,8 @@ describe('routing, billing and exports', () => {
     expect(isCloudLighthouseRun({ serviceType: 'performance_testing', executionSource: 'cloud' })).toBe(true);
     expect(isCloudLighthouseRun({ serviceType: 'performance_testing', executionSource: 'node' })).toBe(false);
     expect(isCloudLighthouseRun({ serviceType: 'REGIONAL_UPTIME_MONITOR', executionSource: 'cloud' })).toBe(false);
+    expect(isCloudLighthouseRun({ serviceType: 'performance_testing', executionSource: 'cloud', regionalUptimeMonitorId: 'm' })).toBe(false);
+    expect(isCloudLighthouseRun({ serviceType: 'performance_testing', executionSource: 'cloud', regionalUptimeRunId: 'r' })).toBe(false);
   });
 
   it('cloud quotes carry no node reward', () => {

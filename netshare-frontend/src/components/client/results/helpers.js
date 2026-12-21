@@ -34,13 +34,15 @@ export const formatPercent = (value, decimals = 0) =>
 
 // ── Tone ──────────────────────────────────────────────────────────────────────
 
-const STATUS_TONE = { pass: 'good', warn: 'warn', fail: 'bad', unknown: 'neutral' };
+const STATUS_TONE = { pass: 'good', warn: 'warn', fail: 'bad', check_error: 'neutral', unknown: 'neutral' };
 
 export const normalizeStatus = (status) => {
   const s = String(status || '').toLowerCase();
   if (['pass', 'passed', 'ok', 'good', 'success', 'up'].includes(s)) return 'pass';
   if (['warn', 'warning', 'review', 'degraded'].includes(s)) return 'warn';
   if (['fail', 'failed', 'error', 'bad', 'down'].includes(s)) return 'fail';
+  // The check itself could not run. It says nothing about the target.
+  if (s === 'check_error') return 'check_error';
   return 'unknown';
 };
 

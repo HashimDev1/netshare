@@ -50,6 +50,7 @@
 
 .up-dash-dot.is-up { background: var(--ps-emerald); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ps-emerald) 22%, transparent); }
 .up-dash-dot.is-warn { background: var(--ps-amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ps-amber) 22%, transparent); }
+.up-dash-dot.is-check-error { background: var(--ps-text-secondary); }
 .up-dash-dot.is-down { background: var(--ps-accent-rose); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ps-accent-rose) 22%, transparent); }
 
 .up-dash-name-wrap {
@@ -287,3 +288,6 @@
 .ssl-dash-bar > i.is-good { background: var(--ps-emerald); }
 .ssl-dash-bar > i.is-warn { background: var(--ps-amber); }
 .ssl-dash-bar > i.is-bad { background: var(--ps-accent-rose); }
+
+/* NetShare could not run the check: neutral, because it is not a problem of the website. */
+.up-dash-incident.is-check-error { color: var(--ps-text-secondary); }

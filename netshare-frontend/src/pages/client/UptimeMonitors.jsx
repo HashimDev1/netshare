@@ -14,10 +14,14 @@ import {
 } from "../../components/client/MonitorPagePrimitives";
 import { downloadJson } from "./monitorExport";
 import {
+  RUN_STATE_META,
+  buildUptimeStatusStrip,
+  checkErrorReason,
+  computeWindowUptime,
   formatLatency,
   getMonitorStatusMeta,
+  getRunState,
   isRegionalUptimeMonitorEnabled,
-  computeWindowUptime,
 } from "./regionalUptimeView";
 import "./UptimeMonitors.css";
 
@@ -41,44 +45,22 @@ const classifyDotState = (monitor, detail) => {
   const latest = runs[0] || null;
   if (monitor.status === "paused") return { cls: "is-warn", label: "Paused" };
   if (latest) {
-    const out = String(latest.outcomeCategory || latest.failureCategory || "").toLowerCase();
-    if (latest.status === "completed" && (!out || out === "available" || out === "up")) {
-      return { cls: "is-up", label: "Up" };
-    }
-    if (out.includes("node_unavailable") || out.includes("measurement_failed")) {
-      return { cls: "is-warn", label: "Check unavailable" };
-    }
-    if (latest.status === "failed" || Number(latest.statusCode) >= 400) {
-      return { cls: "is-down", label: "Down" };
-    }
+    const state = getRunState(latest);
+    if (state === "pending") return { cls: "", label: "Checking now" };
+    const cls = { up: "is-up", slow: "is-warn", down: "is-down", check_error: "is-check-error" }[state];
+    return { cls, label: RUN_STATE_META[state].label };
   }
-  const completed = Number(monitor.completedRuns || 0);
-  const failed = Number(monitor.failedRuns || 0);
-  if (completed === 0 && failed === 0) return { cls: "", label: "Not yet checked" };
-  if (failed > 0 && completed === 0) return { cls: "is-down", label: "Issues detected" };
-  return { cls: "is-up", label: "Up" };
-};
-
-const buildStripItems = (detail) => {
-  const runs = Array.isArray(detail?.runs) ? [...detail.runs].slice(0, 30).reverse() : [];
-  return runs.map((r, i) => {
-    const out = String(r.outcomeCategory || r.failureCategory || "").toLowerCase();
-    let status = "unknown";
-    if (r.status === "completed" && (!out || out === "available" || out === "up")) status = "pass";
-    else if (out.includes("node_unavailable") || out.includes("measurement_failed")) status = "warn";
-    else if (r.status === "failed" || Number(r.statusCode) >= 400) status = "fail";
-    const stamp = r.completedAt || r.scheduledAt ? new Date(r.completedAt || r.scheduledAt).toLocaleString() : `#${r.sequence ?? i + 1}`;
-    const lat = r.latencyMs != null ? ` · ${Math.round(r.latencyMs)} ms` : "";
-    const code = r.statusCode != null ? ` · HTTP ${r.statusCode}` : "";
-    return { id: r._id || i, status, label: `${stamp}${code}${lat}` };
-  });
+  // Without stored runs the counters only tell whether a check has happened, not how it went.
+  const checked = Number(monitor.completedRuns || 0) + Number(monitor.failedRuns || 0) > 0;
+  return { cls: "", label: checked ? "Open for details" : "Not yet checked" };
 };
 
 const latestIncidentText = (detail) => {
   const runs = Array.isArray(detail?.runs) ? detail.runs : [];
-  const bad = runs.find((r) => r.status === "failed" || (r.statusCode != null && Number(r.statusCode) >= 400));
+  if (getRunState(runs[0]) === "check_error") return checkErrorReason(runs[0]);
+  const bad = runs.find((r) => getRunState(r) === "down");
   if (!bad) return null;
-  const reason = bad.errorReason || bad.failureCategory || (bad.statusCode ? `HTTP ${bad.statusCode}` : "Probe failed");
+  const reason = bad.errorReason || (bad.httpStatus ? `HTTP ${bad.httpStatus}` : "No response");
   const when = bad.completedAt || bad.scheduledAt
     ? new Date(bad.completedAt || bad.scheduledAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })
     : "";
@@ -188,8 +170,8 @@ function UptimeMonitors() {
 
     if (sortBy === "latency") {
       return [...rows].sort((a, b) => {
-        const la = detailsMap[a._id]?.runs?.[0]?.latencyMs ?? 999999;
-        const lb = detailsMap[b._id]?.runs?.[0]?.latencyMs ?? 999999;
+        const la = detailsMap[a._id]?.runs?.[0]?.responseLatencyMs ?? 999999;
+        const lb = detailsMap[b._id]?.runs?.[0]?.responseLatencyMs ?? 999999;
         return Number(la) - Number(lb);
       });
     }
@@ -412,14 +394,11 @@ function UptimeMonitors() {
                   const dot = classifyDotState(monitor, detail);
                   const statusMeta = getMonitorStatusMeta(monitor.status);
                   const isPaused = monitor.status === "paused";
-                  const measuredRuns = runs.filter(
-                    (r) => !["node_unavailable", "measurement_failed"].includes(String(r?.outcomeCategory || r?.failureCategory || "").toLowerCase())
-                  );
-                  const w24 = computeWindowUptime(measuredRuns, 24 * 3600_000);
-                  const w7d = computeWindowUptime(measuredRuns, 7 * 24 * 3600_000);
-                  const stripItems = buildStripItems(detail);
+                  const w24 = computeWindowUptime(runs, 24 * 3600_000);
+                  const w7d = computeWindowUptime(runs, 7 * 24 * 3600_000);
+                  const stripItems = buildUptimeStatusStrip(runs, null, 30);
                   const latestRun = runs[0] || null;
-                  const lastLat = latestRun?.latencyMs ?? null;
+                  const lastLat = latestRun?.responseLatencyMs ?? null;
                   const incident = latestIncidentText(detail);
 
                   const rowActions = [
@@ -460,7 +439,7 @@ function UptimeMonitors() {
                           <span className="up-dash-sub" title={monitor.targetUrl}>
                             {monitor.targetUrl} · {monitor.targetRegion || "—"} · Every {monitor.intervalMinutes}m · {statusMeta.label}
                           </span>
-                          {incident && <span className="up-dash-incident" title={incident}>{incident}</span>}
+                          {incident && <span className={`up-dash-incident ${dot.cls === "is-check-error" ? "is-check-error" : ""}`} title={incident}>{incident}</span>}
                         </div>
                       </div>
 

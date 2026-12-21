@@ -710,13 +710,19 @@ export const executeCloudTask = async ({
   }
 
   // performance_testing in cloud mode = a real Lighthouse run via PageSpeed Insights.
-  // (Regional uptime monitors keep the lightweight HTTP probe below.)
-  if (isCloudLighthouseRun({ serviceType, executionSource: 'cloud' })) {
+  // Checks of uptime monitors are performance_testing tasks too, but use the HTTP probe below.
+  const isUptimeCheck = serviceType === 'REGIONAL_UPTIME_MONITOR' || Boolean(task?.regionalUptimeMonitorId || task?.regionalUptimeRunId);
+  if (isCloudLighthouseRun({
+    serviceType,
+    executionSource: 'cloud',
+    regionalUptimeMonitorId: task?.regionalUptimeMonitorId,
+    regionalUptimeRunId: task?.regionalUptimeRunId,
+  })) {
     return buildCloudPerformanceOutcome(task, cloudPerformanceOptions || {});
   }
 
   if (serviceType === 'performance_testing' || serviceType === 'REGIONAL_UPTIME_MONITOR') {
-    const runs = serviceType === 'REGIONAL_UPTIME_MONITOR'
+    const runs = isUptimeCheck
       ? 1
       : Math.min(5, Math.max(1, Number(task?.executionLimit || 1)));
     const repeatInterval = Math.min(2000, Math.max(0, Number(task?.repeatIntervalMs || 0)));
@@ -737,7 +743,7 @@ export const executeCloudTask = async ({
           allowLocalTestTarget,
           signal,
         });
-        if (!firstUptimeFetch && (serviceType === 'REGIONAL_UPTIME_MONITOR' || task?.regionalUptimeRunId)) {
+        if (!firstUptimeFetch && isUptimeCheck) {
           firstUptimeFetch = {
             contractVersion: 1,
             finalUrl: resp.finalUrl,
@@ -826,7 +832,7 @@ export const executeCloudTask = async ({
       ...(firstUptimeFetch ? { publicFetch: firstUptimeFetch } : {}),
       resultData: {
         schemaVersion: 2,
-        dataSource: serviceType === 'REGIONAL_UPTIME_MONITOR'
+        dataSource: isUptimeCheck
           ? 'NetShare Cloud Uptime Probe'
           : 'NetShare Cloud HTTP Executor',
         requestedExecutions: runs,

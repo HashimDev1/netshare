@@ -26,6 +26,8 @@ const regionalUptimeRunSchema = new mongoose.Schema({
       'degraded_performance',
       'target_unavailable',
       'unexpected_response',
+      // NetShare could not run the check. It says nothing about the target.
+      'check_error',
       'node_unavailable',
       'measurement_failed',
       'unknown',

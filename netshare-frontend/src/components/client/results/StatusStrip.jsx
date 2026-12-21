@@ -2,7 +2,7 @@
  * StatusStrip: a row of small coloured blocks, one per check (e.g. uptime history).
  *
  * Props:
- *   items  array of { id?, status, label? } — status pass|warn|fail|unknown (or synonyms
+ *   items  array of { id?, status, label? } — status pass|warn|fail|check_error|unknown (or synonyms
  *          such as up/down); label is the tooltip / accessible text for that block.
  *   title  optional heading
  *   legend show the pass/warn/fail/unknown legend (default true)
@@ -11,7 +11,7 @@ import "./results.css";
 import { normalizeStatus, toneForStatus } from "./helpers";
 import { toneStyle } from "./tones";
 
-const LEGEND = [["pass", "Up / pass"], ["warn", "Degraded"], ["fail", "Down / fail"], ["unknown", "No data"]];
+const LEGEND = [["pass", "Up / pass"], ["warn", "Degraded"], ["fail", "Down / fail"], ["check_error", "Check error"], ["unknown", "No data"]];
 
 export default function StatusStrip({ items = [], title = null, legend = true }) {
   const list = (Array.isArray(items) ? items : []).filter(Boolean);

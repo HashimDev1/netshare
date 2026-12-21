@@ -1,3 +1,4 @@
+import { isUptimeCheckError } from './uptimeCheckErrors.js';
 import ResearchProject from '../models/ResearchProject.js';
 import CollectedDocument from '../models/CollectedDocument.js';
 import TestingTask from '../models/TestingTask.js';
@@ -724,7 +725,7 @@ export const buildClientResearchDataset = async ({
   const uptimeSummaries = [];
   const uptimeEvidenceItems = uptimeMonitors.map((mon) => {
     const runs = runsByUptimeMon.get(String(mon._id)) || [];
-    const measured = runs.filter(r => r.status === 'completed' || r.status === 'failed');
+    const measured = runs.filter(r => (r.status === 'completed' || r.status === 'failed') && !isUptimeCheckError(r));
     const upCount = measured.filter(r => r.availabilitySuccess === true).length;
     const uptimePct = measured.length > 0 ? Number(((upCount / measured.length) * 100).toFixed(2)) : null;
     const latencies = measured.map(r => r.responseLatencyMs).filter(v => typeof v === 'number' && Number.isFinite(v));

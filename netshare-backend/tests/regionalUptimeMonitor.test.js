@@ -253,13 +253,36 @@ describe('Phase 13A regional uptime monitoring', () => {
     monitors.push({ _id: monitorId });
     const scheduled = await scheduleNextRegionalUptimeRun(monitorId, new Date());
     tasks.push(scheduled.task);
-    await runTransaction(session => failRegionalUptimeRun({ task: scheduled.task, reason: 'VPN unavailable', session }));
+    await runTransaction(session => failRegionalUptimeRun({ task: scheduled.task, reason: 'connect ECONNREFUSED 93.184.216.34:443', session }));
 
     const measured = await getRegionalUptimeMonitor({ monitorId, clientId: user._id });
     expect(measured.summary).toMatchObject({ measuredChecks: 1, failedExecutions: 1, uptimePercent: 0 });
-    expect(measured.runs[0]).toMatchObject({ status: 'failed', availabilitySuccess: false, errorReason: 'VPN unavailable' });
+    expect(measured.runs[0]).toMatchObject({ status: 'failed', availabilitySuccess: false, outcomeCategory: 'target_unavailable', errorReason: 'connect ECONNREFUSED 93.184.216.34:443' });
     expect(measured.monitor).toMatchObject({ status: 'active', availableCredits: 20, inFlightCredits: 0, spentCredits: 0 });
 
+    await cancelRegionalUptimeMonitor({ monitorId, clientId: user._id });
+    expect((await Wallet.findById(wallet._id)).balance).toBe(100);
+  });
+
+  it.each([
+    ['VPN unavailable', 'the device running it disconnected before it finished'],
+    ['pending_allocation_timeout. No eligible active node became available before allocation deadline', 'no device was available in this region before the deadline'],
+    ['Cloud performance testing is disabled on this server (PAGESPEED_ENABLED=false). No measurement was made.', 'a measurement service it needs is switched off or not available'],
+    ['Cannot read properties of undefined (reading \'x\')', 'an internal error stopped it'],
+  ])('stores "%s" as a check error, not as downtime', async (reason, sentence) => {
+    const { user, wallet, monitors, tasks } = await newClient();
+    const created = await createRegionalUptimeMonitor({ clientId: user._id, input: input(), idempotencyKey: `check-error-${user._id}` });
+    const monitorId = new mongoose.Types.ObjectId(created.monitor._id);
+    monitors.push({ _id: monitorId });
+    const scheduled = await scheduleNextRegionalUptimeRun(monitorId, new Date());
+    tasks.push(scheduled.task);
+    await runTransaction(session => failRegionalUptimeRun({ task: scheduled.task, reason, session }));
+
+    expect(await RegionalUptimeRun.findById(scheduled.run._id).lean()).toMatchObject({ status: 'failed', outcomeCategory: 'check_error', availabilitySuccess: null });
+    const { summary, runs, monitor } = await getRegionalUptimeMonitor({ monitorId, clientId: user._id });
+    expect(runs[0].errorReason).toBe(`NetShare couldn't run this check: ${sentence}.`);
+    expect(summary).toMatchObject({ measuredChecks: 0, checkErrors: 1, uptimePercent: null, unavailableChecks: 0, incidents: [] });
+    expect(monitor).toMatchObject({ status: 'active', availableCredits: 20, inFlightCredits: 0 });
     await cancelRegionalUptimeMonitor({ monitorId, clientId: user._id });
     expect((await Wallet.findById(wallet._id)).balance).toBe(100);
   });

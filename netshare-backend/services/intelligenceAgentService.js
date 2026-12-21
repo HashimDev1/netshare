@@ -1,3 +1,4 @@
+import { isUptimeCheckError } from './uptimeCheckErrors.js';
 import crypto from 'crypto';
 import mongoose from 'mongoose';
 import ResearchProject from '../models/ResearchProject.js';
@@ -2296,7 +2297,7 @@ const invokeAgentToolUnbounded = async ({
       const k = String(r.monitorId);
       if (!byMon.has(k)) byMon.set(k, []);
       byMon.get(k).push(r);
-      if (['completed', 'failed'].includes(r.status)) {
+      if (['completed', 'failed'].includes(r.status) && !isUptimeCheckError(r)) {
         const reg = r.nodeRegion || r.region || 'Unknown';
         const conn = r.observedConnectionClass && r.observedConnectionClass !== 'unknown'
           ? r.observedConnectionClass
@@ -2321,16 +2322,18 @@ const invokeAgentToolUnbounded = async ({
     const incidentTimeline = [];
     const summaries = matched.map((m) => {
       const mRuns = byMon.get(String(m._id)) || [];
-      const measured = mRuns.filter(r => r.status === 'completed' || r.status === 'failed');
+      const measured = mRuns.filter(r => (r.status === 'completed' || r.status === 'failed') && !isUptimeCheckError(r));
       const up = measured.filter(r => r.availabilitySuccess === true).length;
       const uptimePercentage = measured.length > 0 ? Number(((up / measured.length) * 100).toFixed(2)) : null;
       const latencies = measured.map(r => r.responseLatencyMs).filter(v => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
       const averageLatencyMs = latencies.length > 0 ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : null;
       const p95LatencyMs = latencies.length > 0 ? latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))] : null;
       const incidents = measured.filter(r => r.availabilitySuccess === false);
-      for (const inc of incidents.slice(0, 5)) {
+      // Checks that could not run are not downtime, but the agent still names them, with their own source.
+      const notable = mRuns.filter(r => incidents.includes(r) || isUptimeCheckError(r));
+      for (const inc of notable.slice(0, 5)) {
         const rawErr = String(inc.errorReason || '');
-        const isNodeFailure = /\b(?:node|webrtc|ice|timeout\s+allocat|offline|disconnected|route_expired|no\s+eligible)\b/i.test(rawErr)
+        const isNodeFailure = isUptimeCheckError(inc) || /\b(?:node|webrtc|ice|timeout\s+allocat|offline|disconnected|route_expired|no\s+eligible)\b/i.test(rawErr)
           || (!inc.httpStatus && inc.status === 'failed');
         incidentTimeline.push({
           monitorId: String(m._id),

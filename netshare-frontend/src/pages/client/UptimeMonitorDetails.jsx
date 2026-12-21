@@ -28,16 +28,18 @@ import {
   buildUptimeExecutiveReport,
   buildUptimeLatestPhases,
   buildUptimeStatusStrip,
+  checkErrorReason,
   computeResponseStats,
   computeUptimeVerdict,
   computeWindowUptime,
   deriveProbeSourceLabel,
   formatLatency,
   formatRelativeTime,
-  formatVerificationMeta,
   getMonitorStatusMeta,
   getMonitorLifecycleActions,
   isRegionalUptimeMonitorEnabled,
+  RUN_STATE_META,
+  getRunState,
 } from "./regionalUptimeView";
 import "../../styles/clientShared.css";
 import "./UptimeMonitorDetails.css";
@@ -283,7 +285,7 @@ function UptimeMonitorDetails() {
             targetUrl={monitor.targetUrl}
             statusLabel={runs.length > 0 ? verdict.badge : (meta?.label || monitor.status)}
             statusTone={verdict.tone}
-            sourceSummary={`${monitor.completedRuns || 0} completed · ${monitor.failedRuns || 0} failed`}
+            sourceSummary={`${summary?.targetMeasuredChecks ?? 0} checks${summary?.checkErrors ? ` · ${summary.checkErrors} could not run` : ""}`}
             costSummary={`${monitor.spentCredits ?? 0} credits spent`}
             scheduleNotice={monitor.status === "budget_exhausted" ? "Scheduled checks paused because monitor credit budget is exhausted." : null}
             lastExecutedAt={monitor.lastRunAt ? new Date(monitor.lastRunAt).toLocaleString() : "Pending first probe"}
@@ -292,7 +294,7 @@ function UptimeMonitorDetails() {
             activeTab={activeTab}
             onTabChange={setActiveTab}
             footnote={[
-              "Node unavailable results are excluded from target downtime and failure streaks.",
+              "Checks that NetShare could not run (grey) are left out of the uptime percentage and the incidents.",
               summary?.testedRegionsCount === 1
                 ? `Only 1 region (${summary.testedRegions[0]}) was tested; multi-region verification has not occurred.`
                 : null,
@@ -403,7 +405,7 @@ function UptimeMonitorDetails() {
                 <section className="ps-card rp-uptime-card">
                   <div className="rp-uptime-card-head">
                     <h3>Last {Math.min(90, Math.max(stripItems.length, 0)) || 90} checks</h3>
-                    <span className="rp-uptime-card-sub" style={{ margin: 0 }}>Green up · amber slow (above p95) · red down</span>
+                    <span className="rp-uptime-card-sub" style={{ margin: 0 }}>Green up · amber slow · red down · grey check error</span>
                   </div>
                   <StatusStrip items={stripItems} legend />
                   {stripItems.length > 0 && (
@@ -503,7 +505,7 @@ function UptimeMonitorDetails() {
                         </thead>
                         <tbody>
                           {report.evidenceRows.map((row) => (
-                            <tr key={row.key} className={row.isNodeFail ? "is-node-unavailable" : row.verification.tone === "failed" ? "is-failed" : undefined}>
+                            <tr key={row.key} className={row.isNodeFail ? "is-check-error" : row.verification.tone === "failed" ? "is-failed" : undefined}>
                               <td className="rp-uptime-nowrap"><strong>{row.region}</strong></td>
                               <td className="rp-uptime-nowrap">{row.probeSource}</td>
                               <td className="rp-uptime-nowrap">{row.responseTime}</td>
@@ -549,18 +551,17 @@ function UptimeMonitorDetails() {
                         </thead>
                         <tbody>
                           {runs.slice((runPage - 1) * 25, runPage * 25).map((run) => {
-                            const isNodeDown = run.outcomeCategory === "node_unavailable" || run.verificationStatus === "node_unavailable";
-                            const isFail = !isNodeDown && (run.status === "failed" || run.availabilitySuccess === false);
-                            const vMeta = formatVerificationMeta(run.verificationStatus || (isNodeDown ? "node_unavailable" : isFail ? "probe_failure" : "operational"), run.verificationLabel);
+                            const state = getRunState(run);
+                            const isErr = state === "check_error";
                             return (
-                              <tr key={run._id || run.sequence} className={isFail ? "is-failed" : isNodeDown ? "is-node-unavailable" : undefined}>
+                              <tr key={run._id || run.sequence} className={state === "down" ? "is-failed" : isErr ? "is-check-error" : undefined}>
                                 <td className="rp-uptime-nowrap">#{run.sequence}</td>
-                                <td className="rp-uptime-nowrap"><span className={`ps-badge ${run.status}`}>{RUN_STATUS_MAP[run.status] || run.status}</span></td>
-                                <td className="rp-uptime-nowrap">{OUTCOME_CATEGORY_MAP[run.outcomeCategory]?.label || vMeta.label}</td>
+                                <td className="rp-uptime-nowrap"><span className={`ps-badge ${RUN_STATE_META[state].badge}`}>{state === "pending" ? (RUN_STATUS_MAP[run.status] || run.status) : RUN_STATE_META[state].label}</span></td>
+                                <td className="rp-uptime-nowrap">{OUTCOME_CATEGORY_MAP[run.outcomeCategory]?.label || RUN_STATE_META[state].label}</td>
                                 <td className="rp-uptime-nowrap">{run.httpStatus ?? "Not measured"}</td>
                                 <td className="rp-uptime-nowrap">{formatLatency(run.responseLatencyMs)}</td>
                                 <td className="rp-uptime-nowrap">{run.nodeRegion || run.region || monitor.targetRegion}</td>
-                                <td className="rp-uptime-reason-col">{run.errorReason || (run.availabilitySuccess ? "Passed" : "Pending")}</td>
+                                <td className="rp-uptime-reason-col">{isErr ? checkErrorReason(run) : run.errorReason || (state === "slow" ? `Slower than ${monitor.latencyThresholdMs} ms` : run.availabilitySuccess ? "Passed" : "Pending")}</td>
                                 <td className="rp-uptime-nowrap">{run.completedAt ? new Date(run.completedAt).toLocaleString() : "Pending"}</td>
                               </tr>
                             );

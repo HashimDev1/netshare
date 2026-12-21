@@ -345,7 +345,7 @@ describe('Stage 1 — Regional Uptime Verification & Outage Classification', () 
     expect(verConfirmed.verificationStatus).toBe('confirmed_outage');
     expect(verConfirmed.verificationLabel).toBe('Confirmed Outage');
 
-    // 4. Node unavailable -> Node Unavailable (NOT target down, does NOT increment streak)
+    // 4. No device for the check -> check error (NOT target down, does NOT increment streak)
     const nodeDown = {
       monitorId: 'mon-1', sequence: 3, status: 'failed', httpStatus: null,
       failureCategory: 'node_unavailable', outcomeCategory: 'node_unavailable',
@@ -353,15 +353,16 @@ describe('Stage 1 — Regional Uptime Verification & Outage Classification', () 
       nodeRegion: 'Pakistan', observedConnectionClass: 'direct', completedAt: new Date(t1.getTime() + 300_000),
     };
     const enrichedNodeDown = enrichRunsWithVerification([r1, nodeDown], mon, [peerFail]);
-    expect(enrichedNodeDown[1].verificationStatus).toBe('node_unavailable');
-    expect(enrichedNodeDown[1].verificationLabel).toBe('Node Unavailable');
+    expect(enrichedNodeDown[1].verificationStatus).toBe('check_error');
+    expect(enrichedNodeDown[1].verificationLabel).toBe('Check error');
+    expect(enrichedNodeDown[1].errorReason).toBe('NetShare couldn\'t run this check: no device was available in this region before the deadline.');
     expect(enrichedNodeDown[1].isTargetOutage).toBe(false);
     expect(enrichedNodeDown[1].consecutiveFailures).toBe(0);
 
     const summary = uptimeSummary([r1, r2, nodeDown], mon, new Date('2026-12-20T10:15:00Z'), [peerFail]);
     expect(summary.incidents).toHaveLength(1);
     expect(summary.incidents[0].verificationLabel).toBe('Confirmed Outage');
-    expect(summary.keyFindings.some(f => /Node Unavailable/.test(f))).toBe(true);
+    expect(summary.keyFindings.some(f => /could not run/.test(f))).toBe(true);
   });
 
   it('persists corroboration end-to-end across two regional monitors and exports verification columns', async () => {
