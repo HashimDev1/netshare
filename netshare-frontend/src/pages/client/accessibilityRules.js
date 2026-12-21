@@ -63,6 +63,24 @@ export const ACCESSIBILITY_RULES = Object.freeze({
     impact: 'Screen-reader users cannot jump straight to the primary page content.',
     fix: 'Wrap the primary content inside a single <main id="main"> landmark.',
   },
+  'landmark-nav-present': {
+    wcag: 'WCAG 1.3.1 · 2.4.1',
+    severity: 'minor',
+    impact: 'Without a <nav> landmark, assistive-tech users cannot jump straight to site navigation.',
+    fix: 'Wrap primary navigation links inside <nav aria-label="Main">.',
+  },
+  'semantic-structure': {
+    wcag: 'WCAG 1.3.1',
+    severity: 'minor',
+    impact: 'Pages built only from generic <div>/<span> elements lack structural landmarks for screen readers.',
+    fix: 'Use semantic landmarks such as <header>, <nav>, <main>, and <footer>.',
+  },
+  'image-alt-empty-review': {
+    wcag: 'WCAG 1.1.1',
+    severity: 'minor',
+    impact: 'Empty alt="" hides an image from screen readers — confirm it is genuinely decorative.',
+    fix: 'Keep alt="" only for decorative graphics; otherwise add concise descriptive alt text.',
+  },
   'page-has-heading-one': {
     wcag: 'WCAG 1.3.1 · 2.4.6',
     severity: 'moderate',

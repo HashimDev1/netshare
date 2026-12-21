@@ -73,3 +73,21 @@ Branch: `polish/round2-antigravity`
   - `https://webscraper.io/test-sites/e-commerce/allinone` (`6b28772476cf8246f640965b`): HTTP 200, 31,480 B → **3 Detected products** (`Title`, `Price`, `Excerpt`, `Link`, `Image`).
   - `https://api.github.com/repos/facebook/react-native` (`6b28772a76cf8246f640965f`): HTTP 200, 6,302 B JSON.
   - `https://httpbingo.org/status/500` (`6b28773176cf8246f6409663`): `failed`, HTTP 500 → plain-English server error banner, zero empty tables.
+- **Tests:** `publicDataFetchView.test.js` (both) 9/9 pass; ESLint 0 errors.
+  - Committed as `6c660a3`.
+
+## Phase 4 · Accessibility, Localization, Browser Inspect
+- **Live Cloud Results (port 8001, `netshare_round2_ag`):**
+  - **Accessibility (`accessibility_testing`):**
+    - `https://www.w3.org/WAI/demos/bad/before/home.html` (`6b28778776cf8246f640968b`): **6 failed checks, 44 violating elements, 33/42 missing alt, 7/55 empty links, 1/1 unlabeled control, 7 passed.**
+    - `https://www.w3.org/WAI/demos/bad/after/home.html` (`6b28778e76cf8246f640968f`): **2 failed checks, 2 violating elements, 0/9 missing alt, 0/55 empty links, 0/1 unlabeled control, 12 passed.**
+    - `https://example.com` (`6b28779476cf8246f6409693`): **1 failed check, 5 passed.**
+    - Confirmed `before` shows substantially more real violations than `after`.
+  - **Localization (`localization_testing`):**
+    - `https://www.apple.com/de/` (`6b28779b76cf8246f6409697`): `htmlLang: ['de-DE']`, `textDirection: ltr`, `hreflangCount: 30`.
+    - `https://www.ikea.com/` (`6b2877a276cf8246f640969b`): `htmlLang` present, `textDirection: ltr`, `hreflangCount: 30`.
+    - `https://example.com` (`6b2877a876cf8246f640969f`): `htmlLang` present, `hreflangCount: 0`.
+  - **Browser Page Inspect (`BROWSER_PAGE_INSPECT`):**
+    - `https://example.com` & `https://reactnative.dev`: HTTP 400 `"Execution mode 'cloud' is not supported for 'BROWSER_PAGE_INSPECT'."` (Android WebView-only service; documented honestly in `REQUESTS-antigravity.md`).
+- **Fixes (within ownership):**
+  - `src/pages/client/accessibilityRules.js`: added missing WCAG mappings observed live on W3C BAD pages (`landmark-nav-present`, `semantic-structure`, `image-alt-empty-review`).
