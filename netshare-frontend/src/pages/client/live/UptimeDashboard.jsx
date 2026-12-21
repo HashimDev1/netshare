@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { computePercentile, computeWindowUptime, RUN_STATE_META } from "../regionalUptimeView";
 import { CheckLog, Empty, Panel, Segmented, Stats } from "./LiveParts";
 import { ago, AXIS_PAIR_PX, clock, span } from "./format";
+import { incidentPath } from "../needsYou/decisionView";
 import useWidth from "./useWidth";
 import { buildBeats, comparePhases, DAY_MS, downtimeBudget, recoveryStats, reliabilityByHour } from "./liveInsights";
 
@@ -263,7 +265,7 @@ export default function UptimeDashboard({ monitor, summary, runs, status, live }
           <ol className="lv-feed">
             {incidents.slice(0, SHOWN_OUTAGES).map((incident) => (
               <li key={`${incident.startSequence}`} className="is-bad">
-                <b>{incident.resolvedAt ? `Down ${span(incident.durationMs)}` : "Still down"}</b>
+                <b><Link to={incidentPath(monitor._id, incident.startSequence)}>{incident.resolvedAt ? `Down ${span(incident.durationMs)}` : "Still down"}</Link></b>
                 <span>{incident.lastErrorReason || (incident.lastHttpStatus ? `HTTP ${incident.lastHttpStatus}` : "No answer")}</span>
                 <time>{clock(incident.startedAt)} · {incident.resolvedAt ? `back ${ago(now - new Date(incident.resolvedAt).getTime())}` : `${incident.checkCount} failed check${incident.checkCount === 1 ? "" : "s"}`}</time>
               </li>

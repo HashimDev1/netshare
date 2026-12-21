@@ -160,6 +160,8 @@
 .lv-feed li::before { content: ""; position: absolute; left: 0; top: 15px; width: 8px; height: 8px; border-radius: 50%; background: var(--lv-tone, var(--ps-text-muted)); }
 .lv-feed span { color: var(--ps-text-secondary); overflow-wrap: anywhere; }
 .lv-feed time { font-size: 12px; color: var(--ps-text-muted); }
+.lv-feed a { color: inherit; text-decoration: none; }
+.lv-feed a:hover { text-decoration: underline; }
 
 /* ── Content change ── */
 .lv-redline-lead { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.35; letter-spacing: -0.01em; overflow-wrap: anywhere; }

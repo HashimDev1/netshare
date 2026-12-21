@@ -64,6 +64,8 @@ const normalizeAlertPreferences = (prefs) => {
 
 const fail = (message, status = 400, code = 'INVALID_UPTIME_MONITOR') =>
   Object.assign(new Error(message), { status, code });
+/** A message about an outage opens that outage, not only the monitor. */
+const incidentLink = (monitor, run) => `/client/uptime-monitors/${monitor._id}/incidents/${run.sequence}`;
 const safeError = value => String(value || 'Execution did not complete').slice(0, 1000)
   .replace(/([?&](?:token|api[_-]?key|password|secret|credential|signature|auth)[^=]*=)[^&#\s]+/gi, '$1[redacted]')
   .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [redacted]');
@@ -550,6 +552,7 @@ export const settleRegionalUptimeRun = async ({
         title: `${ver.verificationLabel} (${regionText})`,
         relatedType: 'regional_uptime_monitor',
         relatedId: monitor._id,
+        link: incidentLink(monitor, run),
         skipEmail: prefs.emailEnabled === false,
         message: msg,
       };
@@ -580,6 +583,7 @@ export const settleRegionalUptimeRun = async ({
         title: `Uptime Recovered (${run.nodeRegion || monitor.targetRegion})`,
         relatedType: 'regional_uptime_monitor',
         relatedId: monitor._id,
+        link: incidentLink(monitor, run),
         skipEmail: prefs.emailEnabled === false,
         message: `${monitor.targetUrl} recovered in ${run.nodeRegion || monitor.targetRegion} (HTTP ${run.httpStatus}).`,
       };
@@ -614,6 +618,7 @@ export const settleRegionalUptimeRun = async ({
       title: alertDecision.title,
       relatedType: alertDecision.relatedType,
       relatedId: alertDecision.relatedId,
+      link: alertDecision.link,
       skipEmail: alertDecision.skipEmail,
       message: alertDecision.message,
     }, session).catch(() => { });

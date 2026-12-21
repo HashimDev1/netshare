@@ -6,6 +6,7 @@ import {
   createUptimeProject, listUptimeProjects, getUptimeProjectDetails, archiveUptimeProject,
   buildUptimeReportExport,
 } from '../services/regionalUptimeMonitorService.js';
+import { getUptimeIncident } from '../services/uptimeIncidentService.js';
 import { enqueueTask } from '../services/taskQueueService.js';
 
 const sendError = (res, error) => res.status(error.status || 500).json({
@@ -47,6 +48,15 @@ export const getMonitor = async (req, res) => {
       page: req.query.page,
     });
     return result ? res.json(result) : res.status(404).json({ message: 'Monitor not found' });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const getIncident = async (req, res) => {
+  const sequence = req.params.sequence === 'latest' ? null : Number(req.params.sequence);
+  if (!validId(req.params.id) || (sequence !== null && !(Number.isInteger(sequence) && sequence > 0))) return res.status(404).json({ message: 'Outage not found' });
+  try {
+    const result = await getUptimeIncident({ monitorId: req.params.id, clientId: req.user._id, sequence });
+    return result ? res.json(result) : res.status(404).json({ message: 'Outage not found' });
   } catch (error) { return sendError(res, error); }
 };
 

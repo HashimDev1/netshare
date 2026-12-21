@@ -29,10 +29,10 @@ const PRIORITY = Object.freeze({
 
 const isNum = value => typeof value === 'number' && Number.isFinite(value);
 const timeOf = value => new Date(value ?? NaN).getTime();
-const atOf = run => run.completedAt || run.scheduledAt || null;
+export const atOf = run => run.completedAt || run.scheduledAt || null;
 const newestFirst = runs => [...(runs || [])].sort((a, b) => (b.sequence || 0) - (a.sequence || 0));
-const topicOf = (kind, monitor, name) => `${kind}:${monitor._id}:${name}`;
-const byAddress = url => String(url || '').trim().replace(/\/+$/, '').toLowerCase();
+export const topicOf = (kind, monitor, name) => `${kind}:${monitor._id}:${name}`;
+export const byAddress = url => String(url || '').trim().replace(/\/+$/, '').toLowerCase();
 /** The newest checks in a row that pass `test`, newest first. */
 const streak = (runs, test) => {
   const end = runs.findIndex(run => !test(run));
@@ -46,7 +46,7 @@ export const measuredUptimeRuns = (runs, monitor) => newestFirst(runs)
   .map(run => ({ ...run, outcome: deriveRunOutcome(run, monitor) }))
   .filter(run => ['completed', 'failed'].includes(run.status) && !['check_error', 'unknown'].includes(run.outcome));
 
-const isDown = run => ['target_unavailable', 'unexpected_response'].includes(run.outcome);
+export const isDown = run => ['target_unavailable', 'unexpected_response'].includes(run.outcome);
 const isSlow = run => run.outcome === 'degraded_performance';
 
 /** The step of a page visit that failed: address | connect | secure | answer | content. */
@@ -59,8 +59,8 @@ export const failedStep = run => {
   return 'connect';
 };
 
-const stepTimes = run => ({ address: run.dnsLookupMs ?? null, connect: run.tcpConnectMs ?? null, secure: run.tlsHandshakeMs ?? null, answer: run.ttfbMs ?? null });
-const placeOf = (run, monitor) => ({
+export const stepTimes = run => ({ address: run.dnsLookupMs ?? null, connect: run.tcpConnectMs ?? null, secure: run.tlsHandshakeMs ?? null, answer: run.ttfbMs ?? null });
+export const placeOf = (run, monitor) => ({
   label: run.executionSource === 'cloud' ? 'Cloud' : run.nodeRegion || run.region || monitor.targetRegion,
   source: run.executionSource || null,
   state: isDown(run) ? 'down' : isSlow(run) ? 'slow' : 'up',
@@ -110,7 +110,7 @@ const uptimeItems = entries => {
           recent: measured.slice(0, 24).reverse().map(run => ({ at: atOf(run), state: placeOf(run, monitor).state })),
           ...(name === 'down'
             ? {
-              step: failedStep(latest), stepTimes: stepTimes(latest), httpStatus: latest.httpStatus ?? null,
+              incident: first.sequence, step: failedStep(latest), stepTimes: stepTimes(latest), httpStatus: latest.httpStatus ?? null,
               expectedStatusCode: latest.expectedStatusCode ?? monitor.expectedStatusCode ?? null,
               failureCategory: latest.failureCategory || null, expectedContent: monitor.expectedContent || null,
             }

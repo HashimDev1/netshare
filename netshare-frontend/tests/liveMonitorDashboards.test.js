@@ -161,7 +161,7 @@ test('price range and check health keep the last good price apart from failures'
 
 /* ── Pages ── */
 
-const uptime = (props) => render(pages.UptimeDashboard.default, { monitor: {}, summary: { incidents: [] }, runs: [], status: { label: 'Waiting', tone: 'neutral' }, live: LIVE, ...props });
+const uptime = (props) => render(pages.UptimeDashboard.default, { monitor: { _id: 'u1' }, summary: { incidents: [] }, runs: [], status: { label: 'Waiting', tone: 'neutral' }, live: LIVE, ...props });
 const content = (props) => render(pages.ContentDashboard.default, { monitor: { watchKeywords: [] }, runs: [], live: LIVE, ...props });
 const price = (props) => render(pages.PriceDashboard.default, {
   monitor: { _id: 'a', seller: 'Audio Hub', currency: 'USD', currencyFractionDigits: 2, currentPriceMinorUnits: 2000, stockAvailable: true },
@@ -185,6 +185,7 @@ test('pages with data name failures in words', () => {
   const runs = [upRun(1, 3 * HOUR), downRun(2, 2 * HOUR), upRun(3, HOUR)];
   const html = uptime({ runs, summary: { incidents: [{ startSequence: 2, startedAt: iso(2 * HOUR), resolvedAt: iso(HOUR), durationMs: HOUR, lastHttpStatus: 503, checkCount: 1 }] } });
   for (const part of ['1 failed', 'Down 1 h', 'HTTP 503', 'Downtime allowance']) assert.ok(html.includes(part), part);
+  assert.ok(html.includes('/client/uptime-monitors/u1/incidents/2'), 'an outage opens its own page');
 
   const edited = content({ runs: PAGE_RUNS, monitor: { watchKeywords: ['Pro'] } });
   for (const part of ['Quiet for 1 check', '<del>$24</del>', '<ins>$29</ins>', '2 times']) assert.ok(edited.includes(part), part);

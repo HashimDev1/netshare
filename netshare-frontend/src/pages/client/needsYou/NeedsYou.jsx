@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Clock, Copy, LoaderCircle } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, LoaderCircle } from "lucide-react";
 import axiosInstance from "../../../api/axiosInstance";
 import ClientLayout from "../../../layouts/ClientLayout";
 import { useSocket } from "../../../context/socketState";
 import { ago, clock } from "../live/format";
 import { formatCountdown } from "../live/liveInsights";
 import DecisionEvidence from "./DecisionEvidence";
-import { describeItem, doneNote, hostReport, laterOptions, monitorPath, nameOf, shortUrl } from "./decisionView";
+import { CopyReport, RemindMenu } from "./DecisionParts";
+import { describeItem, doneNote, incidentPath, monitorPath, nameOf, shortUrl } from "./decisionView";
 import { setDecisionCount } from "./useDecisionCount";
 import "./NeedsYou.css";
 
@@ -32,48 +33,10 @@ function Row({ item, group, now, selected, onPick }) {
   );
 }
 
-function RemindMenu({ onChoose, disabled }) {
-  const [open, setOpen] = useState(false);
-  const box = useRef(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const close = (event) => { if (event.type === "keydown" ? event.key === "Escape" : !box.current?.contains(event.target)) setOpen(false); };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", close);
-    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
-  }, [open]);
-  return (
-    <div className="ny-remind" ref={box}>
-      <button type="button" className="ps-btn-dark" aria-expanded={open} disabled={disabled} onClick={() => setOpen((was) => !was)}><Clock size={15} />Remind me<ChevronDown size={14} /></button>
-      {open && (
-        <ul>
-          {laterOptions().map((option) => <li key={option.id}><button type="button" onClick={() => { setOpen(false); onChoose(option.until); }}>{option.label}</button></li>)}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-function CopyReport({ item }) {
-  const [state, setState] = useState("idle");
-  const text = hostReport(item);
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(text); setState("copied"); }
-    catch { setState("failed"); }
-  };
-  return (
-    <details className="ny-report">
-      <summary>Message for your hosting company</summary>
-      <pre>{text}</pre>
-      <button type="button" className="ps-btn-dark" onClick={copy}><Copy size={14} />{state === "copied" ? "Copied" : "Copy message"}</button>
-      {state === "failed" && <small role="status">Your browser didn't allow copying. Select the text instead.</small>}
-    </details>
-  );
-}
-
 function Detail({ item, group, now, busy, onDecide, onBack }) {
   const words = describeItem(item, now);
-  const history = item.monitorId && <Link className="ny-link" to={monitorPath(item.monitorKind, item.monitorId)}>Full history<ArrowUpRight size={14} /></Link>;
+  const incident = item.kind === "uptime_down" && item.facts.incident;
+  const history = item.monitorId && <Link className="ny-link" to={incident ? incidentPath(item.monitorId, incident) : monitorPath(item.monitorKind, item.monitorId)}>{incident ? "Full incident" : "Full history"}<ArrowUpRight size={14} /></Link>;
   return (
     <article className={`ny-detail is-${words.tone}`} aria-labelledby="ny-title">
       <div className="ny-scroll">
@@ -113,7 +76,7 @@ function Detail({ item, group, now, busy, onDecide, onBack }) {
 const GROUPS = [["open", "To decide"], ["waiting", "Waiting for a check"], ["later", "Later"], ["done", "Done in the last 24 hours"]];
 
 export default function NeedsYou() {
-  const { socket, connected } = useSocket() || {};
+  const { socket, isConnected: connected } = useSocket() || {};
   const [params, setParams] = useSearchParams();
   const [board, setBoard] = useState(null);
   const [error, setError] = useState("");

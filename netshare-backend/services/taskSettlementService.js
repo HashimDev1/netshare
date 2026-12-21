@@ -1038,6 +1038,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           title: decision.title,
           relatedType: decision.relatedType,
           relatedId: decision.relatedId,
+          link: decision.link,
           skipEmail: decision.skipEmail,
           message: decision.message,
         }));
