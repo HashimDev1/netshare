@@ -200,3 +200,24 @@ test('a stopped monitor says so and offers to start again', () => {
   for (const part of ['Stopped', 'The credit budget is used up', '10 days ago', 'Watch it again']) assert.ok(bar.includes(part), part);
   assert.ok(!bar.includes('>Live<'));
 });
+
+test('a shop that was never read gets help and a check list instead of empty charts', () => {
+  const failed = [1, 2].map((sequence) => ({ sequence, status: 'failed', httpStatus: 404, completedAt: iso(sequence * MIN), failure: { message: 'The page was not found (HTTP 404).', suggestedAction: '' } }));
+  const html = price({
+    monitor: { _id: 'a', currency: 'USD', currencyFractionDigits: 2, websiteDomain: 'shop.example', productUrl: 'https://shop.example/x' },
+    listings: [listing('a', 'shop.example', null, { stockAvailable: null, lastObservedAt: null, isStale: true })],
+    sellerHistory: [{ monitorId: 'a', seller: 'shop.example', observations: failed }], observations: failed,
+  });
+  for (const part of ['can&#x27;t be read yet', 'Latest checks', 'HTTP 404', 'href="https://shop.example/x"']) assert.ok(html.includes(part) || html.includes(part.replace('&#x27;', "'")), part);
+  for (const part of ['old price', 'Price line', 'Sellers right now']) assert.ok(!html.includes(part), part);
+});
+
+test('the ticket explains a board price that includes delivery', () => {
+  const html = price({ listings: [{ ...LISTINGS[0], deliveredPriceMinorUnits: 2150 }], sellerHistory: [HISTORY[0]] });
+  assert.ok(html.includes('$21.50 with delivery') && html.includes('price with delivery'));
+});
+
+test('a check that only moved dates or counters is explained, not counted as a change', () => {
+  const html = content({ runs: [PAGE_RUNS[0], { sequence: 2, status: 'no_change', visualOrNoiseOnly: true, headline: 'Only dates, counters or the order of lines changed', completedAt: iso(MIN) }] });
+  for (const part of ['In 1 check only dates', 'Only dates, counters or the order of lines changed', 'Latest checks']) assert.ok(html.includes(part), part);
+});

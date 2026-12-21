@@ -148,6 +148,38 @@ export const selectPrimaryOffer = (offersInput, { targetCurrency = null } = {}) 
   return (inStock.length > 0 ? inStock : pool)[0];
 };
 
+const DELIVERY_CURRENCY = String.raw`(?:rs\.?|pkr|inr|usd|eur|gbp|aed|sar|us\$|\$|€|£|₨|₹)`;
+const DELIVERY_NUMBER = String.raw`(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?![\d.,]*\d)`;
+// "2 - 5 days", "24 hours" and "50% off" are not fees.
+const NOT_A_FEE = String.raw`(?!\s*(?:%|(?:-|–|—|to)\s*\d+\s*(?:business\s+|working\s+)?(?:days?|hours?|hrs?|weeks?)|(?:business\s+|working\s+)?(?:days?|hours?|hrs?|weeks?|minutes?)))`;
+const DELIVERY_WORD = String.raw`(?:shipping|delivery)`;
+const FEE_PATTERNS = [
+  // "Delivery: Rs. 250", "Shipping fee Rs 1,200"
+  new RegExp(String.raw`${DELIVERY_WORD}(?:\s+(?:fee|charges?|cost|rate|price))?\s*(?::|-|is|=)?\s*${DELIVERY_CURRENCY}\s*${DELIVERY_NUMBER}${NOT_A_FEE}`, 'i'),
+  // "Shipping 250 PKR"
+  new RegExp(String.raw`${DELIVERY_WORD}(?:\s+(?:fee|charges?|cost|rate|price))?\s*(?::|-|is|=)?\s*${DELIVERY_NUMBER}\s*${DELIVERY_CURRENCY}(?![a-z])`, 'i'),
+  // "Delivery fee: 250"
+  new RegExp(String.raw`${DELIVERY_WORD}\s+(?:fee|charges?|cost|rate|price)\s*(?::|-|is|=)?\s*${DELIVERY_NUMBER}${NOT_A_FEE}`, 'i'),
+];
+const FREE_DELIVERY = /\b(?:free\s+(?:shipping|delivery)|(?:shipping|delivery)\s*:?\s*free)\b/i;
+// "Free delivery over Rs 3,000" depends on the basket, so it isn't this product's price.
+const CONDITIONAL_FREE = /\bfree\s+(?:shipping|delivery)\b[^.;\n]{0,40}?\b(?:over|above|orders?|minimum|spend|when|if|from)\b/i;
+
+/**
+ * Delivery fee stated in a sentence: a number, 0 for free, or null when the text states no fee.
+ * A number only counts next to a currency or a word such as "fee". Delivery times are never a fee.
+ */
+export const readDeliveryFee = (text) => {
+  const value = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!value) return null;
+  if (FREE_DELIVERY.test(value) && !CONDITIONAL_FREE.test(value)) return '0';
+  for (const pattern of FEE_PATTERNS) {
+    const found = pattern.exec(value);
+    if (found) return found[1];
+  }
+  return null;
+};
+
 /**
  * Extracts explicit shipping charges cleanly without assuming missing shipping equals 0.
  */
@@ -183,45 +215,28 @@ export const extractShippingDetails = ({
     }
   }
 
-  const combinedDelivery = `${deliveryInfo || ''}`.trim();
-  if (combinedDelivery) {
-    if (/\bfree\s+(?:shipping|delivery)\b/i.test(combinedDelivery)) {
-      return { shippingMinorUnits: 0, deliveryPricingStatus: 'free', shippingSource: 'delivery_text' };
+  const fromText = (raw, shippingSource) => {
+    if (raw == null) return null;
+    try {
+      const minor = raw === '0' ? 0 : priceToMinorUnits(normalizeHtmlPriceToken(raw), currency);
+      return { shippingMinorUnits: minor, deliveryPricingStatus: minor === 0 ? 'free' : 'included', shippingSource };
+    } catch {
+      return null; // The amount could not be read, so no fee is claimed.
     }
-    const feeMatch = /(?:shipping|delivery(?:\s+fee)?)\s*[:\-]?\s*(?:rs\.?|pkr|usd|\$|€|£)?\s*(\d+(?:[.,]\d{1,2})?)/i.exec(combinedDelivery);
-    if (feeMatch?.[1]) {
-      try {
-        const tok = normalizeHtmlPriceToken(feeMatch[1]);
-        const minor = priceToMinorUnits(tok, currency);
-        return {
-          shippingMinorUnits: minor,
-          deliveryPricingStatus: minor === 0 ? 'free' : 'included',
-          shippingSource: 'delivery_text',
-        };
-      } catch {
-        // Ignore unparseable fee string
-      }
-    }
-  }
+  };
+
+  const stated = fromText(readDeliveryFee(deliveryInfo), 'delivery_text');
+  if (stated) return stated;
 
   if (html && typeof html === 'string') {
     try {
       const $ = cheerio.load(html);
-      const shippingNodeText = $('[itemprop="shippingRate"], .shipping-cost, .delivery-fee, [data-shipping]').first().text();
-      if (shippingNodeText) {
-        if (/\bfree\b/i.test(shippingNodeText)) {
-          return { shippingMinorUnits: 0, deliveryPricingStatus: 'free', shippingSource: 'html_shipping_element' };
-        }
-        const m = /(\d+(?:[.,]\d{1,2})?)/.exec(shippingNodeText);
-        if (m?.[1]) {
-          const minor = priceToMinorUnits(normalizeHtmlPriceToken(m[1]), currency);
-          return {
-            shippingMinorUnits: minor,
-            deliveryPricingStatus: minor === 0 ? 'free' : 'included',
-            shippingSource: 'html_shipping_element',
-          };
-        }
-      }
+      const node = $('[itemprop="shippingRate"], .shipping-cost, .delivery-fee, [data-shipping]').first().text().replace(/\s+/g, ' ').trim();
+      // The element itself is about the fee, so "Rs 250" or a bare "250" is enough here.
+      const bare = /^\s*free\s*$/i.test(node) ? '0'
+        : new RegExp(String.raw`^${DELIVERY_CURRENCY}?\s*${DELIVERY_NUMBER}\s*${DELIVERY_CURRENCY}?$`, 'i').exec(node)?.[1] ?? null;
+      const found = fromText(bare ?? readDeliveryFee(node), 'html_shipping_element');
+      if (found) return found;
     } catch {
       // ignore html parse edge cases
     }
@@ -450,19 +465,50 @@ export const isMonitorObservationStale = (monitor, now = new Date()) => {
 };
 
 /**
+ * Condition and variant of a listing for grouping. Many shops state neither, and one shop's title can hold
+ * a size that the others leave out ("10mm drivers"). A listing that states nothing contradicts nothing, so
+ * it joins the group when all other listings of the product agree on one value. Two different stated values
+ * stay apart, and then an unstated listing stays on its own.
+ */
+const bucketResolver = (monitors) => {
+  const stated = new Map();
+  const read = (m) => ({
+    condition: normalizeCondition(m.condition),
+    variantKey: normalizeVariantKey(m.variant, m.extractedTitle || m.productName),
+  });
+  for (const m of monitors) {
+    if (!m || m.deletedAt) continue;
+    const product = String(m.productGroupName || m.productName || 'Tracked Product').trim().toLowerCase();
+    const key = `${product}::${String(m.currency || 'USD').toUpperCase()}`;
+    if (!stated.has(key)) stated.set(key, { conditions: new Set(), variants: new Set() });
+    const { condition, variantKey } = read(m);
+    if (condition !== 'unknown') stated.get(key).conditions.add(condition);
+    if (variantKey !== 'default') stated.get(key).variants.add(variantKey);
+  }
+  return (m, key) => {
+    const { conditions, variants } = stated.get(key);
+    const own = read(m);
+    return {
+      condition: own.condition === 'unknown' && conditions.size === 1 ? [...conditions][0] : own.condition,
+      variantKey: own.variantKey === 'default' && variants.size === 1 ? [...variants][0] : own.variantKey,
+    };
+  };
+};
+
+/**
  * Deterministic Currency, Variant & Condition-Isolated Price Comparison Engine.
  * Compares delivered costs ONLY when all comparable listings have known shipping.
  */
 export const buildPriceComparisonGroups = (monitors = [], { excludeStale = true, now = new Date() } = {}) => {
   const groupsMap = new Map();
+  const resolveBucket = bucketResolver(monitors);
 
   for (const m of monitors) {
     if (!m || m.deletedAt) continue;
     const stale = isMonitorObservationStale(m, now);
     const currency = String(m.currency || 'USD').toUpperCase();
-    const condition = normalizeCondition(m.condition);
-    const variantKey = normalizeVariantKey(m.variant, m.extractedTitle || m.productName);
     const productGroup = String(m.productGroupName || m.productName || 'Tracked Product').trim();
+    const { condition, variantKey } = resolveBucket(m, `${productGroup.toLowerCase()}::${currency}`);
     const bucketKey = `${productGroup.toLowerCase()}::${currency}::${condition}::${variantKey}`;
 
     if (!groupsMap.has(bucketKey)) {

@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { formatBytes } from "../../../components/client/results/helpers";
 import { formatImportanceBadge } from "../contentChangeMonitorView";
-import { Empty, Panel, Stats } from "./LiveParts";
-import { ago, clock, span } from "./format";
+import { CheckLog, Empty, Panel, Stats } from "./LiveParts";
+import { ago, AXIS_PAIR_PX, clock, span } from "./format";
 import useWidth from "./useWidth";
 import { buildTremors, changeHotspots, changeRhythm, changeStats, keywordHits, redline } from "./liveInsights";
 
@@ -72,14 +72,14 @@ export function Seismograph({ runs, live, selected, onSelect }) {
           );
         })}
         <circle className={`lv-head-dot is-neutral${live.isLive ? " is-live" : ""}`} cx={width - tail + 6} cy={MID} r="5" />
-        <text className="lv-axis" x={Math.max(left, start)} y={H - 8}>{clock(tremors[0].at)}</text>
+        {width - Math.max(left, start) >= AXIS_PAIR_PX && <text className="lv-axis" x={Math.max(left, start)} y={H - 8}>{clock(tremors[0].at)}</text>}
         <text className="lv-axis" x={width - 2} y={H - 8} textAnchor="end">{clock(last.at)}</text>
       </svg>
       {active && (
         <div className="lv-tip" style={{ left: Math.min(width - 120, Math.max(120, start + (index + 0.5) * slot)) }}>
           <b>{active.kind === "changed" ? `+${active.added} / −${active.removed} lines` : KIND_TEXT[active.kind]}</b>
           <span>{clock(active.at)} · check {active.id}</span>
-          {active.headline && active.kind !== "quiet" && <span>{active.headline}</span>}
+          {active.headline && (active.kind !== "quiet" || active.noise) && <span>{active.headline}</span>}
           {active.kind === "changed" && active.id !== selected && <em>Click to read this change</em>}
         </div>
       )}
@@ -182,6 +182,13 @@ export default function ContentDashboard({ monitor, runs, live }) {
     return run ? { at: run.completedAt, lines: readable(run.normalizedPreview || run.contentPreview).split(/\r?\n/).filter((l) => l.trim()).slice(0, 9) } : null;
   }, [runs]);
   const failure = [...runs].sort((a, b) => b.sequence - a.sequence).find((r) => !["queued", "running"].includes(r.status));
+  const log = useMemo(() => buildTremors(runs, 6).reverse().map((t) => ({
+    id: t.id, at: t.at, tone: t.kind === "failed" ? "bad" : t.kind === "quiet" ? null : "good",
+    title: t.kind === "changed" ? `+${t.added} / −${t.removed} lines` : KIND_TEXT[t.kind],
+    value: t.sizeBytes == null ? "" : formatBytes(t.sizeBytes),
+    note: t.kind === "failed" || t.noise ? t.headline : null,
+  })), [runs]);
+  const noisy = useMemo(() => buildTremors(runs, 500).filter((t) => t.noise).length, [runs]);
   const maxHits = Math.max(1, ...hotspots.map((h) => h.changes));
 
   const title = !stats.checks ? "Waiting for the first snapshot"
@@ -193,6 +200,7 @@ export default function ContentDashboard({ monitor, runs, live }) {
       <Panel span={12} className="lv-hero" title={title} meta="each tick is one check">
         {failure?.status === "failed" && <p className="lv-alert">The last check could not read the page. {failure.failure ? `${failure.failure.message} ${failure.failure.suggestedAction || ""}` : ""}</p>}
         <Seismograph runs={runs} live={live} selected={shown?.sequence ?? null} onSelect={setChosen} />
+        {noisy > 0 && <p className="lv-say">In {noisy} check{noisy === 1 ? "" : "s"} only dates, counters, spacing or the order of lines moved. That is not counted as a change.</p>}
       </Panel>
 
       <Panel span={7} title="What changed" meta={changed.length > 1 ? "pick another change on the trace" : null}>
@@ -218,8 +226,8 @@ export default function ContentDashboard({ monitor, runs, live }) {
         ]} />
       </Panel>
 
-      <Panel span={7} title="Sections that change most" meta={hotspots.length ? "checks with an edit" : null}>
-        {hotspots.length === 0 ? <Empty>Sections are ranked here after the first change.</Empty> : (
+      <Panel span={7} title={hotspots.length ? "Sections that change most" : "Latest checks"} meta={hotspots.length ? "checks with an edit" : null}>
+        {hotspots.length === 0 ? (log.length ? <CheckLog rows={log} /> : <Empty>Each check is listed here with what it found.</Empty>) : (
           <ul className="lv-spots">
             {hotspots.map((spot) => (
               <li key={spot.name}>

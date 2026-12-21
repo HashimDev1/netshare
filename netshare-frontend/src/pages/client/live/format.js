@@ -13,6 +13,9 @@ export function span(ms) {
 
 export const ago = (ms) => (Number.isFinite(ms) ? (ms < 5000 ? "just now" : `${span(ms)} ago`) : "not recorded");
 
+/** Room two time labels need on one axis before they run into each other. */
+export const AXIS_PAIR_PX = 250;
+
 export const clock = (value, { day = true } = {}) => {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) return "Time not recorded";

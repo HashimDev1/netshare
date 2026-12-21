@@ -2,8 +2,11 @@
  * Live monitor dashboards (pages/client/live/*). Class prefix: lv-.
  * Colours come only from --ps-* tokens. Green, amber and red always mean a state and always come with a word.
  */
-.lv-shell { width: 100%; max-width: 1280px; margin-inline: auto; min-width: 0; color: var(--ps-text-primary); }
+.lv-shell { width: 100%; max-width: 1600px; margin-inline: auto; min-width: 0; color: var(--ps-text-primary); }
 .lv-head { margin-bottom: 16px; }
+/* The title gets the full width; a long product name next to the buttons became a narrow column. */
+.lv-head .ns-sig-head-text { flex-basis: 100%; }
+.lv-head .ns-sig-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 .lv-shell .is-good { --lv-tone: var(--ps-emerald); }
 .lv-shell .is-warn { --lv-tone: var(--ps-amber); }
@@ -63,8 +66,9 @@
 .lv-hero-num.is-good, .lv-hero-num.is-warn, .lv-hero-num.is-bad { padding-left: 11px; box-shadow: inset 4px 0 0 var(--lv-tone); }
 .lv-link { padding: 6px 0; border: 0; background: none; color: var(--ps-cyan); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 
-.lv-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; margin: 0; border-radius: 11px; overflow: hidden; background: var(--ps-card-border); }
-.lv-stats > div { padding: 13px 18px; background: var(--ps-card-bg); }
+/* Real borders, not a 1px gap: a gap disappears when the browser is zoomed out. */
+.lv-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 0; border-radius: 11px; overflow: hidden; }
+.lv-stats > div { padding: 13px 18px; margin: 0 -1px -1px 0; border: solid var(--ps-card-border); border-width: 0 1px 1px 0; }
 .lv-stats dt { font-size: 12.5px; color: var(--ps-text-muted); }
 .lv-stats dd { display: flex; align-items: center; gap: 8px; margin: 3px 0 0; font-size: 19px; font-weight: 700; letter-spacing: -0.015em; font-variant-numeric: tabular-nums; }
 .lv-stats dd[class]::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--lv-tone); }
@@ -210,6 +214,18 @@
 .lv-ticket-move .lv-hero-num { font-size: 20px; margin-bottom: 6px; }
 .lv-ticket-move .lv-say { margin: 6px 0; }
 .lv-tape { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); column-gap: 24px; }
+.lv-log { display: grid; margin: 0; padding: 0; list-style: none; }
+.lv-log li { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 2px 14px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--ps-card-border-subtle); font-size: 13px; line-height: 1.45; }
+.lv-log li:last-child { border-bottom: 0; }
+.lv-log time { font-size: 12px; color: var(--ps-text-muted); font-variant-numeric: tabular-nums; }
+.lv-log b { display: flex; align-items: baseline; gap: 8px; font-weight: 600; }
+.lv-log b::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--lv-tone, var(--ps-text-muted)); }
+.lv-log span { color: var(--ps-text-secondary); font-variant-numeric: tabular-nums; }
+.lv-log small { grid-column: 2 / -1; padding-left: 16px; font-size: 12.5px; color: var(--ps-text-secondary); overflow-wrap: anywhere; }
+.lv-log-title { margin: 14px 0 2px; font-size: 12.5px; font-weight: 600; color: var(--ps-text-muted); }
+.lv-steps { margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13.5px; line-height: 1.55; color: var(--ps-text-secondary); }
+.lv-steps b { color: var(--ps-text-primary); }
+.lv-steps a { color: var(--ps-cyan); font-weight: 600; overflow-wrap: anywhere; }
 .lv-trail { display: inline-flex; gap: 2px; margin-right: 8px; vertical-align: -2px; }
 .lv-trail i { width: 4px; height: 14px; border-radius: 1px; background: color-mix(in srgb, var(--ps-text-muted) 35%, transparent); }
 .lv-trail .is-in { background: var(--ps-emerald); }
