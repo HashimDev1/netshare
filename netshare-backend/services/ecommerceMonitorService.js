@@ -440,6 +440,24 @@ export const normalizeAlertRules = (rawRules, currency) => {
   };
 };
 
+/** "Cloud" in any case, or a supported country. Monitors and projects share this rule. */
+const resolveTargetRegion = value => {
+  const region = String(value).trim();
+  if (region.toLowerCase() === 'cloud') return 'Cloud';
+  const country = resolveSupportedCountry(region);
+  if (!country) throw failRun('Target region is not supported');
+  return country.countryName;
+};
+
+/** A supported ISO 4217 code, or null when the client left it empty ("same as the page"). */
+const resolveChosenCurrency = value => {
+  if (value == null) return null;
+  const code = typeof value === 'string' ? value.trim().toUpperCase() : 'INVALID';
+  if (!code) return null;
+  fractionDigitsFor(code);
+  return code;
+};
+
 export const validateEcommerceMonitorSubmission = input => {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !allowedSubmissionFields.has(key))) {
     throw failRun('Invalid monitor request or unsupported fields');
@@ -460,14 +478,7 @@ export const validateEcommerceMonitorSubmission = input => {
     throw failRun('Product URL must use http:// or https:// protocol');
   }
   if (typeof input.targetRegion !== 'string' || !input.targetRegion.trim()) throw failRun('Target region is required');
-  let region;
-  if (input.targetRegion.trim().toLowerCase() === 'cloud') {
-    region = 'Cloud';
-  } else {
-    const country = resolveSupportedCountry(input.targetRegion);
-    if (!country) throw failRun('Target region is not supported');
-    region = country.countryName;
-  }
+  const region = resolveTargetRegion(input.targetRegion);
   const cleanExecMode = ['auto', 'cloud', 'node'].includes(String(input.executionMode || 'auto').trim().toLowerCase())
     ? String(input.executionMode || 'auto').trim().toLowerCase()
     : 'auto';
@@ -477,7 +488,7 @@ export const validateEcommerceMonitorSubmission = input => {
   if (!Number.isInteger(input.maxRuns) || input.maxRuns < 1 || input.maxRuns > ECOMMERCE_MONITOR_LIMITS.maxRuns) throw failRun(`Maximum runs must be between 1 and ${ECOMMERCE_MONITOR_LIMITS.maxRuns}`);
   if (!Number.isInteger(input.creditBudget) || input.creditBudget < 1 || input.creditBudget > ECOMMERCE_MONITOR_LIMITS.maxBudgetCredits) throw failRun(`Credit budget must be between 1 and ${ECOMMERCE_MONITOR_LIMITS.maxBudgetCredits}`);
   // Leaving the currency out means "use the page's own currency", which the first check detects.
-  const chosenCurrency = input.currency == null ? '' : typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : 'INVALID';
+  const chosenCurrency = resolveChosenCurrency(input.currency);
   const currencySource = chosenCurrency ? 'user' : 'pending';
   const currency = chosenCurrency || CURRENCY_PENDING;
   const currencyFractionDigits = chosenCurrency ? fractionDigitsFor(chosenCurrency) : 2;
@@ -2042,10 +2053,9 @@ export const createEcommerceProject = async ({ clientId, input }) => {
   const description = typeof input?.description === 'string' && input.description.trim()
     ? input.description.trim().slice(0, 1000)
     : null;
-  const targetRegion = input?.targetRegion ? (resolveSupportedCountry(input.targetRegion)?.countryName || null) : 'Pakistan';
-  if (!targetRegion) throw failRun('Target region is not supported');
-  const currency = String(input?.currency || 'PKR').trim().toUpperCase();
-  fractionDigitsFor(currency);
+  const targetRegion = input?.targetRegion ? resolveTargetRegion(input.targetRegion) : 'Pakistan';
+  // null means "same as the page": each monitor in the project adopts the currency its page shows.
+  const currency = resolveChosenCurrency(input?.currency);
   const intervalMinutes = input?.intervalMinutes != null ? Number(input.intervalMinutes) : 60;
   if (!Number.isInteger(intervalMinutes) || intervalMinutes < ECOMMERCE_MONITOR_LIMITS.minIntervalMinutes || intervalMinutes > ECOMMERCE_MONITOR_LIMITS.maxIntervalMinutes) {
     throw failRun(`Default interval must be between ${ECOMMERCE_MONITOR_LIMITS.minIntervalMinutes} and ${ECOMMERCE_MONITOR_LIMITS.maxIntervalMinutes} minutes`);
@@ -2058,7 +2068,7 @@ export const createEcommerceProject = async ({ clientId, input }) => {
   if (!Number.isInteger(maxCreditBudget) || maxCreditBudget < 0 || maxCreditBudget > 500000) {
     throw failRun('Project credit limit must be between 0 and 500000');
   }
-  const defaultAlertRules = normalizeAlertRules(input?.defaultAlertRules, currency);
+  const defaultAlertRules = normalizeAlertRules(input?.defaultAlertRules, currency || 'USD');
   const [project] = await EcommerceProject.create([{
     clientId,
     name,

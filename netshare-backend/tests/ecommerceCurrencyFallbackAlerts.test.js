@@ -178,3 +178,46 @@ describe('dashboard and seller history', () => {
     expect(detail.comparisons[0].listings[1].match).toMatchObject({ status: 'likely' });
   });
 });
+
+describe('projects', () => {
+  const createClient = async () => (await newMonitor({ currency: 'USD' })).user;
+  const createProject = (user, input) => createEcommerceProject({ clientId: user._id, input: { name: 'Price watch', ...input } });
+
+  it('accepts Cloud in any case, countries, and rejects unknown regions', async () => {
+    const user = await createClient();
+    expect((await createProject(user, { targetRegion: 'Cloud' })).targetRegion).toBe('Cloud');
+    expect((await createProject(user, { targetRegion: ' cLoUd ' })).targetRegion).toBe('Cloud');
+    expect((await createProject(user, { targetRegion: 'PK' })).targetRegion).toBe('Pakistan');
+    await expect(createProject(user, { targetRegion: 'Atlantis' })).rejects.toThrow('Target region is not supported');
+  });
+
+  it('stores an empty currency as null, keeps a chosen one, and rejects an invalid one', async () => {
+    const user = await createClient();
+    for (const input of [{}, { currency: null }, { currency: '' }, { currency: '  ' }]) {
+      const project = await createProject(user, input);
+      expect((await EcommerceProject.findById(project._id).lean()).currency).toBeNull();
+    }
+    expect((await createProject(user, { currency: 'gbp' })).currency).toBe('GBP');
+    await expect(createProject(user, { currency: 'ZZZZ' })).rejects.toThrow('Currency must be a supported ISO 4217 currency code');
+    await expect(createProject(user, { currency: 5 })).rejects.toThrow('Currency must be a supported ISO 4217 currency code');
+  });
+
+  it('a monitor in a Cloud project without a currency adopts the currency of its page', async () => {
+    const user = await createClient();
+    const project = await createProject(user, { targetRegion: 'Cloud', currency: '' });
+    const { monitor } = await createEcommerceMonitor({
+      clientId: user._id, idempotencyKey: `r2-project-${user._id}`,
+      input: {
+        productName: 'Lamp', productUrl: 'https://uk.example.com/lamp', targetRegion: project.targetRegion, priceFieldPath: 'auto', stockFieldPath: 'auto',
+        intervalMinutes: 60, maxRuns: 5, creditBudget: 50, projectId: String(project._id),
+      },
+    });
+    expect(monitor).toMatchObject({ targetRegion: 'Cloud', currencyPending: true });
+    await cloudCheck(monitor._id, page('£20.00'));
+    const { monitor: after, observations } = await getEcommerceMonitor({ monitorId: monitor._id, clientId: user._id });
+    expect(String(after.projectId)).toBe(String(project._id));
+    expect(after).toMatchObject({ currency: 'GBP', currencySource: 'detected', currencyPending: false, currentPrice: '20.00' });
+    expect(observations[0]).toMatchObject({ status: 'observed', currency: 'GBP', detectedCurrency: 'GBP' });
+    expect((await EcommerceProject.findById(project._id).lean()).currency).toBeNull();
+  });
+});
