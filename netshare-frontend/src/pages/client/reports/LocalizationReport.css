@@ -96,3 +96,33 @@
   .rp-l10n-two { grid-template-columns: minmax(0, 1fr); }
   .rp-l10n-cmp { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ── First screen: one passport stamp per tested region ── */
+.rp-l10n-stamps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; }
+.rp-l10n-stamp {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 18px;
+  border: 2px dashed color-mix(in srgb, var(--ns-res-tone) 55%, transparent);
+  border-radius: 16px;
+  background: var(--ps-card-bg);
+}
+.rp-l10n-stamp-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.rp-l10n-stamp-code { font-size: 32px; font-weight: 800; line-height: 1; color: var(--ps-text-primary); }
+.rp-l10n-mark {
+  padding: 3px 8px;
+  border: 2px solid currentColor;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ns-res-tone);
+  transform: rotate(6deg);
+}
+.rp-l10n-stamp p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--ps-text-secondary); }
+.rp-l10n-stamp .rp-l10n-served { font-size: 14px; }
+.rp-l10n-stamp .rp-l10n-served b { font-size: 19px; color: var(--ps-text-primary); overflow-wrap: anywhere; }
+.rp-l10n-stamp.is-single { padding: 26px; }
+.rp-l10n-stamp.is-single .rp-l10n-stamp-code { font-size: 48px; }
+.rp-l10n-stamp.is-single .rp-l10n-served b { font-size: 26px; }

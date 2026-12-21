@@ -1,9 +1,29 @@
 /*
- * PerformanceReport styles (Track A, see docs/polish/OWNERSHIP.md).
+ * PerformanceReport styles (Track A). Tokens only (--ps-*).
  * Prefix every class with .rp-perf- so service styles never collide.
  */
-.rp-perf-scope {
-  margin: 0;
-  font-size: 13px;
-  color: var(--ps-text-muted);
+.rp-perf-gauges {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+/* The picture leaves room for the timeline, so both fit on one 1280x800 screen. */
+.rp-perf-sig .ns-sig-stage { --ns-sig-visual-max: clamp(230px, calc(100vh - 530px), 480px); }
+/* The findings get a full-width row, so three long ones and the gauges stay on the first screen. */
+@media (min-width: 900px) {
+  .rp-perf-sig .ns-sig-side { display: contents; }
+  .rp-perf-sig .ns-sig-grid { gap: 18px 36px; }
+  .rp-perf-sig .ns-sig-visual { grid-row: 1 / span 2; }
+  .rp-perf-sig .ns-sig-verdict,
+  .rp-perf-sig .ns-sig-side-extra { grid-column: 2; }
+  .rp-perf-sig .ns-sig-visual:has(+ .ns-sig-side > .ns-sig-verdict:only-child),
+  .rp-perf-sig .ns-sig-visual:has(+ .ns-sig-side > .ns-sig-verdict + .ns-sig-pills) { grid-row: auto; }
+  .rp-perf-sig .ns-sig-pills { grid-column: 1 / -1; }
+}
+
+@media (max-width: 480px) {
+  .rp-perf-gauges { gap: 8px; }
+  .rp-perf-gauges .ns-sig-gauge-number { font-size: 18px; }
+  .rp-perf-gauges .ns-sig-gauge-label,
+  .rp-perf-gauges .ns-sig-small { font-size: 12px; }
 }

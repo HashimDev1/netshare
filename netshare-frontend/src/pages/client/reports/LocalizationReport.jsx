@@ -1,209 +1,182 @@
-/** localization_testing task report (Track A). Matches <section data-s="l10n"> in mockup. */
+/** localization_testing task report (Track A): one stamp per tested region, everything else in the Details drawer. */
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
-import ServiceResultShell from "../../../components/client/ServiceResultShell";
 import ServiceAiInsightCard from "../../../components/client/ServiceAiInsightCard";
-import ResultVerdict from "../../../components/client/results/ResultVerdict";
 import CheckList from "../../../components/client/results/CheckList";
+import { toneStyle } from "../../../components/client/results/tones";
+import { DetailsButton, Seal } from "../../../components/client/results/signature";
 import { downloadJson } from "../monitorExport.js";
 import { ResultEvidence } from "../ResultEvidence";
-import {
-  LOCALIZATION_FOOTNOTE,
-  LOCALIZATION_TABS,
-  buildLocalizationChecks,
-  buildLocalizationVerdict,
-  extractLocalizationSignals,
-  localeMatchesRegion,
-} from "../localizationReport.js";
-import ExecutionProgress from "./shared/ExecutionProgress";
+import { LOCALIZATION_FOOTNOTE, buildLocalizationVerdict, localeMatchesRegion } from "../localizationReport.js";
+import HistoryTab from "./shared/HistoryTab";
 import ReportHeaderActions from "./shared/ReportHeaderActions";
-import { REPORT_TITLES, formatService, presentationBasics } from "./shared/reportContext";
+import { formatService, presentationBasics } from "./shared/reportContext";
+import SignatureReport from "./signature/SignatureReport";
+import {
+  STAMP_META,
+  buildLocalizationPills,
+  buildLocalizationSignatureVerdict,
+  buildRegionStamps,
+  languageName,
+  localizationChecksFor,
+  stampNote,
+} from "./signature/localizationSignature";
+import { runStatus } from "./signature/text";
+import { useSiblingTasks } from "./signature/useSiblingTasks";
 import "./LocalizationReport.css";
 
-export default function LocalizationReport({
-  data,
-  id,
-  ctx,
-  activeTab,
-  setActiveTab,
-  onReload,
-  onDownloadReport,
-}) {
-  const { task, result, verifiedExitRegion, requestedRegion, executedTimestamp, executionSourceLabel } = ctx;
-  const { ev, isDone, isFailed, regionDisplay } = presentationBasics({ ctx, data });
+const CLOUD_FOOTNOTE = "This run came from a server, not from a device in a country. Test from a country to see what visitors there receive.";
 
-  const signals = useMemo(() => extractLocalizationSignals({ evidence: ev }), [ev]);
-  const checks = useMemo(() => buildLocalizationChecks({ signals, region: regionDisplay }), [signals, regionDisplay]);
-  const verdict = useMemo(() => buildLocalizationVerdict({ checks, signals, region: regionDisplay }), [checks, signals, regionDisplay]);
+function RegionStamps({ stamps }) {
+  return (
+    <ul className="rp-l10n-stamps" aria-label="Tested regions">
+      {stamps.map((stamp) => {
+        const { mark, tone } = STAMP_META[stamp.status];
+        return (
+          <li key={stamp.id} className={`rp-l10n-stamp${stamps.length === 1 ? " is-single" : ""}`} style={toneStyle(tone)}>
+            <div className="rp-l10n-stamp-top">
+              <span className="rp-l10n-stamp-code" aria-hidden="true">{stamp.code || (stamp.country ? "—" : "CLOUD")}</span>
+              <span className="rp-l10n-mark">{mark}</span>
+            </div>
+            <p>{stamp.region}</p>
+            <p className="rp-l10n-served">Got <b>{stamp.servedName || "no stated language"}</b></p>
+            <p>{stampNote(stamp)}</p>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
-  const currentTab = activeTab === "details" ? "runs" : (LOCALIZATION_TABS.some((t) => t.id === activeTab) ? activeTab : "report");
+function LanguageSignals({ stamp }) {
+  const { contentLanguage, htmlLanguage, metaLanguage, textDirection } = stamp.signals;
+  const rows = [
+    ["HTTP Content-Language header", contentLanguage, "Not set"],
+    ["<html lang>", htmlLanguage, "Not declared"],
+    ["<meta> language", metaLanguage, "Not declared"],
+    ["Text direction", textDirection, "Not declared"],
+  ];
+  return (
+    <div>
+      <h4 className="rp-l10n-card-title">{stamp.region}</h4>
+      <div className="rp-l10n-cmp">
+        {rows.map(([label, value, missing]) => (
+          <div key={label}><span>{label}</span><strong className={value ? undefined : "is-missing"}>{value || missing}</strong></div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AlternateVersions({ stamp }) {
+  const { hreflangLocales, hreflangCount } = stamp.signals;
+  if (hreflangCount === 0) return <p className="rp-l10n-muted">The page lists no alternate language versions (hreflang), so search engines cannot offer the right one per country.</p>;
+  if (hreflangLocales.length === 0) return <p className="rp-l10n-muted">{hreflangCount} alternate versions (hreflang) were counted. Their languages were not recorded.</p>;
+  return (
+    <ul className="rp-l10n-chips" aria-label={`Alternate versions (hreflang), ${hreflangLocales.length} found`}>
+      {hreflangLocales.map((locale) => {
+        const matched = Boolean(stamp.country) && localeMatchesRegion(locale, stamp.country);
+        return (
+          <li key={locale} className={`rp-l10n-chip${matched ? " is-hi" : ""}`}>
+            {locale}{String(locale).toLowerCase() === "x-default" ? " (fallback)" : `, ${languageName(locale)}`}{matched ? ` · matches ${stamp.country}` : ""}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export default function LocalizationReport({ data, id, ctx, groupSummary, onReload, onDownloadReport }) {
+  const { task, result } = ctx;
+  const basics = presentationBasics({ ctx, data });
+  const { isDone, isFailed, regionDisplay } = basics;
+  // The group lists the other countries but not their languages, so their own results are loaded.
+  const siblings = useSiblingTasks(groupSummary, id);
+  const stamps = useMemo(() => buildRegionStamps([data, ...siblings]), [data, siblings]);
+  const own = stamps[0] || null;
+  const checks = useMemo(() => (own ? localizationChecksFor(own) : []), [own]);
+  const checkSummary = own ? buildLocalizationVerdict({ checks, signals: own.signals, region: own.region }) : null;
+
   const service = formatService(task.serviceType);
   const compareHref = `/client/submit-task?targetUrl=${encodeURIComponent(task.targetUrl || "")}&serviceType=localization_testing&multiRegion=1`;
-
-  const otherCountryRuns = Array.isArray(data?.groupComparison?.regions)
-    ? data.groupComparison.regions.filter((r) => r?.language || r?.htmlLanguage || r?.servedLanguage)
-    : [];
+  const verdict = buildLocalizationSignatureVerdict(stamps)
+    || (isFailed || isDone
+      ? { lead: "The page could not be checked", sub: task.resultSummary?.message || data?.evidence?.error || "No result was recorded for this run." }
+      : { lead: "The test is still running", sub: "The language of the page appears here when the run is finished." });
 
   return (
-    <ServiceResultShell
-      backTo="/client/tasks"
-      backLabel="My Tasks"
-      serviceTitle={service}
-      reportTitle={REPORT_TITLES.localization_testing}
-      targetTitle={task.targetUrl}
-      targetUrl={task.targetUrl}
-      statusLabel={isDone ? (verdict.tone === "good" ? "Verified" : "Needs review") : isFailed ? "Failed" : "Running"}
-      statusTone={isDone ? verdict.tone : isFailed ? "bad" : "warn"}
-      lastExecutedLabel={executedTimestamp ? "Executed" : "Submitted"}
-      lastExecutedAt={executedTimestamp ? new Date(executedTimestamp).toLocaleString() : new Date(task.createdAt).toLocaleString()}
-      region={verifiedExitRegion || requestedRegion}
-      regionLabel={verifiedExitRegion ? "Verified exit" : "Target region"}
-      sourceSummary={executionSourceLabel}
-      activeTab={currentTab}
-      onTabChange={setActiveTab}
-      tabs={LOCALIZATION_TABS}
-      headerActions={
-        <ReportHeaderActions
-          task={task}
-          id={id}
-          ctx={ctx}
-          onReload={onReload}
-          onDownloadReport={onDownloadReport}
-          extraFormats={["html", "md"]}
-          showAssistantActions={ctx.hasCompletedResult}
-          title={`${service}: ${task.targetUrl}`}
-          objective={`Analyze ${service} findings for ${task.targetUrl} from ${regionDisplay}.`}
-          askAiPrompt={`Explain the localization signals for ${task.targetUrl} from ${regionDisplay} and recommend fixes.`}
-          onExport={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
-        />
-      }
-      footnote={LOCALIZATION_FOOTNOTE}
-    >
-      {!ctx.isTerminal && currentTab === "report" && (
-        <ExecutionProgress task={task} data={data} stages={ctx.executionStages} />
-      )}
-
-      {currentTab === "report" && (
-        <div className="rp-l10n-stack">
-          <ResultVerdict
-            tone={verdict.tone}
-            grade={verdict.badge}
-            headline={verdict.headline}
-            explanation={verdict.explanation}
-            chips={[
-              verifiedExitRegion ? `Tested from ${verifiedExitRegion}` : (requestedRegion ? `Target region: ${requestedRegion}` : null),
-              signals.runs.length > 0 ? `${signals.runs.length} ${signals.runs.length === 1 ? "run" : "runs"}` : null,
-            ].filter(Boolean)}
-          />
-
-          <section className="rp-l10n-card" aria-label="Language signals">
-            <h3 className="rp-l10n-card-title">Language signals the page sent</h3>
-            <div className="rp-l10n-cmp">
-              <div>
-                <span>HTTP Content-Language header</span>
-                <strong className={!signals.contentLanguage ? "is-missing" : undefined}>
-                  {signals.contentLanguage || "Not set"}
-                </strong>
-              </div>
-              <div>
-                <span>&lt;html lang&gt;</span>
-                <strong className={!signals.htmlLanguage ? "is-missing" : undefined}>
-                  {signals.htmlLanguage || "Not declared"}
-                </strong>
-              </div>
-              <div>
-                <span>&lt;meta&gt; language</span>
-                <strong className={!signals.metaLanguage ? "is-missing" : undefined}>
-                  {signals.metaLanguage || "Not declared"}
-                </strong>
-              </div>
+    <SignatureReport
+      ctx={ctx}
+      task={task}
+      data={data}
+      className="rp-l10n-sig"
+      service="Localization"
+      status={runStatus(basics)}
+      stage={{
+        title: stamps.length > 1 ? "What each country gets" : "Which language visitors get",
+        actions: (
+          <>
+            <DetailsButton className="ps-btn-dark rp-sig-action" />
+            <ReportHeaderActions
+              task={task}
+              id={id}
+              ctx={ctx}
+              onReload={onReload}
+              onDownloadReport={onDownloadReport}
+              extraFormats={["html", "md"]}
+              showAssistantActions={ctx.hasCompletedResult}
+              title={`${service}: ${task.targetUrl}`}
+              objective={`Analyze ${service} findings for ${task.targetUrl} from ${regionDisplay}.`}
+              askAiPrompt={`Explain the localization signals for ${task.targetUrl} from ${regionDisplay} and recommend fixes.`}
+              onExport={() => downloadJson(`netshare-task-${id}.json`, { task, result, evidence: data?.evidence })}
+            />
+            <Link className="ps-btn-dark rp-sig-action ps-no-print" to={compareHref}>Test another country</Link>
+          </>
+        ),
+        visual: stamps.length > 0 ? <RegionStamps stamps={stamps} /> : null,
+        verdict: {
+          seal: checkSummary?.badge ? <Seal text={checkSummary.badge} tone={checkSummary.tone} caption="checks passed" /> : null,
+          lead: verdict.lead,
+          sub: verdict.sub,
+        },
+        pills: buildLocalizationPills(stamps),
+      }}
+      footnote={ctx.executionSource === "node" ? LOCALIZATION_FOOTNOTE : CLOUD_FOOTNOTE}
+      sections={[
+        { id: "checks", title: "Checks", content: own ? <CheckList title="Results" checks={checks} /> : null },
+        { id: "headers", title: "Language signals per region", content: stamps.length > 0 ? <div className="rp-l10n-stack">{stamps.map((stamp) => <LanguageSignals key={stamp.id} stamp={stamp} />)}</div> : null },
+        { id: "hreflang", title: "Language versions the site offers", content: own ? <AlternateVersions stamp={own} /> : null },
+        {
+          id: "evidence",
+          title: "Evidence per region",
+          content: (
+            <div className="rp-l10n-stack">
+              {(stamps.length > 0 ? stamps : [{ id, region: null, task, evidence: data?.evidence }]).map((stamp) => (
+                <div key={stamp.id}>
+                  {stamps.length > 1 && <h4 className="rp-l10n-card-title">{stamp.region}</h4>}
+                  <ResultEvidence task={stamp.task} evidence={stamp.evidence} />
+                </div>
+              ))}
             </div>
-
-            {signals.hreflangLocales.length > 0 && (
-              <>
-                <p className="rp-l10n-muted" style={{ marginTop: 14 }}>
-                  Alternate versions (hreflang), {signals.hreflangLocales.length} found:
-                </p>
-                <ul className="rp-l10n-chips">
-                  {signals.hreflangLocales.map((locale) => {
-                    const matched = localeMatchesRegion(locale, regionDisplay);
-                    return (
-                      <li key={locale} className={`rp-l10n-chip${matched ? " is-hi" : ""}`}>
-                        {locale}{matched ? ` · matches ${regionDisplay}` : ""}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </>
-            )}
-          </section>
-
-          <div className="rp-l10n-two">
-            <section className="rp-l10n-card" aria-label="Localization checks">
-              <CheckList title="Checks" checks={checks} />
-            </section>
-
-            <div style={{ display: "grid", gap: 16 }}>
-              <section className="rp-l10n-card" aria-label="Same page, other countries">
-                <h3 className="rp-l10n-card-title">Same page, other countries</h3>
-                {otherCountryRuns.length > 0 ? (
-                  <div style={{ overflowX: "auto" }}>
-                    <table className="ev-table">
-                      <thead>
-                        <tr><th>Country</th><th>Served</th><th>Match</th></tr>
-                      </thead>
-                      <tbody>
-                        {otherCountryRuns.map((row, idx) => {
-                          const served = row.servedLanguage || row.htmlLanguage || row.language || "Not declared";
-                          const ok = localeMatchesRegion(served, row.displayRegion || row.region);
-                          return (
-                            <tr key={row.taskId || idx}>
-                              <td>{row.displayRegion || row.region || "Unknown"}</td>
-                              <td>{served}</td>
-                              <td>{ok ? "Yes" : "No"}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <>
-                    <p className="rp-l10n-muted" style={{ marginBottom: 12 }}>
-                      No earlier runs from other countries were included in this response.
-                    </p>
-                    <Link className="ps-btn-dark" to={compareHref}>Compare another country</Link>
-                  </>
-                )}
-              </section>
-
-              <section className="rp-l10n-card">
-                <ServiceAiInsightCard
-                  compact
-                  title="AI summary"
-                  serviceType={String(task.serviceType || "").toUpperCase()}
-                  targetId={id}
-                  targetLabel={task.targetUrl}
-                  enabled={ctx.hasCompletedResult}
-                  disabledMessage={ctx.insightDisabledMessage}
-                />
-              </section>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {currentTab === "runs" && (
-        <div className="rp-l10n-stack">
-          <ResultEvidence task={task} evidence={data?.evidence} hideSummaryStrip />
-        </div>
-      )}
-
-      {currentTab === "evidence" && (
-        <div className="rp-l10n-stack">
-          <ResultEvidence task={task} evidence={data?.evidence} />
-        </div>
-      )}
-    </ServiceResultShell>
+          ),
+        },
+        { id: "execution", title: "Execution details", content: <HistoryTab task={task} result={result} data={data} /> },
+        {
+          id: "ai",
+          title: "AI insight",
+          content: (
+            <ServiceAiInsightCard
+              compact
+              title="AI summary"
+              serviceType={String(task.serviceType || "").toUpperCase()}
+              targetId={id}
+              targetLabel={task.targetUrl}
+              enabled={ctx.hasCompletedResult}
+              disabledMessage={ctx.insightDisabledMessage}
+            />
+          ),
+        },
+      ]}
+    />
   );
 }

@@ -89,3 +89,70 @@
   .rp-a11y-two { grid-template-columns: minmax(0, 1fr); }
   .rp-a11y-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ── First screen: page outline with pins, numbered issues ── */
+.rp-a11y-sig .ns-sig-seal strong { font-size: 27px; }
+.rp-a11y-outline { display: grid; grid-template-rows: auto auto 1fr auto; gap: 8px; min-height: 300px; padding: 12px; box-sizing: border-box; }
+.rp-a11y-area {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 1px dashed color-mix(in srgb, var(--ps-text-muted) 50%, transparent);
+  border-radius: 8px;
+  box-sizing: border-box;
+  font-size: 12.5px;
+  color: var(--ps-text-muted);
+}
+.rp-a11y-area.is-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; gap: 10px; padding-block: 12px; }
+.rp-a11y-area.is-main > .rp-a11y-area { grid-column: 1 / -1; }
+.rp-a11y-line { grid-column: 1 / -1; height: 7px; border-radius: 4px; background: color-mix(in srgb, var(--ps-text-muted) 22%, transparent); }
+.rp-a11y-pins { display: flex; gap: 6px; }
+.rp-a11y-shot { position: relative; }
+.rp-a11y-shot > .rp-a11y-pins { position: absolute; left: 50%; }
+.rp-a11y-pin,
+.rp-a11y-issues b {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ns-res-tone);
+  color: var(--ps-canvas);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+}
+.rp-a11y-pin { cursor: pointer; box-shadow: 0 0 0 4px var(--ns-res-tone-soft); }
+.rp-a11y-issues { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.rp-a11y-issues button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--ps-text-primary);
+  font: inherit;
+  font-size: 14.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.rp-a11y-issues button:hover { background: var(--ps-surface-card-hover); }
+.rp-a11y-issues small { display: block; margin-top: 1px; font-size: 12.5px; color: var(--ps-text-muted); }
+:is(.rp-a11y-pin, .rp-a11y-issues button):focus-visible { outline: 2px solid var(--ps-cyan); outline-offset: 2px; }
+.rp-a11y-finding + .rp-a11y-finding { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--ps-border-subtle); }
+.rp-a11y-finding h4 { margin: 0; font-size: 14.5px; color: var(--ps-text-primary); }
+.rp-a11y-finding p { margin: 6px 0 0; }
+.rp-a11y-finding pre { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rp-a11y-elements { display: grid; gap: 8px; margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
+.rp-a11y-elements code { font-size: 12px; }
