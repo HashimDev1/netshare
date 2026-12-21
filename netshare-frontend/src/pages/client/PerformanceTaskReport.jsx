@@ -1,9 +1,10 @@
 /**
- * Performance report body for serviceType === "performance_testing"
- * (rendered inside ServiceResultShell by PerformanceReport and ResultsDemo).
+ * Performance report body for serviceType === "performance_testing".
+ * PerformanceReport shows its parts in the Details drawer; ResultsDemo shows them as tabs.
  *
  * Props:
- *   activeTab     'report' | 'details' | 'history' | 'evidence' (also accepts legacy 'measurements')
+ *   activeTab     drawer parts: 'issues' | 'details' | 'comparison' | 'history' | 'evidence'
+ *                 'report' is the all-in-one overview of ResultsDemo (legacy 'measurements' = 'details')
  *   mode          optional controlled mode ('both' | 'dev' | 'lab' | 'net')
  *   onModeChange  optional mode setter
  *   data          the GET /tasks/:id response
@@ -163,11 +164,195 @@ function GradeRulesPopover() {
   );
 }
 
-// ── Report tab ─────────────────────────────────────────────────────────────────
+// ── Parts shared by the overview and the drawer ────────────────────────────────
+
+function ModeRow({ modes, mode, onModeChange }) {
+  if (modes.length < 2) return null;
+  return (
+    <div className="rp-perf-mode-row">
+      <span className="rp-perf-mode-label">Test type:</span>
+      <ModeSwitch options={modes} value={mode} onChange={onModeChange} label="Test type" />
+    </div>
+  );
+}
+
+/** Lab vs real device table, or the key numbers of a single test type, with the frames and timing phases. */
+function MeasuredValues({ ctx, mode }) {
+  const { task, metrics, executions, httpStatus, pageLoad, cloudPerformance, exitCountry } = ctx;
+  const isBrowserMode = mode !== "net";
+  const recorded = Number.isInteger(metrics.recordedExecutions) ? metrics.recordedExecutions : 0;
+  const { timings, measuredCount } = derivePerformanceTimings(metrics);
+  const netTimingSegs = mode === "net" && measuredCount >= 2 ? timingSegmentsFrom(timings) : [];
+  const summaryTimingOnly = mode === "net" && recorded > 0 && netTimingSegs.length < 2;
+  const labVsDevRows = mode === "both" ? buildLabVsDeviceRows({ pageLoad, cloudPerformance }) : [];
+  const kpiItems = mode === "net"
+    ? buildNetworkKpiItems({ metrics, httpStatus, executions, summaryTimingOnly })
+    : (mode === "dev" || mode === "lab")
+      ? buildBrowserKpiList(mode, pageLoad, cloudPerformance)
+      : [];
+  const filmstrip = isBrowserMode ? buildFilmstripFrames({ mode, pageLoad, cloudPerformance }) : { sourceLabel: null, frames: [] };
+  return (
+    <>
+      {mode === "both" ? (
+        <section className="ps-card rp-perf-card" aria-label="Lab vs real device">
+          <h3 className="rp-perf-h3">Lab vs real device</h3>
+          <p className="rp-perf-sub">Google&apos;s thresholds: green is good, amber needs improvement, red is poor.</p>
+          <div className="rp-perf-scroll">
+            <table className="rp-perf-table">
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th>Lab (cloud)</th>
+                  <th>Real device{exitCountry ? `, ${exitCountry}` : ""}</th>
+                  <th>Good is under</th>
+                </tr>
+              </thead>
+              <tbody>
+                {labVsDevRows.map((row) => (
+                  <tr key={row.id}>
+                    <td>{row.label}</td>
+                    <td className={row.labTone !== "neutral" ? `rp-perf-tone-${row.labTone}` : "rp-perf-muted"}>
+                      {row.labDisplay}
+                    </td>
+                    <td className={row.labOnly ? "rp-perf-muted" : (row.devTone !== "neutral" ? `rp-perf-tone-${row.devTone}` : "rp-perf-muted")}>
+                      {row.devDisplay}
+                      {row.devApprox && <span className="rp-perf-tag">approx.</span>}
+                    </td>
+                    <td>{row.goodText}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : (
+        <KpiRow items={kpiItems} label="Key performance results" />
+      )}
+
+      {isBrowserMode && filmstrip.frames.length > 0 && (
+        <section className="ps-card rp-perf-card" aria-label="How the page loaded">
+          <h3 className="rp-perf-h3">
+            How the page loaded
+            {filmstrip.sourceLabel && <span className="rp-perf-tag">{filmstrip.sourceLabel}</span>}
+          </h3>
+          <div className="rp-perf-film">
+            {filmstrip.frames.map((frame) => (
+              <figure key={frame.key} className="rp-perf-frame">
+                <div className="rp-perf-frame-box">
+                  <FilmstripImage taskId={task?._id} frame={frame} />
+                </div>
+                <figcaption>{frame.label}</figcaption>
+              </figure>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {mode === "net" && netTimingSegs.length >= 2 && (
+        <section className="ps-card rp-perf-card" aria-label="Where the time went">
+          <StackedBar
+            segments={netTimingSegs}
+            title="Where the time went"
+            formatValue={(v) => formatMs(v)}
+            totalLabel="Measured"
+          />
+        </section>
+      )}
+    </>
+  );
+}
+
+function TopIssues({ data, ctx, mode }) {
+  const { task, metrics, executions, httpStatus, requestedRegion, cloudPerformance, pageLoadAnalysis } = ctx;
+  const issues = buildPerformanceIssues({
+    mode,
+    cloudPerformance,
+    pageLoadAnalysis,
+    metrics,
+    httpStatus,
+    executions,
+    performanceAnalysis: data?.performanceAnalysis,
+  });
+  return (
+    <section className="ps-card rp-perf-card" aria-label="Top issues">
+      <IssueList
+        issues={issues}
+        title="Top issues"
+        emptyText="No problems found"
+      />
+      <div className="rp-perf-actions">
+        {mode === "net" && (
+          <Link className="ps-btn-dark" to={submitLink(task, requestedRegion, "&performanceProfile=pageload")}>
+            Run page load
+          </Link>
+        )}
+        <Link className="ps-btn-dark" to={submitLink(task, requestedRegion)}>Run again</Link>
+        <Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>Compare regions</Link>
+        <Link
+          className="ps-btn-dark"
+          to={`/client/uptime-monitors/new?targetUrl=${encodeURIComponent(task?.targetUrl || "")}${requestedRegion ? `&targetRegion=${encodeURIComponent(requestedRegion)}` : ""}`}
+        >
+          Monitor uptime
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+function PageSize({ ctx, mode }) {
+  const { pageLoad, cloudPerformance } = ctx;
+  const resources = mode === "net" ? { segments: [] } : buildResourceSegments({ mode, pageLoad, cloudPerformance });
+  if (!resources.segments.length) return null;
+  return (
+    <section className="ps-card rp-perf-card" aria-label="Page size breakdown">
+      <StackedBar
+        segments={resources.segments}
+        title={`Page size${resources.totalRequests != null ? ` · ${resources.totalRequests} requests` : ""}`}
+        formatValue={(v) => formatBytes(v)}
+        totalLabel="Total"
+      />
+    </section>
+  );
+}
+
+// ── Drawer parts that have no tab of their own ─────────────────────────────────
+
+function IssuesPart({ data, ctx, mode, modes, onModeChange }) {
+  return (
+    <div className="rp-perf-tab">
+      <ModeRow modes={modes} mode={mode} onModeChange={onModeChange} />
+      <TopIssues data={data} ctx={ctx} mode={mode} />
+      {mode === "net" && (
+        <details className="ns-report-advanced">
+          <summary>How the server grade works</summary>
+          <ul className="rp-perf-rules">{GRADE_RULES.map((rule) => <li key={rule}>{rule}</li>)}</ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function ComparisonPart({ ctx, mode, modes, onModeChange }) {
+  const sources = [
+    mode === "both" || mode === "dev" ? buildDeviceChip(ctx.pageLoad, ctx.exitCountry) : null,
+    mode === "both" || mode === "lab" ? buildLabChip(ctx.cloudPerformance) : null,
+  ].filter(Boolean);
+  return (
+    <div className="rp-perf-tab">
+      <ModeRow modes={modes} mode={mode} onModeChange={onModeChange} />
+      <MeasuredValues ctx={ctx} mode={mode} />
+      <PageSize ctx={ctx} mode={mode} />
+      {sources.length > 0 && <p className="rp-perf-muted">{sources.join(". ")}.</p>}
+    </div>
+  );
+}
+
+// ── Overview (ResultsDemo) ─────────────────────────────────────────────────────
 
 function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
-  const { task, metrics, executions, httpStatus, requestedRegion, pageLoad, cloudPerformance, pageLoadAnalysis, exitCountry } = ctx;
+  const { task, metrics, executions, httpStatus, pageLoad, cloudPerformance, pageLoadAnalysis, exitCountry } = ctx;
   const isBrowserMode = mode === "both" || mode === "dev" || mode === "lab";
+  const hasPageSize = isBrowserMode && buildResourceSegments({ mode, pageLoad, cloudPerformance }).segments.length > 0;
   const executedAt = fmtDateTime(data?.timeline?.executionCompletedAt || data?.result?.completedAt || cloudPerformance?.fetchTime);
   const recorded = Number.isInteger(metrics.recordedExecutions) ? metrics.recordedExecutions : 0;
 
@@ -208,41 +393,13 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
     ].filter(Boolean);
   }
 
-  const { timings, measuredCount } = derivePerformanceTimings(metrics);
-  const netTimingSegs = mode === "net" && measuredCount >= 2 ? timingSegmentsFrom(timings) : [];
-  const summaryTimingOnly = mode === "net" && recorded > 0 && netTimingSegs.length < 2;
-
-  const labVsDevRows = mode === "both" ? buildLabVsDeviceRows({ pageLoad, cloudPerformance }) : [];
-  const kpiItems = mode === "net"
-    ? buildNetworkKpiItems({ metrics, httpStatus, executions, summaryTimingOnly })
-    : (mode === "dev" || mode === "lab")
-      ? buildBrowserKpiList(mode, pageLoad, cloudPerformance)
-      : [];
-
-  const filmstrip = isBrowserMode ? buildFilmstripFrames({ mode, pageLoad, cloudPerformance }) : { sourceLabel: null, frames: [] };
-  const resources = isBrowserMode ? buildResourceSegments({ mode, pageLoad, cloudPerformance }) : { segments: [], totalBytes: null, totalRequests: null };
-  const issues = buildPerformanceIssues({
-    mode,
-    cloudPerformance,
-    pageLoadAnalysis,
-    metrics,
-    httpStatus,
-    executions,
-    performanceAnalysis: data?.performanceAnalysis,
-  });
-
   const networkBars = buildRealNetworkBars(data?.groupComparison);
   const showAiInsight = Boolean(aiInsight) && (isBrowserMode || recorded > 0);
-  const hasRightRail = (isBrowserMode && resources.segments.length > 0) || (networkBars && networkBars.length >= 2) || showAiInsight;
+  const hasRightRail = hasPageSize || (networkBars && networkBars.length >= 2) || showAiInsight;
 
   return (
     <div className="rp-perf-tab">
-      {modes.length >= 2 && (
-        <div className="rp-perf-mode-row">
-          <span className="rp-perf-mode-label">Test type:</span>
-          <ModeSwitch options={modes} value={mode} onChange={onModeChange} label="Test type" />
-        </div>
-      )}
+      <ModeRow modes={modes} mode={mode} onModeChange={onModeChange} />
 
       <ResultVerdict
         tone={verdictTone}
@@ -254,108 +411,14 @@ function ReportTab({ data, ctx, mode, modes, onModeChange, aiInsight }) {
         {mode === "net" && <GradeRulesPopover />}
       </ResultVerdict>
 
-      {mode === "both" ? (
-        <section className="ps-card rp-perf-card" aria-label="Lab vs real device">
-          <h3 className="rp-perf-h3">Lab vs real device</h3>
-          <p className="rp-perf-sub">Google&apos;s thresholds: green is good, amber needs improvement, red is poor.</p>
-          <div className="rp-perf-scroll">
-            <table className="rp-perf-table">
-              <thead>
-                <tr>
-                  <th>Metric</th>
-                  <th>Lab (cloud)</th>
-                  <th>Real device{exitCountry ? `, ${exitCountry}` : ""}</th>
-                  <th>Good is under</th>
-                </tr>
-              </thead>
-              <tbody>
-                {labVsDevRows.map((row) => (
-                  <tr key={row.id}>
-                    <td>{row.label}</td>
-                    <td className={row.labTone !== "neutral" ? `rp-perf-tone-${row.labTone}` : "rp-perf-muted"}>
-                      {row.labDisplay}
-                    </td>
-                    <td className={row.labOnly ? "rp-perf-muted" : (row.devTone !== "neutral" ? `rp-perf-tone-${row.devTone}` : "rp-perf-muted")}>
-                      {row.devDisplay}
-                      {row.devApprox && <span className="rp-perf-tag">approx.</span>}
-                    </td>
-                    <td>{row.goodUnder}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : (
-        <KpiRow items={kpiItems} label="Key performance results" />
-      )}
-
-      {isBrowserMode && filmstrip.frames.length > 0 && (
-        <section className="ps-card rp-perf-card" aria-label="How the page loaded">
-          <h3 className="rp-perf-h3">
-            How the page loaded
-            {filmstrip.sourceLabel && <span className="rp-perf-tag">{filmstrip.sourceLabel}</span>}
-          </h3>
-          <div className="rp-perf-film">
-            {filmstrip.frames.map((frame) => (
-              <figure key={frame.key} className="rp-perf-frame">
-                <div className="rp-perf-frame-box">
-                  <FilmstripImage taskId={task?._id} frame={frame} />
-                </div>
-                <figcaption>{frame.label}</figcaption>
-              </figure>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {mode === "net" && netTimingSegs.length >= 2 && (
-        <section className="ps-card rp-perf-card" aria-label="Where the time went">
-          <StackedBar
-            segments={netTimingSegs}
-            title="Where the time went"
-            formatValue={(v) => formatMs(v)}
-            totalLabel="Measured"
-          />
-        </section>
-      )}
+      <MeasuredValues ctx={ctx} mode={mode} />
 
       <div className={hasRightRail ? "rp-perf-two" : "rp-perf-stack"}>
-        <section className="ps-card rp-perf-card" aria-label="Top issues">
-          <IssueList
-            issues={issues}
-            title="Top issues"
-            emptyText="No problems found"
-          />
-          <div className="rp-perf-actions">
-            {mode === "net" && (
-              <Link className="ps-btn-dark" to={submitLink(task, requestedRegion, "&performanceProfile=pageload")}>
-                Run page load
-              </Link>
-            )}
-            <Link className="ps-btn-dark" to={submitLink(task, requestedRegion)}>Run again</Link>
-            <Link className="ps-btn-dark" to={submitLink(task, null, "&multiRegion=1")}>Compare regions</Link>
-            <Link
-              className="ps-btn-dark"
-              to={`/client/uptime-monitors/new?targetUrl=${encodeURIComponent(task?.targetUrl || "")}${requestedRegion ? `&targetRegion=${encodeURIComponent(requestedRegion)}` : ""}`}
-            >
-              Monitor uptime
-            </Link>
-          </div>
-        </section>
+        <TopIssues data={data} ctx={ctx} mode={mode} />
 
         {hasRightRail && (
           <div className="rp-perf-stack">
-            {isBrowserMode && resources.segments.length > 0 && (
-              <section className="ps-card rp-perf-card" aria-label="Page size breakdown">
-                <StackedBar
-                  segments={resources.segments}
-                  title={`Page size${resources.totalRequests != null ? ` · ${resources.totalRequests} requests` : ""}`}
-                  formatValue={(v) => formatBytes(v)}
-                  totalLabel="Total"
-                />
-              </section>
-            )}
+            <PageSize ctx={ctx} mode={mode} />
 
             {networkBars && networkBars.length >= 2 && (
               <section className="ps-card rp-perf-card" aria-label="From real networks">
@@ -387,7 +450,7 @@ const buildBrowserKpiList = (mode, pageLoad, cloudPerformance) =>
 
 // ── Details tab ────────────────────────────────────────────────────────────────
 
-function DetailsTab({ ctx, mode }) {
+function DetailsTab({ ctx, mode, modes = [], onModeChange = null }) {
   const { task, metrics, executions, requestedRegion, pageLoad, cloudPerformance } = ctx;
   const waterfall = buildWaterfallRows({ mode, pageLoad, cloudPerformance });
   const { timings, measuredCount, rawTtfbMeasured } = derivePerformanceTimings(metrics);
@@ -396,12 +459,13 @@ function DetailsTab({ ctx, mode }) {
 
   return (
     <div className="rp-perf-tab">
+      {onModeChange && <ModeRow modes={modes} mode={mode} onModeChange={onModeChange} />}
       {waterfall.rows.length > 0 ? (
         <>
           {waterfall.maxEndMs > 0 && (
             <section className="ps-card rp-perf-card" aria-label="Request waterfall">
               <div className="rp-perf-card-head">
-                <h3 className="rp-perf-h3">Waterfall {waterfall.sourceLabel && <span className="rp-perf-tag">{waterfall.sourceLabel}</span>}</h3>
+                <h3 className="rp-perf-h3">Waterfall <span className="rp-perf-tag">{waterfall.source === "dev" ? "Real device" : "Lab"}</span></h3>
                 <span className="rp-perf-muted">0 ms → {formatMs(waterfall.maxEndMs)}</span>
               </div>
               <div className="rp-perf-wf">
@@ -667,6 +731,8 @@ function EvidenceTab({ data, ctx, mode }) {
     ["Completed", fmtDateTime(timeline.executionCompletedAt || cloudPerformance?.fetchTime) || "Not completed"],
   ];
 
+  if (["failed", "cancelled"].includes(task.status) && task.resultSummary?.message) rows.push(["What happened", task.resultSummary.message]);
+
   const methodNotes = [
     executionSource === "node"
       ? `Executed from an Android device${requestedRegion ? ` (${requestedRegion})` : ""}.`
@@ -762,7 +828,9 @@ export default function PerformanceTaskReport({
   };
   const tab = activeTab === "measurements" ? "details" : activeTab;
 
-  if (tab === "details") return <DetailsTab ctx={ctx} mode={mode} />;
+  if (tab === "issues") return <IssuesPart data={data} ctx={ctx} mode={mode} modes={modes} onModeChange={handleModeChange} />;
+  if (tab === "comparison") return <ComparisonPart ctx={ctx} mode={mode} modes={modes} onModeChange={handleModeChange} />;
+  if (tab === "details") return <DetailsTab ctx={ctx} mode={mode} modes={modes} onModeChange={onModeChange ? handleModeChange : null} />;
   if (tab === "history") return <HistoryTab data={data} ctx={ctx} />;
   if (tab === "evidence") return <EvidenceTab data={data} ctx={ctx} mode={mode} />;
   return <ReportTab data={data} ctx={ctx} mode={mode} modes={modes} onModeChange={handleModeChange} aiInsight={aiInsight} />;

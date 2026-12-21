@@ -1,0 +1,47 @@
+/* Shared frame of the signature task reports (round 3, track A). Tokens only (--ps-*). Class prefix: rp-sig-. */
+.rp-sig {
+  width: 100%;
+  max-width: 1200px;
+  margin-inline: auto;
+  min-width: 0;
+}
+.rp-sig-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--ps-text-secondary);
+  text-decoration: none;
+}
+.rp-sig-open:hover { color: var(--ps-text-primary); text-decoration: underline; }
+/* The title stays on one line; the actions move next to it only when there is room. */
+.rp-sig .ns-sig-head-text { flex-basis: min(100%, 27rem); }
+.rp-sig .rp-sig-action { height: 32px; font-size: 12px; }
+/* Details, the shared action row and extra links wrap as one row. The shared row sets display inline. */
+.rp-sig .ns-report-actions-inline { display: contents !important; }
+.rp-sig-wide { margin-top: 20px; }
+.rp-sig-footnote { margin-top: 14px; }
+
+/* ── Details drawer ──
+   Each section keeps its own height and the panel scrolls. The shared rows shrink to the panel height instead
+   (docs/polish/round3/REQUESTS-track-a.md); remove this rule when the shared file has it. */
+.rp-sig .ns-sig-drawer-body { grid-auto-rows: max-content; }
+
+/* The drawer section is already a card, so existing report blocks lose their own frame, and the panel is narrow on
+   every screen, so their two-column rows become one column. */
+.rp-sig .ns-sig-drawer-card :is(.ps-card, .rp-perf-card, .rp-fetch-card, .rp-a11y-card, .rp-l10n-card, .rp-bpi-card, .ev-panel) {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.rp-sig .ns-sig-drawer-card :is(.rp-perf-tab, .rp-fetch-stack, .rp-a11y-stack, .rp-l10n-stack, .rp-bpi-stack) { grid-template-columns: minmax(0, 1fr); gap: 22px; padding-top: 0; }
+.rp-sig .ns-sig-drawer-card :is(.rp-perf-two, .rp-fetch-two, .rp-a11y-two, .rp-l10n-two, .rp-bpi-two, .rp-l10n-cmp, .ns-report-cols) { grid-template-columns: minmax(0, 1fr); }
+.rp-sig .ns-sig-drawer-card :is(.ns-res-kpis, .rp-a11y-counts) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* A long label must not squeeze the value to one letter per line. */
+.rp-sig .ns-sig-drawer-card :is(.rp-fetch-dl, .rp-a11y-dl, .rp-bpi-dl) { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr); }
+.rp-sig .ns-sig-drawer-card :is(dt, dd) { overflow-wrap: anywhere; }
+.rp-sig .ns-sig-drawer-card .ev-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.rp-sig .ns-sig-drawer-card .ev-metrics > * { min-width: 0; padding: 12px; }
+.rp-sig .ns-sig-drawer-card .ev-metrics strong { font-size: 17px; }
