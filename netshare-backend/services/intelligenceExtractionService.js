@@ -7,6 +7,7 @@ import {
   isDomainAllowed,
   matchesExcludedPattern,
 } from './intelligenceUrlService.js';
+import { readCatalogPage } from './productCatalogService.js';
 
 const MAX_EXTRACTED_LINKS = 250;
 const MAX_PARAGRAPHS = 400;
@@ -84,6 +85,9 @@ const CHROME_CONTAINER_SELECTOR = [
   '.cookie-banner', '.cookie-consent', '.newsletter', '.social-share',
 ].join(', ');
 
+/** Links that do something for a visitor, such as filling a cart, instead of opening a page to read. */
+const ACTION_LINK = /[?&](?:add-to-cart|add_to_wishlist|add-to-compare|remove_item|action|replytocom)=|\/(?:cart|checkout|wishlist|log-?in|log-?out|sign-?in|sign-?up|register|my-account|account)(?:\/|$|\?)/i;
+
 const extractLinksFromHtmlCheerio = ($, baseUrl, options = {}) => {
   const seen = new Map();
   // Collect links inside main/article containers first, then general document body excluding header/footer chrome
@@ -95,7 +99,7 @@ const extractLinksFromHtmlCheerio = ($, baseUrl, options = {}) => {
       const rawHref = $(el).attr('href');
       const canon = canonicalizeUrl(rawHref, baseUrl);
       if (!canon || seen.has(canon)) return;
-      if (matchesExcludedPattern(canon, options.excludedPatterns)) return;
+      if (ACTION_LINK.test(canon) || matchesExcludedPattern(canon, options.excludedPatterns)) return;
       const label = collapse($(el).text()) || collapse($(el).attr('title')) || collapse($(el).attr('aria-label')) || canon;
       const category = categorizeDiscoveredLink(canon, label, {
         seedDomain: options.seedDomain,
@@ -222,6 +226,14 @@ export const extractHtmlDocument = (rawHtml, finalUrl, options = {}) => {
       url: cardUrl,
     });
   });
+
+  // Shops print their category pages in many ways. A price next to a product link is what they share.
+  for (const product of readCatalogPage({ html, url: finalUrl || 'https://unknown.invalid/' }).products) {
+    if (ldProducts.length >= 60) break;
+    const productUrl = canonicalizeUrl(product.url, finalUrl) || product.url;
+    if (ldProducts.some((record) => record.url === productUrl || String(record.name).toLowerCase() === product.name.toLowerCase())) continue;
+    ldProducts.push({ source: 'html-product-card', name: product.name, price: product.price, currency: product.currency, availability: product.inStock === false ? 'OutOfStock' : product.inStock ? 'InStock' : null, url: productUrl });
+  }
 
   const mainCandidate = $('main').first();
   const singleArticle = $('article').length === 1 ? $('article').first() : null;

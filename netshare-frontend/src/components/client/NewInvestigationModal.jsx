@@ -617,11 +617,11 @@ export default function NewInvestigationModal({
                     />
                   </div>
                   <div className="ns-modal-field">
-                    <label>Crawl Depth (0–3)</label>
+                    <label>Crawl Depth (0–10)</label>
                     <input
                       type="number"
                       min={0}
-                      max={3}
+                      max={10}
                       className="ns-ai-input"
                       value={form.crawlDepth}
                       onChange={(e) => setForm((p) => ({ ...p, crawlDepth: e.target.value }))}

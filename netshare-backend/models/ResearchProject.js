@@ -196,6 +196,12 @@ const researchProjectSchema = new mongoose.Schema(
       default: 'general',
       index: true,
     },
+    // Website data has its own simple page and is left out of the research project list.
+    purpose: {
+      type: String,
+      enum: ['research', 'website_data'],
+      default: 'research',
+    },
     lastActivityAt: {
       type: Date,
       default: Date.now,
