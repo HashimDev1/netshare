@@ -333,8 +333,10 @@ const numberChange = (hunk) => {
 
 const kindOf = (hunk) => {
   if (hunk.type === 'modified') {
-    const delta = isPriceLine(hunk.after) || isPriceLine(hunk.before) ? priceDeltaOf(hunk.before, hunk.after) : null;
-    if (delta) return { kind: 'price_change', delta };
+    // An amount inside a sentence counts too when only the amount changed ("orders above Rs. 2,500 ship free").
+    const priceLine = isPriceLine(hunk.after) || isPriceLine(hunk.before);
+    const delta = priceLine || shape(hunk.before).join(' ') === shape(hunk.after).join(' ') ? priceDeltaOf(hunk.before, hunk.after) : null;
+    if (delta) return { kind: 'price_change', delta: priceLine ? delta : { ...delta, item: null, inSentence: clip(hunk.after, 90) } };
     if (stockState(hunk.before) !== stockState(hunk.after)) return { kind: 'stock' };
     const numbers = numberChange(hunk);
     return numbers ? { kind: 'number', numbers } : { kind: 'reworded' };
@@ -354,7 +356,7 @@ const headlineFor = (items, deltas) => {
     const [delta] = deltas;
     const sign = delta.percentChange > 0 ? '+' : '−';
     const more = deltas.length > 1 ? `, and ${plural(deltas.length - 1, 'more price change')}` : '';
-    return `${delta.item ? `${delta.item} price` : 'Price'} ${delta.direction === 'increase' ? 'raised' : 'lowered'} from ${delta.fromText} to ${delta.toText} (${sign}${Math.abs(delta.percentChange).toFixed(1)}%)${more}`;
+    return `${delta.item ? `${delta.item} price` : delta.inSentence ? 'Amount' : 'Price'} ${delta.direction === 'increase' ? 'raised' : 'lowered'} from ${delta.fromText} to ${delta.toText} (${sign}${Math.abs(delta.percentChange).toFixed(1)}%)${more}`;
   }
   if (first('price_added')) return `New price listed: ${quote(first('price_added').after)}`;
   if (first('price_removed')) return `Price no longer listed: ${quote(first('price_removed').before)}`;
@@ -378,7 +380,7 @@ const headlineFor = (items, deltas) => {
 const summaryFor = (items, deltas) => {
   const count = (kinds) => items.filter((item) => kinds.includes(item.kind)).length;
   const parts = [
-    ...deltas.slice(0, 3).map((delta) => `${delta.item || 'A price'} went from ${delta.fromText} to ${delta.toText}.`),
+    ...deltas.slice(0, 3).map((delta) => `${delta.item || (delta.inSentence ? 'An amount' : 'A price')} went from ${delta.fromText} to ${delta.toText}${delta.inSentence ? ` in ${quote(delta.inSentence)}` : ''}.`),
     ...items.filter((item) => item.kind === 'price_added').slice(0, 2).map((item) => `New price line: ${quote(item.hunk.after, 110)}.`),
     ...items.filter((item) => item.kind === 'price_removed').slice(0, 2).map((item) => `Price line removed: ${quote(item.hunk.before, 110)}.`),
     ...items.filter((item) => item.kind === 'stock' && item.hunk.after).slice(0, 2).map((item) => `The page now says ${quote(item.hunk.after, 110)}.`),

@@ -72,6 +72,13 @@ describe('edits', () => {
     expect(result.diffHunks).toHaveLength(1);
   });
 
+  it('an amount inside a sentence is a pricing change', () => {
+    expect(classifyContentChange('<p>Orders above Rs. 3,000 now ship free inside Lahore.</p>', '<p>Orders above Rs. 2,500 now ship free inside Lahore.</p>')).toMatchObject({
+      category: 'Pricing', importance: 'high', headline: 'Amount lowered from Rs. 3,000 to Rs. 2,500 (−16.7%)',
+      meaningfulSummary: 'An amount went from Rs. 3,000 to Rs. 2,500 in "Orders above Rs. 2,500 now ship free inside Lahore".',
+    });
+  });
+
   it('a counter in the text is a number change, not a wording change', () => {
     const page = (count) => `<p>${count} articles in English</p><p>Welcome</p>`;
     expect(classifyContentChange(page('7,281,803'), page('7,281,786'))).toMatchObject({
