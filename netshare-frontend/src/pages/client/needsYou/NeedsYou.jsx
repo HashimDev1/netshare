@@ -10,6 +10,7 @@ import DecisionEvidence from "./DecisionEvidence";
 import { CopyReport, RemindMenu } from "./DecisionParts";
 import { describeItem, doneNote, incidentPath, monitorPath, nameOf, shortUrl } from "./decisionView";
 import { reviewPath } from "../changeReview/changeReviewView";
+import { decisionPath } from "../priceDecision/priceDecisionView";
 import { setDecisionCount } from "./useDecisionCount";
 import "./NeedsYou.css";
 
@@ -38,7 +39,7 @@ function Detail({ item, group, now, busy, onDecide, onBack }) {
   const words = describeItem(item, now);
   const incident = item.kind === "uptime_down" && item.facts.incident;
   const change = item.kind === "content_change" && item.facts.change;
-  const [more, moreLabel] = incident ? [incidentPath(item.monitorId, incident), "Full incident"] : change ? [reviewPath(item.monitorId, change), "Full review"] : [monitorPath(item.monitorKind, item.monitorId), "Full history"];
+  const [more, moreLabel] = incident ? [incidentPath(item.monitorId, incident), "Full incident"] : change ? [reviewPath(item.monitorId, change), "Full review"] : ["price_move", "price_target"].includes(item.kind) ? [decisionPath(item.monitorId, item.kind === "price_target" ? "buy" : undefined), "Price decision"] : [monitorPath(item.monitorKind, item.monitorId), "Full history"];
   const history = item.monitorId && <Link className="ny-link" to={more}>{moreLabel}<ArrowUpRight size={14} /></Link>;
   return (
     <article className={`ny-detail is-${words.tone}`} aria-labelledby="ny-title">

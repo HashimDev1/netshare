@@ -1,0 +1,63 @@
+/*
+ * Price decision of one product (pages/client/priceDecision/*). Class prefix: pd-.
+ * Page frame and facts column come from the incident page (in-), the rest from "Needs you" (ny-).
+ */
+.pd-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; max-width: 1240px; margin-bottom: 14px; }
+.pd-top .in-back { margin: 0; }
+.pd-mode { display: inline-flex; gap: 2px; padding: 3px; border-radius: 11px; background: color-mix(in srgb, var(--ps-text-muted) 14%, transparent); }
+.pd-mode button { min-height: 34px; padding: 0 14px; border: 0; border-radius: 8px; background: none; color: var(--ps-text-secondary); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.pd-mode button[aria-pressed="true"] { background: var(--ps-card-bg); color: var(--ps-text-primary); }
+/* The top right corner holds the switch between selling and buying. */
+.pd .ny-toast { top: auto; bottom: 88px; }
+.pd .ny-tag { margin-right: 2px; }
+.pd-notice { background: color-mix(in srgb, var(--ny-tone) 14%, transparent); }
+
+.pd-price { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin: 0 !important; font-variant-numeric: tabular-nums; }
+.pd-price strong { font-size: 38px; font-weight: 700; line-height: 1.15; letter-spacing: -0.03em; }
+.pd-price span { font-size: 14.5px; font-weight: 600; color: var(--ps-text-secondary); }
+.pd-earn { margin: 8px 0 0 !important; }
+.pd-options { margin-top: 18px; border-top: 1px solid var(--ps-border-subtle); }
+.pd-options label { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 50px; padding: 6px 2px; border-bottom: 1px solid var(--ps-border-subtle); font-size: 15px; cursor: pointer; }
+.pd-options input { width: 18px; height: 18px; margin: 0; accent-color: var(--ps-text-primary); }
+.pd-options input:focus-visible { outline: 2px solid var(--ps-cyan); outline-offset: 2px; }
+.pd-options small { display: block; font-size: 13px; color: var(--ps-text-secondary); }
+.pd-options b { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.pd-pick { border-top: 1px solid var(--ps-border-subtle); }
+.pd-pick button { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 13px 2px; border: 0; border-bottom: 1px solid var(--ps-border-subtle); background: none; color: var(--ps-text-primary); font: inherit; font-size: 15px; text-align: left; cursor: pointer; font-variant-numeric: tabular-nums; }
+.pd-pick button:hover { background: color-mix(in srgb, var(--ps-text-muted) 9%, transparent); }
+.pd-pick b { font-weight: 600; }
+.pd-pick small { display: block; margin-top: 2px; font-size: 13px; color: var(--ps-text-secondary); overflow-wrap: anywhere; }
+
+.pd .ny-table { margin-top: 14px; }
+.pd .ny-table td b { white-space: nowrap; }
+.pd .ny-table .is-this th { font-weight: 700; }
+.pd .ny-table .pd-out td b, .pd .ny-table .pd-out th a { font-weight: 500; color: var(--ps-text-secondary); }
+.pd .ny-do .ny-aside { margin: 12px 0 0; font-size: 13px; }
+.pd .ny-aside a { color: var(--ps-text-primary); font-weight: 600; }
+
+.pd-side section, .pd-side form { display: grid; gap: 16px; margin: 0; padding: 0; border: 0; }
+.pd-side h2 { margin: 0; }
+.pd-side select { box-sizing: border-box; width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--ps-card-border); border-radius: 10px; background: var(--ps-card-bg); color: var(--ps-text-primary); font: inherit; font-size: 15px; }
+.pd-side select:focus-visible { outline: 2px solid var(--ps-cyan); outline-offset: 1px; }
+.pd-side input[aria-invalid="true"] { border-color: var(--ps-accent-rose); }
+.pd-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
+.pd-hint { color: var(--ps-text-secondary); }
+
+.pd-range { margin: 34px 0 0; }
+.pd-range > div { position: relative; height: 6px; margin: 0 9px; border-radius: 6px; background: color-mix(in srgb, var(--ps-text-muted) 30%, transparent); }
+.pd-range i { position: absolute; top: 50%; width: 18px; height: 18px; box-sizing: border-box; transform: translate(-50%, -50%); border: 4px solid var(--ps-card-bg); border-radius: 50%; background: var(--ps-cyan); box-shadow: 0 0 0 1px var(--ps-cyan); }
+.pd-range figcaption { display: flex; justify-content: space-between; gap: 12px; margin-top: 14px; font-size: 13.5px; color: var(--ps-text-secondary); font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1099px) {
+  .pd-side { max-width: 420px; padding-top: 28px; border-top: 1px solid var(--ps-border-subtle); }
+}
+@media (max-width: 600px) {
+  .pd-side { max-width: none; }
+  .pd-side input, .pd-side select { height: 46px; font-size: 16px; }
+  .pd-mode { width: 100%; }
+  .pd-mode button { flex: 1; min-height: 42px; padding: 0 8px; }
+  .pd .ny-table { font-size: 14px; }
+  .pd .ny-table th, .pd .ny-table td { padding-right: 8px; }
+  .pd .ny-table th small { display: block; margin: 2px 0 0; }
+}

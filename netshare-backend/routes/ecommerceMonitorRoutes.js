@@ -22,6 +22,7 @@ import {
   updateAlertRulesHandler,
   updateProjectHandler,
 } from '../controllers/ecommerceMonitorController.js';
+import { getDecision, postPrice, putPlan, putTarget } from '../controllers/priceDecisionController.js';
 
 const router = express.Router();
 router.use(protect, allowRoles('platform_client', 'both'));
@@ -44,6 +45,10 @@ router.put('/:id/alerts', updateAlertRulesHandler);
 router.put('/:id/match', reviewMatchHandler);
 router.put('/:id/pause', pauseMonitor);
 router.put('/:id/resume', resumeMonitor);
+router.get('/:id/decision', getDecision);
+router.put('/:id/decision/plan', putPlan);
+router.post('/:id/decision/price', postPrice);
+router.put('/:id/decision/target', putTarget);
 router.get('/:id', getMonitor);
 router.delete('/:id', cancelMonitor);
 

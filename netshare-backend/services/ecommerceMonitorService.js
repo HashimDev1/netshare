@@ -1428,6 +1428,7 @@ const buildEcommerceAlertEvents = ({ monitor, observation }) => {
     message,
     relatedType: 'ecommerce_monitor',
     relatedId: monitor._id,
+    link: `/client/ecommerce-monitors/${monitor._id}/decision`,
     ...(monitor.alertPreferences?.emailEnabled === false ? { skipEmail: true } : {}),
   });
   const events = [];

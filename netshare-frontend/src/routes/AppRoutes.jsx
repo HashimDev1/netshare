@@ -31,6 +31,7 @@ import UptimeMonitorDetails from "../pages/client/UptimeMonitorDetails";
 import ContentChangeMonitors from "../pages/client/ContentChangeMonitors";
 import CreateContentChangeMonitor from "../pages/client/CreateContentChangeMonitor";
 import ContentChangeMonitorDetails from "../pages/client/ContentChangeMonitorDetails";
+import PriceDecision from "../pages/client/priceDecision/PriceDecision";
 import ChangeReview from "../pages/client/changeReview/ChangeReview";
 import EcommerceMonitors from "../pages/client/EcommerceMonitors";
 import CreateEcommerceMonitor from "../pages/client/CreateEcommerceMonitor";
@@ -319,6 +320,7 @@ function AppRoutes() {
       />
 
       <Route path="/client/content-monitors/:id/review" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><ChangeReview /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ecommerce-monitors/:id/decision" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><PriceDecision /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitors /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors/new" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><CreateEcommerceMonitor /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitorDetails /></RoleRoute></ProtectedRoute>} />

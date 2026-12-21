@@ -108,18 +108,24 @@ function priceWords(item) {
   const before = money(facts.before, facts);
   const shop = seller || "This shop";
   const inStock = facts.shops.filter((s) => s.stock !== false);
+  const own = facts.shops.find((s) => s.isMine && !s.isThis);
   const mine = inStock.findIndex((s) => s.isThis);
   const best = inStock[0];
   const place = mine < 0 || inStock.length < 2 ? null
     : inStock[mine].price === best.price ? `It is now the cheapest of ${inStock.length} shops with stock.`
       : `${best.seller} is still cheaper at ${money(best.price, facts)}.`;
   const changedAgain = facts.now != null && facts.after != null && facts.now !== facts.after ? `The price is ${money(facts.now, facts)} now.` : null;
-  const tail = [changedAgain, place].filter(Boolean).join(" ");
+  // With the client's own shop among them, only the distance to their price matters.
+  const other = own && facts.shops.find((s) => s.isThis);
+  const gap = other ? own.price - other.price : 0;
+  const toOwn = !other || other.stock === false ? null : gap > 0 ? `That is ${money(gap, facts)} below your price.` : gap < 0 ? `You are still ${money(-gap, facts)} cheaper.` : "That is the same as your price.";
+  const tail = [changedAgain, toOwn || place].filter(Boolean).join(" ");
+  const choose = "Choose a new price, or keep yours. The price decision shows what each one earns you.";
   switch (facts.move) {
     case "target": return { title: `${item.name} reached your target price`, lead: `${shop} sells it for ${after}. You asked for ${money(facts.target, facts)} or less. ${tail}`, advice: "If you want to buy, check the stock and delivery cost on the shop page first." };
-    case "price_down": return { title: `${shop} dropped its price to ${after}`, lead: `${item.name} was ${before} before. ${tail}`, advice: "If you sell this product, compare it with your own price. If you buy it, this is a better price than before." };
-    case "price_up": return { title: `${shop} raised its price to ${after}`, lead: `${item.name} was ${before} before. ${tail}`, advice: "If you sell this product, you may have room to raise your price. If you buy it, look at the other shops." };
-    case "sold_out": return { title: `${shop} is sold out`, lead: `${item.name} can't be bought there right now. ${best && !best.isThis ? `The cheapest shop with stock is ${best.seller} at ${money(best.price, facts)}.` : ""}`, advice: "If you sell this product, buyers may look for it elsewhere now." };
+    case "price_down": return { title: `${shop} dropped its price to ${after}`, lead: `${item.name} was ${before} before. ${tail}`, advice: own ? (gap > 0 ? choose : "You don't need to change your price.") : "If you sell this product, compare it with your own price. If you buy it, this is a better price than before." };
+    case "price_up": return { title: `${shop} raised its price to ${after}`, lead: `${item.name} was ${before} before. ${tail}`, advice: own ? "You may have room to raise your price. The price decision shows what each one earns you." : "If you sell this product, you may have room to raise your price. If you buy it, look at the other shops." };
+    case "sold_out": return { title: `${shop} is sold out`, lead: `${item.name} can't be bought there right now. ${best && !best.isThis ? `The cheapest shop with stock is ${best.seller} at ${money(best.price, facts)}.` : ""}`, advice: own ? "Buyers may come to you now, so you may not need the lowest price." : "If you sell this product, buyers may look for it elsewhere now." };
     default: return { title: `${shop} has stock again`, lead: `${item.name} is available${after ? ` for ${after}` : ""}. ${tail}`, advice: "If you were waiting to buy, open the shop page and check it." };
   }
 }
