@@ -11,6 +11,7 @@ import {
   ReceiptText,
   ShieldAlert,
   Settings,
+  Inbox,
   LogOut,
   Menu,
   X,
@@ -29,6 +30,7 @@ import { useAuth } from "../context/authState";
 import { useCart } from "../context/cartState";
 import ThemeToggle from "../components/common/ThemeToggle";
 import axiosInstance from "../api/axiosInstance";
+import useDecisionCount from "../pages/client/needsYou/useDecisionCount";
 import NotificationBell from "../components/common/NotificationBell";
 import "./ClientLayout.css";
 
@@ -47,6 +49,7 @@ function ClientLayout({
 }) {
   const { user, logout } = useAuth();
   const { itemCount: cartItemCount } = useCart();
+  const decisionCount = useDecisionCount(!hideSidebar);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -190,6 +193,17 @@ function ClientLayout({
           >
             <LayoutDashboard size={18} />
             <span>Overview</span>
+          </NavLink>
+
+          <NavLink
+            to="/client/needs-you"
+            className={({ isActive }) =>
+              `client-nav-item ${isActive ? "active" : ""}`
+            }
+          >
+            <Inbox size={18} />
+            <span>Needs you</span>
+            {decisionCount > 0 && <span className="client-nav-count" aria-label={`${decisionCount} open`}>{decisionCount > 99 ? "99+" : decisionCount}</span>}
           </NavLink>
 
           <NavLink

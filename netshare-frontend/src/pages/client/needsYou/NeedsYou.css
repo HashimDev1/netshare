@@ -1,0 +1,144 @@
+/*
+ * "Needs you" (pages/client/needsYou/*). Class prefix: ny-.
+ * Two flush panes, like a mail app: a short list and one decision. Colours come only from --ps-* tokens,
+ * and a coloured state always comes with a word.
+ */
+.ny { --ny-tone: var(--ps-text-muted); display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); flex: 1; min-height: 0; color: var(--ps-text-primary); position: relative; }
+.ny .is-bad { --ny-tone: var(--ps-accent-rose); }
+.ny .is-warn { --ny-tone: var(--ps-amber); }
+.ny .is-good { --ny-tone: var(--ps-emerald); }
+.ny .is-info { --ny-tone: var(--ps-cyan); }
+.ny button:focus-visible, .ny a:focus-visible, .ny summary:focus-visible { outline: 2px solid var(--ps-cyan); outline-offset: 2px; }
+
+/* ── List ── */
+.ny-list { min-height: 0; overflow-y: auto; border-right: 1px solid var(--ps-border-subtle); padding: 24px 12px; box-sizing: border-box; }
+.ny-list header { padding: 0 12px 8px; }
+.ny-list h2 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.015em; }
+.ny-list header p { margin: 4px 0 0; font-size: 13px; color: var(--ps-text-secondary); font-variant-numeric: tabular-nums; }
+.ny-list h3 { margin: 18px 12px 6px; font-size: 12.5px; font-weight: 600; color: var(--ps-text-secondary); }
+.ny-list ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.ny-row { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 10px; width: 100%; padding: 11px 12px; border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ny-row:hover { background: color-mix(in srgb, var(--ps-text-muted) 9%, transparent); }
+.ny-row[aria-current] { background: color-mix(in srgb, var(--ps-text-muted) 16%, transparent); }
+.ny-row > i { display: grid; place-items: center; width: 9px; height: 9px; margin: 5px 0 0 3px; border-radius: 50%; background: var(--ny-tone); }
+.ny-row.is-done > i { width: 16px; height: 16px; margin: 2px 0 0; background: none; color: var(--ps-emerald); }
+.ny-row span { display: grid; gap: 2px; min-width: 0; }
+.ny-row b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.ny-row.is-done b { font-weight: 500; color: var(--ps-text-secondary); }
+.ny-row small { font-size: 12.5px; color: var(--ps-text-secondary); font-variant-numeric: tabular-nums; }
+.ny-error { margin: 12px; font-size: 13.5px; line-height: 1.5; }
+.ny-error button { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+
+/* ── One decision ── */
+.ny-main { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--ps-card-bg); }
+.ny-detail { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ny-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 44px clamp(24px, 5vw, 72px) 32px; }
+.ny-scroll > * { max-width: 720px; }
+.ny-back { display: none; }
+.ny-eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; font-size: 13.5px; color: var(--ps-text-secondary); overflow-wrap: anywhere; }
+.ny-eyebrow a { display: inline-flex; align-items: center; gap: 3px; color: inherit; text-decoration: none; }
+.ny-eyebrow a:hover { color: var(--ps-text-primary); text-decoration: underline; }
+.ny-tag { padding: 2px 10px; border-radius: 999px; background: color-mix(in srgb, var(--ny-tone) 18%, transparent); color: var(--ps-text-primary); font-size: 12.5px; font-weight: 650; }
+.ny-detail h1, .ny-clear h1 { margin: 14px 0 0; font-size: clamp(23px, 2.3vw, 31px); font-weight: 700; line-height: 1.22; letter-spacing: -0.024em; text-wrap: balance; overflow-wrap: anywhere; }
+.ny-lead { margin: 12px 0 0; font-size: 16px; line-height: 1.6; color: var(--ps-text-secondary); text-wrap: pretty; }
+.ny-notice { margin: 18px 0 0; padding: 12px 14px; border-radius: 10px; background: color-mix(in srgb, var(--ps-amber) 14%, transparent); font-size: 14px; line-height: 1.5; }
+.ny-do { margin-top: 34px; }
+.ny-do h2 { margin: 0 0 8px; font-size: 15px; font-weight: 700; }
+.ny-do p { margin: 0 0 8px; font-size: 15px; line-height: 1.6; }
+.ny-do ol { display: grid; gap: 8px; margin: 0; padding-left: 20px; font-size: 15px; line-height: 1.55; }
+.ny-do li::marker { color: var(--ps-text-secondary); font-variant-numeric: tabular-nums; }
+
+.ny-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px clamp(24px, 5vw, 72px); border-top: 1px solid var(--ps-border-subtle); }
+.ny-actions p { display: inline-flex; align-items: center; gap: 8px; margin: 0 6px 0 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+.ny-link { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 8px 0; color: var(--ps-text-secondary); font-size: 13.5px; font-weight: 600; text-decoration: none; }
+.ny-scroll .ny-link { display: none; }
+.ny-link:hover { color: var(--ps-text-primary); }
+.ny-remind { position: relative; }
+.ny-remind ul { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 5; min-width: 200px; margin: 0; padding: 5px; list-style: none; border: 1px solid var(--ps-card-border); border-radius: 12px; background: var(--ps-card-bg-elevated); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22); }
+.ny-remind li button { width: 100%; min-height: 40px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--ps-text-primary); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.ny-remind li button:hover { background: color-mix(in srgb, var(--ps-text-muted) 16%, transparent); }
+.ny-toast { position: absolute; z-index: 6; right: 24px; top: 20px; margin: 0; padding: 9px 14px; border-radius: 10px; background: var(--ps-text-primary); color: var(--ps-canvas); font-size: 13.5px; font-weight: 600; }
+.ny-toast:empty { display: none; }
+.ny-spin { animation: ny-spin 0.9s linear infinite; }
+
+/* ── Evidence ── */
+.ny-visit { display: flex; margin: 34px 0 0; padding: 0; list-style: none; }
+.ny-visit li { position: relative; flex: 1; min-width: 0; display: grid; justify-items: start; gap: 3px; padding-right: 12px; }
+.ny-visit li:not(:last-child)::after { content: ""; position: absolute; left: 32px; right: 8px; top: 12px; height: 2px; background: var(--ps-card-border); }
+.ny-visit .is-done:not(:last-child)::after { background: color-mix(in srgb, var(--ps-emerald) 45%, transparent); }
+.ny-visit i { display: grid; place-items: center; width: 26px; height: 26px; margin-bottom: 8px; box-sizing: border-box; border: 2px dashed var(--ps-card-border); border-radius: 50%; }
+.ny-visit .is-done i { border: 0; background: color-mix(in srgb, var(--ps-emerald) 20%, transparent); color: var(--ps-emerald); }
+.ny-visit .is-failed i { border: 0; background: var(--ps-accent-rose); color: #ffffff; }
+.ny-visit b { font-size: 13.5px; font-weight: 600; line-height: 1.35; }
+.ny-visit span { font-size: 13px; color: var(--ps-text-secondary); font-variant-numeric: tabular-nums; }
+.ny-visit .is-not_reached b { font-weight: 500; color: var(--ps-text-secondary); }
+.ny-recent { margin: 30px 0 0; }
+.ny-recent > div { display: flex; gap: 3px; height: 26px; align-items: flex-end; }
+.ny-recent i { flex: 1; max-width: 26px; height: 12px; border-radius: 3px; background: color-mix(in srgb, var(--ps-emerald) 45%, transparent); }
+.ny-recent .is-slow { height: 18px; background: var(--ps-amber); }
+.ny-recent .is-down { height: 26px; background: var(--ps-accent-rose); }
+.ny-recent figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-top: 8px; font-size: 12.5px; color: var(--ps-text-secondary); }
+.ny-recent figcaption b { font-weight: 600; color: var(--ps-text-primary); }
+.ny-price { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 30px 0 0; font-variant-numeric: tabular-nums; }
+.ny-price strong { font-size: 38px; font-weight: 700; line-height: 1.1; letter-spacing: -0.03em; }
+.ny-price del { font-size: 20px; color: var(--ps-text-secondary); }
+.ny-price span { font-size: 14px; font-weight: 600; color: var(--ps-text-secondary); }
+.ny-table { width: 100%; margin-top: 24px; border-collapse: collapse; font-size: 14.5px; font-variant-numeric: tabular-nums; }
+.ny-table th, .ny-table td { padding: 11px 12px 11px 0; border-bottom: 1px solid var(--ps-border-subtle); text-align: left; font-weight: 400; color: var(--ps-text-secondary); overflow-wrap: anywhere; }
+.ny-table thead th { padding-block: 0 8px; font-size: 12.5px; }
+.ny-table tbody th a { color: var(--ps-text-primary); font-weight: 500; text-decoration: none; }
+.ny-table tbody th a:hover { text-decoration: underline; }
+.ny-table .is-this th a { font-weight: 700; }
+.ny-table b { font-weight: 650; color: var(--ps-text-primary); }
+.ny-table small { margin-left: 8px; font-size: 12.5px; }
+.ny-aside { margin: 10px 0 0; font-size: 13px; color: var(--ps-text-secondary); }
+.ny-edits { display: grid; gap: 14px; margin-top: 26px; }
+.ny-edits > div { padding: 16px 18px; border-radius: 12px; background: var(--ps-card-bg-elevated); }
+.ny-edits small { font-size: 13px; color: var(--ps-text-secondary); }
+.ny-edits p { margin: 3px 0 0; font-size: 16px; line-height: 1.7; overflow-wrap: anywhere; }
+.ny-edits del, .ny-edits ins { padding: 1px 3px; border-radius: 4px; }
+.ny-edits del { background: color-mix(in srgb, var(--ps-accent-rose) 15%, transparent); }
+.ny-edits ins { background: color-mix(in srgb, var(--ps-emerald) 20%, transparent); text-decoration: none; font-weight: 600; }
+.ny-stops { margin: 26px 0 0; padding: 0; list-style: none; }
+.ny-stops li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 0; border-bottom: 1px solid var(--ps-border-subtle); }
+.ny-stops div { display: grid; gap: 2px; min-width: 0; }
+.ny-stops div a { font-size: 14.5px; font-weight: 600; color: var(--ps-text-primary); text-decoration: none; overflow-wrap: anywhere; }
+.ny-stops div a:hover { text-decoration: underline; }
+.ny-stops small { font-size: 13px; line-height: 1.45; color: var(--ps-text-secondary); }
+.ny-stops .ps-btn-dark { flex: none; }
+.ny-report { margin-top: 28px; font-size: 14px; }
+.ny-report summary { width: fit-content; padding: 6px 0; font-weight: 600; cursor: pointer; }
+.ny-report pre { margin: 8px 0 12px; padding: 16px 18px; border-radius: 12px; background: var(--ps-card-bg-elevated); color: var(--ps-text-secondary); font: inherit; font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ny-report small { display: block; margin-top: 8px; color: var(--ps-text-secondary); }
+
+/* ── Nothing to decide ── */
+.ny-clear { margin: auto; max-width: 420px; padding: 48px 24px; text-align: center; }
+.ny-clear i { display: inline-grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: color-mix(in srgb, var(--ps-emerald) 16%, transparent); color: var(--ps-emerald); }
+.ny-clear p { margin: 10px 0 0; font-size: 15px; line-height: 1.6; color: var(--ps-text-secondary); }
+.ny-clear div { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 20px; }
+
+@media (max-width: 899px) {
+  .ny { grid-template-columns: minmax(0, 1fr); }
+  .ny-list { border-right: 0; padding: 20px 8px; }
+  .ny:not(.has-item) .ny-row[aria-current] { background: none; }
+  .ny-actions .ny-link { display: none; }
+  .ny-scroll .ny-link { display: inline-flex; min-height: 44px; margin: 14px 0 0; }
+  .ny:not(.has-item) .ny-main:not(:has(.ny-clear)) .ny-detail, .ny.has-item .ny-list { display: none; }
+  .ny:not(.has-item) .ny-main { background: none; }
+  .ny:not(.has-item):has(.ny-detail) .ny-main { display: none; }
+  .ny:not(.has-item):has(.ny-clear) { grid-template-rows: auto 1fr; overflow-y: auto; }
+  .ny-scroll { padding: 16px 20px 28px; }
+  .ny-back { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; margin-bottom: 6px; padding: 0; border: 0; background: none; color: var(--ps-text-secondary); font: inherit; font-size: 14px; font-weight: 600; }
+  .ny-actions { padding: 12px 20px; }
+  .ny-toast { right: 20px; left: 20px; top: auto; bottom: 84px; text-align: center; }
+}
+@media (max-width: 600px) {
+  .ny-visit { display: grid; }
+  .ny-visit li { grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 0 0 14px; }
+  .ny-visit i { margin: 0; }
+  .ny-visit li:not(:last-child)::after { left: 12px; right: auto; top: 28px; width: 2px; height: calc(100% - 30px); }
+  .ny-stops li { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .ny-recent figcaption b { order: -1; width: 100%; }
+}
+@keyframes ny-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ny-spin { animation: none; } }

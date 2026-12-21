@@ -9,6 +9,7 @@ import VerifyResetOtp from "../pages/auth/VerifyResetOtp";
 import ResetPassword from "../pages/auth/ResetPassword";
 
 import ClientDashboard from "../pages/client/ClientDashboard";
+import NeedsYou from "../pages/client/needsYou/NeedsYou";
 import NetworkAvailability from "../pages/client/NetworkAvailability";
 import SubmitTask from "../pages/client/SubmitTask";
 import MyTasks from "../pages/client/MyTasks";
@@ -152,6 +153,8 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+
+      <Route path="/client/needs-you" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><NeedsYou /></RoleRoute></ProtectedRoute>} />
 
       <Route
         path="/client/intelligence"

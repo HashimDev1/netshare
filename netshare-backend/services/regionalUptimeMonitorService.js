@@ -879,7 +879,7 @@ const presentCheckError = (run, outcome) => (outcome === 'check_error'
   ? { outcomeCategory: 'check_error', availabilitySuccess: null, errorReason: describeUptimeCheckError(run.errorReason, run.failureCategory) }
   : {});
 
-const deriveRunOutcome = (run, monitor) => {
+export const deriveRunOutcome = (run, monitor) => {
   if (isUptimeCheckError(run)) return 'check_error';
   // Stored before check errors existed: "measurement failed" could hide a real failure such as a refused connection.
   if (run.httpStatus == null && ['node_unavailable', 'measurement_failed'].includes(run.outcomeCategory)) return 'target_unavailable';
