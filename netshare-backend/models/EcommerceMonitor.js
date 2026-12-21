@@ -19,6 +19,18 @@ const monitorAlertRulesSchema = new mongoose.Schema({
   cooldownMinutes: { type: Number, min: 0, max: 10080, default: 60 },
 }, { _id: false });
 
+// Set on the page of the client's own shop. Every other shop of the product is then a rival.
+const pricePlanSchema = new mongoose.Schema({
+  costMinorUnits: { type: Number, min: 0, max: Number.MAX_SAFE_INTEGER, default: null },
+  marginPercent: { type: Number, min: 0, max: 90, default: null },
+  strategy: { type: String, enum: ['match', 'beat', 'keep', null], default: null },
+  // The price the client says they set, until a check has seen it (see priceDecisionService.js).
+  expected: {
+    type: new mongoose.Schema({ priceMinorUnits: { type: Number, required: true }, setAt: { type: Date, required: true } }, { _id: false }),
+    default: null,
+  },
+}, { _id: false });
+
 const ecommerceMonitorSchema = new mongoose.Schema({
   clientId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'EcommerceProject', default: null, index: true },
@@ -83,6 +95,7 @@ const ecommerceMonitorSchema = new mongoose.Schema({
   matchReviewedByClient: { type: Boolean, default: false },
   matchEvidence: { type: mongoose.Schema.Types.Mixed, default: null },
   alertRules: { type: monitorAlertRulesSchema, default: () => ({}) },
+  pricePlan: { type: pricePlanSchema, default: undefined },
   lastAlertedAt: { type: mongoose.Schema.Types.Mixed, default: null },
   lowestObservedPriceMinorUnits: { type: Number, default: null, min: 0, max: Number.MAX_SAFE_INTEGER },
   lowestObservedAt: { type: Date, default: null },

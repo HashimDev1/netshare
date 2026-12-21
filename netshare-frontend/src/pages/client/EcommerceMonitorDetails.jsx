@@ -19,6 +19,7 @@ import {
 } from './ecommerceMonitorView';
 import { extractRealProductImage } from './trackBSignatureHelpers';
 import { LiveBar, LiveShell } from './live/LiveParts';
+import { decisionPath } from "./priceDecision/priceDecisionView";
 import PriceDashboard from './live/PriceDashboard';
 import useMonitorLive from './live/useMonitorLive';
 import { downloadCsv, downloadJson } from './monitorExport';
@@ -443,7 +444,8 @@ export default function EcommerceMonitorDetails() {
                     exportLabel="JSON"
                     leadingActions={
                       <>
-                        <button type="button" className="ps-btn-white" style={{ height: 34, fontSize: 12.5 }} onClick={exportObservationsCsv}>
+                        {monitor.currentPriceMinorUnits != null && <Link className="ps-btn-white" style={{ height: 34, fontSize: 12.5 }} to={decisionPath(monitor._id)}>Price decision</Link>}
+                        <button type="button" className="ps-btn-dark" style={{ height: 34, fontSize: 12.5 }} onClick={exportObservationsCsv}>
                           <Download size={13} /> CSV
                         </button>
                         {monitor.status === 'active' && enabled && (

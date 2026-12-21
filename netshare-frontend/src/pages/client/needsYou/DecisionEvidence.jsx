@@ -73,7 +73,7 @@ function Price({ item }) {
           <tbody>
             {facts.shops.slice(0, 6).map((shop) => (
               <tr key={shop.monitorId} className={shop.isThis ? "is-this" : undefined}>
-                <th scope="row"><Link to={monitorPath("ecommerce", shop.monitorId)}>{shop.seller}</Link></th>
+                <th scope="row"><Link to={monitorPath("ecommerce", shop.monitorId)}>{shop.seller}</Link>{shop.isMine && <small>Your shop</small>}</th>
                 <td><b>{money(shop.price, facts)}</b>{best && shop.stock !== false && shop.price > best.price && <small>+{money(shop.price - best.price, facts)}</small>}</td>
                 <td>{shop.stock === true ? "In stock" : shop.stock === false ? "Sold out" : "Not stated"}</td>
               </tr>

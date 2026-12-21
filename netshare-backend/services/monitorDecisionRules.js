@@ -192,18 +192,42 @@ const moveOf = observation => {
   return null;
 };
 
-/** Sellers of the same product, cheapest first. Delivered prices are used only when every seller states one. */
-const shopsOf = (monitor, monitors, now) => {
+/**
+ * Every shop that sells the same product, cheapest first and shops without stock or a recent price last.
+ * Delivered prices are used only when every shop with a recent price states one. `fee` is then the delivery part of `price`.
+ */
+export const productShops = (monitor, monitors, now) => {
   const siblings = monitors.filter(other => String(other.projectId || '') === String(monitor.projectId || '')).sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt));
   const group = buildPriceComparisonGroups(siblings, { excludeStale: true, now: new Date(now) }).find(entry => entry.listings.some(listing => listing.monitorId === String(monitor._id)));
-  const listings = (group?.listings || []).filter(listing => listing.match.status !== 'different' && !listing.isStale && listing.listedPriceMinorUnits != null);
-  const delivered = listings.length > 0 && listings.every(listing => listing.deliveredPriceMinorUnits != null);
-  const shops = listings.map(listing => ({
-    monitorId: listing.monitorId, seller: listing.seller, url: listing.productUrl, stock: listing.stockAvailable,
-    price: delivered ? listing.deliveredPriceMinorUnits : listing.listedPriceMinorUnits, isThis: listing.monitorId === String(monitor._id),
-  }));
-  const rank = shop => (shop.stock === false ? 1 : 0);
-  return { delivered, shops: shops.sort((a, b) => rank(a) - rank(b) || a.price - b.price) };
+  const isThis = listing => listing.monitorId === String(monitor._id);
+  const newest = new Map();
+  // A page can be watched twice, for example after a monitor has ended. Its newest price counts.
+  const age = listing => (isThis(listing) ? Infinity : timeOf(listing.lastObservedAt) || 0);
+  for (const listing of (group?.listings || []).filter(entry => entry.match.status !== 'different')) {
+    const known = newest.get(byAddress(listing.productUrl));
+    if (!known || age(listing) > age(known)) newest.set(byAddress(listing.productUrl), listing);
+  }
+  const listings = [...newest.values()];
+  const recent = listings.filter(listing => !listing.isStale && listing.listedPriceMinorUnits != null);
+  const delivered = recent.length > 0 && recent.every(listing => listing.deliveredPriceMinorUnits != null);
+  const shops = listings.map(listing => {
+    const fee = delivered ? listing.shippingMinorUnits || 0 : 0;
+    return {
+      monitorId: listing.monitorId, seller: listing.seller, url: listing.productUrl, stock: listing.stockAvailable, fee,
+      price: listing.listedPriceMinorUnits == null ? null : listing.listedPriceMinorUnits + fee, recent: recent.includes(listing), isThis: isThis(listing),
+    };
+  });
+  const rank = shop => (!shop.recent ? 2 : shop.stock === false ? 1 : 0);
+  return { delivered, shops: shops.sort((a, b) => rank(a) - rank(b) || (a.price ?? 0) - (b.price ?? 0)) };
+};
+
+const shopsOf = (monitor, monitors, now) => {
+  const mine = new Set(monitors.filter(other => other.pricePlan).map(other => byAddress(other.productUrl)));
+  const { delivered, shops } = productShops(monitor, monitors, now);
+  return {
+    delivered,
+    shops: shops.filter(shop => shop.recent).map(({ fee, recent, ...shop }) => ({ ...shop, isMine: mine.has(byAddress(shop.url)) })),
+  };
 };
 
 const priceItems = (entries, now) => {
@@ -217,6 +241,8 @@ const priceItems = (entries, now) => {
     if (broken) return [{ ...broken, seller }];
     if (!found) return [];
     const move = moveOf(found);
+    // The client changes the price of their own shop themselves, so that is no news.
+    if (monitor.pricePlan && move !== 'sold_out' && move !== 'back_in_stock') return [];
     const topic = topicOf('ecommerce', monitor, 'move');
     return [{
       id: topic, topics: [{ topic, sequence: found.sequence }], kind: move === 'target' ? 'price_target' : 'price_move', monitorKind: 'ecommerce', monitorId: String(monitor._id), monitorIds: [String(monitor._id)],
