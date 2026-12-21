@@ -118,3 +118,138 @@
     padding: 14px 12px 32px;
   }
 }
+
+/* =====================================================================
+   Round 3 Signature View (.r3-ssl-*) — --ps-* tokens only
+   ===================================================================== */
+.r3-ssl-wrap {
+  max-width: 1200px;
+  margin-inline: auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.r3-ssl-wrap .r3-back-row {
+  margin-bottom: 10px;
+}
+
+.r3-ssl-wrap .ns-sig-side {
+  gap: 12px;
+}
+
+.r3-ssl-wrap .ns-sig-head {
+  margin-bottom: 14px;
+}
+
+.r3-ssl-cert {
+  position: relative;
+  border: 1px solid var(--ps-card-border, var(--ps-border-subtle));
+  border-radius: 18px;
+  padding: 24px 24px 36px;
+  background: repeating-linear-gradient(
+    45deg,
+    transparent 0 12px,
+    color-mix(in srgb, var(--ps-text-primary) 3%, transparent) 12px 13px
+  ), var(--ps-card-bg);
+  min-width: 0;
+}
+
+.r3-ssl-cert h3 {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--ps-text-muted);
+}
+
+.r3-ssl-cn {
+  margin: 6px 0 2px;
+  font-size: clamp(20px, 2.6vw, 26px);
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--ps-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.r3-ssl-sans {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--ps-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.r3-ssl-dl {
+  margin: 14px 0 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  font-size: 13.5px;
+  max-width: calc(100% - 108px);
+}
+
+.r3-ssl-dl dt { color: var(--ps-text-muted); }
+.r3-ssl-dl dd { margin: 0; font-weight: 600; color: var(--ps-text-primary); overflow-wrap: anywhere; }
+.r3-ssl-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+.r3-ssl-seal-pos {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+}
+
+.r3-ssl-side {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+
+.r3-ssl-side .ns-sig-ring-picture {
+  width: 136px;
+  height: 136px;
+}
+
+.r3-ssl-side .ns-sig-ring-text strong {
+  font-size: 32px;
+}
+
+.r3-ssl-stamps {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.r3-ssl-stamp {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1.5px solid var(--ns-res-tone);
+  color: var(--ns-res-tone);
+  background: var(--ns-res-tone-soft);
+  white-space: nowrap;
+}
+
+.r3-ssl-drawer-stack {
+  display: grid;
+  gap: 14px;
+}
+
+.r3-ssl-not-tested {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ps-text-secondary);
+}
+
+@media (max-width: 600px) {
+  .r3-ssl-cert { padding: 18px; }
+  .r3-ssl-dl { max-width: 100%; }
+  .r3-ssl-seal-pos {
+    position: static;
+    margin-top: 16px;
+    display: flex;
+    justify-content: flex-start;
+  }
+}
