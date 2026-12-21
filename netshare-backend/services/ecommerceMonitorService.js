@@ -1922,16 +1922,15 @@ export const getEcommerceMonitor = async ({ monitorId, clientId, historyLimit = 
   const limit = Math.min(ECOMMERCE_MONITOR_LIMITS.maxHistory, Math.max(1, Number(historyLimit) || 25));
   const chronological = all.slice(0, limit).reverse().map(item => safeHistoryObservation(item, monitor.currencyFractionDigits));
   let siblingComparisons = [];
-  if (monitor.projectId) {
-    const siblings = await EcommerceMonitor.find({
-      projectId: monitor.projectId,
-      clientId,
-      deletedAt: null,
-      productGroupName: monitor.productGroupName || monitor.productName,
-    }).sort({ createdAt: 1 }).lean();
-    if (siblings.length > 0) {
-      siblingComparisons = buildPriceComparisonGroups(siblings, { excludeStale: true });
-    }
+  // Without a project, the same product name is what links the sellers of one client.
+  const siblings = await EcommerceMonitor.find({
+    projectId: monitor.projectId || null,
+    clientId,
+    deletedAt: null,
+    productGroupName: monitor.productGroupName || monitor.productName,
+  }).sort({ createdAt: 1 }).lean();
+  if (siblings.length > 0) {
+    siblingComparisons = buildPriceComparisonGroups(siblings, { excludeStale: true });
   }
   // The group with this listing first, so the page never compares it with another variant's sellers.
   const ownGroup = siblingComparisons.find(group => group.listings.some(listing => listing.monitorId === String(monitor._id)));
@@ -1986,8 +1985,8 @@ const ecommercePositions = monitors => {
   const positions = new Map();
   const byProject = new Map();
   for (const monitor of monitors) {
-    if (!monitor.projectId) continue;
-    const key = String(monitor.projectId);
+    // Listings without a project are compared with each other by product name, as on the detail page.
+    const key = String(monitor.projectId || 'none');
     byProject.set(key, [...(byProject.get(key) || []), monitor]);
   }
   for (const list of byProject.values()) {

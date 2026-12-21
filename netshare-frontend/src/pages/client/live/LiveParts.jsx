@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { toneStyle } from "../../../components/client/results/tones";
-import { ago } from "./format";
+import { ago, clock } from "./format";
 import "../../../components/client/results/signature/signature.css";
 import "./live.css";
 
@@ -11,7 +11,7 @@ export function LiveShell({ eyebrow = [], title, actions, bar, children, footnot
       <header className="ns-sig-head lv-head">
         <div className="ns-sig-head-text">
           <p className="ns-sig-eyebrow">{eyebrow.filter(Boolean).join(" · ")}</p>
-          <h1 className="ns-sig-title">{title}</h1>
+          <h1 className="ns-sig-title" title={typeof title === "string" ? title : undefined}>{title}</h1>
         </div>
         <div className="ns-sig-actions">{actions}</div>
       </header>
@@ -48,6 +48,20 @@ export function LiveBar({ live, lastCheckedAt, lastLabel = "Last check", restart
       </span>
       {live.state === "ended" && restartTo && <Link className="ps-btn-white lv-bar-restart" to={restartTo}>Watch it again</Link>}
     </section>
+  );
+}
+
+/** The latest checks in words. Rows: { id, at, tone, title, value, note }. */
+export function CheckLog({ rows }) {
+  return (
+    <ol className="lv-log">
+      {rows.map((row) => (
+        <li key={row.id} className={row.tone ? `is-${row.tone}` : undefined}>
+          <time>{clock(row.at)}</time><b>{row.title}</b><span>{row.value}</span>
+          {row.note && <small>{row.note}</small>}
+        </li>
+      ))}
+    </ol>
   );
 }
 

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { computePercentile, computeWindowUptime, RUN_STATE_META } from "../regionalUptimeView";
-import { Empty, Panel, Segmented, Stats } from "./LiveParts";
-import { ago, clock, span } from "./format";
+import { CheckLog, Empty, Panel, Segmented, Stats } from "./LiveParts";
+import { ago, AXIS_PAIR_PX, clock, span } from "./format";
 import useWidth from "./useWidth";
 import { buildBeats, comparePhases, DAY_MS, downtimeBudget, recoveryStats, reliabilityByHour } from "./liveInsights";
 
@@ -83,7 +83,7 @@ export function HeartbeatTrace({ runs, thresholdMs = null, live }) {
           );
         })}
         <circle className={`lv-head-dot is-${STATE_TONE[last.state]}${live.isLive ? " is-live" : ""}`} cx={width - tail + 6} cy={BASE} r="5" />
-        <text className="lv-axis" x={Math.max(left, start)} y={H - 8}>{clock(beats[0].at)}</text>
+        {width - Math.max(left, start) >= AXIS_PAIR_PX && <text className="lv-axis" x={Math.max(left, start)} y={H - 8}>{clock(beats[0].at)}</text>}
         <text className="lv-axis" x={width - 2} y={H - 8} textAnchor="end">{clock(last.at)}</text>
       </svg>
       {active && (
@@ -192,7 +192,8 @@ export function DowntimeAllowance({ incidents, now }) {
   const [target, setTarget] = useState("99.9");
   const budget = downtimeBudget(incidents, { targetPercent: Number(target), now });
   const over = budget.leftMs < 0;
-  const tone = over ? "bad" : budget.usedPercent > 60 ? "warn" : "good";
+  const open = incidents.some((i) => !i.resolvedAt);
+  const tone = over ? "bad" : open || budget.usedPercent > 60 ? "warn" : "good";
   return (
     <>
       <p className={`lv-hero-num is-${tone}`}>{over ? `${span(-budget.leftMs)} over` : `${span(budget.leftMs)} left`}</p>
@@ -200,8 +201,9 @@ export function DowntimeAllowance({ incidents, now }) {
         <span style={{ width: `${Math.min(100, budget.usedPercent)}%` }} />
       </div>
       <p className="lv-say">
-        A {target}% promise allows <b>{span(budget.allowedMs)}</b> of downtime in 30 days. About <b>{span(budget.usedMs)}</b> was used
-        {budget.incidents ? ` in ${budget.incidents} outage${budget.incidents === 1 ? "" : "s"}` : ""}.
+        A {target}% promise allows <b>{span(budget.allowedMs)}</b> of downtime in 30 days. {budget.usedMs > 0 ? <>About <b>{span(budget.usedMs)}</b> was used in {budget.incidents} outage{budget.incidents === 1 ? "" : "s"}.</>
+          : budget.incidents === 0 && "Nothing was used so far."}
+        {open && " The outage that is open now is added check by check."}
       </p>
       <Segmented label="Uptime target" options={TARGETS} value={target} onChange={setTarget} />
     </>
@@ -219,6 +221,11 @@ export default function UptimeDashboard({ monitor, summary, runs, status, live }
     return { label, value: w.percent == null ? "—" : `${w.percent}%`, tone: w.percent == null ? null : w.percent >= 99.9 ? "good" : w.percent >= 95 ? "warn" : "bad" };
   });
   const answered = useMemo(() => runs.filter((r) => ["available", "degraded_performance"].includes(r.outcomeCategory)).map((r) => r.responseLatencyMs), [runs]);
+  // With few outages the panel has room for the checks themselves.
+  const latest = useMemo(() => (incidents.length > 1 ? [] : buildBeats(runs, incidents.length ? 4 : 6).reverse().map((beat) => ({
+    id: beat.id, at: beat.at, tone: STATE_TONE[beat.state], title: RUN_STATE_META[beat.state].label,
+    value: [beat.httpStatus ? `HTTP ${beat.httpStatus}` : null, beat.latencyMs != null && beat.state !== "check_error" ? `${Math.round(beat.latencyMs)} ms` : null].filter(Boolean).join(" · "),
+  }))), [runs, incidents]);
   const p50 = computePercentile(answered, 0.5);
   const p95 = answered.length >= 5 ? computePercentile(answered, 0.95) : null;
 
@@ -252,7 +259,7 @@ export default function UptimeDashboard({ monitor, summary, runs, status, live }
       </Panel>
 
       <Panel span={4} title="Outages" meta={recovery.count > SHOWN_OUTAGES ? `latest ${SHOWN_OUTAGES} of ${recovery.count}` : recovery.count ? `${recovery.count} recorded` : null}>
-        {incidents.length === 0 ? <Empty>{runs.length ? "No outage has been recorded." : "Outages are listed here with their cause and length."}</Empty> : (
+        {incidents.length === 0 ? <Empty>{latest.length ? "No outage has been recorded." : "Outages are listed here with their cause and length."}</Empty> : (
           <ol className="lv-feed">
             {incidents.slice(0, SHOWN_OUTAGES).map((incident) => (
               <li key={`${incident.startSequence}`} className="is-bad">
@@ -263,6 +270,7 @@ export default function UptimeDashboard({ monitor, summary, runs, status, live }
             ))}
           </ol>
         )}
+        {latest.length > 0 && <><p className="lv-log-title">Latest checks</p><CheckLog rows={latest} /></>}
       </Panel>
     </>
   );

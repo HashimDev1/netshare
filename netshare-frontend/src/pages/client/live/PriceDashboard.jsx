@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowDown, ArrowUp, Package } from "lucide-react";
 import { formatMinorUnits } from "../ecommerceMonitorView";
-import { Empty, Panel, Segmented, Stats } from "./LiveParts";
+import { CheckLog, Empty, Panel, Segmented, Stats } from "./LiveParts";
 import { ago, clock, span } from "./format";
 import useWidth from "./useWidth";
 import { buildSellerBoard, buildSellerTracks, checkHealth, priceMove, priceRange, PRICE_WINDOWS, stepSegments } from "./liveInsights";
@@ -204,8 +204,8 @@ function SellerBoard({ board, money, now }) {
               <td>{row.move24h == null ? "—" : row.move24h === 0 ? "no move" : (
                 <span className="lv-move">{row.move24h < 0 ? <ArrowDown size={13} aria-label="down" /> : <ArrowUp size={13} aria-label="up" />}{money(Math.abs(row.move24h))}</span>
               )}</td>
-              <td><StockTrail points={row.history} /> {row.stock === false ? "Sold out" : row.stock === true ? "In stock" : "Not stated"}</td>
-              <td>{row.lastAt ? ago(now - new Date(row.lastAt).getTime()) : "never"}{row.isStale && <small> · old price</small>}</td>
+              <td><StockTrail points={row.history} /> {row.neverRead ? "Not read yet" : row.stock === false ? "Sold out" : row.stock === true ? "In stock" : "Not stated"}</td>
+              <td>{row.lastAt ? ago(now - new Date(row.lastAt).getTime()) : "not yet"}{row.isStale && <small> · old price</small>}</td>
             </tr>
           ))}
         </tbody>
@@ -230,6 +230,17 @@ export default function PriceDashboard({ monitor, listings, sellerHistory, obser
   const price = monitor.currentPriceMinorUnits;
   const ownRow = board.find((r) => r.isTracked);
   const failure = health.lastFailure?.failure || (health.lastFailure ? monitor.lastFailure : null);
+  const delivered = ownRow?.includesDelivery && ownRow.price !== price ? ownRow.price : null;
+  // Nothing was ever read, so charts would be empty. The page explains the problem instead.
+  const neverRead = health.total > 0 && health.good === 0;
+  const log = useMemo(() => [...observations].filter((o) => ["observed", "failed"].includes(o.status))
+    .sort((a, b) => b.sequence - a.sequence).slice(0, 6).map((o) => ({
+      id: o.sequence, at: o.completedAt || o.scheduledAt,
+      tone: o.status === "failed" ? "bad" : "good",
+      title: o.status === "failed" ? "No price read" : formatMinorUnits(o.priceMinorUnits, monitor.currency, monitor.currencyFractionDigits),
+      value: o.status === "failed" ? (o.httpStatus ? `HTTP ${o.httpStatus}` : "") : o.stockAvailable === true ? "In stock" : o.stockAvailable === false ? "Sold out" : "Stock not stated",
+      note: o.status === "failed" ? o.failure?.message : null,
+    })), [observations, monitor.currency, monitor.currencyFractionDigits]);
   const outNow = board.filter((r) => r.stock === false).length;
 
   return (
@@ -243,6 +254,7 @@ export default function PriceDashboard({ monitor, listings, sellerHistory, obser
             <p className="lv-ticket-meta">
               {price == null ? (health.total ? `${health.total} check${health.total === 1 ? "" : "s"} tried` : "The first check has not finished")
                 : [monitor.stockAvailable === true ? "In stock" : monitor.stockAvailable === false ? "Sold out" : "Stock not stated",
+                  delivered != null ? `${money(delivered)} with delivery` : null,
                   range ? `same price for ${span(now - range.unchangedSince)}` : null].filter(Boolean).join(" · ")}
             </p>
           </div>
@@ -255,23 +267,33 @@ export default function PriceDashboard({ monitor, listings, sellerHistory, obser
           </p>
         )}
         <RangeBar range={range} money={money} />
-        <div className="lv-ticket-move">
-          <h3>Your next move</h3>
-          <NextMove move={priceMove(board)} money={money} addSellerTo={addSellerTo} />
-        </div>
+        {!neverRead && (
+          <div className="lv-ticket-move">
+            <h3>Your next move</h3>
+            <NextMove move={priceMove(board)} money={money} addSellerTo={addSellerTo} />
+          </div>
+        )}
       </Panel>
 
-      <Panel span={8} className="lv-hero" title={tracks.length > 1 ? "Price race" : "Price line"}
+      {neverRead && tracks.length < 2 ? (
+        <Panel span={8} className="lv-hero" title="This page can't be read yet" meta={`${health.total} check${health.total === 1 ? "" : "s"} tried`}>
+          <ol className="lv-steps">
+            <li><b>Open the page yourself:</b> <a href={monitor.productUrl} target="_blank" rel="noreferrer">{monitor.websiteDomain || monitor.productUrl}</a>. If it doesn&apos;t show the product, the address is wrong or old.</li>
+            <li><b>It opens for you?</b> Then the shop is probably blocking automatic checks. Try another shop that sells the same product.</li>
+            <li><b>Stop the checks</b> with Cancel, and <Link to={addSellerTo}>add another shop</Link>.</li>
+          </ol>
+        </Panel>
+      ) : <Panel span={8} className="lv-hero" title={tracks.length > 1 ? "Price race" : "Price line"}
         actions={<Segmented label="Time window" options={PRICE_WINDOWS} value={windowId} onChange={setWindowId} />}>
         <PriceRace tracks={tracks} money={money} live={live} windowId={windowId} now={now} />
-      </Panel>
+      </Panel>}
 
-      <Panel span={12} title="Sellers right now" meta={board[0]?.includesDelivery ? "price with delivery" : "item price, delivery not included"}>
+      {!(neverRead && board.length < 2) && <Panel span={12} title="Sellers right now" meta={board[0]?.includesDelivery ? "price with delivery" : "item price, delivery not included"}>
         <SellerBoard board={board} money={money} now={now} />
-      </Panel>
+      </Panel>}
 
-      <Panel span={12} title="Market tape" meta={changes.length ? "newest first" : null}>
-        {changes.length === 0 ? <Empty>Price moves, restocks, sell-outs and promotions of every seller are listed here as they happen.</Empty> : (
+      <Panel span={12} title={changes.length || !log.length ? "Market tape" : "Latest checks"} meta={changes.length || log.length ? "newest first" : null}>
+        {changes.length === 0 ? (log.length ? <CheckLog rows={log} /> : <Empty>Price moves, restocks, sell-outs and promotions of every seller are listed here as they happen.</Empty>) : (
           <ol className="lv-feed lv-tape">
             {/* A price move is good or bad depending on who sells, so it carries no state colour. */}
             {changes.slice(0, 6).map((item) => (
@@ -287,7 +309,7 @@ export default function PriceDashboard({ monitor, listings, sellerHistory, obser
         <Stats items={[
           { label: "Rank among sellers in stock", value: ownRow?.place ? `${ownRow.place} of ${board.filter((r) => r.place).length}` : "—" },
           { label: "Price moves seen", value: changes.filter((c) => String(c.id).includes("price-")).length, note: "all sellers" },
-          { label: "Sold out now", value: `${outNow} of ${board.length}`, tone: outNow ? "warn" : null },
+          { label: "Sold out now", value: board.every((r) => r.neverRead) ? "—" : `${outNow} of ${board.length}`, tone: outNow ? "warn" : null },
           { label: "Checks that found a price", value: health.percent == null ? "—" : `${Math.round(health.percent)}%`, note: `${health.good} of ${health.total}` },
           { label: "Last good price", value: health.lastGoodAgoMs == null ? "—" : ago(health.lastGoodAgoMs) },
         ]} />

@@ -207,6 +207,9 @@ export function buildTremors(runs, limit = 60) {
         kind: r.status === "failed" ? "failed" : r.status === "changed" ? "changed" : r.status === "first_observation" ? "first" : "quiet",
         ...counts,
         importance: r.changeImportance || null,
+        // The page moved, but only in ways that are not an edit (dates, counters, line order).
+        noise: r.status === "no_change" && r.visualOrNoiseOnly === true,
+        sizeBytes: isNum(r.responseSizeBytes) ? r.responseSizeBytes : null,
         headline: r.status === "failed" ? (r.failure?.message || "The page could not be read") : r.headline || null,
       };
     });
@@ -376,7 +379,8 @@ export function buildSellerBoard(listings, tracks, trackedId, now = Date.now()) 
       price,
       includesDelivery,
       stock: typeof l.stockAvailable === "boolean" ? l.stockAvailable : null,
-      isStale: l.isStale === true,
+      isStale: l.isStale === true && listed != null,
+      neverRead: listed == null && !points.some((p) => p.ok),
       move24h: listed != null && dayAgo != null ? listed - dayAgo : null,
       history: points.slice(-24),
       lastAt: l.lastObservedAt || null,
