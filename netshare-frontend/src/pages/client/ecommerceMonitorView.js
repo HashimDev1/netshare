@@ -35,7 +35,8 @@ export function validateEcommerceInput(input) {
   if (!validateJsonFieldPath(input.priceFieldPath)) errors.priceFieldPath = 'Enter a JSON path (product.price) or HTML extractor (auto, meta:..., css:...).';
   if (input.stockFieldPath && !validateJsonFieldPath(input.stockFieldPath, { optional: true })) errors.stockFieldPath = 'Enter a JSON path, HTML selector, or leave empty.';
   const currency = String(input.currency || '').trim().toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency) || currency === 'XXX' || currencyFractionDigits(currency) == null) errors.currency = 'Use a supported three-letter ISO currency code.';
+  // Empty means: use the currency shown on the page.
+  if (currency && (!/^[A-Z]{3}$/.test(currency) || currency === 'XXX' || currencyFractionDigits(currency) == null)) errors.currency = 'Use a three-letter currency code such as USD, or leave it empty.';
   if (!Number.isInteger(Number(input.intervalMinutes)) || Number(input.intervalMinutes) < 5 || Number(input.intervalMinutes) > 1440) errors.intervalMinutes = 'Interval must be 5–1440 minutes.';
   if (!Number.isInteger(Number(input.maxRuns)) || Number(input.maxRuns) < 1 || Number(input.maxRuns) > 500) errors.maxRuns = 'Maximum runs must be 1–500.';
   if (!Number.isInteger(Number(input.creditBudget)) || Number(input.creditBudget) < 1 || Number(input.creditBudget) > 50000) errors.creditBudget = 'Budget must be 1–50,000 credits.';
@@ -80,6 +81,56 @@ export function summarizeMonitors(monitors) {
   };
 }
 
+/** "-10.00" -> "10", "4.50" -> "4.5" */
+const trimPercent = (value) => String(value ?? '').replace(/^-/, '').replace(/\.0+$|(\.\d*?)0+$/, '$1');
+
+const productKeyOf = (m) => `${m.projectId || m._id}::${String(m.productGroupName || m.productName || '').trim().toLowerCase()}`;
+
+/** Totals for a list of monitors. All numbers come from stored checks. */
+export function summarizeEcommerceDashboard(monitors = []) {
+  const rows = Array.isArray(monitors) ? monitors : [];
+  return {
+    products: new Set(rows.map(productKeyOf)).size,
+    sellers: rows.length,
+    priceChanges24h: rows.reduce((sum, m) => sum + Number(m.activity?.priceChanges24h || 0), 0),
+    outOfStock: rows.filter((m) => m.stockAvailable === false).length,
+  };
+}
+
+/** One group per project (in the order given), then the monitors without a project. Empty groups are left out. */
+export function groupMonitorsByProject(monitors = [], projects = []) {
+  const rows = Array.isArray(monitors) ? monitors : [];
+  const known = new Set((projects || []).map((p) => String(p._id)));
+  const groups = (projects || []).map((project) => ({
+    id: String(project._id), name: project.name, project, monitors: rows.filter((m) => String(m.projectId || '') === String(project._id)),
+  }));
+  groups.push({ id: 'none', name: 'No project', project: null, monitors: rows.filter((m) => !m.projectId || !known.has(String(m.projectId))) });
+  return groups.filter((group) => group.monitors.length).map((group) => ({ ...group, totals: summarizeEcommerceDashboard(group.monitors) }));
+}
+
+export const POSITION_META = {
+  cheapest: { label: 'Cheapest', className: 'completed' },
+  mid: { label: 'Mid', className: 'pending' },
+  most_expensive: { label: 'Most expensive', className: 'failed' },
+};
+
+/** Last stored change in words, or null when nothing has changed. */
+export function describeLastChange(monitor) {
+  const change = monitor?.activity?.lastChange;
+  if (!change) return null;
+  const percent = trimPercent(change.percent);
+  const text = {
+    price_down: `Price down ${percent}%`, price_up: `Price up ${percent}%`, restocked: 'Back in stock',
+    out_of_stock: 'Went out of stock', promotion_started: 'Promotion started', promotion_ended: 'Promotion ended',
+  }[change.kind];
+  return text ? { text, at: change.at, tone: { price_down: 'good', price_up: 'bad', restocked: 'good', out_of_stock: 'bad' }[change.kind] || 'neutral' } : null;
+}
+
+export const formatStock = (item) => {
+  if (item?.stockAvailable === true) return Number.isInteger(item.stockQuantity) ? `In stock (${item.stockQuantity})` : 'In stock';
+  return item?.stockAvailable === false ? 'Out of stock' : 'Not stated';
+};
+
 export const displayTimestamp = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : 'Not recorded';
 
 export function observedPrice(observation, fallbackCurrency, fallbackExponent) {
@@ -123,6 +174,16 @@ export const MATCH_STATUS_META = {
 
 export function classifyEcommerceHealth(monitor) {
   if (!monitor?.lastFailureCategory && !monitor?.lastErrorReason) return null;
+  // The API explains every failure in one sentence and one action. The map below only serves older responses.
+  if (monitor.lastFailure) {
+    return {
+      category: monitor.lastFailure.code,
+      severity: 'warning',
+      headline: 'The last check failed',
+      detail: `${monitor.lastFailure.message} ${monitor.lastFailure.suggestedAction}`,
+      action: monitor.lastFailure.suggestedAction,
+    };
+  }
   const cat = monitor.lastFailureCategory || 'network_error';
   const map = {
     captcha_blocked: {
@@ -328,7 +389,6 @@ export function buildEcommerceBusinessInsights(group, allGroups = []) {
     rows: listings.map(row => {
       const excluded = !isSameCurrency(row) || !isCompatibleVariant(row);
       const matchMeta = MATCH_STATUS_META[row.matchStatus] || MATCH_STATUS_META.unconfirmed;
-      const conf = Number.isFinite(Number(row.matchConfidence)) ? `${Math.round(Number(row.matchConfidence))}%` : null;
       return {
         monitorId: row.monitorId,
         store: labelFor(row),
@@ -340,9 +400,10 @@ export function buildEcommerceBusinessInsights(group, allGroups = []) {
         currency: String(row.currency || currency || '—').toUpperCase(),
         availability: getAvailabilityBadgeMeta(row.stockAvailable),
         matchStatus: row.matchStatus || 'unconfirmed',
-        matchLabel: matchMeta.label,
+        matchLabel: row.match?.label || matchMeta.label,
         matchTone: matchMeta.tone,
-        matchConfidence: conf ? `${matchMeta.label} (${conf})` : matchMeta.label,
+        matchReason: row.match?.reason || row.matchReason || null,
+        stockText: formatStock(row),
         lastChecked: row.lastObservedAt ? displayTimestamp(row.lastObservedAt) : 'Not checked yet',
         isStale: Boolean(row.isStale),
         excludedFromComparison: excluded,
@@ -362,7 +423,7 @@ export function buildEcommerceBusinessInsights(group, allGroups = []) {
  *   otherwise falls back to listed item price and reports which basis was used.
  * - priceIndex = average competitor price ÷ tracked price × 100.
  */
-export function computePricePosition({ group, currentMonitorId = null, ownSeller = null } = {}) {
+export function computePricePosition({ group, currentMonitorId = null, ownSeller = null, trackedName = null } = {}) {
   const listings = Array.isArray(group?.listings) ? group.listings : [];
   const currency = String(group?.currency || '').toUpperCase();
   const exponent = Number.isInteger(group?.currencyFractionDigits) ? group.currencyFractionDigits : 2;
@@ -371,6 +432,8 @@ export function computePricePosition({ group, currentMonitorId = null, ownSeller
     if (!item) return false;
     if (item.currency && currency && String(item.currency).toUpperCase() !== currency) return false;
     if (item.matchStatus === 'different') return false;
+    // A price that is no longer current is not compared. The tracked listing itself always stays visible.
+    if (item.isStale === true && String(item.monitorId) !== String(currentMonitorId)) return false;
     return Number.isSafeInteger(item.listedPriceMinorUnits) && item.listedPriceMinorUnits >= 0;
   });
 
@@ -431,8 +494,8 @@ export function computePricePosition({ group, currentMonitorId = null, ownSeller
     : null;
 
   const isOwn = Boolean(ownSeller && String(tracked.seller || '').toLowerCase() === String(ownSeller).toLowerCase());
-  const subject = isOwn ? "You're" : 'Tracked listing is';
-  const subjPoss = isOwn ? 'Your price' : 'Tracked price';
+  const subject = isOwn ? "You're" : `${trackedName || 'Tracked listing'} is`;
+  const subjPoss = isOwn ? 'Your price' : trackedName ? `The price at ${trackedName}` : 'Tracked price';
   let headline;
   if (sorted.length === 1) {
     headline = `${subjPoss} is ${formatMinorUnits(trackedPriceMinor, currency, exponent)}`;
@@ -443,7 +506,7 @@ export function computePricePosition({ group, currentMonitorId = null, ownSeller
   }
 
   const indexSentence = priceIndex != null
-    ? ` Price index ${priceIndex}: ${subjPoss.toLowerCase()} is ${priceIndex === 100 ? 'at' : priceIndex < 100 ? `${Math.round(((trackedPriceMinor - competitorAvgMinor) / competitorAvgMinor) * 100)}% above` : `${Math.round(((competitorAvgMinor - trackedPriceMinor) / competitorAvgMinor) * 100)}% below`} the average competitor price.`
+    ? ` Price index ${priceIndex}: it is ${priceIndex === 100 ? 'at' : priceIndex < 100 ? `${Math.round(((trackedPriceMinor - competitorAvgMinor) / competitorAvgMinor) * 100)}% above` : `${Math.round(((competitorAvgMinor - trackedPriceMinor) / competitorAvgMinor) * 100)}% below`} the average competitor price.`
     : '';
   const explanation = sorted.length === 1
     ? `Add more seller listings in ${currency} to compare competitiveness.`
@@ -499,67 +562,112 @@ export function compute30DayLow(observations = [], now = Date.now()) {
   return best ? { priceMinorUnits: best.priceMinorUnits, at: best.completedAt || best.scheduledAt } : null;
 }
 
-export function buildEcommerceChangeTimeline(observations = [], currency = '', exponent = 2) {
+export function buildEcommerceChangeTimeline(observations = [], currency = '', exponent = 2, { seller = null } = {}) {
+  const named = (text) => (seller ? `${seller}: ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text);
   const desc = [...(Array.isArray(observations) ? observations : [])]
     .filter((o) => o?.status === 'observed')
     .sort((a, b) => (b.sequence || 0) - (a.sequence || 0));
   const items = [];
+  const push = (item, curr) => items.push({ ...item, title: named(item.title), id: seller ? `${seller}-${item.id}` : item.id, at: curr.completedAt, sequence: curr.sequence });
   for (let i = 0; i < desc.length; i += 1) {
     const curr = desc[i];
     const prev = desc[i + 1] || null;
     const when = curr.completedAt ? new Date(curr.completedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : null;
     if (curr.priceDirection === 'decrease' || curr.priceDirection === 'increase') {
       const arrow = curr.priceDirection === 'decrease' ? 'down' : 'up';
-      const pct = curr.priceChangePercent != null ? ` ${String(curr.priceChangePercent).replace(/^-/, '')}%` : '';
-      items.push({
+      const pct = curr.priceChangePercent != null ? ` ${trimPercent(curr.priceChangePercent)}%` : '';
+      push({
         id: `price-${curr.sequence}`,
         tone: curr.priceDirection === 'decrease' ? 'good' : 'bad',
         title: `Price ${arrow}${pct}`,
         sub: `${formatMinorUnits(curr.previousPriceMinorUnits, curr.currency || currency, curr.currencyFractionDigits ?? exponent)} → ${formatMinorUnits(curr.priceMinorUnits, curr.currency || currency, curr.currencyFractionDigits ?? exponent)}`,
         time: when,
-      });
+      }, curr);
     }
     if (curr.stockChanged && typeof curr.stockAvailable === 'boolean') {
-      items.push({
+      push({
         id: `stock-${curr.sequence}`,
         tone: curr.stockAvailable ? 'good' : 'bad',
         title: curr.stockAvailable ? 'Back in stock' : 'Out of stock',
         sub: `Check #${curr.sequence}`,
         time: when,
-      });
+      }, curr);
     }
     if (curr.promotionChanged) {
-      items.push({
+      push({
         id: `promo-${curr.sequence}`,
         tone: 'warn',
         title: curr.promotionText ? 'Promotion started' : 'Promotion ended',
         sub: curr.promotionText || (prev?.promotionText ? `"${prev.promotionText}" removed` : null),
         time: when,
-      });
+      }, curr);
     }
     if (curr.descriptionChanged) {
-      items.push({
+      push({
         id: `desc-${curr.sequence}`,
         tone: 'neutral',
         title: 'Description changed',
         sub: `Product description text differed on check #${curr.sequence}`,
         time: when,
-      });
+      }, curr);
     }
+    // One entry per change. The alert it caused is a note on that entry, not a second event.
     if (Array.isArray(curr.triggeredAlerts) && curr.triggeredAlerts.length > 0) {
-      items.push({
-        id: `alert-${curr.sequence}`,
-        tone: 'warn',
-        title: `Alert triggered: ${curr.triggeredAlerts.map((a) => a.replaceAll('_', ' ')).join(', ')}`,
-        sub: `Check #${curr.sequence}`,
-        time: when,
-      });
+      const last = items[items.length - 1];
+      if (last?.sequence === curr.sequence) last.sub = [last.sub, 'alert sent'].filter(Boolean).join(' · ');
     }
   }
   return items;
 }
 
-export function buildFailureExplanation(failureCategory, errorReason) {
+/** Changes of all compared sellers in one list, newest first. */
+export function buildSellerTimeline(sellerHistory = [], currency = '', exponent = 2) {
+  const sellers = Array.isArray(sellerHistory) ? sellerHistory : [];
+  return sellers
+    .flatMap((entry) => buildEcommerceChangeTimeline(entry.observations, currency, exponent, { seller: sellers.length > 1 ? entry.seller : null }))
+    .sort((a, b) => new Date(b.at) - new Date(a.at));
+}
+
+const ROUND_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * One chart line per seller on a shared time axis. Checks of different sellers that ran within five
+ * minutes form one round. A round without a price of a seller (failed, out of stock or not checked)
+ * is null, so its line shows a gap.
+ */
+export function buildSellerSeries(sellerHistory = [], trackedId = null) {
+  const sellers = (Array.isArray(sellerHistory) ? sellerHistory : []).filter((entry) => entry?.observations?.length);
+  const checks = sellers
+    .flatMap((entry) => entry.observations.map((o) => ({ id: entry.monitorId, at: new Date(o.completedAt).getTime(), price: o.status === 'observed' && o.stockAvailable !== false && Number.isSafeInteger(o.priceMinorUnits) ? o.priceMinorUnits : null })))
+    .filter((check) => Number.isFinite(check.at))
+    .sort((a, b) => a.at - b.at);
+  const rounds = [];
+  for (const check of checks) {
+    const round = rounds[rounds.length - 1];
+    if (round && !round.prices.has(check.id) && check.at - round.at <= ROUND_WINDOW_MS) round.prices.set(check.id, check.price);
+    else rounds.push({ at: check.at, prices: new Map([[check.id, check.price]]) });
+  }
+  return {
+    series: sellers.map((entry) => ({
+      id: entry.monitorId,
+      label: String(entry.monitorId) === String(trackedId) && sellers.length > 1 ? `${entry.seller} (this listing)` : entry.seller,
+      values: rounds.map((round) => round.prices.get(entry.monitorId) ?? null),
+    })),
+    times: rounds.map((round) => new Date(round.at).toISOString()),
+  };
+}
+
+/** First and last label of a time axis; adds the time of day when everything happened on one day. */
+export function buildAxisLabels(times = []) {
+  if (times.length < 2) return [];
+  const [first, last] = [new Date(times[0]), new Date(times[times.length - 1])];
+  const sameDay = first.toDateString() === last.toDateString();
+  const format = (date) => date.toLocaleString([], sameDay ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric' });
+  return [format(first), format(last)];
+}
+
+export function buildFailureExplanation(failureCategory, errorReason, failure = null) {
+  if (failure?.message) return `${failure.message} ${failure.suggestedAction || ''}`.trim();
   const map = {
     captcha_blocked: 'Retailer returned a CAPTCHA or anti-bot challenge. NetShare never bypasses security checks.',
     js_rendered: 'Price is rendered dynamically by JavaScript rather than static HTML or JSON-LD.',

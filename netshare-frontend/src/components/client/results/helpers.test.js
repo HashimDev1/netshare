@@ -8,6 +8,8 @@ import {
   formatNumber,
   formatPercent,
   hbarRows,
+  formatTimeAgo,
+  formatTimeUntil,
   linePaths,
   multiLinePaths,
   normalizeStatus,
@@ -123,4 +125,15 @@ test('multiLinePaths shares one y-scale and keeps null gaps per series', () => {
   assert.equal(chart.series[1].points[0].y, 25);
   assert.deepEqual(chart.series[2].paths, []);
   assert.deepEqual(multiLinePaths([]).series, []);
+});
+
+test('relative times are short and never invented', () => {
+  const now = Date.parse('2026-12-21T12:00:00Z');
+  assert.equal(formatTimeAgo('2026-12-21T11:55:00Z', now), '5 min ago');
+  assert.equal(formatTimeAgo('2026-12-20T09:00:00Z', now), '1 day ago');
+  assert.equal(formatTimeAgo('2026-12-21T11:59:50Z', now), 'just now');
+  assert.equal(formatTimeAgo(null, now), null);
+  assert.equal(formatTimeUntil('2026-12-21T15:00:00Z', now), 'in 3 h');
+  assert.equal(formatTimeUntil('2026-12-21T11:00:00Z', now), 'due now');
+  assert.equal(formatTimeUntil(undefined, now), null);
 });

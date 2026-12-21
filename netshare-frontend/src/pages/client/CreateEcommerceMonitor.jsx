@@ -37,8 +37,9 @@ const initialForm = {
   productUrl: "",
   targetRegion: "",
   priceFieldPath: "auto",
-  currency: "PKR",
-  stockFieldPath: "",
+  // Empty currency = use the one shown on the page.
+  currency: "",
+  stockFieldPath: "auto",
   condition: "unknown",
   variant: "",
   seller: "",
@@ -179,7 +180,7 @@ export default function CreateEcommerceMonitor() {
         const projRes = await axiosInstance.post("/ecommerce-monitors/projects", {
           name: newProjectName.trim(),
           targetRegion: activeRegion,
-          currency: form.currency.trim().toUpperCase(),
+          ...(form.currency.trim() ? { currency: form.currency.trim().toUpperCase() } : {}),
           intervalMinutes: Number(form.intervalMinutes),
           maxRunsPerMonitor: Number(form.maxRuns),
         });
@@ -202,7 +203,7 @@ export default function CreateEcommerceMonitor() {
           productUrl: form.productUrl.trim(),
           priceFieldPath: form.priceFieldPath.trim(),
           targetRegion: activeRegion,
-          currency: form.currency.trim().toUpperCase(),
+          ...(form.currency.trim() ? { currency: form.currency.trim().toUpperCase() } : {}),
           intervalMinutes: Number(form.intervalMinutes),
           maxRuns: Number(form.maxRuns),
           creditBudget: Number(form.creditBudget),
@@ -385,15 +386,18 @@ export default function CreateEcommerceMonitor() {
               </label>
 
               <label className="ec-field">
-                <span>ISO currency code</span>
+                <span>Currency</span>
                 <input
                   type="text"
                   value={form.currency}
-                  placeholder="PKR"
+                  placeholder="Same as the page"
+                  maxLength={3}
                   onChange={change("currency")}
                   aria-invalid={Boolean(fieldErrors.currency)}
                 />
-                {fieldErrors.currency && <small className="ec-field-error">{fieldErrors.currency}</small>}
+                {fieldErrors.currency
+                  ? <small className="ec-field-error">{fieldErrors.currency}</small>
+                  : <small>Leave empty to use the currency shown on the page.</small>}
               </label>
 
               <label className="ec-field">

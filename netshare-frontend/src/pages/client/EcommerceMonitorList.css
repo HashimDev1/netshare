@@ -1,0 +1,43 @@
+/* E-commerce list page. Class prefix: eml-
+   (EcommerceMonitors.css is shared with the create forms, so list styles live here.) */
+.eml-product { display: flex; align-items: center; gap: 10px; min-width: 170px; }
+.eml-product img {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border: 1px solid var(--ps-card-border);
+  border-radius: 6px;
+  object-fit: contain;
+  background: var(--ps-surface-card);
+}
+.eml-product .ps-cell-primary { max-width: 180px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.eml-gap { max-width: 180px; margin-top: 4px; white-space: normal; line-height: 1.4; }
+.eml-stock { display: block; margin-top: 3px; font-size: 12px; color: var(--ps-text-muted); }
+.eml-stock.is-in { color: var(--ps-emerald); }
+.eml-stock.is-out { color: var(--ps-accent-rose, #f43f5e); }
+.eml-change { display: block; font-weight: 600; white-space: nowrap; color: var(--ps-text-primary); }
+.eml-change.is-good { color: var(--ps-emerald); }
+.eml-change.is-bad { color: var(--ps-accent-rose, #f43f5e); }
+.eml-failure {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  max-width: 200px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ps-accent-rose, #f43f5e);
+}
+.eml-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.eml-actions .ps-btn-dark { width: 32px; height: 32px; padding: 0; justify-content: center; }
+
+.ps-monitor-table tbody tr.eml-group { cursor: default; }
+.ps-monitor-table tr.eml-group th,
+.ps-monitor-table tr.eml-group td { padding: 18px 12px 8px; }
+.ps-monitor-table tr.eml-group th { font-size: 14px; color: var(--ps-text-primary); white-space: normal; }
+.eml-group th span { margin-left: 10px; font-size: 12.5px; font-weight: 400; color: var(--ps-text-muted); }
+.eml-group td { text-align: right; }
+.eml-group-check { height: 30px; font-size: 12px; white-space: nowrap; }
+.eml-gap { min-width: 130px; }
+.ps-monitor-table .eml-actions { gap: 4px; }

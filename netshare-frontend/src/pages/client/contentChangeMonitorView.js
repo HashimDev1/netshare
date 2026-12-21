@@ -306,6 +306,37 @@ export function buildContentFindingSummary(monitor, runs = []) {
   };
 }
 
+/** Totals for the list page. Counts come from the stored checks in each monitor's `activity`. */
+export function summarizeContentDashboard(monitors = []) {
+  const rows = Array.isArray(monitors) ? monitors : [];
+  const sum = (key) => rows.reduce((total, m) => total + Number(m?.activity?.[key] || 0), 0);
+  return {
+    monitors: rows.length,
+    active: rows.filter((m) => m?.status === "active").length,
+    changes24h: sum("changes24h"),
+    highImportance24h: sum("highImportance24h"),
+    failed24h: sum("failed24h"),
+  };
+}
+
+/** Last stored change of a monitor, or null when nothing has changed yet. */
+export function getLastChange(monitor) {
+  const diff = monitor?.lastDiffSummary;
+  if (!diff?.headline) return null;
+  return {
+    headline: diff.headline,
+    importance: formatImportanceBadge(diff.importance || monitor.lastChangeImportance),
+    at: diff.observedAt || null,
+  };
+}
+
+/** Starting points for a first monitor. They only fill in the form; the client still enters the address. */
+export const CONTENT_MONITOR_PRESETS = Object.freeze([
+  { id: "competitor_pricing", title: "Competitor pricing page", description: "Get told when a price or plan changes. Example: example.com/pricing", params: { name: "Competitor pricing", objectiveCategory: "competitor_pricing", intervalMinutes: "360" } },
+  { id: "new_articles", title: "News or blog page", description: "See new posts without visiting the page. Example: example.com/blog", params: { name: "News page", objectiveCategory: "new_articles", intervalMinutes: "60" } },
+  { id: "job_listings", title: "Job listings page", description: "Notice new and removed openings. Example: example.com/careers", params: { name: "Job listings", objectiveCategory: "public_announcements", intervalMinutes: "720" } },
+]);
+
 export function escapeRegex(value) {
   return String(value ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -316,7 +347,8 @@ export function splitKeywordHighlights(text, keywords = []) {
     .map((k) => String(k || "").trim())
     .filter(Boolean);
   if (!source || clean.length === 0) return [{ text: source, matched: false }];
-  const pattern = new RegExp(`(${clean.map(escapeRegex).join("|")})`, "gi");
+  // Whole words only, the same rule the monitor uses to decide that a keyword matched.
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(${clean.map(escapeRegex).join("|")})(?![\\p{L}\\p{N}])`, "giu");
   const lowerSet = new Set(clean.map((k) => k.toLowerCase()));
   return source
     .split(pattern)
@@ -354,7 +386,7 @@ export function formatUnifiedDiffText(diffHunks = []) {
   if (!hunks.length) return "";
   const out = [];
   hunks.forEach((h, idx) => {
-    out.push(`@@ Change ${idx + 1} @@`);
+    out.push(h?.section ? `@@ ${h.section} @@` : `@@ Change ${idx + 1} @@`);
     if (h?.before) {
       String(h.before).split(/\r?\n/).forEach((line) => out.push(`- ${line}`));
     }
@@ -416,7 +448,7 @@ export function computeContentVerdict(monitor, runs = []) {
   }
 
   if (monitor.changeStatus === "changed" || latestChanged || lastDiff?.headline) {
-    const importanceRaw = lastDiff?.changeImportance || latestChanged?.changeImportance || monitor.lastChangeImportance || null;
+    const importanceRaw = lastDiff?.importance || lastDiff?.changeImportance || latestChanged?.changeImportance || monitor.lastChangeImportance || null;
     const imp = formatImportanceBadge(importanceRaw);
     const diffHunks = Array.isArray(lastDiff?.diffHunks) ? lastDiff.diffHunks : (Array.isArray(latestChanged?.diffHunks) ? latestChanged.diffHunks : []);
     const { addedLines, removedLines } = computeDiffStats(diffHunks);
@@ -424,7 +456,7 @@ export function computeContentVerdict(monitor, runs = []) {
       ? lastDiff.matchedKeywords
       : (Array.isArray(latestChanged?.matchedKeywords) ? latestChanged.matchedKeywords : []);
     const detectedAt = lastDiff?.observedAt || latestChanged?.completedAt || monitor.lastRunAt || null;
-    const category = lastDiff?.changeCategory || latestChanged?.changeCategory || monitor.lastChangeCategory || null;
+    const category = lastDiff?.category || lastDiff?.changeCategory || latestChanged?.changeCategory || monitor.lastChangeCategory || null;
     const onlyFormatting = Boolean(lastDiff?.visualOrNoiseOnly || latestChanged?.visualOrNoiseOnly);
 
     const chips = [
@@ -474,7 +506,7 @@ export function buildCollapsedContentTimeline(runs = []) {
     const oldest = unchangedBucket[unchangedBucket.length - 1];
     const rangeStart = oldest.completedAt || oldest.scheduledAt;
     const rangeEnd = newest.completedAt || newest.scheduledAt;
-    const timeLabel = rangeStart && rangeEnd && rangeStart !== rangeEnd
+    const timeLabel = rangeStart && rangeEnd && new Date(rangeStart).toDateString() !== new Date(rangeEnd).toDateString()
       ? `${new Date(rangeStart).toLocaleDateString([], { month: "short", day: "numeric" })} – ${new Date(rangeEnd).toLocaleDateString([], { month: "short", day: "numeric" })}`
       : (rangeEnd ? new Date(rangeEnd).toLocaleDateString([], { month: "short", day: "numeric" }) : null);
     items.push({
@@ -518,7 +550,7 @@ export function buildCollapsedContentTimeline(runs = []) {
         id: run._id || `seq-${run.sequence}`,
         tone: "good",
         title: "First snapshot saved",
-        sub: `Baseline established on check #${run.sequence}`,
+        sub: "Later checks are compared with this one.",
         time: when,
       });
     } else if (run.status === "failed") {
@@ -526,7 +558,7 @@ export function buildCollapsedContentTimeline(runs = []) {
         id: run._id || `seq-${run.sequence}`,
         tone: "bad",
         title: `Check #${run.sequence} failed`,
-        sub: run.errorReason || "Fetch failed — baseline preserved.",
+        sub: run.failure ? `${run.failure.message} The saved snapshot was kept.` : (run.errorReason || "The saved snapshot was kept."),
         time: when,
       });
     }
