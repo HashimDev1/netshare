@@ -44,7 +44,7 @@ The three books and both laptops were compared with the live page source.
 | 6 | Promotion ends; Audio Hub returns HTTP 503 | Promotion ended; failed check with a plain-English reason; gap in the chart | None |
 | 7 | Audio Hub works again; Gadget Lane back in stock | Price unchanged; back in stock | Back in stock, sent once |
 | 8 | Audio Hub drops again, 20 minutes after round 3 | Price down 4.5% | None: the 60-minute cooldown applies |
-| 9 | Sound Store sold out | Out of stock | Not checked |
+| 9 | Sound Store sold out | Out of stock | Out of stock, sent once |
 
 Seller ranking after round 7: Audio Hub 16,650, Gadget Lane 17,900, Sound Store 19,999. The price index of Sound Store was 86:
 the average competitor price of 17,275 divided by 19,999, times 100.
@@ -61,7 +61,7 @@ Replace `light` with `dark` in the file name for the dark version.
 
 | Page | Expected | Observed |
 |---|---|---|
-| news.ycombinator.com, @@HN_WINDOW@@ | Real changes, readable | @@HN_RESULT@@ |
+| news.ycombinator.com, 10 checks in 31 minutes | Real changes, readable | 4 real changes, each one story added and one removed. The other 5 checks after the first were "no change": only ranks, points and times moved. An independent comparison with the live page confirmed that no story was missed. |
 | books.toscrape.com | No change | No change in every check |
 | en.wikipedia.org/wiki/Main_Page, watching "featured" | Changes only if the page changes | One real change: the article count went from 7,281,803 to 7,281,786. The watched word was not in the changed line, so it did not match. |
 | Test shop `/pricing` and `/news` | Exactly the edits made | See the next table |
@@ -103,16 +103,33 @@ The empty list was captured by answering the list request with zero monitors, be
 11. **Words such as "plan" or "$50M" in a news headline made a change "Pricing, high"**.
 12. **An amount changed inside a sentence was called only a number change.** Found and fixed during the last live round.
 13. **Site codes with letters were turned into barcodes** by dropping the letters.
+14. **Question marks at the end of a word were removed** from page text. Found by comparing Hacker News titles with the live page.
 
 ## Automated tests
 
-@@TESTS@@
+No new failure was caused by this branch. `master` already had failing tests, so each result was compared with the same run on `master`.
+
+| Suite | This branch | `master` |
+|---|---|---|
+| Backend, full run | 812 of 836 passed, 24 failed | 23 failing entries |
+| Frontend, full run | 207 of 213 passed, 6 failed | 5 of the same 6 fail |
+| Lint (`npm run lint`) | Clean | |
+
+- **Backend:** 21 of the 24 failures are the same as on `master`. The other three (`intelligenceAiAgentE2E`, `mlServiceHttpIntegration`,
+  `nodeAllocationEngine`) failed only in the long run. Run on their own, those files pass completely on both `master` and this branch
+  (41 of 41), so they depend on test order or load.
+- **After that full run** the diff engine and some texts changed again. All monitor tests were repeated afterwards: the only failure is
+  "rejects valid ISO countries without live verified nodes", which also fails on `master`. The full backend suite was not repeated.
+- **Frontend:** five failures are the same on `master`. The sixth, `themeContext.test.js`, passes on `master` and fails in any other
+  worktree, because it loads files from the fixed path `f:/NetshareCode/NetshareCode/netshare-frontend`.
+- **New tests:** page reading with saved pages, currency and stock texts, failure reasons, the development allowlist (including
+  production), cloud fallback, alert delivery, the diff engine, dashboard data, seller history and the test shop.
 
 ## Not fixed or not tested
 
 - **Device execution was not tested live.** No device was connected. The fallback from a device to the cloud, and the "node" failure
   reason, are covered by database tests only.
-- **Every monitor check still creates a "Task Completed" notification.** The live test produced more than 80 of them next to the real
+- **Every monitor check still creates a "Task Completed" notification.** The live test produced 95 of them next to the real
   alerts. They come from `unifiedExecutionService.js`, which is outside this branch's file list. I recommend skipping them for monitor tasks.
 - **A failed device task may still send "Task Failed"** although its check moved to the cloud. That message comes from
   `secureTaskRoutingService.js`, also outside the list.
