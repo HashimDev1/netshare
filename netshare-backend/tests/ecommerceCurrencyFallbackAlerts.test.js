@@ -18,10 +18,11 @@ import Notification from '../models/Notification.js';
 import CreditTransaction from '../models/CreditTransaction.js';
 import EcommerceMonitor from '../models/EcommerceMonitor.js';
 import EcommerceObservation from '../models/EcommerceObservation.js';
+import EcommerceProject from '../models/EcommerceProject.js';
 import TestingTask from '../models/TestingTask.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import {
-  createEcommerceMonitor, dispatchPendingEcommerceAlerts, failEcommerceObservation, getEcommerceMonitor,
+  createEcommerceMonitor, createEcommerceProject, dispatchPendingEcommerceAlerts, listEcommerceMonitors, failEcommerceObservation, getEcommerceMonitor,
   scheduleNextEcommerceObservation, settleEcommerceObservation,
 } from '../services/ecommerceMonitorService.js';
 
@@ -63,7 +64,7 @@ beforeAll(async () => {
 afterEach(async () => {
   const monitors = await EcommerceMonitor.find({ clientId: { $in: users } }).select('_id').lean();
   await EcommerceObservation.deleteMany({ monitorId: { $in: monitors.map(m => m._id) } });
-  await Promise.all([EcommerceMonitor, TestingTask].map(model => model.deleteMany({ clientId: { $in: users } })));
+  await Promise.all([EcommerceMonitor, EcommerceProject, TestingTask].map(model => model.deleteMany({ clientId: { $in: users } })));
   await Promise.all([Wallet, Notification, CreditTransaction].map(model => model.deleteMany({ userId: { $in: users } })));
   await User.deleteMany({ _id: { $in: users } });
   users.length = 0;
@@ -146,6 +147,34 @@ describe('alerts of cloud checks', () => {
     await dispatchPendingEcommerceAlerts();
     expect(await titles()).toEqual(['Price Drop Detected', 'Product Out Of Stock']);
     const [first] = await Notification.find({ userId: user._id }).sort({ createdAt: 1 }).lean();
-    expect(first.message).toBe('Desk Lamp dropped from USD 20.00 to USD 18.00.');
+    expect(first.message).toBe('Desk Lamp at shop.example.com dropped from USD 20.00 to USD 18.00.');
+  });
+});
+
+describe('dashboard and seller history', () => {
+  it('ranks sellers of one product, keeps gaps, and lists every seller on the detail page', async () => {
+    const { id, user } = await newMonitor({ currency: 'USD', seller: 'Shop A', productGroupName: 'Desk Lamp' });
+    const project = await createEcommerceProject({ clientId: user._id, input: { name: 'Lamps', currency: 'USD' } });
+    const second = await createEcommerceMonitor({
+      clientId: user._id, idempotencyKey: `r2-second-${user._id}`,
+      input: {
+        productName: 'Lamp', productGroupName: 'Desk Lamp', seller: 'Shop B', productUrl: 'https://other.example.com/lamp', targetRegion: 'Cloud',
+        executionMode: 'cloud', priceFieldPath: 'auto', stockFieldPath: 'auto', currency: 'USD', intervalMinutes: 60, maxRuns: 5, creditBudget: 50, projectId: String(project._id),
+      },
+    });
+    await EcommerceMonitor.updateOne({ _id: id }, { $set: { projectId: project._id } });
+    await cloudCheck(id, page('$20.00'));
+    await cloudCheck(id, page('$25.00'));
+    await cloudCheck(id, page('$25.00', 'Out of stock'));
+    await cloudCheck(second.monitor._id, page('$20.00'));
+    const rows = await listEcommerceMonitors({ clientId: user._id });
+    const [a, b] = ['Shop A', 'Shop B'].map(seller => rows.find(row => row.seller === seller));
+    expect(a.position).toMatchObject({ rank: 2, total: 2, place: 'most_expensive', cheapestSeller: 'Shop B', gapMinorUnits: 500, gapPercent: 25 });
+    expect(b.position).toMatchObject({ rank: 1, place: 'cheapest', gapMinorUnits: 0 });
+    expect(a.activity.priceTrend.map(point => point.priceMinorUnits)).toEqual([2000, 2500, null]);
+    expect(a.activity).toMatchObject({ priceChanges24h: 1, lastChange: { kind: 'out_of_stock' } });
+    const detail = await getEcommerceMonitor({ monitorId: id, clientId: user._id });
+    expect(detail.sellerHistory.map(entry => [entry.seller, entry.observations.length])).toEqual([['Shop A', 3], ['Shop B', 1]]);
+    expect(detail.comparisons[0].listings[1].match).toMatchObject({ status: 'likely' });
   });
 });

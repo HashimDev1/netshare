@@ -1406,7 +1406,9 @@ const evaluateMonitorAlertRules = ({ monitor, observation, now }) => {
 const buildEcommerceAlertEvents = ({ monitor, observation }) => {
   const triggered = new Set(observation.triggeredAlerts || []);
   const money = minor => `${observation.currency} ${minorUnitsToDecimal(minor, observation.currencyFractionDigits)}`;
-  const name = observation.extractedTitle || monitor.extractedTitle || monitor.productName;
+  // Several sellers of one product share a title, so the alert names the seller too.
+  const seller = observation.seller || monitor.seller || monitor.websiteDomain;
+  const name = `${observation.extractedTitle || monitor.extractedTitle || monitor.productName}${seller ? ` at ${seller}` : ''}`;
   const event = (key, title, message) => ({
     userId: monitor.clientId,
     eventKey: `ecommerce_monitor:${monitor._id}:${key}:${observation._id}`,
@@ -1747,7 +1749,8 @@ export const failEcommerceObservation = async ({ task, reason, session, emitNoti
   if (!monitor || monitor.inFlightRuns < 1 || monitor.inFlightCredits < observation.costCredits) return false;
   if (await moveObservationToCloud({ task, observation, monitor, reason, session })) return true;
   const failure = describeMonitorFailure({ failureCategory: 'network_error', errorReason: reason });
-  await setFailedObservation({ observation, monitor, reason, failureCategory: failure.code, session });
+  const httpStatus = Number(/\bHTTP (\d{3})\b/.exec(String(reason || ''))?.[1]) || null;
+  await setFailedObservation({ observation, monitor, reason, failureCategory: failure.code, httpStatus, session });
   if (emitNotifications) {
     const emailPrefDisabled = monitor?.alertPreferences?.emailEnabled === false;
     await notifyOnce({
@@ -1884,6 +1887,23 @@ const observationSummary = observations => {
   };
 };
 
+const SELLER_HISTORY_LIMIT = 200;
+
+/** Stored checks of every comparable seller of one product, oldest first. */
+const sellerPriceHistory = async group => {
+  const listings = (group?.listings || []).filter(listing => listing.match.status !== 'different').slice(0, 8);
+  return Promise.all(listings.map(async listing => {
+    const rows = await EcommerceObservation.find({ monitorId: listing.monitorId, status: { $in: ['observed', 'failed'] } })
+      .select('sequence status completedAt currency currencyFractionDigits priceMinorUnits previousPriceMinorUnits priceDirection priceChangeBasisPoints stockAvailable stockChanged promotionChanged promotionText descriptionChanged triggeredAlerts')
+      .sort({ sequence: -1 }).limit(SELLER_HISTORY_LIMIT).lean();
+    return {
+      monitorId: listing.monitorId,
+      seller: listing.seller,
+      observations: rows.reverse().map(({ _id, priceChangeBasisPoints, ...row }) => ({ ...row, priceChangePercent: percentFromBasisPoints(priceChangeBasisPoints) })),
+    };
+  }));
+};
+
 export const getEcommerceMonitor = async ({ monitorId, clientId, historyLimit = 25 }) => {
   const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
   if (!monitor) return null;
@@ -1902,6 +1922,10 @@ export const getEcommerceMonitor = async ({ monitorId, clientId, historyLimit = 
       siblingComparisons = buildPriceComparisonGroups(siblings, { excludeStale: true });
     }
   }
+  // The group with this listing first, so the page never compares it with another variant's sellers.
+  const ownGroup = siblingComparisons.find(group => group.listings.some(listing => listing.monitorId === String(monitor._id)));
+  if (ownGroup) siblingComparisons = [ownGroup, ...siblingComparisons.filter(group => group !== ownGroup)];
+  const sellerHistory = await sellerPriceHistory(ownGroup);
   const latestObserved = all.find(item => item.status === 'observed');
   const monPayload = publicMonitor(monitor);
   monPayload.stockWarning = latestObserved?.sourceEvidence?.stockWarning || null;
@@ -1912,14 +1936,86 @@ export const getEcommerceMonitor = async ({ monitorId, clientId, historyLimit = 
     summary: observationSummary(all),
     observations: chronological,
     comparisons: siblingComparisons,
+    sellerHistory,
   };
+};
+
+const SPARKLINE_DAYS = 14;
+const SPARKLINE_POINTS = 60;
+
+/** Real observations of the last 14 days. A failed or sold-out check is a gap (null), never a price. */
+const ecommerceActivity = async (monitorIds, now = new Date()) => {
+  const since = new Date(now.getTime() - SPARKLINE_DAYS * 24 * 60 * 60_000);
+  const dayAgo = now.getTime() - 24 * 60 * 60_000;
+  const result = new Map(monitorIds.map(id => [String(id), { priceTrend: [], priceChanges24h: 0, lastChange: null }]));
+  const observations = await EcommerceObservation.find({ monitorId: { $in: monitorIds }, completedAt: { $gte: since }, status: { $in: ['observed', 'failed'] } })
+    .select('monitorId sequence status completedAt priceMinorUnits previousPriceMinorUnits priceDirection priceChangeBasisPoints stockAvailable stockChanged promotionChanged promotionText')
+    .sort({ sequence: 1 }).lean();
+  for (const item of observations) {
+    const entry = result.get(String(item.monitorId));
+    const observed = item.status === 'observed';
+    entry.priceTrend.push({ at: item.completedAt, priceMinorUnits: observed && item.stockAvailable !== false ? item.priceMinorUnits : null });
+    if (!observed) continue;
+    const priceMoved = ['increase', 'decrease'].includes(item.priceDirection);
+    if (priceMoved && new Date(item.completedAt).getTime() >= dayAgo) entry.priceChanges24h += 1;
+    if (priceMoved) {
+      entry.lastChange = {
+        kind: item.priceDirection === 'decrease' ? 'price_down' : 'price_up', at: item.completedAt,
+        percent: percentFromBasisPoints(item.priceChangeBasisPoints), previousPriceMinorUnits: item.previousPriceMinorUnits,
+      };
+    } else if (item.stockChanged) entry.lastChange = { kind: item.stockAvailable ? 'restocked' : 'out_of_stock', at: item.completedAt };
+    else if (item.promotionChanged) entry.lastChange = { kind: item.promotionText ? 'promotion_started' : 'promotion_ended', at: item.completedAt };
+  }
+  for (const entry of result.values()) entry.priceTrend = entry.priceTrend.slice(-SPARKLINE_POINTS);
+  return result;
+};
+
+/** Place of each listing among comparable sellers of the same product in the same project. */
+const ecommercePositions = monitors => {
+  const positions = new Map();
+  const byProject = new Map();
+  for (const monitor of monitors) {
+    if (!monitor.projectId) continue;
+    const key = String(monitor.projectId);
+    byProject.set(key, [...(byProject.get(key) || []), monitor]);
+  }
+  for (const list of byProject.values()) {
+    // Oldest first: the first listing of a product is its reference, as on the detail page.
+    for (const group of buildPriceComparisonGroups([...list].reverse(), { excludeStale: true })) {
+      const priceOf = listing => (group.comparisonBasis === 'delivered_total' ? listing.deliveredPriceMinorUnits : listing.listedPriceMinorUnits);
+      const comparable = group.listings.filter(listing => listing.match.status !== 'different' && !listing.isStale && priceOf(listing) != null);
+      if (comparable.length < 2) continue;
+      const prices = comparable.map(priceOf);
+      const [low, high] = [Math.min(...prices), Math.max(...prices)];
+      const cheapest = comparable.find(listing => priceOf(listing) === low);
+      for (const listing of comparable) {
+        const price = priceOf(listing);
+        positions.set(listing.monitorId, {
+          rank: prices.filter(value => value < price).length + 1,
+          total: comparable.length,
+          place: price === low ? 'cheapest' : price === high ? 'most_expensive' : 'mid',
+          cheapestSeller: cheapest.seller,
+          cheapestPriceMinorUnits: low,
+          gapMinorUnits: price - low,
+          gapPercent: low > 0 ? Number((((price - low) / low) * 100).toFixed(1)) : null,
+          basis: group.comparisonBasis,
+        });
+      }
+    }
+  }
+  return positions;
 };
 
 export const listEcommerceMonitors = async ({ clientId, projectId = null, limit = 100 }) => {
   const query = { clientId, deletedAt: null };
   if (projectId) query.projectId = projectId;
   const monitors = await EcommerceMonitor.find(query).sort({ createdAt: -1 }).limit(Math.min(100, Math.max(1, Number(limit) || 100))).lean();
-  return monitors.map(publicMonitor);
+  const [activity, positions] = [await ecommerceActivity(monitors.map(monitor => monitor._id)), ecommercePositions(monitors)];
+  return monitors.map(monitor => ({
+    ...publicMonitor(monitor),
+    activity: activity.get(String(monitor._id)),
+    position: positions.get(String(monitor._id)) || null,
+  }));
 };
 
 export const getEcommerceHistory = async ({ monitorId, clientId, limit = 100, beforeSequence }) => {
