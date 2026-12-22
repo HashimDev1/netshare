@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AuthContext } from "./authState";
 import axiosInstance from "../api/axiosInstance";
+import { isTemporaryFailure, readStoredUser } from "./authSessionHelpers";
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
@@ -33,7 +34,14 @@ export const AuthProvider = ({ children }) => {
       setToken(currentToken);
       setUser(verifiedUser);
       return verifiedUser;
-    } catch {
+    } catch (error) {
+      const known = isTemporaryFailure(error) ? readStoredUser() : null;
+      if (known) {
+        // The server is busy or waking up. The session stays, and the server still checks every request.
+        setToken(currentToken);
+        setUser(known);
+        return known;
+      }
       clearSession();
       return null;
     } finally {

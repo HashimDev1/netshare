@@ -5,6 +5,7 @@
  */
 .ov-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; max-width: 1240px; margin-bottom: 18px; }
 .ov-top .in-back { margin: 0; }
+.ny .in-scroll > .ny-error { margin: 12px 0; }
 .ov-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .ov-live { display: inline-flex; align-items: center; gap: 8px; margin: 0 6px 0 0; font-size: 13.5px; color: var(--ps-text-secondary); font-variant-numeric: tabular-nums; }
 .ov-live i { width: 8px; height: 8px; border-radius: 50%; background: var(--ps-text-muted); }
@@ -170,4 +171,8 @@
   .ov-asks b { grid-column: 3; grid-row: 1; }
   .ov .ny-actions > a { flex: 1; justify-content: center; min-height: 46px; text-align: center; }
   .ny-do.ov-life ol { gap: 8px; font-size: 13px; }
+  /* Three dates do not fit side by side, so the renewal date gets a line of its own under them. */
+  .ny-do.ov-life ol { flex-wrap: wrap; }
+  .ov-life li:nth-child(2), .ov-life li.is-placed { position: static; order: 1; flex: 1 0 100%; margin: 4px 0 0; transform: none; text-align: left; }
+  .ov-life li:nth-child(2) span { display: inline; margin-right: 6px; }
 }

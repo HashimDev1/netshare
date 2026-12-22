@@ -27,6 +27,7 @@
 
 .wr-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 1240px; margin-bottom: 18px; }
 .wr-top .in-back { margin: 0; }
+.wr .ny-error { margin: 12px 0; }
 .wr-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, 340px); gap: 32px clamp(32px, 5vw, 88px); max-width: 1240px; }
 .wr-head > header:only-child { max-width: 760px; }
 .wr h1 { margin-top: 14px; }

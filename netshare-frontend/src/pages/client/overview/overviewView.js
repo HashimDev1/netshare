@@ -246,6 +246,8 @@ export function describeCertificate({ monitor, cert, now }) {
   if (left < 0) return { tone: "bad", label: "Expired", title: `The certificate of ${host} expired ${left === -1 ? "yesterday" : `${-left} days ago`}`, lead: "Visitors see a security warning and most of them leave.", steps: ["Renew the certificate with your hosting company or issuer today.", "Find out why the automatic renewal did not run."] };
   const problem = cert.hostnameMatch === false ? CERT_PROBLEMS.hostname : cert.isSelfSigned === true ? CERT_PROBLEMS.self : cert.chainTrusted === false || cert.trusted === false ? CERT_PROBLEMS.chain : null;
   if (problem) return { tone: "bad", label: problem.label, title: problem.title(host), lead: problem.lead, steps: problem.steps };
+  // The dates are still right, but nobody knows what visitors get now.
+  if (monitor.lastErrorReason) return { tone: "warn", label: "Can't connect", title: `NetShare can't reach ${host}`, lead: "The last check got no answer. Below is the certificate that was read before.", steps: ["Open the website and see whether it loads.", "Check that the server accepts connections on port 443."] };
   const warnDays = monitor.warningDays || 30;
   const days = left === 0 ? "today" : `in ${plural(left, "day")}`;
   if (left <= warnDays) return { tone: "warn", label: "Renew soon", title: `Renew the certificate of ${host} soon`, lead: `It expires ${days}. After that visitors see a security warning.`, steps: ["Check with your hosting company that automatic renewal is switched on.", "If it is not, renew the certificate now."] };
