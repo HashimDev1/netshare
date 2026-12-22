@@ -67,3 +67,17 @@ export const clearPendingVerification = (purpose) => {
     // Ignore storage unavailability
   }
 };
+
+/** No answer, "too many requests" and server errors say nothing about the session. */
+export const isTemporaryFailure = (error) => {
+  const status = error?.response?.status;
+  return !status || status === 429 || status >= 500;
+};
+
+/** The user that the server confirmed last, or null. */
+export const readStoredUser = () => {
+  try {
+    const user = JSON.parse(localStorage.getItem("netshare_user"));
+    return user?.isVerified === true ? user : null;
+  } catch { return null; }
+};

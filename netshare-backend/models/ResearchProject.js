@@ -91,7 +91,7 @@ const researchProjectSchema = new mongoose.Schema(
       type: Number,
       default: 2,
       min: 0,
-      max: 3,
+      max: 10,
     },
     maxPageBytes: {
       type: Number,
@@ -195,6 +195,12 @@ const researchProjectSchema = new mongoose.Schema(
       enum: ['general', 'competitor_intelligence', 'market_pricing', 'security_audit', 'technical_diagnostics', 'content_monitoring'],
       default: 'general',
       index: true,
+    },
+    // Website data has its own simple page and is left out of the research project list.
+    purpose: {
+      type: String,
+      enum: ['research', 'website_data'],
+      default: 'research',
     },
     lastActivityAt: {
       type: Date,

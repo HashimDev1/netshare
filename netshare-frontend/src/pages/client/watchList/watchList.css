@@ -1,0 +1,56 @@
+/*
+ * Lists of uptime, content and certificate monitors (pages/client/watchList/*). Class prefix: wl-.
+ * Frame, search and rows come from the product list (pb-). Each service has its own drawing in the row.
+ */
+.wl { display: block; }
+.wl .ny-error { margin: 20px 0; }
+.wl-off { margin: 18px 0 0; font-size: 14px; color: var(--ps-text-secondary); }
+.wl .pb-top + .pb-heads { margin-top: 28px; }
+.wl .pb-heads span:first-child { grid-column: auto; }
+.wl-uptime .pb-heads, .wl-uptime .pb-list a { grid-template-columns: minmax(180px, 1.5fr) minmax(130px, 0.8fr) minmax(220px, 1.5fr) 110px; }
+.wl-content .pb-heads, .wl-content .pb-list a { grid-template-columns: minmax(180px, 1.2fr) minmax(130px, 0.7fr) minmax(200px, 1.7fr) 150px; }
+.wl-ssl .pb-heads, .wl-ssl .pb-list a { grid-template-columns: minmax(170px, 1fr) minmax(140px, 0.5fr) minmax(260px, 2.2fr) 90px; }
+.wl .is-good { --ny-tone: var(--ps-emerald); }
+.wl .is-warn { --ny-tone: var(--ps-amber); }
+.wl .is-bad { --ny-tone: var(--ps-accent-rose); }
+.wl .is-info { --ny-tone: var(--ps-cyan); }
+.wl .is-muted { --ny-tone: var(--ps-text-muted); }
+.pb-list .pb-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-list .wl-state b { display: flex; align-items: center; gap: 9px; }
+.wl-state i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--ny-tone); }
+.pb-list .wl-state small { margin-left: 18px; }
+.wl-number { text-align: right; font-variant-numeric: tabular-nums; }
+.wl .pb-heads span:last-child { text-align: right; }
+.pb-list .wl-number b { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+
+.wl-pulse > span { display: flex; align-items: flex-end; gap: 2px; height: 28px; }
+.wl-pulse i { flex: 1 1 0; max-width: 9px; border-radius: 2px 2px 0 0; background: color-mix(in srgb, var(--ps-emerald) 62%, transparent); }
+.wl-pulse .is-slow { background: var(--ps-amber); }
+.wl-pulse .is-down { background: var(--ps-accent-rose); }
+.wl-pulse .is-check_error { background: color-mix(in srgb, var(--ps-text-muted) 40%, transparent); }
+
+.pb-list .wl-change b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 14.5px; font-weight: 500; }
+.wl-days { text-align: right; }
+.wl-days > span { display: flex; align-items: flex-end; gap: 3px; height: 28px; }
+.wl-days i { flex: 1 1 0; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--ps-text-muted) 24%, transparent); }
+.wl-days .is-quiet { background: color-mix(in srgb, var(--ps-text-muted) 60%, transparent); }
+.wl-days .is-on { border-radius: 2px 2px 0 0; background: var(--ps-cyan); }
+
+.wl-life > span { position: relative; display: block; height: 8px; border-radius: 8px; background: color-mix(in srgb, var(--ps-text-muted) 18%, transparent); }
+.wl-life i { position: absolute; inset: 0 auto 0 0; border-radius: 8px; background: color-mix(in srgb, var(--ny-tone) 55%, transparent); }
+.wl-life em { position: absolute; top: -3px; width: 14px; height: 14px; box-sizing: border-box; transform: translateX(-50%); border: 3px solid var(--ps-card-bg); border-radius: 50%; background: var(--ny-tone); }
+.pb-list .wl-life small { margin-top: 7px; }
+.wl-calendar { position: relative; }
+.wl-calendar b { font-weight: 600; color: var(--ps-text-primary); }
+.wl .wl-calendar span { position: absolute; left: 0; transform: translateX(-50%); }
+
+@media (max-width: 1099px) {
+  .wl .pb-heads { display: none; }
+  .wl .pb-list a { grid-template-columns: minmax(0, 1fr) auto; gap: 12px 16px; padding: 16px 0; }
+  .wl .pb-list a > .pb-name { grid-column: 1; }
+  .wl .pb-list a > .wl-state { grid-column: 2; }
+  .wl .pb-list .wl-state small { margin-left: 0; text-align: right; }
+  .wl .pb-list .wl-state b { justify-content: flex-end; }
+  .wl .pb-list a > .wl-change, .wl .pb-list a > .wl-days { grid-column: 1 / -1; text-align: left; }
+  .wl-days > span { max-width: 220px; }
+}

@@ -1,6 +1,7 @@
 import { URL } from 'node:url';
 import net from 'node:net';
 import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
+import { isCloudFetchDevAllowedUrl } from './cloudFetchDevAllowlist.js';
 import { validateTarget } from './targetValidationService.js';
 
 const TRACKING_PARAM_RE = /^(?:utm_[a-z0-9_]+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|mc_cid|mc_eid|yclid|_hsenc|_hsmi|ref_src|ref_url|igshid|si|spm)$/i;
@@ -38,7 +39,7 @@ export const canonicalizeUrl = (rawUrl, baseUrl = null) => {
   if (!['http:', 'https:'].includes(url.protocol)) return null;
   if (url.username || url.password) return null;
   const portNum = url.port ? Number.parseInt(url.port, 10) : (url.protocol === 'https:' ? 443 : 80);
-  const devLocalhost = isAllowedDevLocalhost(url.hostname);
+  const devLocalhost = isAllowedDevLocalhost(url.hostname) || isCloudFetchDevAllowedUrl(url);
   if (devLocalhost) {
     if (isNaN(portNum) || portNum < 1 || portNum > 65535) return null;
   } else if (![80, 443].includes(portNum)) {
@@ -85,7 +86,8 @@ export const validatePublicCollectionUrl = async (rawUrl, { allowHttp = true } =
     return { valid: false, reason: 'Malformed URL.' };
   }
 
-  const devLocalhost = isAllowedDevLocalhost(parsed.hostname);
+  const devTestHost = isCloudFetchDevAllowedUrl(parsed);
+  const devLocalhost = isAllowedDevLocalhost(parsed.hostname) || devTestHost;
   const allowedProtocols = (allowHttp || devLocalhost) ? ['http:', 'https:'] : ['https:'];
   if (!allowedProtocols.includes(parsed.protocol)) {
     return { valid: false, reason: `Unsupported protocol '${parsed.protocol}'.` };
@@ -113,7 +115,7 @@ export const validatePublicCollectionUrl = async (rawUrl, { allowHttp = true } =
     return { valid: false, reason: 'Credential-like query parameters are forbidden.' };
   }
 
-  const check = await validateTarget(parsed.toString(), { allowedPorts: allowHttp ? [80, 443] : [443] });
+  const check = devTestHost ? { valid: true, resolvedIp: null } : await validateTarget(parsed.toString(), { allowedPorts: allowHttp ? [80, 443] : [443] });
   if (!check.valid) return check;
   const canonicalUrl = canonicalizeUrl(parsed.toString());
   return {

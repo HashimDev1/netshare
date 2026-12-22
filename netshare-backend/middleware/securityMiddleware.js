@@ -12,7 +12,8 @@ import { SSL_CERTIFICATE_CHECK } from "../services/sslCheckService.js";
  */
 
 const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
-const MAX_REQUESTS_PER_WINDOW = 120; // 120 requests per minute
+// Counted per address. Everyone in one office or on one Wi-Fi shares an address, and an open live page asks every few seconds.
+const MAX_REQUESTS_PER_WINDOW = 600;
 const AUTH_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_FAILED_LOGINS_PER_ACCOUNT = 5;
 

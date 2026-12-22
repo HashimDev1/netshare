@@ -205,7 +205,7 @@ export const isModernTls = protocol => {
   const raw = String(protocol || '').trim();
   if (!raw) return null;
   if (/TLS\s*v?1\.[23]\b/i.test(raw)) return true;
-  if (/TLS\s*v?1\.[01]\b/i.test(raw) || /SSL\s*v?[23]\b/i.test(raw)) return false;
+  if (/TLS\s*v?1(?:\.[01])?$/i.test(raw) || /SSL\s*v?[23]\b/i.test(raw)) return false;
   return null;
 };
 

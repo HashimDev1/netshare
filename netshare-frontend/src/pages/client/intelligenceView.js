@@ -37,8 +37,8 @@ export function validateResearchProjectForm(form) {
   if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 100) {
     return "Max pages must be between 1 and 100.";
   }
-  if (!Number.isInteger(crawlDepth) || crawlDepth < 0 || crawlDepth > 3) {
-    return "Crawl depth must be between 0 and 3.";
+  if (!Number.isInteger(crawlDepth) || crawlDepth < 0 || crawlDepth > 10) {
+    return "Crawl depth must be between 0 and 10.";
   }
   if (!Number.isFinite(maxCreditBudget) || maxCreditBudget < 0 || maxCreditBudget > 100000) {
     return "Credit budget must be between 0 and 100,000.";

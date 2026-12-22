@@ -4,7 +4,9 @@ import {
   clearPendingVerification,
   getAuthorizedHomeRoute,
   getRemainingCooldownSeconds,
+  isTemporaryFailure,
   loadPendingVerification,
+  readStoredUser,
   savePendingVerification,
 } from "./authSessionHelpers.js";
 
@@ -44,5 +46,16 @@ describe("authSessionHelpers & role verification routing", () => {
 
     clearPendingVerification("signup");
     assert.equal(loadPendingVerification("signup"), null);
+  });
+
+  it("keeps the session when the server is only busy, and ends it when the token is refused", () => {
+    for (const error of [{}, { response: { status: 429 } }, { response: { status: 503 } }]) assert.equal(isTemporaryFailure(error), true);
+    for (const status of [401, 403, 404]) assert.equal(isTemporaryFailure({ response: { status } }), false);
+    globalThis.localStorage = createStorage();
+    assert.equal(readStoredUser(), null);
+    localStorage.setItem("netshare_user", "{broken");
+    assert.equal(readStoredUser(), null);
+    localStorage.setItem("netshare_user", JSON.stringify({ name: "A", isVerified: true }));
+    assert.equal(readStoredUser().name, "A");
   });
 });

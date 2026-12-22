@@ -28,7 +28,7 @@ const announce = (clientId) => emitUserEvent(clientId, 'decisions:updated', {});
 const loadProduct = async ({ monitorId, clientId, now }) => {
   const monitor = await EcommerceMonitor.findOne({ _id: monitorId, clientId, deletedAt: null }).lean();
   if (!monitor) return null;
-  const siblings = await EcommerceMonitor.find({ clientId, projectId: monitor.projectId || null, deletedAt: null }).sort({ createdAt: -1 }).limit(MONITOR_LIMIT).lean();
+  const siblings = await EcommerceMonitor.find({ clientId, deletedAt: null }).sort({ createdAt: -1 }).limit(MONITOR_LIMIT).lean();
   if (!siblings.some((entry) => String(entry._id) === String(monitor._id))) siblings.push(monitor);
   const byId = new Map(siblings.map((entry) => [String(entry._id), entry]));
   const { delivered, shops: found } = productShops(monitor, siblings, now);

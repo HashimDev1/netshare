@@ -20,6 +20,7 @@ import {
   updateMonitorAlertRules,
   updateMonitorMatchReview,
 } from '../services/ecommerceMonitorService.js';
+import { listSitePages, monitorCatalogProducts, scanCatalogs } from '../services/catalogScanService.js';
 
 const sendError = (res, error) => res.status(error.status || 500).json({
   message: error.status ? error.message : 'E-commerce monitor request failed',
@@ -32,6 +33,24 @@ export const createMonitor = async (req, res) => {
     const idempotencyKey = req.get?.('Idempotency-Key') || req.headers?.['idempotency-key'];
     const result = await createEcommerceMonitor({ clientId: req.user._id, input: req.body, idempotencyKey });
     return res.status(201).json({ serviceType: 'ECOMMERCE_MONITOR', ...result });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const scanCatalogHandler = async (req, res) => {
+  try {
+    return res.json(await scanCatalogs({ clientId: req.user._id, urls: req.body?.urls, maxPages: req.body?.maxPages }));
+  } catch (error) { return sendError(res, error); }
+};
+
+export const monitorCatalogHandler = async (req, res) => {
+  try {
+    return res.status(201).json(await monitorCatalogProducts({ clientId: req.user._id, input: req.body, requestKey: req.get('Idempotency-Key') }));
+  } catch (error) { return sendError(res, error); }
+};
+
+export const sitePagesHandler = async (req, res) => {
+  try {
+    return res.json(await listSitePages({ url: req.body?.url, maxPages: req.body?.maxPages }));
   } catch (error) { return sendError(res, error); }
 };
 

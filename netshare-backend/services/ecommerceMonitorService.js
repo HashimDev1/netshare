@@ -23,6 +23,7 @@ import { isAllowedDevLocalhost } from '../config/localhostDevHelper.js';
 import { PUBLIC_DATA_FETCH_MAX_BYTES } from './publicDataFetchService.js';
 import { emitUserEvent, notifyAndPush, notifyOnce } from './notificationService.js';
 import { enqueueTask } from './taskQueueService.js';
+import { withSharedProductNames } from './productNameService.js';
 import {
   CONDITION_VALUES,
   MATCH_STATUS_VALUES,
@@ -45,6 +46,7 @@ import {
   findVisibleStock,
   loadPage,
   parseStockText,
+  readShownVariant,
   resolveProductTitle,
 } from './ecommercePageParsing.js';
 import { describeMonitorFailure } from './monitorFailureReasons.js';
@@ -58,7 +60,7 @@ export const ECOMMERCE_MONITOR_LIMITS = Object.freeze({
   maxIntervalMinutes: 1440,
   maxRuns: 500,
   maxBudgetCredits: 50000,
-  maxActivePerClient: 25,
+  maxActivePerClient: 100,
   maxHistory: 500,
   maxResponseBytes: PUBLIC_DATA_FETCH_MAX_BYTES,
   maxPathDepth: 16,
@@ -316,7 +318,7 @@ const publicMonitor = monitor => {
   const value = monitor.toObject ? monitor.toObject() : { ...monitor };
   delete value.__v;
   delete value.clientId;
-  value.websiteDomain = value.websiteDomain || safeDomain(value.productUrl);
+  value.websiteDomain = (value.websiteDomain || safeDomain(value.productUrl))?.replace(/^www\./, '') || null;
   value.currentPrice = minorUnitsToDecimal(value.currentPriceMinorUnits, value.currencyFractionDigits);
   value.previousPrice = minorUnitsToDecimal(value.previousPriceMinorUnits, value.currencyFractionDigits);
   value.originalPrice = minorUnitsToDecimal(value.originalPriceMinorUnits, value.currencyFractionDigits);
@@ -834,6 +836,7 @@ export const querySimpleCssValue = (html, rawSelector) => {
 const extractHtmlValue = (html, { docs, products }, meta, fieldPath, isStock = false, currency = null, page = null) => {
   if (!fieldPath) return { found: false, value: undefined, source: null };
   if (fieldPath === 'auto') {
+    if (!isStock && page?.shownVariant) return { found: true, value: page.shownVariant.price, source: 'shown_variant', currency: page.shownVariant.currency };
     for (const prod of products) {
       const offer = selectPrimaryOffer(prod.offers, { targetCurrency: currency });
       if (!isStock) {
@@ -1230,7 +1233,7 @@ const parseObservation = ({ monitor, publicFetch }) => {
     const jsonLd = collectJsonLdProducts(publicFetch.content);
     const meta = collectMetaTags(publicFetch.content);
     const $ = loadPage(publicFetch.content);
-    const page = { $, microdata: extractMicrodataProduct($) };
+    const page = { $, microdata: extractMicrodataProduct($), shownVariant: readShownVariant(publicFetch.content, monitor.productUrl) };
     const priceField = extractHtmlValue(publicFetch.content, jsonLd, meta, monitor.priceFieldPath, false, monitor.currency, page);
     if (!priceField.found) {
       const challenge = detectHtmlChallengeOrJsShell(publicFetch.content);
@@ -1902,6 +1905,16 @@ const observationSummary = observations => {
 const SELLER_HISTORY_LIMIT = 200;
 
 /** Stored checks of every comparable seller of one product, oldest first. */
+const pageOf = monitor => String(monitor.productUrl).replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').toLowerCase();
+
+/** A page can be watched twice, for example after a monitor has ended. The one with the newest price speaks for it. */
+const newestPerPage = (monitors, keepId = null) => {
+  const age = item => (String(item._id) === String(keepId) ? Infinity : new Date(item.lastObservedAt || 0).getTime());
+  const chosen = new Map();
+  for (const item of monitors) if (!chosen.has(pageOf(item)) || age(item) > age(chosen.get(pageOf(item)))) chosen.set(pageOf(item), item);
+  return monitors.filter(item => chosen.get(pageOf(item)) === item);
+};
+
 const sellerPriceHistory = async group => {
   const listings = (group?.listings || []).filter(listing => listing.match.status !== 'different').slice(0, 8);
   return Promise.all(listings.map(async listing => {
@@ -1923,13 +1936,11 @@ export const getEcommerceMonitor = async ({ monitorId, clientId, historyLimit = 
   const limit = Math.min(ECOMMERCE_MONITOR_LIMITS.maxHistory, Math.max(1, Number(historyLimit) || 25));
   const chronological = all.slice(0, limit).reverse().map(item => safeHistoryObservation(item, monitor.currencyFractionDigits));
   let siblingComparisons = [];
-  // Without a project, the same product name is what links the sellers of one client.
-  const siblings = await EcommerceMonitor.find({
-    projectId: monitor.projectId || null,
-    clientId,
-    deletedAt: null,
-    productGroupName: monitor.productGroupName || monitor.productName,
-  }).sort({ createdAt: 1 }).lean();
+  // The same product at another shop counts, in whichever project the client saved it.
+  const monitors = await EcommerceMonitor.find({ clientId, deletedAt: null }).sort({ createdAt: 1 }).lean();
+  const named = withSharedProductNames(monitors);
+  const product = named.find(item => String(item._id) === String(monitor._id))?.productGroupName;
+  const siblings = newestPerPage(named.filter(item => item.productGroupName === product), monitor._id);
   if (siblings.length > 0) {
     siblingComparisons = buildPriceComparisonGroups(siblings, { excludeStale: true });
   }
@@ -1981,37 +1992,29 @@ const ecommerceActivity = async (monitorIds, now = new Date()) => {
   return result;
 };
 
-/** Place of each listing among comparable sellers of the same product in the same project. */
+/** Place of each listing among comparable sellers of the same product. */
 const ecommercePositions = monitors => {
   const positions = new Map();
-  const byProject = new Map();
-  for (const monitor of monitors) {
-    // Listings without a project are compared with each other by product name, as on the detail page.
-    const key = String(monitor.projectId || 'none');
-    byProject.set(key, [...(byProject.get(key) || []), monitor]);
-  }
-  for (const list of byProject.values()) {
-    // Oldest first: the first listing of a product is its reference, as on the detail page.
-    for (const group of buildPriceComparisonGroups([...list].reverse(), { excludeStale: true })) {
-      const priceOf = listing => (group.comparisonBasis === 'delivered_total' ? listing.deliveredPriceMinorUnits : listing.listedPriceMinorUnits);
-      const comparable = group.listings.filter(listing => listing.match.status !== 'different' && !listing.isStale && priceOf(listing) != null);
-      if (comparable.length < 2) continue;
-      const prices = comparable.map(priceOf);
-      const [low, high] = [Math.min(...prices), Math.max(...prices)];
-      const cheapest = comparable.find(listing => priceOf(listing) === low);
-      for (const listing of comparable) {
-        const price = priceOf(listing);
-        positions.set(listing.monitorId, {
-          rank: prices.filter(value => value < price).length + 1,
-          total: comparable.length,
-          place: price === low ? 'cheapest' : price === high ? 'most_expensive' : 'mid',
-          cheapestSeller: cheapest.seller,
-          cheapestPriceMinorUnits: low,
-          gapMinorUnits: price - low,
-          gapPercent: low > 0 ? Number((((price - low) / low) * 100).toFixed(1)) : null,
-          basis: group.comparisonBasis,
-        });
-      }
+  // Oldest first: the first listing of a product is its reference, as on the detail page.
+  for (const group of buildPriceComparisonGroups(newestPerPage([...monitors].reverse()), { excludeStale: true })) {
+    const priceOf = listing => (group.comparisonBasis === 'delivered_total' ? listing.deliveredPriceMinorUnits : listing.listedPriceMinorUnits);
+    const comparable = group.listings.filter(listing => listing.match.status !== 'different' && !listing.isStale && listing.stockAvailable !== false && priceOf(listing) != null);
+    if (comparable.length < 2) continue;
+    const prices = comparable.map(priceOf);
+    const [low, high] = [Math.min(...prices), Math.max(...prices)];
+    const cheapest = comparable.find(listing => priceOf(listing) === low);
+    for (const listing of comparable) {
+      const price = priceOf(listing);
+      positions.set(listing.monitorId, {
+        rank: prices.filter(value => value < price).length + 1,
+        total: comparable.length,
+        place: price === low ? 'cheapest' : price === high ? 'most_expensive' : 'mid',
+        cheapestSeller: cheapest.seller,
+        cheapestPriceMinorUnits: low,
+        gapMinorUnits: price - low,
+        gapPercent: low > 0 ? Number((((price - low) / low) * 100).toFixed(1)) : null,
+        basis: group.comparisonBasis,
+      });
     }
   }
   return positions;
@@ -2020,10 +2023,14 @@ const ecommercePositions = monitors => {
 export const listEcommerceMonitors = async ({ clientId, projectId = null, limit = 100 }) => {
   const query = { clientId, deletedAt: null };
   if (projectId) query.projectId = projectId;
-  const monitors = await EcommerceMonitor.find(query).sort({ createdAt: -1 }).limit(Math.min(100, Math.max(1, Number(limit) || 100))).lean();
-  const [activity, positions] = [await ecommerceActivity(monitors.map(monitor => monitor._id)), ecommercePositions(monitors)];
-  return monitors.map(monitor => ({
+  const monitors = await EcommerceMonitor.find(query).sort({ createdAt: -1 }).limit(Math.min(500, Math.max(1, Number(limit) || 100))).lean();
+  const named = withSharedProductNames(monitors);
+  const [activity, positions] = [await ecommerceActivity(monitors.map(monitor => monitor._id)), ecommercePositions(named)];
+  return monitors.map((monitor, index) => ({
     ...publicMonitor(monitor),
+    // Monitors with the same product name show the same product, whatever project they are in.
+    sharedProductName: named[index].productGroupName,
+    page: pageOf(monitor),
     activity: activity.get(String(monitor._id)),
     position: positions.get(String(monitor._id)) || null,
   }));

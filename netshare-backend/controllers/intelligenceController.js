@@ -79,10 +79,10 @@ export const getIntelligenceDashboard = async (req, res, next) => {
       ecommerceActive,
       sslActive,
     ] = await Promise.all([
-      ResearchProject.find({ clientId, deletedAt: null }).sort({ updatedAt: -1 }).lean(),
+      ResearchProject.find({ clientId, deletedAt: null, purpose: { $ne: 'website_data' } }).sort({ updatedAt: -1 }).lean(),
       ExportArtifact.countDocuments({ clientId }),
       CollectionApproval.find({ clientId, status: 'pending' }).sort({ expiresAt: 1 }).lean(),
-      ResearchProject.find({ clientId, deletedAt: null }).sort({ updatedAt: -1 }).limit(8).lean(),
+      ResearchProject.find({ clientId, deletedAt: null, purpose: { $ne: 'website_data' } }).sort({ updatedAt: -1 }).limit(8).lean(),
       ExportArtifact.find({ clientId }).sort({ createdAt: -1 }).limit(8).lean(),
       AgentSession.find({ clientId }).select('usageSummary').lean(),
       Notification.countDocuments({ userId: clientId, status: 'unread' }),
@@ -125,7 +125,7 @@ export const getIntelligenceDashboard = async (req, res, next) => {
 export const listProjects = async (req, res, next) => {
   try {
     const clientId = req.user._id;
-    const filter = { clientId, deletedAt: null };
+    const filter = { clientId, deletedAt: null, purpose: { $ne: 'website_data' } };
     if (req.query.q) {
       const rx = new RegExp(String(req.query.q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       filter.$or = [{ title: rx }, { startUrl: rx }, { objective: rx }, { seedDomain: rx }];

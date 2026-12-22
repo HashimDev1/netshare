@@ -25,20 +25,27 @@ import PaymentResultPage from "../pages/client/PaymentResultPage";
 import TopUpResultPage from "../pages/client/TopUpResultPage";
 import MyOrders from "../pages/client/MyOrders";
 import OrderDetails from "../pages/client/OrderDetails";
-import UptimeMonitors from "../pages/client/UptimeMonitors";
+import UptimeList from "../pages/client/watchList/UptimeList";
 import CreateUptimeMonitor from "../pages/client/CreateUptimeMonitor";
 import UptimeMonitorDetails from "../pages/client/UptimeMonitorDetails";
-import ContentChangeMonitors from "../pages/client/ContentChangeMonitors";
+import UptimeOverview from "../pages/client/overview/UptimeOverview";
+import ContentList from "../pages/client/watchList/ContentList";
 import CreateContentChangeMonitor from "../pages/client/CreateContentChangeMonitor";
 import ContentChangeMonitorDetails from "../pages/client/ContentChangeMonitorDetails";
+import ContentOverview from "../pages/client/overview/ContentOverview";
 import PriceDecision from "../pages/client/priceDecision/PriceDecision";
 import ChangeReview from "../pages/client/changeReview/ChangeReview";
-import EcommerceMonitors from "../pages/client/EcommerceMonitors";
+import PriceBoard from "../pages/client/priceBoard/PriceBoard";
+import AddProducts from "../pages/client/priceBoard/AddProducts";
 import CreateEcommerceMonitor from "../pages/client/CreateEcommerceMonitor";
 import EcommerceMonitorDetails from "../pages/client/EcommerceMonitorDetails";
-import SslMonitors from "../pages/client/SslMonitors";
+import ProductOverview from "../pages/client/overview/ProductOverview";
+import CertificateList from "../pages/client/watchList/CertificateList";
 import CreateSslMonitor from "../pages/client/CreateSslMonitor";
 import SslMonitorDetails from "../pages/client/SslMonitorDetails";
+import CertificateOverview from "../pages/client/overview/CertificateOverview";
+import WebsiteData from "../pages/client/websiteData/WebsiteData";
+import WebsiteResult from "../pages/client/websiteData/WebsiteResult";
 import IntelligenceDashboard from "../pages/client/IntelligenceDashboard";
 import IntelligenceWorkspace from "../pages/client/IntelligenceWorkspace";
 import UniversalAgentWorkspace from "../pages/client/UniversalAgentWorkspace";
@@ -258,7 +265,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <RoleRoute allowedRoles={["platform_client", "both"]}>
-              <UptimeMonitors />
+              <UptimeList />
             </RoleRoute>
           </ProtectedRoute>
         }
@@ -280,6 +287,16 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <UptimeOverview />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/client/uptime-monitors/:id/history"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
               <UptimeMonitorDetails />
             </RoleRoute>
           </ProtectedRoute>
@@ -291,7 +308,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <RoleRoute allowedRoles={["platform_client", "both"]}>
-              <ContentChangeMonitors />
+              <ContentList />
             </RoleRoute>
           </ProtectedRoute>
         }
@@ -313,6 +330,16 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <RoleRoute allowedRoles={["platform_client", "both"]}>
+              <ContentOverview />
+            </RoleRoute>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/client/content-monitors/:id/history"
+        element={
+          <ProtectedRoute>
+            <RoleRoute allowedRoles={["platform_client", "both"]}>
               <ContentChangeMonitorDetails />
             </RoleRoute>
           </ProtectedRoute>
@@ -321,13 +348,19 @@ function AppRoutes() {
 
       <Route path="/client/content-monitors/:id/review" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><ChangeReview /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors/:id/decision" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><PriceDecision /></RoleRoute></ProtectedRoute>} />
-      <Route path="/client/ecommerce-monitors" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitors /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ecommerce-monitors" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><PriceBoard /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ecommerce-monitors/add" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><AddProducts /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors/new" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><CreateEcommerceMonitor /></RoleRoute></ProtectedRoute>} />
-      <Route path="/client/ecommerce-monitors/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitorDetails /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ecommerce-monitors/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><ProductOverview /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ecommerce-monitors/:id/history" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitorDetails /></RoleRoute></ProtectedRoute>} />
 
-      <Route path="/client/ssl-monitors" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><SslMonitors /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/website-data" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><WebsiteData /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/website-data/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><WebsiteResult /></RoleRoute></ProtectedRoute>} />
+
+      <Route path="/client/ssl-monitors" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><CertificateList /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ssl-monitors/new" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><CreateSslMonitor /></RoleRoute></ProtectedRoute>} />
-      <Route path="/client/ssl-monitors/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><SslMonitorDetails /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ssl-monitors/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><CertificateOverview /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/ssl-monitors/:id/history" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><SslMonitorDetails /></RoleRoute></ProtectedRoute>} />
 
       <Route
         path="/client/wallet"

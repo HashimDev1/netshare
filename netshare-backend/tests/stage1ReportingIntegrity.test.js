@@ -294,9 +294,9 @@ describe('Stage 1 — E-commerce Reporting Integrity', () => {
     expect(isMonitorObservationStale(a, now)).toBe(false);
 
     const groups = buildPriceComparisonGroups([a, b, diffVar, diffCur, stale], { excludeStale: true, now });
-    // Separate buckets: USD 128GB, USD 256GB, PKR 128GB
+    // The colour does not separate offers, the storage size does. Separate buckets: USD 128GB, USD 256GB, PKR 128GB
     expect(groups).toHaveLength(3);
-    const usd128 = groups.find(g => g.currency === 'USD' && g.variant === '128gb black');
+    const usd128 = groups.find(g => g.currency === 'USD' && g.variant === '128gb');
     expect(usd128.listings.find(l => l.monitorId === 'm1').availabilityLabel).toBe('In Stock');
     expect(usd128.listings.find(l => l.monitorId === 'm2').availabilityLabel).toBe('Out of Stock');
     expect(usd128.listings.find(l => l.monitorId === 'm5').isStale).toBe(true);

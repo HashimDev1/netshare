@@ -47,7 +47,7 @@ export const COLLECTION_LIMITS = Object.freeze({
   minPages: 1,
   maxPages: 100,
   minDepth: 0,
-  maxDepth: 3,
+  maxDepth: 10,
   defaultMaxPages: 10,
   defaultCrawlDepth: 2,
   minBytes: 1024,
@@ -58,6 +58,8 @@ export const COLLECTION_LIMITS = Object.freeze({
   maxAllowedDomains: 15,
   maxSeedUrls: 25,
   freshnessWindowMs: 24 * 60 * 60 * 1000,
+  /** Pages of one project that the cloud reads at the same time. A phone reads one at a time. */
+  cloudSlotsPerProject: 3,
 });
 
 const fail = (message, status = 400, code = 'INVALID_INTELLIGENCE_PROJECT') =>
@@ -303,7 +305,7 @@ export const createResearchProject = async ({ clientId, body }) => {
       },
     }], { session });
 
-    const robotsUrl = `${urlCheck.protocol}//${urlCheck.domain}/robots.txt`;
+    const robotsUrl = new URL('/robots.txt', urlCheck.url).toString();
     const seedItems = validatedSeeds.map((seed, idx) => ({
       projectId: created._id,
       clientId,
@@ -329,8 +331,8 @@ export const createResearchProject = async ({ clientId, body }) => {
       ? [{
           projectId: created._id,
           clientId,
-          url: `${urlCheck.protocol}//${urlCheck.domain}/sitemap.xml`,
-          canonicalUrl: `${urlCheck.protocol}//${urlCheck.domain}/sitemap.xml`,
+          url: new URL('/sitemap.xml', urlCheck.url).toString(),
+          canonicalUrl: new URL('/sitemap.xml', urlCheck.url).toString(),
           domain: urlCheck.domain,
           title: `sitemap.xml (${urlCheck.domain})`,
           category: 'document',
@@ -429,7 +431,8 @@ export const queueAndDispatchFrontierItems = async ({
   }
   candidates = [...robotCandidates, ...nonRobotCandidates.slice(0, remainingPageCap)];
 
-  if (respectPerOriginDelay && project.robotsPolicy?.crawlDelayMs) {
+  // Cloud pages are spaced out when they are sent, so they don't have to wait here.
+  if (respectPerOriginDelay && project.targetRegion !== 'Cloud' && project.robotsPolicy?.crawlDelayMs) {
     const delayMs = project.robotsPolicy.crawlDelayMs;
     const now = Date.now();
     const originEntries = Array.isArray(project.lastOriginRequestAt) ? project.lastOriginRequestAt : [];
@@ -456,8 +459,11 @@ export const queueAndDispatchFrontierItems = async ({
     let remainingBudget = Math.max(0, lockedProject.maxCreditBudget - lockedProject.spentCredits - lockedProject.reservedCredits);
     let remainingWallet = wallet.balance;
     let regionChecked = false;
+    // Counted again here, because pages that finish at the same moment each ask for the next ones.
+    let remainingPages = lockedProject.maxPages - lockedProject.stats.collectedPages - lockedProject.stats.queuedPages;
 
     for (const candidate of candidates) {
+      if (!candidate.isRobotsFile && !candidate.isSitemapFile && remainingPages <= 0) break;
       const item = await CrawlFrontierItem.findOne({
         _id: candidate._id,
         projectId: lockedProject._id,
@@ -555,6 +561,7 @@ export const queueAndDispatchFrontierItems = async ({
           item.collectedAt = new Date();
           await item.save({ session });
           reusedDocs.push(cloned);
+          remainingPages -= 1;
           continue;
         }
       }
@@ -630,12 +637,13 @@ export const queueAndDispatchFrontierItems = async ({
         status: 'pending',
       }], { session });
 
+      if (!item.isRobotsFile && !item.isSitemapFile) remainingPages -= 1;
       remainingBudget -= unitCost;
       remainingWallet -= unitCost;
       lockedProject.reservedCredits += unitCost;
       if (!Array.isArray(lockedProject.lastOriginRequestAt)) lockedProject.lastOriginRequestAt = [];
       const existingOriginIdx = lockedProject.lastOriginRequestAt.findIndex(e => e.domain === item.domain);
-      if (existingOriginIdx >= 0) lockedProject.lastOriginRequestAt[existingOriginIdx].at = new Date();
+      if (existingOriginIdx >= 0) lockedProject.lastOriginRequestAt[existingOriginIdx].at = new Date(Math.max(Date.now(), new Date(lockedProject.lastOriginRequestAt[existingOriginIdx].at).getTime()));
       else lockedProject.lastOriginRequestAt.push({ domain: item.domain, at: new Date() });
 
       item.selected = true;
@@ -673,6 +681,50 @@ export const queueAndDispatchFrontierItems = async ({
   };
 };
 
+/** Free phones in the project's country, so that one phone never gets two collection tasks at once. */
+const freePhoneSlots = async (project, staleThreshold) => {
+  let regionSlotCap = 1;
+  try {
+    const regionAvail = await ensureRegionAvailable(project.targetRegion);
+    regionSlotCap = Math.max(1, Math.min(3, Number(regionAvail?.eligibleNodes || regionAvail?.onlineNodes || 1)));
+  } catch {
+    regionSlotCap = 1;
+  }
+
+  const regionProjectIds = await ResearchProject.find({
+    targetRegion: project.targetRegion,
+    deletedAt: null,
+  }).distinct('_id');
+
+  const regionNodeIds = await NodeDevice.find({
+    status: 'active',
+    egressVerified: true,
+    $or: [{ egressCountryName: project.targetRegion }, { region: project.targetRegion }],
+  }).distinct('_id');
+
+  const [inFlightTasksCount, pendingDispatchedCount, activeRoutesCount] = await Promise.all([
+    // A pending task still waits here for its turn. Counting it as busy would stop the project for good.
+    TestingTask.countDocuments({
+      intelligenceProjectId: { $ne: null },
+      targetRegion: project.targetRegion,
+      status: { $in: ['assigned', 'running'] },
+    }),
+    CrawlFrontierItem.countDocuments({
+      projectId: { $in: regionProjectIds },
+      dispatchedToQueueAt: { $ne: null, $gt: staleThreshold },
+      status: { $in: ['queued', 'collecting'] },
+    }),
+    regionNodeIds.length > 0
+      ? RoutingSession.countDocuments({
+          nodeId: { $in: regionNodeIds },
+          status: { $in: ['created', 'negotiating', 'active'] },
+        })
+      : Promise.resolve(0),
+  ]);
+
+  return Math.max(0, regionSlotCap - Math.max(inFlightTasksCount, pendingDispatchedCount, activeRoutesCount));
+};
+
 /**
  * Dispatches queued frontier tasks cleanly in robots-first order while respecting
  * per-region Android VPN node slot capacity (preventing single-node VPN task collisions).
@@ -685,6 +737,8 @@ export const dispatchPendingIntelligenceTasks = async (
   if (!project || ['cancelled', 'failed', 'paused'].includes(project.status)) {
     return { dispatchedCount: 0 };
   }
+  // The pause lets a phone settle between two tasks. The cloud doesn't need it.
+  if (project.targetRegion === 'Cloud') delayMs = 0;
 
   // Wait for in-flight robots.txt before releasing sibling URLs on the same project
   const queuedOrActiveRobots = await CrawlFrontierItem.findOne({
@@ -714,47 +768,19 @@ export const dispatchPendingIntelligenceTasks = async (
     return { dispatchedCount: 0, waitingForRobots: true };
   }
 
-  // Check active eligible Android node count so 1 physical node never gets 2 overlapping VPN tasks
-  let regionSlotCap = 1;
-  try {
-    const regionAvail = await ensureRegionAvailable(project.targetRegion);
-    regionSlotCap = Math.max(1, Math.min(3, Number(regionAvail?.eligibleNodes || regionAvail?.onlineNodes || 1)));
-  } catch {
-    regionSlotCap = 1;
-  }
-
   const staleThreshold = new Date(Date.now() - 3 * 60 * 1000);
-  const regionProjectIds = await ResearchProject.find({
-    targetRegion: project.targetRegion,
-    deletedAt: null,
-  }).distinct('_id');
-
-  const regionNodeIds = await NodeDevice.find({
-    status: 'active',
-    egressVerified: true,
-    $or: [{ egressCountryName: project.targetRegion }, { region: project.targetRegion }],
-  }).distinct('_id');
-
-  const [inFlightTasksCount, pendingDispatchedCount, activeRoutesCount] = await Promise.all([
-    TestingTask.countDocuments({
-      intelligenceProjectId: { $ne: null },
-      targetRegion: project.targetRegion,
-      status: { $in: ['pending', 'assigned', 'running'] },
-    }),
-    CrawlFrontierItem.countDocuments({
-      projectId: { $in: regionProjectIds },
+  let availableSlots;
+  if (project.targetRegion === 'Cloud') {
+    // The cloud has no phone to protect, so a project only waits for its own pages.
+    const reading = await CrawlFrontierItem.countDocuments({
+      projectId: project._id,
       dispatchedToQueueAt: { $ne: null, $gt: staleThreshold },
       status: { $in: ['queued', 'collecting'] },
-    }),
-    regionNodeIds.length > 0
-      ? RoutingSession.countDocuments({
-          nodeId: { $in: regionNodeIds },
-          status: { $in: ['created', 'negotiating', 'active'] },
-        })
-      : Promise.resolve(0),
-  ]);
-
-  let availableSlots = Math.max(0, regionSlotCap - Math.max(inFlightTasksCount, pendingDispatchedCount, activeRoutesCount));
+    });
+    availableSlots = Math.max(0, COLLECTION_LIMITS.cloudSlotsPerProject - reading);
+  } else {
+    availableSlots = await freePhoneSlots(project, staleThreshold);
+  }
   if (availableSlots <= 0) {
     return { dispatchedCount: 0, deferredForCapacity: true };
   }
@@ -767,6 +793,8 @@ export const dispatchPendingIntelligenceTasks = async (
   }).sort({ isRobotsFile: -1, isSitemapFile: -1, relevanceScore: -1, depth: 1, createdAt: 1 }).limit(availableSlots * 2);
 
   let dispatchedCount = 0;
+  const crawlDelayMs = Math.min(15000, project.robotsPolicy?.crawlDelayMs || 0);
+  const nextRequestAt = new Map((project.lastOriginRequestAt || []).map(entry => [entry.domain, new Date(entry.at).getTime() + crawlDelayMs]));
   for (const item of waitingItems) {
     if (availableSlots <= 0) break;
 
@@ -803,14 +831,10 @@ export const dispatchPendingIntelligenceTasks = async (
     }
 
     let effectiveDelay = delayMs;
-    if ((respectPerOriginDelay || project.collectionMode === 'automatic') && project.robotsPolicy?.crawlDelayMs > 0) {
-      const originEntries = Array.isArray(project.lastOriginRequestAt) ? project.lastOriginRequestAt : [];
-      const entry = originEntries.find(e => e.domain === item.domain);
-      const elapsed = entry?.at ? Date.now() - new Date(entry.at).getTime() : project.robotsPolicy.crawlDelayMs;
-      if (elapsed < project.robotsPolicy.crawlDelayMs) {
-        effectiveDelay = Math.max(effectiveDelay, Math.min(15000, project.robotsPolicy.crawlDelayMs - elapsed));
-      }
-    }
+    const spaced = (respectPerOriginDelay || project.collectionMode === 'automatic') && crawlDelayMs > 0;
+    // Pages of one site start one after the other, never all at the same moment.
+    if (spaced) effectiveDelay = Math.max(effectiveDelay, Math.min(60000, (nextRequestAt.get(item.domain) || 0) - Date.now()));
+    const requestAt = Date.now() + effectiveDelay;
 
     const claimed = await CrawlFrontierItem.findOneAndUpdate(
       { _id: item._id, status: 'queued', dispatchedToQueueAt: null },
@@ -824,8 +848,9 @@ export const dispatchPendingIntelligenceTasks = async (
 
     await ResearchProject.updateOne(
       { _id: project._id, 'lastOriginRequestAt.domain': claimed.domain },
-      { $set: { 'lastOriginRequestAt.$.at': new Date() } }
+      { $set: { 'lastOriginRequestAt.$.at': new Date(requestAt) } }
     );
+    nextRequestAt.set(claimed.domain, requestAt + crawlDelayMs);
     enqueueTask(task, { delayMs: effectiveDelay }).catch(err =>
       logger.error({ err: err.message, taskId: task._id }, 'Failed enqueueing intelligence collection task')
     );
@@ -1183,14 +1208,15 @@ export const advanceAutomaticCollectionIfReady = async (projectId) => {
     projectId: project._id,
     status: { $in: ['queued', 'collecting'] },
   });
-  if (activeCount > 0) {
+  const slots = project.targetRegion === 'Cloud' ? COLLECTION_LIMITS.cloudSlotsPerProject : 1;
+  if (activeCount >= slots) {
     await dispatchPendingIntelligenceTasks(project._id, { delayMs: 2500, respectPerOriginDelay: true });
     return;
   }
   const pendingSelected = await CrawlFrontierItem.find({
     projectId: project._id,
     status: 'selected',
-  }).sort({ isRobotsFile: -1, depth: 1, createdAt: 1 }).limit(1).select('_id');
+  }).sort({ isRobotsFile: -1, depth: 1, createdAt: 1 }).limit(slots - activeCount).select('_id');
   if (pendingSelected.length > 0) {
     await queueAndDispatchFrontierItems({
       projectId: project._id,

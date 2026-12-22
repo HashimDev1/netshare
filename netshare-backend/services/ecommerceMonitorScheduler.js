@@ -8,9 +8,12 @@ import { enqueueTask } from './taskQueueService.js';
 import { emitMonitorActivity } from './monitorLiveEvents.js';
 import { dispatchPendingEcommerceAlerts, isEcommerceMonitorExecutable, recoverStaleEcommerceObservations, scheduleNextEcommerceObservation } from './ecommerceMonitorService.js';
 
-const BATCH_SIZE = 25;
+const BATCH_SIZE = 100;
 const RECONCILE_LIMIT = 100;
 const MIN_DOMAIN_INTERVAL_MS = 10_000;
+// A category puts many products of one shop on the list. NetShare Cloud reads them in small groups with a pause between them.
+const DOMAIN_GROUP_SIZE = 5;
+const DOMAIN_PAUSE_MS = process.env.NODE_ENV === 'test' ? 0 : 1_000;
 let schedulerTimer = null;
 const recentDomainDispatch = new Map();
 
@@ -39,10 +42,11 @@ export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
   })
     .sort({ nextRunAt: 1 })
     .limit(BATCH_SIZE)
-    .select('_id websiteDomain productUrl')
+    .select('_id websiteDomain productUrl targetRegion')
     .lean();
 
   const nowMs = now.getTime();
+  const sentNow = new Map();
   for (const candidate of due) {
     try {
       const domain = candidate.websiteDomain || (() => {
@@ -50,16 +54,19 @@ export const runEcommerceMonitorSchedulerTick = async (now = new Date()) => {
       })();
       if (domain) {
         const lastAt = recentDomainDispatch.get(domain) || 0;
-        if ((nowMs - lastAt) < MIN_DOMAIN_INTERVAL_MS) {
+        const sent = sentNow.get(domain) || 0;
+        if (sent >= (candidate.targetRegion === 'Cloud' ? DOMAIN_GROUP_SIZE : 1) || (!sent && (nowMs - lastAt) < MIN_DOMAIN_INTERVAL_MS)) {
           rateLimited += 1;
           continue;
         }
+        if (sent) await new Promise((resolve) => { setTimeout(resolve, DOMAIN_PAUSE_MS); });
       }
       const claimed = await scheduleNextEcommerceObservation(candidate._id, now);
       if (!claimed) continue;
       if (domain) {
         if (recentDomainDispatch.size > 500) recentDomainDispatch.clear();
         recentDomainDispatch.set(domain, nowMs);
+        sentNow.set(domain, (sentNow.get(domain) || 0) + 1);
       }
       scheduled += 1;
       emitMonitorActivity(claimed.task, 'queued');

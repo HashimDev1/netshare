@@ -126,6 +126,28 @@ export const findVisiblePrice = ($) => {
   return { text, source: className ? `visible_price:.${className}` : 'visible_price' };
 };
 
+/**
+ * The price of the variant a shop shows first. Shopify's share tags hold the lowest price of all variants,
+ * so one cheaper colour would be reported as the price of the product.
+ */
+export const readShownVariant = (html, url = '') => {
+  const start = /var meta\s*=\s*(?=\{"product")/.exec(html);
+  if (!start) return null;
+  const from = start.index + start[0].length;
+  const line = html.slice(from, from + 200_000).split(/;\s*(?:\n|for\s*\()/, 1)[0];
+  let variants;
+  try { variants = JSON.parse(line).product?.variants; } catch { return null; }
+  if (!Array.isArray(variants) || !variants.length) return null;
+  const wanted = /[?&]variant=(\d+)/.exec(url)?.[1];
+  const shown = (wanted && variants.find((variant) => String(variant.id) === wanted)) || variants[0];
+  if (!Number.isSafeInteger(shown?.price) || shown.price <= 0) return null;
+  return {
+    // Shopify writes hundredths of the currency, whatever the currency is.
+    price: (shown.price / 100).toFixed(2),
+    currency: /Shopify\.currency\s*=\s*\{[^}]*"active"\s*:\s*"([A-Z]{3})"/.exec(html)?.[1] || null,
+  };
+};
+
 // ── Stock ─────────────────────────────────────────────────────────────────────
 
 const OUT_OF_STOCK = /\b(?:out[\s_-]*of[\s_-]*stock|sold[\s_-]*out|currently\s+unavailable|unavailable|not\s+available|not\s+in\s+stock|no\s+longer\s+available|discontinued)\b/i;
@@ -162,9 +184,19 @@ export const findVisibleStock = ($) => {
     if (inNonProductArea($, node)) return false;
     return parseStockText($(node).text()).available !== null;
   }).first();
-  if (!el.length) return null;
+  if (!el.length) return readBuyButton($);
   const className = clean(el.attr('class')).split(' ')[0];
   return { text: clean(el.text()), source: className ? `visible_stock:.${className}` : 'visible_stock' };
+};
+
+/** A shop that prints no stock line still says it on its buy button: "Sold out", or "Add to cart". */
+const readBuyButton = ($) => {
+  const button = $('form[action*="/cart/add"] [name="add"], form[action*="/cart/add"] [type="submit"], form.cart [name="add-to-cart"], button.single_add_to_cart_button')
+    .filter((_, node) => !$(node).closest('nav, header, footer, aside, [class*="related" i], [class*="recommend" i]').length).first();
+  const text = clean(button.text() || button.attr('value'));
+  if (/\b(?:sold\s*out|out\s*of\s*stock|unavailable|notify me)\b/i.test(text)) return { text: 'Sold out', source: 'buy_button' };
+  if (/\b(?:add to (?:cart|basket|bag)|buy (?:it )?now)\b/i.test(text) && button.attr('disabled') === undefined) return { text: 'In stock', source: 'buy_button' };
+  return null;
 };
 
 // ── Currency ──────────────────────────────────────────────────────────────────

@@ -22,6 +22,7 @@ import {
   ShoppingCart,
   Tag,
   ShieldCheck,
+  Table2,
   Sparkles,
   FolderKanban,
   ArrowLeft,
@@ -227,6 +228,14 @@ function ClientLayout({
           </NavLink>
 
           <div className="client-nav-group-label">Intelligence Services</div>
+
+          <NavLink
+            to="/client/website-data"
+            className={({ isActive }) => `client-nav-item ${isActive ? "active" : ""}`}
+          >
+            <Table2 size={18} />
+            <span>Website Data</span>
+          </NavLink>
 
           <NavLink
             to="/client/submit-task"

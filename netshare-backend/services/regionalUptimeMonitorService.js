@@ -1162,6 +1162,12 @@ export const getRegionalUptimeMonitor = async ({ monitorId, clientId, historyLim
   };
 };
 
+const RECENT_CHECKS = 30;
+
+/** The last checks of every monitor, newest first, so a list can show how each website is doing without opening it. */
+const recentChecks = monitorIds => Promise.all(monitorIds.map(monitorId => RegionalUptimeRun.find({ monitorId })
+  .select('-_id sequence status scheduledAt completedAt httpStatus responseLatencyMs availabilitySuccess outcomeCategory failureCategory errorReason').sort({ sequence: -1 }).limit(RECENT_CHECKS).lean()));
+
 export const listRegionalUptimeMonitors = async ({ clientId, limit = 100, page = 1, status = null, region = null, projectId = null, q = '' } = {}) => {
   const query = { clientId, deletedAt: null };
   if (status && status !== 'all') query.status = String(status);
@@ -1178,9 +1184,10 @@ export const listRegionalUptimeMonitors = async ({ clientId, limit = 100, page =
     .skip((safePage - 1) * safeLimit)
     .limit(safeLimit)
     .lean();
-  return monitors.map(monitor => {
+  const recent = await recentChecks(monitors.map(monitor => monitor._id));
+  return monitors.map((monitor, index) => {
     const { __v, clientId: ownerId, ...safe } = monitor;
-    return safe;
+    return { ...safe, recentRuns: recent[index] };
   });
 };
 
