@@ -125,7 +125,7 @@ export default function AddProducts() {
   const [requestKey, setRequestKey] = useState("");
   const request = useRef(0);
 
-  useEffect(() => { axiosInstance.get("/wallet").then((res) => setBalance(res.data?.wallet?.balance ?? null), () => {}); }, []);
+  useEffect(() => { axiosInstance.get("/wallet").then((res) => setBalance(res.data?.creditDeductionEnabled === false ? null : res.data?.wallet?.balance ?? null), () => {}); }, []);
   useEffect(() => {
     if (busy !== "scan") return undefined;
     const timer = setInterval(() => setSeconds((was) => was + 1), 1000);

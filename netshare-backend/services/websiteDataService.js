@@ -11,6 +11,7 @@ import { approveCollectionRequest, requestCollectionApproval } from './intellige
 import { checkProjectCompletionStatus, COLLECTION_LIMITS, createResearchProject, recomputeProjectStats } from './intelligenceCollectionService.js';
 import { validatePublicCollectionUrl } from './intelligenceUrlService.js';
 import { estimateTaskPrice } from './pricingService.js';
+import { isCreditDeductionEnabled } from './walletService.js';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const PAGE_FILTER = { isRobotsFile: { $ne: true }, isSitemapFile: { $ne: true } };
@@ -27,7 +28,7 @@ const pageCost = async () => {
 
 export const websiteDataQuote = async ({ clientId }) => {
   const [price, wallet] = await Promise.all([pageCost(), Wallet.findOne({ userId: clientId }).lean()]);
-  return { ...price, extraPages: EXTRA_PAGES, balance: wallet?.balance ?? 0, maxPages: COLLECTION_LIMITS.maxPages, maxDepth: COLLECTION_LIMITS.maxDepth };
+  return { ...price, extraPages: EXTRA_PAGES, balance: wallet?.balance ?? 0, creditDeductionEnabled: isCreditDeductionEnabled(), maxPages: COLLECTION_LIMITS.maxPages, maxDepth: COLLECTION_LIMITS.maxDepth };
 };
 
 export const startWebsiteData = async ({ clientId, input = {} }) => {
@@ -38,9 +39,9 @@ export const startWebsiteData = async ({ clientId, input = {} }) => {
   const depth = Number(input.depth);
   if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > COLLECTION_LIMITS.maxPages) throw fail(`Choose between 1 and ${COLLECTION_LIMITS.maxPages} pages`);
   if (!Number.isInteger(depth) || depth < 0 || depth > COLLECTION_LIMITS.maxDepth) throw fail(`Links can be followed up to ${COLLECTION_LIMITS.maxDepth} steps`);
-  const { highestPerPage, balance } = await websiteDataQuote({ clientId });
+  const { highestPerPage, balance, creditDeductionEnabled } = await websiteDataQuote({ clientId });
   const budget = highestPerPage * (maxPages + EXTRA_PAGES);
-  if (balance < budget) throw fail(`This can cost up to ${budget} credits and you have ${balance}. Choose fewer pages.`);
+  if (creditDeductionEnabled && balance < budget) throw fail(`This can cost up to ${budget} credits and you have ${balance}. Choose fewer pages.`);
   const site = new URL(checked.url).hostname.replace(/^www\./, '');
   const { project } = await createResearchProject({
     clientId,

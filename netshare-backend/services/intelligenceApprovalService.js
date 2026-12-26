@@ -35,6 +35,7 @@ import {
 } from './sslCertificateMonitorService.js';
 import { notifyAndPush, emitUserEvent } from './notificationService.js';
 import logger from '../lib/logger.js';
+import { canAfford } from './walletService.js';
 
 export const APPROVAL_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes authoritative server time
 
@@ -241,7 +242,7 @@ export const requestCollectionApproval = async ({
   }
 
   const wallet = await Wallet.findOne({ userId: clientId });
-  if (!wallet || wallet.balance < estimatedCredits) {
+  if (!canAfford(wallet, estimatedCredits)) {
     throw fail(
       `Insufficient wallet credits (${wallet?.balance ?? 0} available; ${estimatedCredits} required).`,
       400,
@@ -382,7 +383,7 @@ export const approveCollectionRequest = async ({
     }
   }
   const wallet = await Wallet.findOne({ userId: clientId });
-  if (!wallet || wallet.balance < existing.estimatedCredits) {
+  if (!canAfford(wallet, existing.estimatedCredits)) {
     throw fail('Insufficient wallet credits for execution.', 400, 'INSUFFICIENT_CREDITS');
   }
 

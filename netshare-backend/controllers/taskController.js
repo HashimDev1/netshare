@@ -22,7 +22,7 @@ import { failEcommerceObservation } from "../services/ecommerceMonitorService.js
 import { failSslCertificateRun } from "../services/sslCertificateMonitorService.js";
 import generateSessionToken from "../utils/generateSessionToken.js";
 import { findAvailableNode } from "../services/taskAllocationService.js";
-import { deductCredits, addCredits, refundFailedTaskCredits } from "../services/walletService.js";
+import { deductCredits, addCredits, refundFailedTaskCredits, canAfford } from "../services/walletService.js";
 import { enqueueTask } from "../services/taskQueueService.js";
 import { buildInfrastructureStatus } from "../services/infrastructureStatusService.js";
 import { getConnectedNodesList } from "../services/socketService.js";
@@ -554,7 +554,7 @@ const executionGroupId = (isHybridMode || isMultiNodePool || isMultiRegionBatch)
 
 const wallet = await Wallet.findOne({ userId: req.user._id });
 
-if (!wallet || wallet.balance < estimatedCost) {
+if (!canAfford(wallet, estimatedCost)) {
   return res.status(400).json({
     message: "Insufficient credits. Please add credits to your wallet.",
   });

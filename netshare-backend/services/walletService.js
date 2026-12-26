@@ -5,6 +5,17 @@ import logger from '../lib/logger.js';
 import config from '../config/env.js';
 import { fromSubunits, toSubunits } from './creditPrecision.js';
 
+/**
+ * Services are not charged while NetShare is in development. Set CREDIT_DEDUCTION_ENABLED=true to
+ * charge again. Marketplace purchases, top-ups, rewards and withdrawals work the same either way.
+ */
+export const isCreditDeductionEnabled = (envVars = process.env) =>
+  String(envVars.CREDIT_DEDUCTION_ENABLED || '').trim().toLowerCase() === 'true';
+
+/** True when the wallet can start a service that costs this much. */
+export const canAfford = (wallet, credits) =>
+  Boolean(wallet) && (!isCreditDeductionEnabled() || wallet.balance >= credits);
+
 const supportsTransactions = () => {
   try {
     const topology = mongoose.connection?.client?.topology;
@@ -123,6 +134,29 @@ const executeWalletOperation = async ({
     if (session) walletQuery.session(session);
     const wallet = await walletQuery;
     if (!wallet) throw new Error('Wallet not found');
+
+    // The charge is still written, with an amount of 0, so that its later refunds pay nothing back.
+    const waived = mode === 'debit' && category !== 'marketplace_order' && !isCreditDeductionEnabled();
+    if (mode === 'refund' && taskId) {
+      const waivedQuery = CreditTransaction.exists({ userId, taskId, type: 'debit', 'metadata.waived': true });
+      if (session) waivedQuery.session(session);
+      if (await waivedQuery) return wallet;
+    }
+    if (waived) {
+      const balanceSubunits = toSubunits(wallet.balance || 0);
+      const payload = {
+        userId, taskId, orderId, category, type: 'debit',
+        amount: 0, amountSubunits: 0,
+        balanceBefore: fromSubunits(balanceSubunits), balanceBeforeSubunits: balanceSubunits,
+        balanceAfter: fromSubunits(balanceSubunits), balanceAfterSubunits: balanceSubunits,
+        description: `${description} (not charged during development)`,
+        status: 'completed',
+        metadata: { ...metadata, waived: true, waivedCredits: normalizedAmount },
+        ...(idempotencyKey && { idempotencyKey }),
+      };
+      await CreditTransaction.create([payload], session ? { session } : undefined);
+      return wallet;
+    }
 
     const balances = applyWalletMutation(wallet, mode, amountSubunits, { withdrawable, category });
     await wallet.save(session ? { session } : undefined);

@@ -3,7 +3,7 @@ import Wallet from "../models/Wallet.js";
 import CreditTransaction from "../models/CreditTransaction.js";
 import WithdrawalRequest from "../models/WithdrawalRequest.js";
 import ExecutionSettlement from "../models/ExecutionSettlement.js";
-import { addCredits } from "../services/walletService.js";
+import { addCredits, isCreditDeductionEnabled } from "../services/walletService.js";
 import { eligibleWithdrawalBalance } from "../services/paymentService.js";
 import { getActivePricingPolicy } from "../services/pricingService.js";
 import { buildTopUpPublicConfig } from "../services/topUpPricingService.js";
@@ -77,6 +77,7 @@ export const getWallet = async (req, res) => {
 
     return res.json({
       wallet: walletObj,
+      creditDeductionEnabled: isCreditDeductionEnabled(),
       eligibleWithdrawalBalance: eligibleBalance,
       reservedCredits: walletObj.pendingWithdrawalCredits,
       pendingWithdrawalCredits: walletObj.pendingWithdrawalCredits,

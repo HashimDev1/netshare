@@ -92,6 +92,7 @@ function SubmitTask() {
   const [additionalUrlsText, setAdditionalUrlsText] = useState("");
   const [executionPlan, setExecutionPlan] = useState(null);
   const [walletBalance, setWalletBalance] = useState(null);
+  const [creditsOff, setCreditsOff] = useState(false);
   const [viewport, setViewport] = useState("1365x768@1");
   const [pageLoadTimeoutMs, setPageLoadTimeoutMs] = useState(15000);
   const [captureScreenshot, setCaptureScreenshot] = useState(true);
@@ -118,6 +119,7 @@ function SubmitTask() {
         setSslCheckEnabled(false);
       }
       if (walletRes.status === "fulfilled") {
+        setCreditsOff(walletRes.value?.data?.creditDeductionEnabled === false);
         setWalletBalance(walletRes.value?.data?.wallet?.balance ?? null);
       }
     });
@@ -428,7 +430,7 @@ function SubmitTask() {
   };
 
   const insufficientBalance =
-    walletBalance !== null && effectivePricing && walletBalance < effectivePricing.totalCredits;
+    !creditsOff && walletBalance !== null && effectivePricing && walletBalance < effectivePricing.totalCredits;
   const serviceDisabled =
     (form.serviceType === "PUBLIC_DATA_FETCH" && !publicFetchEnabled) ||
     (form.serviceType === "BROWSER_PAGE_INSPECT" && !browserInspectEnabled) ||
@@ -905,7 +907,7 @@ function SubmitTask() {
             <dl>
               <div>
                 <dt>Wallet balance</dt>
-                <dd>{walletBalance == null ? "—" : `${walletBalance} credits`}</dd>
+                <dd>{creditsOff ? "Not charged now" : walletBalance == null ? "—" : `${walletBalance} credits`}</dd>
               </div>
               <div>
                 <dt>Execution count</dt>

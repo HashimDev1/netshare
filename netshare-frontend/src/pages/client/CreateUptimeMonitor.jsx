@@ -68,6 +68,7 @@ function CreateUptimeMonitor() {
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [walletBalance, setWalletBalance] = useState(null);
+  const [creditsOff, setCreditsOff] = useState(false);
   const [perRunCredits, setPerRunCredits] = useState(null);
   const [pricingLoading, setPricingLoading] = useState(false);
   const [pricingError, setPricingError] = useState("");
@@ -84,6 +85,7 @@ function CreateUptimeMonitor() {
         if (!active) return;
         setFeatureEnabled(isRegionalUptimeMonitorEnabled(capRes.data));
         setCloudSupported(isCloudServiceSupported(capRes.data, "REGIONAL_UPTIME_MONITOR"));
+        setCreditsOff(walletRes.data?.creditDeductionEnabled === false);
         const bal = walletRes.data?.wallet?.balance;
         if (Number.isFinite(bal)) setWalletBalance(bal);
       })
@@ -161,7 +163,7 @@ function CreateUptimeMonitor() {
     }
   };
 
-  const hasEnoughWalletBalance = walletBalance === null || walletBalance >= Number(form.creditBudget || 0);
+  const hasEnoughWalletBalance = creditsOff || walletBalance === null || walletBalance >= Number(form.creditBudget || 0);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -225,7 +227,7 @@ function CreateUptimeMonitor() {
       setFieldErrors(errors);
       return;
     }
-    if (walletBalance !== null && walletBalance < Number(form.creditBudget)) {
+    if (!creditsOff && walletBalance !== null && walletBalance < Number(form.creditBudget)) {
       setSubmitError(`Insufficient wallet balance (${walletBalance} credits available).`);
       return;
     }
@@ -566,7 +568,7 @@ function CreateUptimeMonitor() {
               </div>
               <div>
                 <dt>Wallet balance</dt>
-                <dd>{walletBalance == null ? "—" : `${walletBalance} credits`}</dd>
+                <dd>{creditsOff ? "Not charged now" : walletBalance == null ? "—" : `${walletBalance} credits`}</dd>
               </div>
               <div>
                 <dt>Selected region</dt>

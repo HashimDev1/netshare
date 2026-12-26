@@ -4,6 +4,7 @@
  * do not contaminate test execution.
  */
 process.env.NODE_ENV = 'test';
+process.env.CREDIT_DEDUCTION_ENABLED = 'true';
 
 if (!process.env.PORT) {
   process.env.PORT = '18299';
