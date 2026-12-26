@@ -45,7 +45,7 @@ export function validateEcommerceInput(input) {
 
 const FRACTION_DIGIT_OVERRIDES = { PKR: 2 };
 
-const currencyFractionDigits = currency => {
+export const currencyFractionDigits = currency => {
   const code = String(currency || '').trim().toUpperCase();
   if (Object.prototype.hasOwnProperty.call(FRACTION_DIGIT_OVERRIDES, code)) {
     return FRACTION_DIGIT_OVERRIDES[code];

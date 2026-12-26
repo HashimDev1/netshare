@@ -4,6 +4,10 @@ import { ArrowLeft, ArrowUpRight, Download, LoaderCircle, Search, X } from "luci
 import axiosInstance from "../../../api/axiosInstance";
 import { useSocket } from "../../../context/socketState";
 import ClientLayout from "../../../layouts/ClientLayout";
+import Picture from "../pasteLink/Picture";
+import PictureGrid from "../pasteLink/PictureGrid";
+import useViewChoice from "../priceBoard/useViewChoice";
+import ViewSwitch from "../priceBoard/ViewSwitch";
 import { clickLevels, describeWebsite, pathOf, priceText } from "./websiteDataView";
 import "../needsYou/NeedsYou.css";
 import "../incident/UptimeIncident.css";
@@ -54,6 +58,7 @@ export default function WebsiteResult() {
   const [search, setSearch] = useState("");
   const [reading, setReading] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [chosenView, setView] = useViewChoice("netshare.websiteView");
   const request = useRef(0);
   const base = `/website-data/${id}`;
 
@@ -99,7 +104,10 @@ export default function WebsiteResult() {
   const query = search.trim().toLowerCase();
   const products = (data?.products || []).filter((product) => !query || product.name.toLowerCase().includes(query));
   const pages = (data?.pageList || []).filter((page) => !query || `${page.title} ${page.url}`.toLowerCase().includes(query));
-  const tabs = data ? [["products", "Products", data.products.length], ["pages", "Pages", data.pages], ["problems", "Not opened", data.problems.length]].filter(([key, , size]) => size > 0 || key === tab) : [];
+  const pictures = (data?.pictures || []).filter((picture) => !query || `${picture.text} ${picture.url}`.toLowerCase().includes(query));
+  const withPictures = Boolean(data?.products.some((product) => product.imageUrl));
+  const view = withPictures ? chosenView : "list";
+  const tabs = data ? [["products", "Products", data.products.length], ["pages", "Pages", data.pages], ["pictures", "Pictures", data.pictures.length], ["problems", "Not opened", data.problems.length]].filter(([key, , size]) => size > 0 || key === tab) : [];
   return (
     <ClientLayout pageTitle="Website data" pageSubtitle={data?.site || ""} fullBleed>
       <div className="in ny wr">
@@ -132,17 +140,20 @@ export default function WebsiteResult() {
                   <div className="wr-tools">
                     <div className="wr-tabs" role="group" aria-label="Show">{tabs.map(([key, label, size]) => <button key={key} type="button" aria-pressed={tab === key} onClick={() => setPicked(key)}>{label}<span>{size}</span></button>)}</div>
                     {tab !== "problems" && <label className="wr-search"><Search size={16} aria-hidden="true" /><input type="search" placeholder="Find" aria-label="Find in the results" value={search} onChange={(event) => setSearch(event.target.value)} /></label>}
+                    {tab === "products" && withPictures && <ViewSwitch value={view} onChange={setView} />}
                     {tab !== "problems" && <button type="button" className="ps-btn-dark" onClick={() => download(tab)}><Download size={15} />Excel file (CSV)</button>}
                   </div>
+                  {tab === "products" && view === "pictures" && <ul className="ap-cards wr-cards">{products.map((product) => <li key={product.url + product.name}><a href={product.url} target="_blank" rel="noopener noreferrer"><span className="ap-photo"><Picture src={product.imageUrl} />{product.inStock === false && <em>Sold out</em>}</span><b>{product.name}</b><strong>{priceText(product)}</strong></a></li>)}</ul>}
+                  {tab === "pictures" && <PictureGrid pictures={pictures} />}
                   <div className="wr-table">
-                    {tab === "products" && <table><thead><tr><th scope="col">Product</th><th scope="col">Price</th><th scope="col">Stock</th><th scope="col">Page</th></tr></thead><tbody>
+                    {tab === "products" && view === "list" && <table><thead><tr><th scope="col">Product</th><th scope="col">Price</th><th scope="col">Stock</th><th scope="col">Page</th></tr></thead><tbody>
                       {products.map((product) => <tr key={product.url + product.name}><th scope="row">{product.name}</th><td><b>{priceText(product)}</b></td><td>{product.inStock == null ? "Not stated" : product.inStock ? "In stock" : "Sold out"}</td><td><a href={product.url} target="_blank" rel="noopener noreferrer">Open<ArrowUpRight size={13} /></a></td></tr>)}
                     </tbody></table>}
                     {tab === "pages" && <table><thead><tr><th scope="col">Page</th><th scope="col">Clicks away</th><th scope="col">Words</th><th scope="col">Links</th></tr></thead><tbody>
                       {pages.map((page) => <tr key={page.url}><th scope="row"><button type="button" disabled={!page.id} onClick={() => setReading(page)}>{page.title || pathOf(page.url)}</button><small>{pathOf(page.url)}</small></th><td>{page.depth}</td><td>{page.words == null ? "" : page.words.toLocaleString("en-US")}</td><td>{page.links}</td></tr>)}
                     </tbody></table>}
                     {tab === "problems" && <table><thead><tr><th scope="col">Page</th><th scope="col">Reason</th></tr></thead><tbody>{data.problems.map((problem) => <tr key={problem.url}><th scope="row">{pathOf(problem.url)}</th><td>{problem.reason}</td></tr>)}</tbody></table>}
-                    {((tab === "products" && !products.length) || (tab === "pages" && !pages.length)) && <p className="ny-lead">Nothing matches.</p>}
+                    {((tab === "products" && !products.length) || (tab === "pictures" && !pictures.length) || (tab === "pages" && !pages.length)) && <p className="ny-lead">Nothing matches.</p>}
                   </div>
                   {!running && data.products.length > 0 && <p className="wr-next">Want to know when a price changes? <Link to={`/client/ecommerce-monitors/add?url=${encodeURIComponent(data.url)}`}>Watch these products</Link></p>}
                 </section>

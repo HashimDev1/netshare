@@ -571,7 +571,7 @@ const maybeFinishMonitor = async (monitor, session) => {
   } else await monitor.save({ session });
 };
 
-export const createEcommerceMonitor = async ({ clientId, input, idempotencyKey, now = new Date() }) => {
+export const createEcommerceMonitor = async ({ clientId, input, listing = null, idempotencyKey, now = new Date() }) => {
   ensureEcommerceMonitorEnabled();
   if (config.publicDataFetchEnabled !== true) throw failRun('Public JSON fetch is unavailable', 404, 'PUBLIC_DATA_FETCH_UNAVAILABLE');
   const submission = validateEcommerceMonitorSubmission(input);
@@ -612,7 +612,7 @@ export const createEcommerceMonitor = async ({ clientId, input, idempotencyKey, 
     const wallet = await Wallet.findOne({ userId: clientId }).session(session);
     if (!wallet || wallet.balance < submission.creditBudget) throw failRun('Insufficient credits for the approved monitor budget', 400, 'INSUFFICIENT_CREDITS');
     const [monitor] = await EcommerceMonitor.create([{
-      clientId, clientRequestKey: idempotencyKey, requestHash, ...submission,
+      clientId, clientRequestKey: idempotencyKey, requestHash, ...submission, listing,
       websiteDomain: safeDomain(submission.productUrl),
       perRunCredits, availableCredits: submission.creditBudget, inFlightCredits: 0,
       spentCredits: 0, refundedCredits: 0, pricingSnapshot: pricing.quote,

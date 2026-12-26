@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Activity,
   AlertTriangle,
@@ -28,6 +28,7 @@ import {
   computeTaskSummaryMetrics,
   formatActivityTimestamp,
 } from "./clientDashboardView";
+import PasteBar from "./pasteLink/PasteBar";
 import "./ClientDashboard.css";
 
 const ACTIVITY_ICONS = {
@@ -43,6 +44,8 @@ const ACTIVITY_ICONS = {
 
 function ClientDashboard() {
   const { socket } = useSocket();
+  const navigate = useNavigate();
+  const [link, setLink] = useState("");
   const [dashboard, setDashboard] = useState(null);
   const [tasks, setTasks] = useState([]);
   const [wallet, setWallet] = useState(null);
@@ -270,6 +273,10 @@ function ClientDashboard() {
             </button>
           </div>
         )}
+
+        <form className="ps-ov-paste" onSubmit={(event) => { event.preventDefault(); navigate(`/client/start?${new URLSearchParams({ url: link.trim() })}`); }}>
+          <PasteBar label="Paste any link to see what NetShare can do with it" value={link} onChange={setLink} action="Show me" disabled={!link.trim()} />
+        </form>
 
         {/* 2. Four Compact Summary Metrics */}
         <section className="ps-ov-metrics" aria-label="Account and task metrics">

@@ -44,6 +44,7 @@ import CertificateList from "../pages/client/watchList/CertificateList";
 import CreateSslMonitor from "../pages/client/CreateSslMonitor";
 import SslMonitorDetails from "../pages/client/SslMonitorDetails";
 import CertificateOverview from "../pages/client/overview/CertificateOverview";
+import LinkStart from "../pages/client/pasteLink/LinkStart";
 import WebsiteData from "../pages/client/websiteData/WebsiteData";
 import WebsiteResult from "../pages/client/websiteData/WebsiteResult";
 import IntelligenceDashboard from "../pages/client/IntelligenceDashboard";
@@ -354,6 +355,7 @@ function AppRoutes() {
       <Route path="/client/ecommerce-monitors/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><ProductOverview /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/ecommerce-monitors/:id/history" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><EcommerceMonitorDetails /></RoleRoute></ProtectedRoute>} />
 
+      <Route path="/client/start" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><LinkStart /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/website-data" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><WebsiteData /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/website-data/:id" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><WebsiteResult /></RoleRoute></ProtectedRoute>} />
 

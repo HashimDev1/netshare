@@ -18,6 +18,8 @@ const plain = (value) => clean(cheerio.load(`<i>${String(value ?? '')}</i>`)('i'
 
 const OUTSIDE_LIST = 'nav, header, footer, aside, [role="navigation"], [class*="breadcrumb" i], [class*="sidebar" i], [class*="filter" i], [class*="mini-cart" i], [class*="cart-drawer" i], [class*="menu" i]';
 const OLD_PRICE = 'del, s, strike, [class*="old" i], [class*="was" i], [class*="compare" i], [class*="regular" i], [class*="rrp" i], [class*="saving" i], .visually-hidden, .screen-reader-text, .sr-only';
+/** Only marks that always mean "the price before". Themes also use words like "regular" for the normal price. */
+const CROSSED_OUT = 'del, s, strike, [class*="compare-at" i], [class*="old-price" i], [class*="price-old" i], [class*="was-price" i]';
 const PRICE = /(?:[$£€¥₹₨₩₺৳]|\b(?:PKR|USD|EUR|GBP|INR|AED|SAR|CAD|AUD|Rs|Dhs?|SR)\b\.?)\s*(\d[\d.,\s]*\d|\d)|(\d[\d.,]*\d|\d)\s*(?:[€£₹₨₺৳]|\b(?:PKR|USD|EUR|GBP|INR|AED|SAR|Rs)\b)/i;
 /** Buttons and lists that carry a product's address but are not the product. */
 const NOT_A_PRODUCT = /(?:add[-_]to[-_](?:cart|wishlist|compare)|\/(?:cart|checkout|wishlist|compare|account|login|register|search|category|product-category|categories|tag|brand|brands|vendors?|pages?|blogs?|about|contact)(?:\/|$|\?)|\/collections\/[^/]+\/?(?:$|\?))/i;
@@ -35,13 +37,26 @@ export const readPrice = (value) => {
   return Number(digits) > 0 ? String(Number(digits)) : null;
 };
 
+/** Shops load pictures late: the real address is then in a data attribute or in the list of sizes, not in src. */
+export const pictureUrl = (img, baseUrl) => {
+  const sizes = String(img.attr('data-srcset') || img.attr('srcset') || '').split(/,\s+/).map((entry) => entry.trim().split(/\s+/)[0]).filter(Boolean);
+  for (const value of [img.attr('data-src'), img.attr('data-lazy-src'), img.attr('data-original'), img.attr('src'), sizes[sizes.length - 1]]) {
+    const url = value ? canonicalizeUrl(String(value).replace('{width}', '600'), baseUrl) : null;
+    if (url) return url;
+  }
+  return null;
+};
+
+/** The price before a reduction counts only when it is higher than the price now. */
+const higherPrice = (before, price) => (before != null && price != null && Number(before) > Number(price) ? before : null);
+
 const stockOf = (value) => (value == null ? null : parseStockText(String(value)).available);
 
 // ── Structured data ───────────────────────────────────────────────────────────
 
 const isType = (node, name) => asList(node?.['@type']).some((type) => String(type).toLowerCase() === name);
 
-const structuredProducts = ($, baseUrl) => {
+export const structuredProducts = ($, baseUrl) => {
   const found = [];
   const add = (node, fallbackUrl = null) => {
     const offer = asList(node.offers).flatMap((entry) => (entry?.offers ? [entry, ...asList(entry.offers)] : [entry])).find((entry) => entry && (entry.price ?? entry.lowPrice) != null) || {};
@@ -78,6 +93,8 @@ const cardPrice = ($, card) => {
   return marked || [clean(copy.text()), clean(card.text())].map((text) => PRICE.exec(text)?.[0]).find(Boolean) || null;
 };
 
+const cardOldPrice = ($, card, price) => higherPrice(card.find(CROSSED_OUT).toArray().map((el) => readPrice($(el).text())).find(Boolean) ?? null, price);
+
 const cardName = ($, card, link) => {
   const heading = card.find('h1, h2, h3, h4, h5, h6, [class*="title" i], [class*="product-name" i], [class*="product-item-link" i], [itemprop="name"]').toArray().map((el) => clean($(el).text())).find((text) => text.length > 2 && !PRICE.test(text));
   const texts = [heading, clean(link.attr('title')), clean(link.text()), clean(card.find('img[alt]').first().attr('alt'))];
@@ -111,11 +128,11 @@ const printedProducts = ($, baseUrl) => {
     // Elements side by side have no space between their texts: "5,200" and "Sold out" must stay two words.
     const text = clean(card.find('*').addBack().contents().map((_, node) => (node.type === 'text' ? node.data : ' ')).get().join(' '));
     const classes = `${card.attr('class') || ''} ${card.children().map((_, child) => $(child).attr('class') || '').get().join(' ')}`;
-    const picture = card.find('img').first();
+    const price = readPrice(priceText);
     found.push({
-      name, url, price: readPrice(priceText), currency: currencyFromPriceText(priceText, country),
+      name, url, price, oldPrice: cardOldPrice($, card, price), currency: currencyFromPriceText(priceText, country),
       inStock: /\b(?:sold\s*out|out\s*of\s*stock)\b/i.test(text) || /\bout-?of-?stock\b/i.test(classes) ? false : /\bin-?stock\b/i.test(classes) || /\b(?:add to (?:cart|basket)|buy now|in stock)\b/i.test(text) ? true : null,
-      imageUrl: canonicalizeUrl(String(picture.attr('data-src') || picture.attr('src') || ''), baseUrl),
+      imageUrl: card.find('img').toArray().map((el) => pictureUrl($(el), baseUrl)).find(Boolean) || null,
     });
   }
   return found;
@@ -181,7 +198,7 @@ export const readShopifyFeed = ({ json, url, currency = null }) => {
     if (!item?.handle || !clean(item.title) || !price) return [];
     const stated = variants.map((variant) => variant.available).filter((value) => typeof value === 'boolean');
     return [{
-      name: plain(item.title), url: `${origin}/products/${item.handle}`, price, currency,
+      name: plain(item.title), url: `${origin}/products/${item.handle}`, price, oldPrice: higherPrice(readPrice(shown.compare_at_price), price), currency,
       inStock: stated.length ? stated.includes(true) : null, imageUrl: canonicalizeUrl(String(asList(item.images)[0]?.src || ''), origin),
     }];
   });

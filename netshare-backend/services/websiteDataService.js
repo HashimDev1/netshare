@@ -89,17 +89,33 @@ const productsOf = (documents) => {
       const key = String(record.url || record.name).toLowerCase();
       const known = products.get(key);
       const inStock = /out\s*of\s*stock|sold\s*out|OutOfStock/i.test(record.availability || '') ? false : /in\s*stock|InStock|available/i.test(record.availability || '') ? true : null;
-      if (known) { known.inStock ??= inStock; known.currency ||= record.currency || null; } else products.set(key, { name: record.name, price: String(record.price), currency: record.currency || null, inStock, url: record.url || document.finalUrl, foundOn: document.finalUrl });
+      if (known) { known.inStock ??= inStock; known.currency ||= record.currency || null; known.imageUrl ||= record.imageUrl || null; } else products.set(key, { name: record.name, price: String(record.price), currency: record.currency || null, inStock, url: record.url || document.finalUrl, imageUrl: record.imageUrl || null, foundOn: document.finalUrl });
     }
   }
   return [...products.values()];
+};
+
+const MAX_PICTURES = 300;
+/** Every picture once. A picture that most pages repeat is a logo or an icon of the layout, so it is left out. */
+const picturesOf = (documents) => {
+  const pictures = new Map();
+  for (const document of documents) {
+    for (const src of new Set((document.images || []).map((image) => image.src).filter(Boolean))) {
+      const image = document.images.find((entry) => entry.src === src);
+      const known = pictures.get(src);
+      if (known) known.pages += 1;
+      else pictures.set(src, { url: src, text: image.caption || image.alt || '', foundOn: document.finalUrl, pages: 1 });
+    }
+  }
+  const often = Math.max(3, documents.length / 2);
+  return [...pictures.values()].filter((picture) => picture.pages < often).slice(0, MAX_PICTURES).map(({ url, text, foundOn }) => ({ url, text, foundOn }));
 };
 
 export const getWebsiteData = async ({ id, clientId }) => {
   const project = await ownProject({ id, clientId });
   const [items, documents] = await Promise.all([
     CrawlFrontierItem.find({ projectId: project._id, ...PAGE_FILTER }).select('url title depth status skipReason failureReason httpStatus robotsAllowed collectedAt').sort({ depth: 1, createdAt: 1 }).limit(3000).lean(),
-    CollectedDocument.find({ projectId: project._id }).select('frontierItemId sourceUrl finalUrl title description wordCount links documentType extractedRecords').lean(),
+    CollectedDocument.find({ projectId: project._id }).select('frontierItemId sourceUrl finalUrl title description wordCount links documentType images extractedRecords').lean(),
   ]);
   const byItem = new Map(documents.map((document) => [String(document.frontierItemId), document]));
   const opened = items.filter((item) => item.status === 'collected');
@@ -110,7 +126,7 @@ export const getWebsiteData = async ({ id, clientId }) => {
   const problems = items.filter((item) => ['failed', 'blocked'].includes(item.status))
     .map((item) => ({ url: item.url, reason: item.status === 'failed' ? failText(item) : skipText(item.skipReason) }));
   return {
-    ...summaryOf(project), pages: pages.length, pageList: pages, products: productsOf(documents), problems,
+    ...summaryOf(project), pages: pages.length, pageList: pages, products: productsOf(documents), pictures: picturesOf(documents), problems,
     now: items.filter((item) => ['queued', 'collecting'].includes(item.status)).map((item) => item.url),
     linksFound: items.length, notOpened: items.length - pages.length - problems.length,
   };
@@ -150,8 +166,10 @@ const toCsv = (rows) => `\uFEFF${rows.map((row) => row.map(cell).join(',')).join
 
 export const websiteDataCsv = async ({ id, clientId, table }) => {
   const data = await getWebsiteData({ id, clientId });
-  const rows = table === 'products'
-    ? [['Product', 'Price', 'Currency', 'In stock', 'Link'], ...data.products.map((product) => [product.name, product.price, product.currency, product.inStock == null ? '' : product.inStock ? 'yes' : 'no', product.url])]
+  const kind = ['products', 'pictures'].includes(table) ? table : 'pages';
+  const rows = kind === 'products'
+    ? [['Product', 'Price', 'Currency', 'In stock', 'Link', 'Picture'], ...data.products.map((product) => [product.name, product.price, product.currency, product.inStock == null ? '' : product.inStock ? 'yes' : 'no', product.url, product.imageUrl])]
+    : kind === 'pictures' ? [['Picture', 'Text', 'Found on'], ...data.pictures.map((picture) => [picture.url, picture.text, picture.foundOn])]
     : [['Title', 'Link', 'Clicks from start', 'Words', 'Description'], ...data.pageList.map((page) => [page.title, page.url, page.depth, page.words, page.description])];
-  return { name: `${data.site}-${table === 'products' ? 'products' : 'pages'}.csv`, body: toCsv(rows) };
+  return { name: `${data.site}-${kind}.csv`, body: toCsv(rows) };
 };

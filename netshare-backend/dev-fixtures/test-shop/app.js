@@ -95,7 +95,7 @@ const productPage = (product, seller, path) => {
   const amount = `Rs. ${Number(seller.price).toLocaleString('en-US')}`;
   const jsonLd = {
     '@context': 'https://schema.org', '@type': 'Product', name: product.name, sku: product.sku, gtin13: product.gtin13,
-    description: product.description, brand: { '@type': 'Brand', name: product.brand }, image: '/product.svg',
+    description: product.description, brand: { '@type': 'Brand', name: product.brand }, image: product.image || '/product.svg',
     offers: {
       '@type': 'Offer', url: path, price: seller.price, priceCurrency: seller.currency,
       availability: `https://schema.org/${seller.inStock ? 'InStock' : 'OutOfStock'}`,
@@ -123,7 +123,7 @@ const categoryPage = (id, store, page) => {
   const list = {
     '@context': 'https://schema.org', '@type': 'ItemList', itemListElement: shown.map(([slug, item], index) => ({
       '@type': 'ListItem', position: index + 1, item: {
-        '@type': 'Product', name: item.title, url: storePath(id, `/product/${slug}`), image: '/product.svg',
+        '@type': 'Product', name: item.title, url: storePath(id, `/product/${slug}`), image: `/picture/${slug}.svg`,
         offers: { '@type': 'Offer', price: item.price, priceCurrency: store.currency, availability: `https://schema.org/${item.inStock ? 'InStock' : 'OutOfStock'}` },
       },
     })),
@@ -134,7 +134,7 @@ const categoryPage = (id, store, page) => {
   <h1>Earbuds</h1>
   <ul class="products">${shown.map(([slug, item]) => `
     <li class="product ${item.inStock ? 'instock' : 'outofstock'}">
-      <a href="${esc(storePath(id, `/product/${slug}`))}"><img src="/product.svg" alt=""><h2>${esc(item.title)}</h2></a>
+      <a href="${esc(storePath(id, `/product/${slug}`))}"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/picture/${esc(slug)}.svg" alt=""><h2>${esc(item.title)}</h2></a>
       ${structured ? '' : `<span class="price">${item.oldPrice ? `<del>${rupees(item.oldPrice)}</del> ` : ''}<ins>${rupees(item.price)}</ins></span>`}
       ${item.inStock ? '<a class="button" href="?add-to-cart=1">Add to cart</a>' : '<span class="badge">Sold out</span>'}
     </li>`).join('')}
@@ -198,12 +198,18 @@ export const createTestShop = () => {
     if (!store || !Object.hasOwn(store.products, req.params.slug)) return res.status(404).type('html').send(layout('Not found', '<h1>Not found</h1>'));
     const item = store.products[req.params.slug];
     return res.type('html').send(productPage(
-      { name: item.title, sku: `${req.params.store}-${req.params.slug}`, brand: item.title.split(' ')[0], description: `${item.title}, sold by ${store.name}.` },
+      { name: item.title, sku: `${req.params.store}-${req.params.slug}`, brand: item.title.split(' ')[0], description: `${item.title}, sold by ${store.name}.`, image: `/picture/${req.params.slug}.svg` },
       { name: store.name, price: Number(item.price).toFixed(2), currency: store.currency, inStock: item.inStock, quantity: 5 }, req.path,
     ));
   });
   app.get('/pricing', (_req, res) => res.type('html').send(pricingPage(state.pricing)));
   app.get('/news', (_req, res) => res.type('html').send(newsPage(state.news)));
+  // Each product has its own colour, so a gallery of them can be told apart.
+  app.get('/picture/:name', (req, res) => {
+    const hue = [...req.params.name].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 360, 7);
+    const bud = (x, turn) => `<g transform="translate(${x} 150) rotate(${turn})"><rect x="-13" y="0" width="26" height="92" rx="13" fill="hsl(${hue} 32% 34%)"/><circle r="36" fill="hsl(${hue} 34% 42%)"/><circle cx="-9" cy="-9" r="13" fill="hsl(${hue} 40% 66%)"/></g>`;
+    res.type('image/svg+xml').send(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><rect width="400" height="400" fill="hsl(${hue} 30% 92%)"/><rect x="95" y="262" width="210" height="84" rx="40" fill="hsl(${hue} 24% 80%)"/>${bud(150, 14)}${bud(250, -14)}</svg>`);
+  });
   app.get('/product.svg', (_req, res) => res.type('image/svg+xml').send(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#e2e8f0"/><path d="M22 54V46a26 26 0 0 1 52 0v8" fill="none" stroke="#334155" stroke-width="6"/><rect x="16" y="50" width="14" height="24" rx="6" fill="#334155"/><rect x="66" y="50" width="14" height="24" rx="6" fill="#334155"/></svg>'
   ));

@@ -45,6 +45,13 @@ describe('website data', () => {
     expect((await listWebsiteData({ clientId }))[0].pages).toBe(2);
   });
 
+  it('gives the pictures of the pages once, without the logo that every page repeats', async () => {
+    const logo = { src: 'https://shop.example/logo.png', alt: 'Shop' };
+    for (const name of ['a', 'b', 'c']) await document(await item(`/${name}`), { images: [logo, { src: `https://shop.example/${name}.jpg`, alt: `Picture ${name}` }] });
+    expect((await getWebsiteData(mine())).pictures.map((picture) => picture.text).sort()).toEqual(['Picture a', 'Picture b', 'Picture c']);
+    expect((await websiteDataCsv({ ...mine(), table: 'pictures' })).body).toContain('https://shop.example/a.jpg');
+  });
+
   it('keeps one client from the data of another', async () => {
     await expect(getWebsiteData({ id: String(project._id), clientId: oid() })).rejects.toMatchObject({ status: 404 });
     const research = await make({ purpose: 'research' });
