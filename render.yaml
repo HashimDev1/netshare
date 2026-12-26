@@ -137,6 +137,9 @@ services:
         value: "true"
       - key: SSL_CERTIFICATE_MONITOR_ENABLED
         value: "true"
+      # Services are free during development. Set to "true" before real clients use NetShare.
+      - key: CREDIT_DEDUCTION_ENABLED
+        value: "false"
       - key: NODE_REVENUE_SHARE_PERCENT
         value: "70"
       - key: PLATFORM_REVENUE_SHARE_PERCENT

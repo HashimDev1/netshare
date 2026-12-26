@@ -10,7 +10,7 @@ import TaskResult from '../models/TaskResult.js';
 import Wallet from '../models/Wallet.js';
 import NodeDevice from '../models/NodeDevice.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
-import { deductCredits, refundCredits } from './walletService.js';
+import { deductCredits, refundCredits, canAfford, isCreditDeductionEnabled } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
@@ -457,7 +457,7 @@ export const queueAndDispatchFrontierItems = async ({
     if (!wallet) throw fail('Wallet not found.', 404, 'WALLET_NOT_FOUND');
 
     let remainingBudget = Math.max(0, lockedProject.maxCreditBudget - lockedProject.spentCredits - lockedProject.reservedCredits);
-    let remainingWallet = wallet.balance;
+    let remainingWallet = isCreditDeductionEnabled() ? wallet.balance : Infinity;
     let regionChecked = false;
     // Counted again here, because pages that finish at the same moment each ask for the next ones.
     let remainingPages = lockedProject.maxPages - lockedProject.stats.collectedPages - lockedProject.stats.queuedPages;
@@ -972,7 +972,7 @@ export const queueAndDispatchProjectServiceTask = async ({
       }
     }
     const wallet = await Wallet.findOne({ userId: clientId }).session(session);
-    if (!wallet || wallet.balance < unitCost) {
+    if (!canAfford(wallet, unitCost)) {
       const err = new Error('Insufficient wallet credits for execution.');
       err.status = 400;
       err.code = 'INSUFFICIENT_CREDITS';

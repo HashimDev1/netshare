@@ -8,7 +8,7 @@ import User from '../models/User.js';
 import Wallet from '../models/Wallet.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { estimateTaskPrice } from './pricingService.js';
-import { deductCredits } from './walletService.js';
+import { deductCredits, canAfford } from './walletService.js';
 import { enqueueTask } from './taskQueueService.js';
 import { buildGroupObservations } from './unifiedObservationService.js';
 import { buildConsolidatedReport } from './consolidatedReportService.js';
@@ -300,7 +300,7 @@ export const createGroupExecutions = async ({
   }
 
   const wallet = await Wallet.findOne({ userId: clientId }).lean();
-  if (!wallet || wallet.balance < totalCost) {
+  if (!canAfford(wallet, totalCost)) {
     throw Object.assign(
       new Error(`Insufficient credits (${wallet?.balance ?? 0} available, ${totalCost} required for ${specs.length} child executions).`),
       { status: 400 }

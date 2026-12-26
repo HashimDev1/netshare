@@ -8,7 +8,7 @@ import EcommerceProject from '../models/EcommerceProject.js';
 import TestingTask from '../models/TestingTask.js';
 import User from '../models/User.js';
 import Wallet from '../models/Wallet.js';
-import { addCredits, deductCredits, refundCredits } from './walletService.js';
+import { addCredits, deductCredits, refundCredits, canAfford } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { validateTarget } from './targetValidationService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
@@ -610,7 +610,7 @@ export const createEcommerceMonitor = async ({ clientId, input, listing = null, 
     const activeCount = await EcommerceMonitor.countDocuments({ clientId, deletedAt: null, status: { $in: ['active', 'paused'] } }).session(session);
     if (activeCount >= ECOMMERCE_MONITOR_LIMITS.maxActivePerClient) throw failRun('Active e-commerce monitor quota reached', 429, 'MONITOR_QUOTA_EXCEEDED');
     const wallet = await Wallet.findOne({ userId: clientId }).session(session);
-    if (!wallet || wallet.balance < submission.creditBudget) throw failRun('Insufficient credits for the approved monitor budget', 400, 'INSUFFICIENT_CREDITS');
+    if (!canAfford(wallet, submission.creditBudget)) throw failRun('Insufficient credits for the approved monitor budget', 400, 'INSUFFICIENT_CREDITS');
     const [monitor] = await EcommerceMonitor.create([{
       clientId, clientRequestKey: idempotencyKey, requestHash, ...submission, listing,
       websiteDomain: safeDomain(submission.productUrl),

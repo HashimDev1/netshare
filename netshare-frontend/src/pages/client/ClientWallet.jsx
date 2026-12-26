@@ -203,6 +203,9 @@ function ClientWallet() {
               {loading ? "--" : loadError && !wallet ? "Unavailable" : `${formatCreditsValue(wallet?.balance)} credits`}
             </div>
 
+            {walletSummary?.creditDeductionEnabled === false && (
+              <span className="ps-desc-text">Services do not use credits during development.</span>
+            )}
             <span className="ps-desc-text">
               Purchased: {formatCreditsValue(wallet?.purchasedCredits ?? 0)} · Bonus: {formatCreditsValue(wallet?.promotionalCredits ?? 0)} · Earned: {formatCreditsValue(wallet?.earnedCredits ?? 0)}
             </span>

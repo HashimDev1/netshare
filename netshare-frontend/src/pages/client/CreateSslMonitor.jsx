@@ -69,6 +69,7 @@ export default function CreateSslMonitor() {
   const [capabilityError, setCapabilityError] = useState("");
   const [perRun, setPerRun] = useState(null);
   const [wallet, setWallet] = useState(null);
+  const [creditsOff, setCreditsOff] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -96,6 +97,7 @@ export default function CreateSslMonitor() {
         if (!active) return;
         setEnabled(isSslMonitorCreationEnabled(cap.data));
         setCloudSupported(isCloudServiceSupported(cap.data, "SSL_CERTIFICATE_MONITOR"));
+        setCreditsOff(walletRes.data?.creditDeductionEnabled === false);
         const balance = walletRes.data?.wallet?.balance;
         setWallet(Number.isFinite(balance) ? balance : null);
       })
@@ -244,7 +246,7 @@ export default function CreateSslMonitor() {
   };
 
   const change = (key) => (event) => update(key, event.target.value);
-  const insufficientBalance = wallet != null && Number(form.creditBudget) > wallet;
+  const insufficientBalance = !creditsOff && wallet != null && Number(form.creditBudget) > wallet;
 
   return (
     <ClientLayout pageTitle="New SSL Monitor" pageSubtitle="">
@@ -497,7 +499,7 @@ export default function CreateSslMonitor() {
               </div>
               <div>
                 <dt>Wallet balance</dt>
-                <dd>{wallet == null ? "—" : `${wallet} credits`}</dd>
+                <dd>{creditsOff ? "Not charged now" : wallet == null ? "—" : `${wallet} credits`}</dd>
               </div>
               <div>
                 <dt>Selected region</dt>

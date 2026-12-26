@@ -80,6 +80,7 @@ export default function CreateEcommerceMonitor() {
   const [capabilityError, setCapabilityError] = useState("");
   const [perRun, setPerRun] = useState(null);
   const [wallet, setWallet] = useState(null);
+  const [creditsOff, setCreditsOff] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitTried, setSubmitTried] = useState(false);
@@ -110,6 +111,7 @@ export default function CreateEcommerceMonitor() {
         if (!active) return;
         setEnabled(isEcommerceCreationEnabled(cap.data));
         setCloudSupported(isCloudServiceSupported(cap.data, "ECOMMERCE_MONITOR"));
+        setCreditsOff(walletResponse.data?.creditDeductionEnabled === false);
         const balance = walletResponse.data?.wallet?.balance;
         setWallet(Number.isFinite(balance) ? balance : null);
         setProjects(Array.isArray(projResponse.data?.projects) ? projResponse.data.projects : []);
@@ -260,7 +262,7 @@ export default function CreateEcommerceMonitor() {
   };
 
   const change = (key) => (event) => update(key, event.target.value);
-  const insufficientBalance = wallet != null && Number(form.creditBudget) > wallet;
+  const insufficientBalance = !creditsOff && wallet != null && Number(form.creditBudget) > wallet;
 
   return (
     <ClientLayout pageTitle="New E-commerce Monitor" pageSubtitle="">
@@ -578,7 +580,7 @@ export default function CreateEcommerceMonitor() {
               </div>
               <div>
                 <dt>Wallet balance</dt>
-                <dd>{wallet == null ? "—" : `${wallet} credits`}</dd>
+                <dd>{creditsOff ? "Not charged now" : wallet == null ? "—" : `${wallet} credits`}</dd>
               </div>
               <div>
                 <dt>Selected region</dt>

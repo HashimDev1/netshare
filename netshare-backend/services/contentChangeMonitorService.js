@@ -28,7 +28,7 @@ import ContentChangeRun from '../models/ContentChangeRun.js';
 import TestingTask from '../models/TestingTask.js';
 import Wallet from '../models/Wallet.js';
 import User from '../models/User.js';
-import { deductCredits, refundCredits } from './walletService.js';
+import { deductCredits, refundCredits, canAfford } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { validateTarget } from './targetValidationService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
@@ -434,7 +434,7 @@ export const createContentChangeMonitor = async ({ clientId, input, idempotencyK
     if (!owner) throw fail('Account cannot create monitors', 403, 'ACCOUNT_NOT_AUTHORIZED');
 
     const wallet = await Wallet.findOne({ userId: clientId }).session(session);
-    if (!wallet || wallet.balance < submission.creditBudget) {
+    if (!canAfford(wallet, submission.creditBudget)) {
       throw fail('Insufficient credits for the approved monitor budget', 400, 'INSUFFICIENT_CREDITS');
     }
     const [created] = await ContentChangeMonitor.create([{
@@ -1324,7 +1324,7 @@ export const createContentChangeProject = async ({ clientId, input, idempotencyK
     const owner = await User.findOne({ _id: clientId, status: 'active', isVerified: true, role: { $in: ['platform_client', 'both'] } }).session(session);
     if (!owner) throw fail('Account cannot create monitors', 403, 'ACCOUNT_NOT_AUTHORIZED');
     const wallet = await Wallet.findOne({ userId: clientId }).session(session);
-    if (!wallet || wallet.balance < effectiveTotalBudget) {
+    if (!canAfford(wallet, effectiveTotalBudget)) {
       throw fail(`Insufficient credits (${effectiveTotalBudget} credits required)`, 400, 'INSUFFICIENT_CREDITS');
     }
 

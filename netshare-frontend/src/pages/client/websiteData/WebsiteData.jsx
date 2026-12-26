@@ -32,7 +32,7 @@ export default function WebsiteData() {
 
   const pages = depth === 0 ? 1 : maxPages;
   const cost = highestCost(quote, pages);
-  const tooExpensive = quote && cost > quote.balance;
+  const tooExpensive = quote && quote.creditDeductionEnabled !== false && cost > quote.balance;
   const start = async (event) => {
     event.preventDefault();
     setBusy(true); setError("");

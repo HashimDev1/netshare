@@ -16,6 +16,7 @@ import { estimateTaskPrice } from './pricingService.js';
 import { extractMicrodataProduct } from './ecommercePageParsing.js';
 import { readCatalogPage, readShopifyFeed, shopifyFeed, structuredProducts } from './productCatalogService.js';
 import { isSameProductName } from './productNameService.js';
+import { isCreditDeductionEnabled } from './walletService.js';
 
 export const SCAN_LIMITS = Object.freeze({
   shops: 5, pagesPerShop: 10, productsPerShop: 200, monitorsPerRequest: 60, sitePages: 100, timeoutMs: 45_000, pauseMs: 300,
@@ -204,7 +205,7 @@ export const monitorCatalogProducts = async ({ clientId, input = {}, requestKey 
   const budget = quote.quote.totalCredits * maxRuns;
   const wallet = await Wallet.findOne({ userId: clientId }).lean();
   // Checked for all of them first, so a small balance never leaves half of the list running.
-  if ((wallet?.balance || 0) < budget * fresh.length) throw fail(`This needs ${budget * fresh.length} credits and you have ${wallet?.balance || 0}. Choose fewer products or fewer checks.`);
+  if (isCreditDeductionEnabled() && (wallet?.balance || 0) < budget * fresh.length) throw fail(`This needs ${budget * fresh.length} credits and you have ${wallet?.balance || 0}. Choose fewer products or fewer checks.`);
 
   let project = null;
   if (input.projectId) project = await EcommerceProject.findOne({ _id: input.projectId, clientId, deletedAt: null }).lean();

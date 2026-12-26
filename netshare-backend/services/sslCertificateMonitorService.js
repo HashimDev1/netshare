@@ -7,7 +7,7 @@ import SslProject from '../models/SslProject.js';
 import TestingTask from '../models/TestingTask.js';
 import Wallet from '../models/Wallet.js';
 import User from '../models/User.js';
-import { refundCredits, deductCredits } from './walletService.js';
+import { refundCredits, deductCredits, canAfford } from './walletService.js';
 import { estimateTaskPrice } from './pricingService.js';
 import { resolveSupportedCountry } from './geoIpService.js';
 import { ensureRegionAvailable } from './regionAvailabilityService.js';
@@ -276,7 +276,7 @@ export const createSslCertificateMonitor = async ({ clientId, input, idempotency
     }).session(session);
     if (!owner) throw fail('Account cannot create monitors', 403, 'ACCOUNT_NOT_AUTHORIZED');
     const wallet = await Wallet.findOne({ userId: clientId }).session(session);
-    if (!wallet || wallet.balance < submission.creditBudget) {
+    if (!canAfford(wallet, submission.creditBudget)) {
       throw fail('Insufficient credits for the approved monitor budget', 400, 'INSUFFICIENT_CREDITS');
     }
 
@@ -1042,7 +1042,7 @@ export const createSslProject = async ({ clientId, input, idempotencyKey = null,
     const owner = await User.findOne({ _id: clientId, status: 'active', isVerified: true, role: { $in: ['platform_client', 'both'] } }).session(session);
     if (!owner) throw fail('Account cannot create monitors', 403, 'ACCOUNT_NOT_AUTHORIZED');
     const wallet = await Wallet.findOne({ userId: clientId }).session(session);
-    if (!wallet || wallet.balance < effectiveTotalBudget) {
+    if (!canAfford(wallet, effectiveTotalBudget)) {
       throw fail(`Insufficient credits (${effectiveTotalBudget} credits required)`, 400, 'INSUFFICIENT_CREDITS');
     }
 

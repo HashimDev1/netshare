@@ -2,6 +2,7 @@ import http from 'http';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import { isCreditDeductionEnabled } from './services/walletService.js';
 import config from './config/env.js';
 import connectDB from './config/db.js';
 import logger from './lib/logger.js';
@@ -243,6 +244,9 @@ if (config.nodeEnv !== 'test') {
       env: config.nodeEnv,
       mongo: config.mongoUri.replace(/\/\/.*@/, '//***@'),
     }, `[NetShare] Server running on http://0.0.0.0:${config.port}`);
+    if (!isCreditDeductionEnabled()) {
+      logger.warn('Credit deduction is off: services are free. Set CREDIT_DEDUCTION_ENABLED=true to charge.');
+    }
   });
 }
 
