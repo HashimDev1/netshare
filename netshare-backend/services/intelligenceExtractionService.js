@@ -164,6 +164,7 @@ export const extractHtmlDocument = (rawHtml, finalUrl, options = {}) => {
         currency: offer?.priceCurrency ? String(offer.priceCurrency) : null,
         availability: offer?.availability ? String(offer.availability).replace(/^https?:\/\/schema\.org\//i, '') : null,
         url: canonicalizeUrl(item.url || finalUrl, finalUrl) || finalUrl,
+        imageUrl: canonicalizeUrl(String([item.image].flat()[0]?.url || [item.image].flat()[0] || ''), finalUrl),
       });
     } else if (/(?:article|blogposting|newsarticle|techarticle)/.test(typeLower) && (item.headline || item.name)) {
       ldProducts.push({

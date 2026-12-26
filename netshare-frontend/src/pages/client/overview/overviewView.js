@@ -182,7 +182,9 @@ export function describeProduct({ monitor, board, range, now }) {
   const best = buyable[0];
   if (!board.some((row) => row.price != null)) {
     return monitor.lastFailure ? { tone: "warn", label: "Can't read", title: "NetShare could not read a price yet", lead: `${monitor.lastFailure.message} ${monitor.lastFailure.suggestedAction || ""}`.trim() }
-      : { tone: "info", label: "Starting", title: "Waiting for the first price", lead: "The first check reads the price and the stock." };
+      : monitor.listing?.priceMinorUnits != null && monitor.listing.currency
+        ? { tone: "info", label: "First check is running", title: `The shop's list says ${money(monitor.listing.priceMinorUnits, { currency: monitor.listing.currency })}`, lead: "NetShare now opens the product's own page to confirm the price and the stock." }
+        : { tone: "info", label: "Starting", title: "Waiting for the first price", lead: "The first check reads the price and the stock." };
   }
   if (!best) {
     const soldOut = board.filter((row) => row.stock === false);

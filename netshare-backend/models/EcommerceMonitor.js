@@ -31,6 +31,16 @@ const pricePlanSchema = new mongoose.Schema({
   },
 }, { _id: false });
 
+// Read from the shop's category page when the client chose the product. It is shown until the first check
+// and never counts as a check: alerts, history and comparisons do not use it.
+const listingSchema = new mongoose.Schema({
+  priceMinorUnits: { type: Number, min: 0, max: Number.MAX_SAFE_INTEGER, default: null },
+  currency: { type: String, default: null, match: /^[A-Z]{3}$/ },
+  inStock: { type: Boolean, default: null },
+  imageUrl: { type: String, default: null, maxlength: 1024 },
+  seenAt: { type: Date, required: true },
+}, { _id: false });
+
 const ecommerceMonitorSchema = new mongoose.Schema({
   clientId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'EcommerceProject', default: null, index: true },
@@ -96,6 +106,7 @@ const ecommerceMonitorSchema = new mongoose.Schema({
   matchEvidence: { type: mongoose.Schema.Types.Mixed, default: null },
   alertRules: { type: monitorAlertRulesSchema, default: () => ({}) },
   pricePlan: { type: pricePlanSchema, default: undefined },
+  listing: { type: listingSchema, default: null },
   lastAlertedAt: { type: mongoose.Schema.Types.Mixed, default: null },
   lowestObservedPriceMinorUnits: { type: Number, default: null, min: 0, max: Number.MAX_SAFE_INTEGER },
   lowestObservedAt: { type: Date, default: null },

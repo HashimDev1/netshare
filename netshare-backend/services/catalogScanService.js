@@ -10,10 +10,11 @@ import EcommerceMonitor from '../models/EcommerceMonitor.js';
 import EcommerceProject from '../models/EcommerceProject.js';
 import Wallet from '../models/Wallet.js';
 import { safeCloudHttpRequest } from './cloudExecutionService.js';
-import { createEcommerceMonitor, createEcommerceProject, priceToMinorUnits } from './ecommerceMonitorService.js';
+import { createEcommerceMonitor, createEcommerceProject, extractEcommerceProductFromResponse, priceToMinorUnits } from './ecommerceMonitorService.js';
 import { canonicalizeUrl, isUrlAllowedByRobots, parseRobotsTxt, validatePublicCollectionUrl } from './intelligenceUrlService.js';
 import { estimateTaskPrice } from './pricingService.js';
-import { readCatalogPage, readShopifyFeed, shopifyFeed } from './productCatalogService.js';
+import { extractMicrodataProduct } from './ecommercePageParsing.js';
+import { readCatalogPage, readShopifyFeed, shopifyFeed, structuredProducts } from './productCatalogService.js';
 import { isSameProductName } from './productNameService.js';
 
 export const SCAN_LIMITS = Object.freeze({
@@ -21,17 +22,18 @@ export const SCAN_LIMITS = Object.freeze({
 });
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+const DAY = 86_400_000;
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const hostName = (url) => new URL(url).hostname.replace(/^www\./, '');
 const pageOf = (url) => String(url).replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').toLowerCase();
 
 /** Opens pages of one website: the rules of its robots.txt count, and pages are read one after the other. */
-const openSite = async (address) => {
+export const openSite = async (address) => {
   const checked = await validatePublicCollectionUrl(address, { allowHttp: true });
   if (!checked.valid) throw fail(`NetShare can't open this address. ${checked.reason}`);
   const read = async (url, maxResponseBytes = 2 * 1024 * 1024) => {
     const response = await safeCloudHttpRequest(url, { timeoutMs: 15_000, maxResponseBytes, allowedPorts: [80, 443], allowHttp: true });
-    return { status: response.statusCode, url: response.finalUrl, text: response.body.toString('utf8') };
+    return { status: response.statusCode, url: response.finalUrl, text: response.body.toString('utf8'), contentType: response.contentType, answerMs: response.timings?.totalTimeMs ?? null };
   };
   const robots = await read(new URL('/robots.txt', checked.url).toString(), 256 * 1024).catch(() => null);
   const policy = robots?.status === 200 && !/^\s*</.test(robots.text) ? parseRobotsTxt(robots.text) : { rules: [], crawlDelayMs: 0 };
@@ -54,9 +56,24 @@ const openSite = async (address) => {
   };
 };
 
-const readShop = async ({ address, maxPages, deadline }) => {
-  const site = await openSite(address);
-  const first = await site.open(site.url);
+/** The product a page is about, or null when it is not the page of one product. */
+export const readOwnProduct = (page) => {
+  const $ = cheerio.load(page.text);
+  const stated = /^product(?:\.item)?$/i.test($('meta[property="og:type"]').attr('content') || '') || structuredProducts($, page.url).length === 1 || Boolean(extractMicrodataProduct($));
+  // Some shops state nothing. Their product pages still have one heading and one form that fills the basket.
+  const looksLike = /\/(?:products?|item|dp|p)\/[^/]+/i.test(new URL(page.url).pathname) && $('h1').length === 1 && $('form[action*="/cart/add"], form.cart').length === 1;
+  if (!stated && !looksLike) return null;
+  const read = extractEcommerceProductFromResponse({ targetUrl: page.url, publicFetch: { httpStatus: page.status, contentType: page.contentType, content: page.text, finalUrl: page.url } });
+  if (!read.ok || !read.extractedTitle || !(read.listedPrice > 0)) return null;
+  return {
+    name: read.extractedTitle, url: page.url, imageUrl: read.productImageUrl || null, currency: read.currency, inStock: read.stockAvailable ?? null,
+    price: String(read.listedPrice), oldPrice: read.originalPrice > read.listedPrice ? String(read.originalPrice) : null,
+    priceMinorUnits: read.priceMinorUnits, oldPriceMinorUnits: read.originalPriceMinorUnits ?? null,
+  };
+};
+
+/** The products behind a page that is open already. A page without products gives an empty list. */
+export const readCatalog = async ({ site, first, maxPages, deadline }) => {
   const catalog = readCatalogPage({ html: first.text, url: first.url });
   const products = new Map();
   const keep = (list) => {
@@ -93,13 +110,35 @@ const readShop = async ({ address, maxPages, deadline }) => {
     }
     more = Boolean(next);
   }
-  if (!products.size) throw fail('NetShare found no products with a price on this page. Use a category page that lists products, or add the product page itself.', 422);
   return { name: catalog.siteName || hostName(first.url), title: catalog.title, url: site.url, pages, more, products: [...products.values()] };
 };
 
-const minorOf = (product) => {
-  if (!product.currency) return null;
-  try { return priceToMinorUnits(product.price, product.currency); } catch { return null; }
+const readShop = async ({ address, maxPages, deadline }) => {
+  const site = await openSite(address);
+  const first = await site.open(site.url);
+  const own = readOwnProduct(first);
+  if (own) return { name: readCatalogPage({ html: first.text, url: first.url }).siteName || hostName(first.url), title: own.name, url: site.url, pages: 1, more: false, products: [own] };
+  const shop = await readCatalog({ site, first, maxPages, deadline });
+  if (!shop.products.length) throw fail('NetShare found no products with a price on this page. Use a category page that lists products, or add the product page itself.', 422);
+  return shop;
+};
+
+const minorOf = (price, currency) => {
+  if (!currency || price == null) return null;
+  try { return priceToMinorUnits(price, currency); } catch { return null; }
+};
+
+/** What the shop's list said about a product, kept to show until the first check has read the page itself. */
+const listingOf = (listing, seenAt) => {
+  if (!listing || typeof listing !== 'object') return null;
+  const currency = /^[A-Z]{3}$/.test(listing.currency || '') ? listing.currency : null;
+  const seen = new Date(seenAt ?? NaN).getTime();
+  const now = Date.now();
+  if (!Number.isFinite(seen) || seen > now + 60_000 || seen < now - DAY) return null;
+  const priceMinorUnits = minorOf(typeof listing.price === 'string' ? listing.price : null, currency);
+  const imageUrl = canonicalizeUrl(String(listing.imageUrl || '').slice(0, 1024));
+  if (priceMinorUnits == null && !imageUrl) return null;
+  return { priceMinorUnits, currency, inStock: typeof listing.inStock === 'boolean' ? listing.inStock : null, imageUrl, seenAt: new Date(Math.min(seen, now)) };
 };
 
 /** Same product at several shops: one entry with an offer per shop. */
@@ -108,9 +147,9 @@ const mergeOffers = (shops) => {
   shops.forEach((shop, index) => {
     if (shop.error) return;
     for (const product of shop.products) {
-      const offer = { shop: index, url: product.url, name: product.name, price: product.price, priceMinorUnits: minorOf(product), currency: product.currency, inStock: product.inStock };
+      const offer = { shop: index, url: product.url, name: product.name, price: product.price, priceMinorUnits: minorOf(product.price, product.currency), oldPriceMinorUnits: minorOf(product.oldPrice, product.currency), currency: product.currency, inStock: product.inStock, imageUrl: product.imageUrl };
       const known = merged.find((entry) => !entry.offers.some((other) => other.shop === index) && isSameProductName(entry.name, product.name));
-      if (known) known.offers.push(offer);
+      if (known) { known.offers.push(offer); known.imageUrl ||= product.imageUrl; }
       else merged.push({ name: product.name, imageUrl: product.imageUrl, offers: [offer] });
     }
   });
@@ -141,6 +180,7 @@ export const scanCatalogs = async ({ clientId, urls, maxPages = 3 }) => {
   });
   const quote = await estimateTaskPrice({ targetRegion: 'Cloud', executionLimit: 1, executionMode: 'cloud' });
   return {
+    scannedAt: new Date().toISOString(),
     shops: shops.map(({ products: list, ...shop }) => ({ ...shop, count: list.length })), products,
     creditsPerCheck: quote.quote.totalCredits, maxMonitors: SCAN_LIMITS.monitorsPerRequest,
   };
@@ -155,7 +195,7 @@ export const monitorCatalogProducts = async ({ clientId, input = {}, requestKey 
   const intervalMinutes = Number(input.intervalMinutes);
   const maxRuns = Number(input.checks);
   if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 500) throw fail('Choose between 1 and 500 checks');
-  const chosen = [...new Map(items.map((item) => [pageOf(item?.url), { url: String(item?.url || '').trim(), name: String(item?.name || '').replace(/\s+/g, ' ').trim().slice(0, 120) }])).values()];
+  const chosen = [...new Map(items.map((item) => [pageOf(item?.url), { url: String(item?.url || '').trim(), name: String(item?.name || '').replace(/\s+/g, ' ').trim().slice(0, 120), listing: listingOf(item?.listing, input.seenAt) }])).values()];
   if (chosen.some((item) => !item.url || !item.name)) throw fail('Every product needs a name and a link');
 
   const active = new Set((await EcommerceMonitor.find({ clientId, deletedAt: null, status: { $in: ['active', 'paused'] } }).select('productUrl').lean()).map((monitor) => pageOf(monitor.productUrl)));
@@ -177,7 +217,7 @@ export const monitorCatalogProducts = async ({ clientId, input = {}, requestKey 
   for (const item of fresh) {
     try {
       const { monitor } = await createEcommerceMonitor({
-        clientId, idempotencyKey: `${requestKey}:${crypto.createHash('sha256').update(pageOf(item.url)).digest('hex').slice(0, 24)}`,
+        clientId, listing: item.listing, idempotencyKey: `${requestKey}:${crypto.createHash('sha256').update(pageOf(item.url)).digest('hex').slice(0, 24)}`,
         input: {
           projectId: String(project._id), productName: item.name, productUrl: item.url, priceFieldPath: 'auto', stockFieldPath: 'auto', targetRegion: 'Cloud', executionMode: 'cloud',
           intervalMinutes, maxRuns, creditBudget: budget, condition: 'unknown', alertRules: { restockAlert: true, outOfStockAlert: true },

@@ -22,6 +22,7 @@ import regionalUptimeMonitorRoutes from './routes/regionalUptimeMonitorRoutes.js
 import contentChangeMonitorRoutes from './routes/contentChangeMonitorRoutes.js';
 import ecommerceMonitorRoutes from './routes/ecommerceMonitorRoutes.js';
 import websiteDataRoutes from './routes/websiteDataRoutes.js';
+import linkRoutes from './routes/linkRoutes.js';
 import sslCertificateMonitorRoutes from './routes/sslCertificateMonitorRoutes.js';
 import monitorDecisionRoutes from './routes/monitorDecisionRoutes.js';
 import sessionRoutes from './routes/sessionRoutes.js';
@@ -194,6 +195,7 @@ app.use('/api/uptime-monitors', regionalUptimeMonitorRoutes);
 app.use('/api/content-change-monitors', contentChangeMonitorRoutes);
 app.use('/api/ecommerce-monitors', ecommerceMonitorRoutes);
 app.use('/api/website-data', websiteDataRoutes);
+app.use('/api/links', linkRoutes);
 app.use('/api/ssl-monitors', sslCertificateMonitorRoutes);
 app.use('/api/monitor-decisions', monitorDecisionRoutes);
 app.use('/api/sessions', sessionRoutes);

@@ -53,6 +53,11 @@
 .wr-search { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 210px; height: 40px; padding: 0 12px; border: 1px solid var(--ps-card-border); border-radius: 10px; color: var(--ps-text-secondary); }
 .wr-search:focus-within { outline: 2px solid var(--ps-cyan); outline-offset: 1px; }
 .wr-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--ps-text-primary); font: inherit; font-size: 14.5px; }
+.wr-tools .pb-view { margin-left: 0; }
+.wr-cards, .wr .pl-pictures { max-width: 1240px; margin-top: 22px; }
+.wr-cards a { display: block; color: inherit; text-decoration: none; }
+.wr-cards a:hover b { text-decoration: underline; }
+.wr-cards strong { display: block; margin-top: 4px; }
 .wr-table { max-width: 1240px; overflow-x: auto; }
 .wr-table table { width: 100%; border-collapse: collapse; font-size: 14.5px; font-variant-numeric: tabular-nums; }
 .wr-table th, .wr-table td { padding: 12px 24px 12px 0; border-bottom: 1px solid var(--ps-border-subtle); text-align: left; color: var(--ps-text-secondary); font-weight: 400; }

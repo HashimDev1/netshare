@@ -8,6 +8,7 @@ import User from '../models/User.js';
 import Wallet from '../models/Wallet.js';
 import { listSitePages, monitorCatalogProducts, scanCatalogs } from '../services/catalogScanService.js';
 import { getEcommerceMonitor, listEcommerceMonitors } from '../services/ecommerceMonitorService.js';
+import { previewLink } from '../services/linkPreviewService.js';
 import { findVisibleStock, readShownVariant } from '../services/ecommercePageParsing.js';
 import { readCatalogPage, readShopifyFeed } from '../services/productCatalogService.js';
 import { isSameProductName } from '../services/productNameService.js';
@@ -46,9 +47,9 @@ describe('category pages', () => {
   });
 
   it('reads the product list that Shopify shops offer', () => {
-    const json = JSON.stringify({ products: [{ title: 'Alpha One', handle: 'alpha-one', images: [], variants: [{ price: '7990.00', available: false }, { price: '8490.00', available: true }] }] });
+    const json = JSON.stringify({ products: [{ title: 'Alpha One', handle: 'alpha-one', images: [], variants: [{ price: '7990.00', available: false }, { price: '8490.00', compare_at_price: '9990.00', available: true }] }] });
     const [product] = readShopifyFeed({ json, url: 'https://shop.example/collections/all', currency: 'PKR' });
-    expect(product).toMatchObject({ name: 'Alpha One', currency: 'PKR', inStock: true });
+    expect(product).toMatchObject({ name: 'Alpha One', currency: 'PKR', inStock: true, price: '8490', oldPrice: '9990' });
     expect(product.url).toContain('/products/alpha-one');
     expect(readShopifyFeed({ json: '<html>', url: 'https://shop.example' })).toEqual([]);
   });
@@ -106,6 +107,49 @@ describe('importing a category', () => {
     const none = await scan([`${base}/news`]);
     expect(none.shops[0].error).toContain('no products');
     await expect(scan([])).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('keeps the picture of each product and the price before a reduction', async () => {
+    const { products } = await scan([`${base}/store/north/earbuds`]);
+    const reduced = products.find((product) => product.name.includes('R50i NC'));
+    expect(reduced.imageUrl).toBe(`${base}/picture/soundcore-r50i-nc.svg`); // the late-loaded picture, not the placeholder
+    expect(reduced.offers[0]).toMatchObject({ priceMinorUnits: 799000, oldPriceMinorUnits: 890000 });
+    expect(products.filter((product) => product.offers[0].oldPriceMinorUnits != null)).toHaveLength(1);
+  });
+
+  it('keeps what the list said until the first check, apart from the checked price', async () => {
+    const { products, scannedAt } = await scan([`${base}/store/north/earbuds`]);
+    const { imageUrl, offers: [{ url, price, currency, inStock }] } = products[0];
+    const start = async (requestKey, listing, seenAt) => {
+      await EcommerceMonitor.deleteMany({ clientId });
+      await monitorCatalogProducts({ clientId, requestKey, input: { items: [{ name: 'Alpha', url, listing }], seenAt, intervalMinutes: 1440, checks: 1 } });
+      return (await listEcommerceMonitors({ clientId }))[0];
+    };
+    const monitor = await start('listing-one', { price, currency, inStock, imageUrl }, scannedAt);
+    expect(monitor.listing).toMatchObject({ priceMinorUnits: 520000, currency: 'PKR', inStock: true, imageUrl });
+    expect(monitor.currentPriceMinorUnits).toBeNull();
+    expect((await start('listing-old', { price, currency }, '2020-01-01')).listing).toBeNull();
+    expect((await start('listing-bad', { price: 'free', currency: 'PKR', imageUrl: 'javascript:alert(1)' }, scannedAt)).listing).toBeNull();
+  });
+
+  it('takes the page of one product too, next to a category of another shop', async () => {
+    const { shops, products } = await scan([`${base}/store/north/product/soundcore-r50i-nc`, `${base}/store/south/earbuds`]);
+    expect(shops[0]).toMatchObject({ name: 'North Audio', count: 1, more: false });
+    expect(products[0].offers.map((offer) => offer.priceMinorUnits)).toEqual([799000, 745000]);
+  });
+
+  it('says what is behind a pasted link', async () => {
+    const shop = await previewLink({ url: `${base}/store/north/earbuds` });
+    expect(shop).toMatchObject({ kind: 'shop', site: '127.0.0.1', status: 200, title: 'Earbuds | North Audio', productCount: 6, moreProducts: true, certificate: null });
+    expect(shop.answerMs).toBeGreaterThanOrEqual(0);
+    const product = await previewLink({ url: `${base}/store/north/product/soundcore-r50i-nc` });
+    expect(product).toMatchObject({ kind: 'product', products: [], product: { name: 'Anker Soundcore R50i NC Earbuds, Black', priceMinorUnits: 799000, currency: 'PKR', inStock: true, imageUrl: `${base}/picture/soundcore-r50i-nc.svg` } });
+    expect(await previewLink({ url: `${base}/news` })).toMatchObject({ kind: 'page', title: 'Company news', product: null, productCount: 0 });
+    const closed = await previewLink({ url: `${base}/missing` });
+    expect(closed).toMatchObject({ kind: 'closed' });
+    expect(closed.problem).toContain('404');
+    await expect(previewLink({ url: '' })).rejects.toMatchObject({ status: 400 });
+    await expect(previewLink({ url: 'http://10.0.0.1/' })).rejects.toMatchObject({ status: 400 });
   });
 
   it('starts one monitor per page once, and nothing when the credits do not cover all', async () => {

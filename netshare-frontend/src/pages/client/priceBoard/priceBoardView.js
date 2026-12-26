@@ -3,6 +3,7 @@
  * Only stored prices are used. A sold-out shop never counts as the best price.
  */
 import { priceLadder } from "../overview/overviewView.js";
+import { currencyFractionDigits } from "../ecommerceMonitorView.js";
 import { money } from "../needsYou/decisionView.js";
 
 const DAY = 86_400_000;
@@ -25,6 +26,10 @@ const onePerPage = (monitors) => {
   }
   return [...pages.values()];
 };
+
+/** The price on the shop's category page, shown until the first check has read the product page. */
+const listedPrice = (shops) => shops.map((shop) => shop.listing).filter((listing) => isNum(listing?.priceMinorUnits) && listing.currency)
+  .sort((a, b) => Number(a.inStock === false) - Number(b.inStock === false) || a.priceMinorUnits - b.priceMinorUnits)[0] || null;
 
 const lastMove = (shops) => shops.filter((shop) => shop.activity?.lastChange)
   .map((shop) => ({ ...shop.activity.lastChange, at: timeOf(shop.activity.lastChange.at), shop: shopName(shop) }))
@@ -55,11 +60,13 @@ export function productBoard(monitors, now = Date.now()) {
     const move = lastMove(shops);
     const watched = shops.some((shop) => shop.watched);
     const failing = shops.filter((shop) => shop.watched && shop.lastFailure);
+    const waiting = rows.every((row) => row.price == null) && !failing.length;
     return {
-      key, name: known.extractedTitle || known.sharedProductName || known.productName, imageUrl: shops.find((shop) => shop.productImageUrl)?.productImageUrl || null,
+      key, name: known.extractedTitle || known.sharedProductName || known.productName, imageUrl: shops.find((shop) => shop.productImageUrl)?.productImageUrl || shops.find((shop) => shop.listing?.imageUrl)?.listing.imageUrl || null,
       currency: known.currency, fractionDigits: known.currencyFractionDigits,
       shops: ladder, best, spread: buyable.length > 1 ? buyable[buyable.length - 1].price - best.price : null,
-      soldOut: !best && rows.some((row) => row.stock === false), waiting: rows.every((row) => row.price == null) && !failing.length,
+      soldOut: !best && rows.some((row) => row.stock === false), waiting, listed: waiting ? listedPrice(shops) : null,
+      since: Math.min(...shops.map((shop) => timeOf(shop.createdAt)).filter(isNum)),
       failing: failing.length, move, movedToday: move != null && now - move.at < DAY, watched,
       projectIds: [...new Set(list.map((monitor) => String(monitor.projectId || "")).filter(Boolean))],
       // The page of the product opens on a shop that is still watched when there is one.
@@ -99,7 +106,61 @@ export function moveText(move) {
   }[move.kind] || null;
 }
 
+/** What to say when nothing moved. A product added yesterday can't have been "the same for 14 days". */
+export function stillText(product, now) {
+  if (product.waiting) return "First check is running";
+  return now - product.since < 14 * DAY ? "No change yet" : "No change in 14 days";
+}
+
 // ── Adding a whole category ───────────────────────────────────────────
+
+export const offerCash = (offer, value = offer.priceMinorUnits) => (value == null || !offer.currency ? null : money(value, { currency: offer.currency }));
+
+/** Percent below the price the shop crossed out, or null when it shows none. */
+export const reduction = (offer) => (isNum(offer?.priceMinorUnits) && offer.oldPriceMinorUnits > offer.priceMinorUnits ? Math.round((1 - offer.priceMinorUnits / offer.oldPriceMinorUnits) * 100) || null : null);
+
+/** The offer that speaks for a product: the cheapest one that can be bought, else the cheapest one. */
+export const leadOffer = (product) => [...product.offers].sort((a, b) => Number(a.inStock === false) - Number(b.inStock === false) || (a.priceMinorUnits ?? Infinity) - (b.priceMinorUnits ?? Infinity) || 0)[0];
+const shopsOf = (product) => product.offers.length + (product.alsoWatchedAt?.length || 0);
+
+export const CATALOG_FILTERS = [
+  { id: "all", label: "All", test: () => true },
+  { id: "stock", label: "In stock", test: (product) => product.offers.some((offer) => offer.inStock === true) },
+  { id: "sold_out", label: "Sold out", test: (product) => product.offers.every((offer) => offer.inStock === false) },
+  { id: "reduced", label: "Reduced", test: (product) => product.offers.some((offer) => reduction(offer) != null) },
+  { id: "compare", label: "At several shops", test: (product) => shopsOf(product) > 1 },
+];
+const byPrice = (sign) => (a, b) => {
+  const [first, second] = [leadOffer(a).priceMinorUnits, leadOffer(b).priceMinorUnits];
+  return Number(first == null) - Number(second == null) || sign * ((first ?? 0) - (second ?? 0));
+};
+const bestReduction = (product) => Math.max(0, ...product.offers.map((offer) => reduction(offer) || 0));
+export const CATALOG_SORTS = [
+  { id: "shop", label: "Order of the shop" },
+  { id: "cheap", label: "Lowest price first", compare: byPrice(1) },
+  { id: "dear", label: "Highest price first", compare: byPrice(-1) },
+  { id: "reduced", label: "Biggest reduction first", compare: (a, b) => bestReduction(b) - bestReduction(a) },
+];
+
+export function catalogView(products, { filter = "all", sort = "shop", search = "" } = {}) {
+  const query = search.trim().toLowerCase();
+  const rule = CATALOG_FILTERS.find((entry) => entry.id === filter) || CATALOG_FILTERS[0];
+  const shown = products.filter((product) => rule.test(product) && (!query || product.name.toLowerCase().includes(query)));
+  const compare = CATALOG_SORTS.find((entry) => entry.id === sort)?.compare;
+  return compare ? shown.sort(compare) : shown;
+}
+
+// A cell that starts like a formula would run when the file is opened in a spreadsheet.
+const cell = (value) => { const text = value == null ? "" : String(value); return `"${(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`; };
+/** One line per product and shop, ready for a spreadsheet. */
+export function catalogCsv(products, shops) {
+  const rows = products.flatMap((product) => product.offers.map((offer) => {
+    const before = reduction(offer) == null ? null : offer.oldPriceMinorUnits / 10 ** currencyFractionDigits(offer.currency);
+    return [product.name, shops[offer.shop]?.name, offer.price, before, offer.currency, offer.inStock == null ? "" : offer.inStock ? "yes" : "no", offer.url, offer.imageUrl];
+  }));
+  return `\uFEFF${[["Product", "Shop", "Price", "Price before", "Currency", "In stock", "Link", "Picture"], ...rows].map((row) => row.map(cell).join(",")).join("\r\n")}\r\n`;
+}
+
 
 export const RHYTHMS = [
   { id: "6h", label: "Every 6 hours", minutes: 360, perDay: 4 },

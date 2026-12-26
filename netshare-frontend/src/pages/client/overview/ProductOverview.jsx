@@ -58,7 +58,7 @@ export default function ProductOverview() {
       {words && (
         <article className={`ov-product is-${words.tone}`}>
           <div className="ov-product-head">
-            {monitor.productImageUrl && <img src={monitor.productImageUrl} alt="" referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+            {(monitor.productImageUrl || monitor.listing?.imageUrl) && <img src={monitor.productImageUrl || monitor.listing.imageUrl} alt="" referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
             <Headline words={words} note={!canRun(monitor) ? endedNote(monitor) : null}>{name}</Headline>
           </div>
           {priced && (

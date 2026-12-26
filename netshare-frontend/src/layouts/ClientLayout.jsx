@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { NavLink, Link, useNavigate, useLocation } from "react-router-dom";
 import {
   LayoutDashboard,
+  Link2,
   Send,
   ListChecks,
   FileBarChart,
@@ -194,6 +195,14 @@ function ClientLayout({
           >
             <LayoutDashboard size={18} />
             <span>Overview</span>
+          </NavLink>
+
+          <NavLink
+            to="/client/start"
+            className={({ isActive }) => `client-nav-item ${isActive ? "active" : ""}`}
+          >
+            <Link2 size={18} />
+            <span>Paste a link</span>
           </NavLink>
 
           <NavLink
