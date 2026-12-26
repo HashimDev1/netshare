@@ -6,6 +6,7 @@ import {
   createUptimeProject, listUptimeProjects, getUptimeProjectDetails, archiveUptimeProject,
   buildUptimeReportExport,
 } from '../services/regionalUptimeMonitorService.js';
+import { listUptimeAlarms, setConfirmFirst } from '../services/uptimeAlarmService.js';
 import { getUptimeIncident } from '../services/uptimeIncidentService.js';
 import { enqueueTask } from '../services/taskQueueService.js';
 
@@ -154,4 +155,12 @@ export const cancelMonitor = async (req, res) => {
     const result = await cancelRegionalUptimeMonitor({ monitorId: req.params.id, clientId: req.user._id });
     return result ? res.json(result) : res.status(404).json({ message: 'Monitor not found' });
   } catch (error) { return sendError(res, error); }
+};
+
+export const listAlarms = async (req, res) => {
+  try { return res.json(await listUptimeAlarms({ clientId: req.user._id })); } catch (error) { return sendError(res, error); }
+};
+
+export const updateAlarmChoice = async (req, res) => {
+  try { return res.json(await setConfirmFirst({ clientId: req.user._id, confirmFirst: req.body?.confirmFirst })); } catch (error) { return sendError(res, error); }
 };

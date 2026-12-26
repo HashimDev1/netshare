@@ -325,6 +325,7 @@ export const reconcileNotifications = async () => {
         status: { $in: ['completed', 'settled', 'failed'] },
         updatedAt: { $gte: recentTaskCutoff },
         regionalUptimeRunId: null,
+        uptimeAlarmId: null,
         contentChangeRunId: null,
         ecommerceObservationId: null,
         sslCertificateRunId: null,

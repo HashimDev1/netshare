@@ -21,8 +21,12 @@ const regionalUptimeMonitorSchema = new mongoose.Schema({
     emailEnabled: { type: Boolean, default: true },
     consecutiveFailuresThreshold: { type: Number, min: 1, max: 10, default: 1 },
     cooldownMinutes: { type: Number, min: 0, max: 1440, default: 15 },
+    // Other places look at the page before an alarm is sent.
+    confirmFirst: { type: Boolean, default: true },
   },
   consecutiveFailures: { type: Number, default: 0, min: 0 },
+  // The alarm of the outage that is going on, so one outage gives one alarm.
+  openAlarmId: { type: mongoose.Schema.Types.ObjectId, ref: 'UptimeAlarm', default: null },
   lastAlertedAt: { type: Date, default: null },
   deletedAt: { type: Date, default: null },
   scheduledRuns: { type: Number, default: 0, min: 0 },

@@ -173,7 +173,7 @@ export const processTaskJob = async (job) => {
   emitMonitorActivity(assignedTask, 'running');
   console.log(`[TaskWorker] Selected node ${selectedNode._id} via ${ranking.source}.`);
 
-  notifyAndPush({
+  if (!assignedTask.uptimeAlarmId) notifyAndPush({
     userId: assignedTask.clientId,
     eventKey: `task:${assignedTask._id}:assigned`,
     type: "task_status",

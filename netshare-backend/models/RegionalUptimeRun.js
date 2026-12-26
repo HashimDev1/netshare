@@ -36,6 +36,8 @@ const regionalUptimeRunSchema = new mongoose.Schema({
   },
   contentMatched: { type: Boolean, default: null },
   availabilitySuccess: { type: Boolean, default: null },
+  // Other places could open the page at that moment, so this failure is not an outage.
+  heldBack: { type: Boolean, default: false },
   errorReason: { type: String, maxlength: 1000, default: null },
   nodeRegion: { type: String, maxlength: 80, default: null },
   executionNodeId: { type: mongoose.Schema.Types.ObjectId, ref: 'NodeDevice', default: null },

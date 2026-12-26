@@ -53,6 +53,7 @@ import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
 import generateToken from '../utils/generateToken.js';
 import { connectNode, disconnectNode } from '../services/socketService.js';
 import { createRoutingSession } from '../services/routingSessionService.js';
+import { processUptimeAlarms } from '../services/uptimeAlarmService.js';
 import { settleTaskResult } from '../services/taskSettlementService.js';
 import {
   createUptimeProject,
@@ -273,6 +274,10 @@ describe('Regional Uptime Monitoring Intelligence Upgrade', () => {
     const r1 = await RegionalUptimeRun.findById(s1.run._id).lean();
     expect(r1.outcomeCategory).toBe('unexpected_response');
     expect(r1.contentMatched).toBe(false);
+    // Other places look first, so the alarm goes out once they had their time to answer.
+    await processUptimeAlarms(new Date());
+    expect(await Notification.countDocuments({ userId: clientUser._id, relatedId: monId })).toBe(0);
+    await processUptimeAlarms(new Date(Date.now() + 120_000));
     expect(await Notification.countDocuments({ userId: clientUser._id, relatedId: monId })).toBe(1);
 
     // 2. Second immediate failure within 60m cooldown -> suppressed notification (count remains 1!)
