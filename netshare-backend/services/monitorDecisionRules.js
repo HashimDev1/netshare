@@ -45,7 +45,7 @@ const streak = (runs, test) => {
 /** Finished checks that say something about the website, newest first. */
 export const measuredUptimeRuns = (runs, monitor) => newestFirst(runs)
   .map(run => ({ ...run, outcome: deriveRunOutcome(run, monitor) }))
-  .filter(run => ['completed', 'failed'].includes(run.status) && !['check_error', 'unknown'].includes(run.outcome));
+  .filter(run => ['completed', 'failed'].includes(run.status) && !run.heldBack && !['check_error', 'unknown'].includes(run.outcome));
 
 export const isDown = run => ['target_unavailable', 'unexpected_response'].includes(run.outcome);
 const isSlow = run => run.outcome === 'degraded_performance';

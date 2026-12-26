@@ -710,7 +710,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         ecommerceSucceeded && (
           payload.success ||
           partialPerfBatchCompleted ||
-          (regionalUptimeRun && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599) ||
+          ((regionalUptimeRun || task.uptimeAlarmId) && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599) ||
           (sslCertificateRun && sslCertificateObserved) ||
           (task.serviceType === SSL_CERTIFICATE_CHECK && sslCertificateObserved)
         )
@@ -719,6 +719,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
       let platformAllocation = 0;
       let settlementSummary = null;
       const isMonitorTask = Boolean(
+        task.uptimeAlarmId ||
         task.regionalUptimeRunId ||
         task.contentChangeRunId ||
         task.ecommerceObservationId ||
@@ -784,6 +785,7 @@ export const settleTaskResult = async (routingSessionId, payload) => {
         }
 
         const settlementKind = (
+          task.uptimeAlarmId ||
           task.regionalUptimeRunId ||
           task.contentChangeRunId ||
           task.ecommerceObservationId ||
@@ -894,7 +896,8 @@ export const settleTaskResult = async (routingSessionId, payload) => {
           currentActiveTasks: node.currentActiveTasks,
           maxConcurrentTasks: node.maxConcurrentTasks || 1,
         },
-        isMonitor: Boolean(task.regionalUptimeRunId || task.contentChangeRunId || task.ecommerceObservationId || task.sslCertificateRunId),
+        isSecondLook: Boolean(task.uptimeAlarmId),
+        isMonitor: Boolean(task.uptimeAlarmId || task.regionalUptimeRunId || task.contentChangeRunId || task.ecommerceObservationId || task.sslCertificateRunId),
         isIntelligence: Boolean(task.intelligenceProjectId),
         regionalUptimeRun: regionalUptimeRun ? {
           _id: String(regionalUptimeRun._id),
@@ -979,7 +982,8 @@ export const settleTaskResult = async (routingSessionId, payload) => {
     const refundNote = !outcome.settled && !outcome.isMonitor && outcome.estimatedCost > 0
       ? ` Refunded ${outcome.estimatedCost} credits.`
       : '';
-    postHooks.push(notifyAndPush({
+    // A second look for an alarm is not a result the client asked for. The alarm tells them what it saw.
+    if (!outcome.isSecondLook) postHooks.push(notifyAndPush({
       userId: outcome.clientId,
       eventKey: `task:${outcome.taskId}:${statusKey}`,
       type: 'task_status',

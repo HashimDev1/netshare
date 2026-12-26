@@ -144,6 +144,17 @@
 .ov-paper .ov-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; font-weight: 500; }
 .ov-paper > small { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--ps-border-subtle); }
 
+/* A missed renewal: stops on one line, the space between them is time. */
+.ny-do.ov-renewals ol { display: flex; gap: 0; padding: 0; list-style: none; }
+.ov-renewals li { position: relative; flex: 1 1 0; min-width: 92px; display: grid; align-content: start; gap: 1px; padding-right: 14px; font-size: 14px; line-height: 1.4; }
+.ov-renewals li:last-child { padding-right: 0; }
+.ov-renewals li:not(:last-child)::after { content: ""; position: absolute; left: 24px; right: 6px; top: 8px; height: 2px; background: var(--ps-card-border); }
+.ov-renewals i { width: 18px; height: 18px; margin-bottom: 9px; box-sizing: border-box; border-radius: 50%; background: var(--ny-tone); }
+.ov-renewals .is-warn i { border: 4px solid var(--ny-tone); background: var(--ps-card-bg); }
+.ov-renewals .is-bad i { border: 3px solid var(--ny-tone); background: none; }
+.ov-renewals time { font-weight: 650; font-variant-numeric: tabular-nums; }
+.ov-renewals span { font-size: 13px; color: var(--ps-text-secondary); }
+
 @media (max-width: 1099px) {
   .ov-pair { grid-template-columns: minmax(0, 1fr); }
   .ov-paper { max-width: 760px; box-sizing: border-box; }
@@ -170,6 +181,10 @@
   .ov-asks small { grid-column: 2; grid-row: 2; }
   .ov-asks b { grid-column: 3; grid-row: 1; }
   .ov .ny-actions > a { flex: 1; justify-content: center; min-height: 46px; text-align: center; }
+  .ny-do.ov-renewals ol { display: grid; }
+  .ov-renewals li { grid-template-columns: 18px 84px minmax(0, 1fr); align-items: center; gap: 12px; padding: 0 0 16px; }
+  .ov-renewals i { margin: 0; }
+  .ov-renewals li:not(:last-child)::after { left: 8px; right: auto; top: 22px; width: 2px; height: calc(100% - 26px); }
   .ny-do.ov-life ol { gap: 8px; font-size: 13px; }
   /* Three dates do not fit side by side, so the renewal date gets a line of its own under them. */
   .ny-do.ov-life ol { flex-wrap: wrap; }

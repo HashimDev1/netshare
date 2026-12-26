@@ -2,9 +2,10 @@ import { useParams } from "react-router-dom";
 import { ArrowUpRight, Check, Minus, X } from "lucide-react";
 import { clock } from "../live/format";
 import { formatIssuerShort, normalizeSslCert, formatColonFingerprint } from "../sslMonitorView";
+import { CopyReport } from "../needsYou/DecisionParts";
 import MonitorFrame, { Headline } from "./MonitorFrame";
 import useOverview from "./useOverview";
-import { browserChecks, canRun, certificateHistory, certificateLife, coveredNames, dateText, daysLeft, describeCertificate, endedNote, plural } from "./overviewView";
+import { browserChecks, canRun, certificateHistory, certificateLife, coveredNames, dateText, daysLeft, describeCertificate, endedNote, plural, renewalLine, renewalReason, renewalReport } from "./overviewView";
 
 const read = async (http, base) => (await http.get(`${base}?limit=500`)).data;
 const latestOf = (data) => (data.runs || []).reduce((best, run) => (["completed", "failed"].includes(run.status) ? Math.max(best, run.sequence) : best), 0);
@@ -26,6 +27,16 @@ function Life({ life, left }) {
   );
 }
 
+/** The rhythm of the renewals and the one that is missing. The space between two stops is real time. */
+function Renewals({ renewal }) {
+  const stops = renewalLine(renewal);
+  return (
+    <section className="ny-do ov-renewals" aria-label="Renewals of this certificate">
+      <ol>{stops.map((stop, index) => <li key={stop.time} className={`is-${stop.tone}`} style={{ flexGrow: index < stops.length - 1 ? Math.max(8, stops[index + 1].place - stop.place) : 0 }}><i aria-hidden="true" /><time dateTime={new Date(stop.at).toISOString()}>{stop.text}</time><span>{stop.label}</span></li>)}</ol>
+    </section>
+  );
+}
+
 export default function CertificateOverview() {
   const { id } = useParams();
   const page = useOverview({ api: "ssl-monitors", id, read, latestOf });
@@ -38,13 +49,15 @@ export default function CertificateOverview() {
   const seen = data ? certificateHistory(data.runs || []) : [];
   return (
     <MonitorFrame page={page} variant="certificate" title="Certificate" section="SSL monitors" backTo="/client/ssl-monitors" serviceType="SSL_CERTIFICATE_MONITOR" historyTo={`/client/ssl-monitors/${id}/history`}
-      restartTo={monitor && `/client/ssl-monitors/new?${new URLSearchParams({ targetUrl: monitor.targetUrl })}`} lastAt={monitor?.lastRunAt}>
+      restartTo={monitor && `/client/ssl-monitors/new?${new URLSearchParams({ targetUrl: monitor.targetUrl })}`} lastAt={monitor?.lastRunAt}
+      footer={words?.late != null && canRun(monitor) && <button type="button" className="ps-btn-white" disabled={page.busy || ["running", "queued"].includes(live.state)} onClick={page.actions.check}>I renewed it, check now</button>}>
       {words && (
         <div className="in-page">
           <article className={`in-main is-${words.tone}`}>
             <Headline words={words} note={!canRun(monitor) ? endedNote(monitor) : null}>SSL certificate<a href={monitor.targetUrl} target="_blank" rel="noopener noreferrer">{monitor.hostname}<ArrowUpRight size={13} /></a></Headline>
-            {life && <Life life={life} left={left} />}
-            {words.steps && <section className="ny-do"><h2>What to do</h2><ol>{words.steps.map((step) => <li key={step}>{step}</li>)}</ol></section>}
+            {words.late != null && data.renewal ? <Renewals renewal={data.renewal} /> : life && <Life life={life} left={left} />}
+            {words.steps && <section className="ny-do"><h2>What to do</h2><ol>{words.steps.map((step) => <li key={step}>{step}</li>)}</ol>{words.late != null && data.renewal && <CopyReport text={renewalReport({ cert, renewal: data.renewal })} />}</section>}
+            {words.late != null && data.renewal && <section className="ny-do"><h2>Why you hear it now</h2><p>{renewalReason(data.renewal, monitor.warningDays)}</p></section>}
             {life && (
               <section className="ny-do">
                 <h2>What a browser asks before it shows the padlock</h2>

@@ -9,7 +9,7 @@ import { formatCountdown } from "../live/liveInsights";
 import { Recent, Visit } from "../needsYou/DecisionEvidence";
 import { CopyReport, RemindMenu } from "../needsYou/DecisionParts";
 import { incidentPath, monitorPath, restartPath, shortUrl } from "../needsYou/decisionView";
-import { asItem, describeIncident, durationMs, eventWords, incidentFacts, missedSales, otherOutage, placeRows, placesNote } from "./incidentView";
+import { affectedTiles, asItem, describeIncident, durationMs, eventWords, incidentFacts, missedSales, otherOutage, placeRows, placesNote } from "./incidentView";
 import "../needsYou/NeedsYou.css";
 import "./UptimeIncident.css";
 
@@ -32,6 +32,16 @@ function Story({ events }) {
           );
         })}
       </ol>
+    </section>
+  );
+}
+
+/** The same page, opened from each place at the time of the alarm. */
+function Affected({ tiles, at }) {
+  return (
+    <section className="in-affected" aria-label="Where the page opened">
+      <ul>{tiles.map((tile) => <li key={tile.id} className={`is-${tile.tone}`}><b>{tile.place}</b><small>{tile.detail}</small><span><i aria-hidden="true" />{tile.state}</span></li>)}</ul>
+      <p className="ny-aside">Seen {clock(at)}, when the alarm began.</p>
     </section>
   );
 }
@@ -126,6 +136,7 @@ export default function UptimeIncident() {
   const item = data && asItem(data);
   const next = monitor?.nextRunAt && (timeOf(monitor.nextRunAt) > now ? `Next check in ${formatCountdown(timeOf(monitor.nextRunAt) - now)}` : "Next check is due");
   const note = data && placesNote(data);
+  const tiles = data && affectedTiles(data.incident.alarm);
   return (
     <ClientLayout pageTitle="Incident" pageSubtitle="Uptime monitors" fullBleed>
       <div className="in ny">
@@ -141,6 +152,8 @@ export default function UptimeIncident() {
                 <h1 id="in-title">{words.title}</h1>
                 <p className="ny-lead">{words.lead}</p>
                 {words.notice && words.phase === "open" && <p className="ny-notice">{words.notice}</p>}
+                {tiles && <Affected tiles={tiles} at={data.incident.alarm.decidedAt || data.incident.alarm.failedAt} />}
+                {words.meaning && <section className="ny-do"><h2>What this means</h2><p>{words.meaning}</p></section>}
                 <Visit item={item} />
                 <Recent runs={data.incident.facts.recent} intro="" />
                 {data.incident.facts.skipped > 0 && <p className="ny-aside">{data.incident.facts.skipped} checks in the middle are left out.</p>}
@@ -156,11 +169,11 @@ export default function UptimeIncident() {
               </article>
               <aside className="in-side" aria-label="Facts">
                 <dl>{incidentFacts(data).map((fact) => <div key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}{fact.note && <small>{fact.note}</small>}</dd></div>)}</dl>
-                <section>
+                {!tiles && <section>
                   <h2>Checked from</h2>
                   <ul className="in-places">{placeRows(data).map((place) => <li key={place.label} className={`is-${place.tone}`}><i aria-hidden="true" /><b>{place.label}</b><span>{place.state}<small>{place.detail}</small></span></li>)}</ul>
                   {note && <small>{note}</small>}
-                </section>
+                </section>}
                 <MissedSales ms={durationMs(data, now)} />
                 {data.others.count > 0 && (
                   <section>

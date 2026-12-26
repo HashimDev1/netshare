@@ -135,7 +135,8 @@ const SYMBOLS = { $: 'USD', '€': 'EUR', '£': 'GBP', '₹': 'INR', '₨': 'PKR
 const CURRENCY = '[$€£₹₨¥]|\\b(?:USD|EUR|GBP|PKR|INR|AED|SAR|CAD|AUD|JPY)\\b|\\bRs\\b\\.?';
 const MONEY = new RegExp(`(?:(${CURRENCY})\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)|(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s?(${CURRENCY}))(?!\\d|[,.]\\d|\\s?(?:[kmb]n?\\b|thousand|million|billion|trillion))`, 'gi');
 
-const findAmounts = (line) => [...String(line || '').matchAll(MONEY)].map((match) => {
+/** Every amount of money in a line: { currency, amount, text, index }. */
+export const moneyIn = (line) => [...String(line || '').matchAll(MONEY)].map((match) => {
   const symbol = (match[1] || match[4]).toUpperCase().replace('.', '');
   return { currency: SYMBOLS[symbol] || symbol, amount: Number((match[2] || match[3]).replace(/,/g, '')), text: match[0].trim(), index: match.index };
 }).filter((item) => Number.isFinite(item.amount));
@@ -144,7 +145,7 @@ const PRICE_WORDS = /\b(?:prices?|pricing|cost|costs|fee|fees|per\s+(?:month|yea
 
 /** A line that states a price. A sentence that merely mentions money ("raises $50M") is not one. */
 const isPriceLine = (line) => {
-  if (!findAmounts(line).length) return false;
+  if (!moneyIn(line).length) return false;
   const rest = line.replace(MONEY, ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
   return rest.length <= 3 || (rest.length <= 25 && PRICE_WORDS.test(line));
 };
@@ -157,8 +158,8 @@ const priceOwner = (line, index) => {
 };
 
 const priceDeltaOf = (before, after) => {
-  const previous = findAmounts(before);
-  const current = findAmounts(after);
+  const previous = moneyIn(before);
+  const current = moneyIn(after);
   for (let i = 0; i < previous.length; i += 1) {
     const match = current[i]?.currency === previous[i].currency
       ? current[i]

@@ -17,6 +17,7 @@ import config from '../config/env.js';
 import logger from '../lib/logger.js';
 import { enqueueTask } from './taskQueueService.js';
 import { emitMonitorActivity } from './monitorLiveEvents.js';
+import { sendMorningEmails } from './morningEmailService.js';
 import {
   dispatchPendingContentChangeAlerts,
   scheduleNextContentChangeRun,
@@ -41,6 +42,11 @@ export const runContentChangeSchedulerTick = async (now = new Date()) => {
     await dispatchPendingContentChangeAlerts();
   } catch (error) {
     logger.warn({ err: error }, 'Content change alert delivery check failed');
+  }
+  try {
+    await sendMorningEmails(now);
+  } catch (error) {
+    logger.warn({ err: error }, 'Morning email check failed');
   }
   const enqueuedTaskIds = new Set();
 

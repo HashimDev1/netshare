@@ -41,6 +41,7 @@ export const publicUser = user => {
     'otpAttempts',
     'otpLockedUntil',
     'lastOtpSentAt',
+    'lastMorningEmailOn',
     '__v',
   ]) delete value[key];
   value.notificationPreferences = resolveNotificationPreferences(value.notificationPreferences);

@@ -5,6 +5,7 @@ import PDFDocument from 'pdfkit';
 import UptimeProject from '../models/UptimeProject.js';
 import RegionalUptimeMonitor from '../models/RegionalUptimeMonitor.js';
 import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
+import UptimeAlarm from '../models/UptimeAlarm.js';
 import TestingTask from '../models/TestingTask.js';
 import Wallet from '../models/Wallet.js';
 import User from '../models/User.js';
@@ -44,6 +45,7 @@ const normalizeAlertPreferences = (prefs) => {
       emailEnabled: true,
       consecutiveFailuresThreshold: 1,
       cooldownMinutes: 15,
+      confirmFirst: true,
     };
   }
   const threshold = Number.isInteger(prefs.consecutiveFailuresThreshold)
@@ -59,13 +61,14 @@ const normalizeAlertPreferences = (prefs) => {
     emailEnabled: prefs.emailEnabled !== false,
     consecutiveFailuresThreshold: threshold,
     cooldownMinutes: cooldown,
+    confirmFirst: prefs.confirmFirst !== false,
   };
 };
 
 const fail = (message, status = 400, code = 'INVALID_UPTIME_MONITOR') =>
   Object.assign(new Error(message), { status, code });
 /** A message about an outage opens that outage, not only the monitor. */
-const incidentLink = (monitor, run) => `/client/uptime-monitors/${monitor._id}/incidents/${run.sequence}`;
+export const incidentLink = (monitor, run) => `/client/uptime-monitors/${monitor._id}/incidents/${run.sequence}`;
 const safeError = value => String(value || 'Execution did not complete').slice(0, 1000)
   .replace(/([?&](?:token|api[_-]?key|password|secret|credential|signature|auth)[^=]*=)[^&#\s]+/gi, '$1[redacted]')
   .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [redacted]');
@@ -387,6 +390,52 @@ export const markRegionalUptimeRunStarted = async (task, now = new Date()) => {
   return result.modifiedCount === 1;
 };
 
+/**
+ * Updates the row of failed checks and says what the client should hear about this one.
+ * A failure is not announced here: it becomes an alarm that other places look at first (see uptimeAlarmService.js).
+ */
+const decideUptimeAlert = async ({ run, monitor, session }) => {
+  if (typeof run.availabilitySuccess !== 'boolean') return null;
+  const prefs = normalizeAlertPreferences(monitor.alertPreferences);
+  const failedBefore = Number(monitor.consecutiveFailures || 0);
+  const place = run.nodeRegion || monitor.targetRegion;
+  const base = { shouldAlert: true, relatedType: 'regional_uptime_monitor', relatedId: monitor._id, skipEmail: prefs.emailEnabled === false };
+
+  if (run.availabilitySuccess === false) {
+    monitor.consecutiveFailures = failedBefore + 1;
+    if (!prefs.notifyOnDown || monitor.consecutiveFailures < prefs.consecutiveFailuresThreshold || monitor.openAlarmId) return null;
+    const [alarm] = await UptimeAlarm.create([{
+      clientId: monitor.clientId, monitorId: monitor._id, runId: run._id, sequence: run.sequence, failedChecks: monitor.consecutiveFailures,
+      place, source: run.executionSource === 'cloud' ? 'cloud' : 'node', nodeId: run.executionNodeId, reason: run.errorReason, failedAt: run.completedAt,
+    }], { session });
+    monitor.openAlarmId = alarm._id;
+    return null;
+  }
+
+  const alarm = monitor.openAlarmId ? await UptimeAlarm.findById(monitor.openAlarmId).session(session) : null;
+  monitor.consecutiveFailures = 0;
+  monitor.openAlarmId = null;
+  if (alarm?.status === 'asking') {
+    // The page works again before anyone was told, so there is nothing to tell.
+    alarm.set({ status: 'held', verdict: 'worked_again', decidedAt: run.completedAt });
+    await alarm.save({ session });
+    await RegionalUptimeRun.updateOne({ _id: alarm.runId }, { $set: { heldBack: true } }, { session });
+  } else if (prefs.notifyOnRecovery && failedBefore >= prefs.consecutiveFailuresThreshold) {
+    monitor.lastAlertedAt = run.completedAt;
+    return {
+      ...base, eventKey: `regional_uptime:${monitor._id}:recovered:${run._id}`, type: 'monitor_recovery', title: `Uptime Recovered (${place})`,
+      link: incidentLink(monitor, run), message: `${monitor.targetUrl} recovered in ${place} (HTTP ${run.httpStatus}).`,
+    };
+  }
+  const cooling = monitor.lastAlertedAt && run.completedAt.getTime() - new Date(monitor.lastAlertedAt).getTime() < prefs.cooldownMinutes * 60_000;
+  if (run.outcomeCategory !== 'degraded_performance' || !prefs.notifyOnDegraded || cooling) return null;
+  monitor.lastAlertedAt = run.completedAt;
+  return {
+    ...base, eventKey: `regional_uptime:${monitor._id}:slow:${run._id}`, type: 'monitor_alert', title: `Latency Threshold Exceeded (${place})`,
+    message: `${monitor.targetUrl} responded in ${run.responseLatencyMs}ms (threshold ${monitor.latencyThresholdMs}ms) from ${place}.`,
+  };
+};
+
 export const settleRegionalUptimeRun = async ({
   task,
   node,
@@ -509,86 +558,7 @@ export const settleRegionalUptimeRun = async ({
   run.completedAt = new Date();
   await run.save({ session });
 
-  const prefs = normalizeAlertPreferences(monitor.alertPreferences);
-  const prevConsecutive = Number(monitor.consecutiveFailures || 0);
-  const nowTs = run.completedAt;
-  const cooldownMs = (prefs.cooldownMinutes || 0) * 60_000;
-  const inCooldown = monitor.lastAlertedAt && (nowTs.getTime() - new Date(monitor.lastAlertedAt).getTime()) < cooldownMs;
-
-  let alertDecision = null;
-  if (run.availabilitySuccess === false) {
-    monitor.consecutiveFailures = prevConsecutive + 1;
-    const peerRuns = await fetchPeerTargetRuns({
-      clientId: monitor.clientId,
-      targetUrl: monitor.targetUrl,
-      excludeMonitorId: monitor._id,
-      minTime: new Date(nowTs.getTime() - CORROBORATION_WINDOW_MS),
-      maxTime: new Date(nowTs.getTime() + CORROBORATION_WINDOW_MS),
-      session,
-    });
-    const corroboration = findIndependentCorroboration({ run, monitor, peerRuns });
-    const ver = classifyProbeVerification({
-      run,
-      monitor,
-      consecutiveFailures: monitor.consecutiveFailures,
-      corroboration,
-    });
-    const regionText = run.nodeRegion || monitor.targetRegion;
-    if (
-      prefs.notifyOnDown &&
-      monitor.consecutiveFailures >= prefs.consecutiveFailuresThreshold &&
-      (!inCooldown || prevConsecutive < prefs.consecutiveFailuresThreshold)
-    ) {
-      monitor.lastAlertedAt = nowTs;
-      const msg = ver.verificationStatus === 'confirmed_outage'
-        ? `${monitor.targetUrl} failed in ${regionText} (${outcomeCategory}) and was independently corroborated by ${corroboration.corroborationCount} other source(s): ${corroboration.corroboratedBy.slice(0, 3).join(', ')}.`
-        : ver.verificationStatus === 'repeated_probe_failure'
-          ? `${monitor.targetUrl} failed ${monitor.consecutiveFailures} consecutive single-monitor check(s) in ${regionText} (${outcomeCategory}): ${run.errorReason || 'Unavailable'}. No independent corroboration yet — confirm from a second region or probe source before treating as a confirmed outage.`
-          : `${monitor.targetUrl} recorded a single probe failure in ${regionText} (${outcomeCategory}): ${run.errorReason || 'Unavailable'}. Await follow-up or independent corroboration before confirming an outage.`;
-      alertDecision = {
-        shouldAlert: true,
-        eventKey: `regional_uptime:${monitor._id}:down:${run._id}`,
-        type: 'monitor_outage',
-        title: `${ver.verificationLabel} (${regionText})`,
-        relatedType: 'regional_uptime_monitor',
-        relatedId: monitor._id,
-        link: incidentLink(monitor, run),
-        skipEmail: prefs.emailEnabled === false,
-        message: msg,
-      };
-    }
-  } else if (outcomeCategory === 'degraded_performance') {
-    monitor.consecutiveFailures = 0;
-    if (prefs.notifyOnDegraded && !inCooldown) {
-      monitor.lastAlertedAt = nowTs;
-      alertDecision = {
-        shouldAlert: true,
-        eventKey: `regional_uptime:${monitor._id}:slow:${run._id}`,
-        type: 'monitor_alert',
-        title: `Latency Threshold Exceeded (${run.nodeRegion || monitor.targetRegion})`,
-        relatedType: 'regional_uptime_monitor',
-        relatedId: monitor._id,
-        skipEmail: prefs.emailEnabled === false,
-        message: `${monitor.targetUrl} responded in ${run.responseLatencyMs}ms (threshold ${monitor.latencyThresholdMs}ms) from ${run.nodeRegion || monitor.targetRegion}.`,
-      };
-    }
-  } else if (run.availabilitySuccess === true) {
-    monitor.consecutiveFailures = 0;
-    if (prefs.notifyOnRecovery && prevConsecutive >= prefs.consecutiveFailuresThreshold) {
-      monitor.lastAlertedAt = nowTs;
-      alertDecision = {
-        shouldAlert: true,
-        eventKey: `regional_uptime:${monitor._id}:recovered:${run._id}`,
-        type: 'monitor_recovery',
-        title: `Uptime Recovered (${run.nodeRegion || monitor.targetRegion})`,
-        relatedType: 'regional_uptime_monitor',
-        relatedId: monitor._id,
-        link: incidentLink(monitor, run),
-        skipEmail: prefs.emailEnabled === false,
-        message: `${monitor.targetUrl} recovered in ${run.nodeRegion || monitor.targetRegion} (HTTP ${run.httpStatus}).`,
-      };
-    }
-  }
+  const alertDecision = await decideUptimeAlert({ run, monitor, session });
 
   monitor.inFlightRuns -= 1;
   monitor.inFlightCredits -= run.costCredits;
@@ -646,7 +616,14 @@ export const failRegionalUptimeRun = async ({ task, reason, session }) => {
   run.errorReason = checkError ? describeUptimeCheckError(reason) : safeError(reason);
   if (checkError) logger.warn({ runId: String(run._id), reason: safeError(reason) }, 'Uptime check could not run');
   run.completedAt = new Date();
+  // No result came back, so where it ran is only known from the task.
+  if (!checkError) {
+    run.executionSource = task.executionSource === 'cloud' ? 'cloud' : 'node';
+    run.nodeRegion = run.nodeRegion || (task.executionSource === 'cloud' ? 'Cloud' : task.targetRegion);
+    run.executionNodeId = task.assignedNodeId || null;
+  }
   await run.save({ session });
+  await decideUptimeAlert({ run, monitor, session });
   monitor.inFlightRuns -= 1;
   monitor.inFlightCredits -= run.costCredits;
   monitor.failedRuns += 1;
@@ -1166,7 +1143,7 @@ const RECENT_CHECKS = 30;
 
 /** The last checks of every monitor, newest first, so a list can show how each website is doing without opening it. */
 const recentChecks = monitorIds => Promise.all(monitorIds.map(monitorId => RegionalUptimeRun.find({ monitorId })
-  .select('-_id sequence status scheduledAt completedAt httpStatus responseLatencyMs availabilitySuccess outcomeCategory failureCategory errorReason').sort({ sequence: -1 }).limit(RECENT_CHECKS).lean()));
+  .select('-_id sequence status scheduledAt completedAt httpStatus responseLatencyMs availabilitySuccess outcomeCategory failureCategory errorReason heldBack').sort({ sequence: -1 }).limit(RECENT_CHECKS).lean()));
 
 export const listRegionalUptimeMonitors = async ({ clientId, limit = 100, page = 1, status = null, region = null, projectId = null, q = '' } = {}) => {
   const query = { clientId, deletedAt: null };
@@ -1277,7 +1254,7 @@ export const updateRegionalUptimeAlertPreferences = async ({ monitorId, clientId
   ensureRegionalUptimeMonitorEnabled();
   const monitor = await RegionalUptimeMonitor.findOne({ _id: monitorId, clientId, deletedAt: null });
   if (!monitor) return null;
-  monitor.alertPreferences = normalizeAlertPreferences(alertPreferences);
+  monitor.alertPreferences = normalizeAlertPreferences({ confirmFirst: monitor.alertPreferences?.confirmFirst, ...alertPreferences });
   await monitor.save();
   return { monitor: publicMonitor(monitor) };
 };

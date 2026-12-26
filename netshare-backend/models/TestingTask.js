@@ -97,6 +97,8 @@ const testingTaskSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    // Set when this check is a second look for an alarm. It belongs to no scheduled run and costs the client nothing.
+    uptimeAlarmId: { type: mongoose.Schema.Types.ObjectId, ref: "UptimeAlarm", default: null, index: true },
     regionalUptimeRunCost: { type: Number, min: 0, default: null },
 
     // Phase 14A — Content change monitor linkage.

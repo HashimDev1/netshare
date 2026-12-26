@@ -276,9 +276,10 @@ export const persistNonNodeTaskOutcome = async (task, outcome) => {
     }], { session });
 
     let intelligenceCollection = null;
+    let monitorAlert = null;
     if (freshTask.regionalUptimeRunId) {
       if (completed || (statusCode >= 100 && statusCode <= 599)) {
-        await settleRegionalUptimeRun({
+        const run = await settleRegionalUptimeRun({
           task: freshTask,
           node: null,
           payload: {
@@ -293,6 +294,7 @@ export const persistNonNodeTaskOutcome = async (task, outcome) => {
           session,
           emitNotifications: false,
         });
+        monitorAlert = run?._alertDecision || null;
       } else {
         await failRegionalUptimeRun({ task: freshTask, reason: summaryMessage, session });
       }
@@ -339,13 +341,14 @@ export const persistNonNodeTaskOutcome = async (task, outcome) => {
     }
     if (freshTask.sslCertificateRunId) {
       if (outcome?.sslCheck?.fingerprintSha256) {
-        await settleSslCertificateRun({
+        const run = await settleSslCertificateRun({
           task: freshTask,
           node: null,
           sslCheck: outcome.sslCheck,
           session,
           emitNotifications: false,
         });
+        monitorAlert = run?._alertDecision || null;
       } else {
         await failSslCertificateRun({ task: freshTask, reason: summaryMessage, session });
       }
@@ -379,7 +382,7 @@ export const persistNonNodeTaskOutcome = async (task, outcome) => {
     };
     await freshTask.save({ session });
 
-    return { duplicate: false, task: freshTask, result: createdResult, intelligenceCollection };
+    return { duplicate: false, task: freshTask, result: createdResult, intelligenceCollection, monitorAlert };
   });
 
   if (!persisted.duplicate && persisted.task) {
@@ -409,7 +412,11 @@ export const persistNonNodeTaskOutcome = async (task, outcome) => {
     if (!completed) {
       emitUserEvent(persisted.task.clientId, 'wallet:updated', { reason: 'task_refunded' });
     }
-    notifyAndPush({
+    if (persisted.monitorAlert?.shouldAlert) {
+      const { shouldAlert, ...event } = persisted.monitorAlert;
+      notifyAndPush({ userId: persisted.task.clientId, ...event }).catch(() => {});
+    }
+    if (!persisted.task.uptimeAlarmId) notifyAndPush({
       userId: persisted.task.clientId,
       eventKey: `task:${persisted.task._id}:${persisted.task.status}`,
       type: 'task_status',

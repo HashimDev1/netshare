@@ -9,6 +9,7 @@ import {
   scheduleNextRegionalUptimeRun,
   recoverStaleRegionalUptimeRuns,
 } from './regionalUptimeMonitorService.js';
+import { processUptimeAlarms } from './uptimeAlarmService.js';
 
 const BATCH_SIZE = 25;
 const RECONCILE_LIMIT = 100;
@@ -23,6 +24,11 @@ export const runRegionalUptimeSchedulerTick = async (now = new Date()) => {
     recovered = await recoverStaleRegionalUptimeRuns(now, 10);
   } catch (error) {
     logger.warn({ err: error }, 'Stale regional uptime recovery check failed');
+  }
+  try {
+    await processUptimeAlarms(now);
+  } catch (error) {
+    logger.warn({ err: error }, 'Uptime alarm check failed');
   }
   const enqueuedTaskIds = new Set();
   const due = await RegionalUptimeMonitor.find({ status: 'active', deletedAt: null, nextRunAt: { $lte: now }, inFlightRuns: 0 })

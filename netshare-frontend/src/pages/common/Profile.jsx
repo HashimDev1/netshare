@@ -80,8 +80,8 @@ const OPTIONAL_EMAIL_ITEMS = [
   },
   {
     key: "monitoringSummaryEmails",
-    title: "Periodic monitoring summaries",
-    description: "Optional monitoring summary digests rather than per-check notifications.",
+    title: "One morning email for page changes",
+    description: "At 8 AM you get the page changes that matter in one email, instead of one email for each change.",
   },
 ];
 
@@ -318,7 +318,7 @@ function Profile() {
     setNotifError("");
     setNotifMessage("");
     try {
-      const res = await updateNotificationPreferences(notificationPrefs);
+      const res = await updateNotificationPreferences({ ...notificationPrefs, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
       if (res?.notificationPreferences) {
         setNotificationPrefs({
           ...DEFAULT_NOTIFICATION_PREFS,

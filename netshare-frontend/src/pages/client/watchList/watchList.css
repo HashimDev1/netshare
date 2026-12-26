@@ -26,6 +26,7 @@
 .wl-pulse > span { display: flex; align-items: flex-end; gap: 2px; height: 28px; }
 .wl-pulse i { flex: 1 1 0; max-width: 9px; border-radius: 2px 2px 0 0; background: color-mix(in srgb, var(--ps-emerald) 62%, transparent); }
 .wl-pulse .is-slow { background: var(--ps-amber); }
+.wl-pulse .is-held { background: color-mix(in srgb, var(--ps-amber) 60%, transparent); }
 .wl-pulse .is-down { background: var(--ps-accent-rose); }
 .wl-pulse .is-check_error { background: color-mix(in srgb, var(--ps-text-muted) 40%, transparent); }
 
@@ -44,6 +45,8 @@
 .wl-calendar b { font-weight: 600; color: var(--ps-text-primary); }
 .wl .wl-calendar span { position: absolute; left: 0; transform: translateX(-50%); }
 
+.wl-top { display: flex; flex-wrap: wrap; gap: 10px; }
+
 @media (max-width: 1099px) {
   .wl .pb-heads { display: none; }
   .wl .pb-list a { grid-template-columns: minmax(0, 1fr) auto; gap: 12px 16px; padding: 16px 0; }
@@ -53,4 +56,8 @@
   .wl .pb-list .wl-state b { justify-content: flex-end; }
   .wl .pb-list a > .wl-change, .wl .pb-list a > .wl-days { grid-column: 1 / -1; text-align: left; }
   .wl-days > span { max-width: 220px; }
+}
+@media (max-width: 600px) {
+  .wl-top { width: 100%; }
+  .wl-top > a { flex: 1 1 auto; justify-content: center; min-height: 46px; }
 }

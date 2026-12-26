@@ -30,6 +30,9 @@ const userSchema = new mongoose.Schema(
       sslAlertEmails: { type: Boolean, default: true },
       monitoringSummaryEmails: { type: Boolean, default: false },
     },
+    // The morning email goes out at eight o'clock where the client is.
+    timeZone: { type: String, maxlength: 64, default: null },
+    lastMorningEmailOn: { type: String, match: /^\d{4}-\d{2}-\d{2}$/, default: null },
 
     password: {
       type: String,

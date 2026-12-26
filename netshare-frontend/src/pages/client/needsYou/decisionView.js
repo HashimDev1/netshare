@@ -90,13 +90,17 @@ export function hostReport(item, now = Date.now()) {
   const { facts } = item;
   const times = [["DNS", facts.stepTimes?.address], ["connect", facts.stepTimes?.connect], ["TLS", /^https:/i.test(item.url) ? facts.stepTimes?.secure : null]].filter(([, ms]) => isNum(ms)).map(([label, ms]) => `${label} ${Math.round(ms)} ms`);
   const failed = facts.httpStatus != null ? `The server ${item.endedAt ? "answered" : "answers"} with HTTP ${facts.httpStatus}${facts.expectedStatusCode ? ` instead of ${facts.expectedStatusCode}` : ""}.` : `No answer from the server. ${outageHelp(facts).cause}`;
+  const placesOf = (down) => [...new Set(facts.places.filter((p) => (p.state === "down") === down && p.label !== "Cloud").map((p) => p.label))];
+  const [failing, working] = [placesOf(true), placesOf(false)];
+  const blocked = failing.length && working.length ? `Please check whether your firewall or network ${item.endedAt ? "blocked" : "blocks"} visitors from ${listOf(failing)}.` : null;
   return [
     "Hello,", "", `Our page ${item.endedAt ? "had" : "has"} a problem: ${item.url}`, "", failed,
     `First seen: ${new Date(item.since).toUTCString()} (${span(now - timeOf(item.since))} ago)`,
     ...(item.endedAt ? [`Working again: ${new Date(item.endedAt).toUTCString()} (after ${span(timeOf(item.endedAt) - timeOf(item.since))})`] : []),
     `Failed checks in a row: ${facts.checksInRow}`,
     `Checked from: ${[...new Set(facts.places.filter((p) => p.state === "down").map((p) => p.label))].join(", ")}`,
-    ...(times.length ? [`Measured times: ${times.join(", ")}`] : []), "", item.endedAt ? "Please tell us what caused this. Thank you." : "Please check the server. Thank you.",
+    ...(working.length ? [`Opens from: ${working.join(", ")}`] : []),
+    ...(times.length ? [`Measured times: ${times.join(", ")}`] : []), "", blocked ? `${blocked} Thank you.` : item.endedAt ? "Please tell us what caused this. Thank you." : "Please check the server. Thank you.",
   ].join("\n");
 }
 

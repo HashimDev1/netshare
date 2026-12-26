@@ -41,6 +41,9 @@ const sslCertificateMonitorSchema = new mongoose.Schema({
   lastChainTrusted: { type: Boolean, default: null },
   lastIsSelfSigned: { type: Boolean, default: null },
   lastRenewalDetected: { type: Boolean, default: false },
+  // When this certificate usually would have been replaced, learned from earlier renewals.
+  renewalExpectedAt: { type: Date, default: null },
+  lateRenewalToldFor: { type: String, match: /^[a-f0-9]{64}$/, default: null },
   lastAnalysisStatus: {
     type: String,
     enum: [

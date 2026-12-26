@@ -641,7 +641,8 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
         clientId: String(task.clientId),
         serviceType: task.serviceType,
         estimatedCost: task.estimatedCost || 0,
-        isMonitor: Boolean(task.regionalUptimeRunId || task.contentChangeRunId || task.ecommerceObservationId || task.sslCertificateRunId),
+        isSecondLook: Boolean(task.uptimeAlarmId),
+        isMonitor: Boolean(task.uptimeAlarmId || task.regionalUptimeRunId || task.contentChangeRunId || task.ecommerceObservationId || task.sslCertificateRunId),
         regionalUptimeMonitorId: task.regionalUptimeMonitorId ? String(task.regionalUptimeMonitorId) : null,
         contentChangeMonitorId: task.contentChangeMonitorId ? String(task.contentChangeMonitorId) : null,
         ecommerceMonitorId: task.ecommerceMonitorId ? String(task.ecommerceMonitorId) : null,
@@ -706,7 +707,8 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
         const refundNote = !failedTaskMeta.isMonitor && failedTaskMeta.estimatedCost > 0
           ? ` Refunded ${failedTaskMeta.estimatedCost} credits.`
           : '';
-        if (!suppressNotifications) {
+        // The alarm itself tells the client what a second look saw.
+        if (!suppressNotifications && !failedTaskMeta.isSecondLook) {
           const isBatchChildTask = Boolean(failedTaskMeta.isMonitor || failedTaskMeta.intelligenceProjectId);
           notifyAndPush({
             userId: failedTaskMeta.clientId,
@@ -737,17 +739,7 @@ export const handleTaskFailure = async (routingSessionId, taskId, reason, detail
           emitNodeAvailabilityUpdate(failedNodeMeta);
         }
         if (failedTaskMeta.regionalUptimeMonitorId) {
-          if (!suppressNotifications) {
-            notifyAndPush({
-              userId: failedTaskMeta.clientId,
-              eventKey: `uptime_monitor:${failedTaskMeta.regionalUptimeMonitorId}:outage:${failedTaskMeta.taskId}`,
-              type: 'monitor_outage',
-              title: 'Uptime Check Failed',
-              relatedType: 'uptime_monitor',
-              relatedId: failedTaskMeta.regionalUptimeMonitorId,
-              message: `Regional uptime probe failed (${reason}).`,
-            }).catch(() => { });
-          }
+          // A lost phone is no outage. When the website itself failed, failRegionalUptimeRun has raised an alarm.
           emitUserEvent(failedTaskMeta.clientId, 'monitor:updated', { kind: 'uptime', monitorId: failedTaskMeta.regionalUptimeMonitorId });
         } else if (failedTaskMeta.contentChangeMonitorId) {
           if (!suppressNotifications) {

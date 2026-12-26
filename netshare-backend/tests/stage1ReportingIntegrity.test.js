@@ -36,6 +36,7 @@ import EcommerceMonitor from '../models/EcommerceMonitor.js';
 import EcommerceObservation from '../models/EcommerceObservation.js';
 import RegionalUptimeMonitor from '../models/RegionalUptimeMonitor.js';
 import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
+import { processUptimeAlarms } from '../services/uptimeAlarmService.js';
 import Notification from '../models/Notification.js';
 import { runTransaction } from '../lib/mongoTransaction.js';
 import { connectNode, disconnectNode } from '../services/socketService.js';
@@ -420,9 +421,12 @@ describe('Stage 1 — Regional Uptime Verification & Outage Classification', () 
     expect(deDetail.runs[0].verificationLabel).toBe('Confirmed Outage');
     expect(deDetail.runs[0].corroborationCount).toBe(1);
 
-    const notifTitles = (await Notification.find({ userId: ctx.user._id }).lean()).map(n => n.title);
-    expect(notifTitles.some(t => /^Probe Failure/.test(t))).toBe(true);
-    expect(notifTitles.some(t => /^Confirmed Outage/.test(t))).toBe(true);
+    // Each alarm waits until other places had their time to look. How sure the outage is stays on the runs above.
+    await processUptimeAlarms(new Date());
+    await processUptimeAlarms(new Date(Date.now() + 120_000));
+    const notifTitles = (await Notification.find({ userId: ctx.user._id, type: 'monitor_outage' }).lean()).map(n => n.title);
+    expect(notifTitles).toHaveLength(2);
+    expect(notifTitles.every(t => / is down$/.test(t))).toBe(true);
 
     // Verify all 4 exports include verification columns / valid payloads
     const csv = await buildUptimeReportExport({ monitor: deDetail.monitor, summary: deDetail.summary, runs: deDetail.runs, format: 'csv' });

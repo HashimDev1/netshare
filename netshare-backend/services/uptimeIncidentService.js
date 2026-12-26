@@ -8,9 +8,11 @@ import RegionalUptimeMonitor from '../models/RegionalUptimeMonitor.js';
 import RegionalUptimeRun from '../models/RegionalUptimeRun.js';
 import MonitorDecision from '../models/MonitorDecision.js';
 import Notification from '../models/Notification.js';
+import UptimeAlarm from '../models/UptimeAlarm.js';
 import { atOf, byAddress, failedStep, isDown, measuredUptimeRuns, placeOf, stepTimes, topicOf } from './monitorDecisionRules.js';
+import { publicAlarm } from './uptimeAlarmService.js';
 
-const RUN_FIELDS = 'monitorId sequence status outcomeCategory availabilitySuccess contentMatched httpStatus expectedStatusCode failureCategory errorReason responseLatencyMs dnsLookupMs tcpConnectMs tlsHandshakeMs ttfbMs executionSource nodeRegion region scheduledAt startedAt completedAt';
+const RUN_FIELDS = 'monitorId sequence status heldBack outcomeCategory availabilitySuccess contentMatched httpStatus expectedStatusCode failureCategory errorReason responseLatencyMs dnsLookupMs tcpConnectMs tlsHandshakeMs ttfbMs executionSource nodeRegion region scheduledAt startedAt completedAt';
 const CHECKS_BEFORE = 8;
 const CHECKS_AFTER = 3;
 const RECENT_LIMIT = 40;
@@ -63,7 +65,16 @@ const peerRunsDuring = async (monitor, from, to) => {
   return monitors.flatMap(peer => measuredUptimeRuns(runs.filter(run => String(run.monitorId) === String(peer._id)), peer).map(run => ({ run, monitor: peer })));
 };
 
-const eventsOf = ({ monitor, outage, places, notices, decision, failedAgain }) => {
+/** The answers of the places that were asked to look, in the shape of a check, so they join the other places. */
+const secondLooks = (alarm, monitor) => (alarm?.answers || []).filter((answer) => ['up', 'down'].includes(answer.state)).map((answer) => ({
+  monitor: { ...monitor },
+  run: {
+    outcome: answer.state === 'up' ? 'available' : 'target_unavailable', httpStatus: answer.httpStatus, failureCategory: answer.failureCategory, contentMatched: answer.contentMatched,
+    expectedStatusCode: monitor.expectedStatusCode, executionSource: answer.source, nodeRegion: answer.place, completedAt: answer.at,
+  },
+}));
+
+const eventsOf = ({ monitor, outage, places, notices, decision, failedAgain, alarm }) => {
   const { runs, before, end } = outage;
   const [first, second] = runs;
   const last = runs[runs.length - 1];
@@ -72,6 +83,7 @@ const eventsOf = ({ monitor, outage, places, notices, decision, failedAgain }) =
   if (before) events.push({ kind: 'last_good', at: atOf(before), place: label(before) });
   events.push({ kind: 'first_failed', at: atOf(first), place: label(first), ...failureOf(first) });
   if (second && second !== failedAgain) events.push({ kind: 'failed_again', at: atOf(second), place: label(second), ...failureOf(second) });
+  if (alarm?.askedAt && alarm.answers.length) events.push({ kind: 'asked', at: alarm.askedAt, count: alarm.answers.length });
   const changes = runs.filter((run, index) => index > 1 && run !== failedAgain && signature(run) !== signature(runs[index - 1]));
   for (const run of changes.slice(-ERROR_CHANGES_SHOWN)) events.push({ kind: 'error_changed', at: atOf(run), place: label(run), ...failureOf(run) });
   for (const [name, { first: seen }] of places) {
@@ -105,12 +117,13 @@ export const getUptimeIncident = async ({ monitorId, clientId, sequence = null, 
   const from = new Date(timeOf(atOf(first)));
   const to = end ? new Date(timeOf(atOf(end))) : new Date(now);
   const topic = topicOf('uptime', monitor, 'down');
-  const [peers, notices, decision] = await Promise.all([
+  const [peers, notices, decision, alarm] = await Promise.all([
     peerRunsDuring(monitor, from, to),
     Notification.find({ userId: clientId, relatedId: monitor._id, type: 'monitor_outage', createdAt: { $gte: new Date(from.getTime() - 60_000), $lte: to } }).select('createdAt emailStatus').sort({ createdAt: 1 }).limit(5).lean(),
     MonitorDecision.findOne({ clientId, topic, sequence: first.sequence }).lean(),
+    UptimeAlarm.findOne({ monitorId: monitor._id, status: { $ne: 'held' }, sequence: { $gte: first.sequence, $lte: last.sequence } }).sort({ sequence: 1 }).lean(),
   ]);
-  const places = placesDuring(monitor, runs, peers);
+  const places = placesDuring(monitor, runs, [...peers, ...secondLooks(alarm, monitor)]);
   const failedAgain = decision?.state === 'done' ? runs.find(run => timeOf(run.startedAt || run.scheduledAt) >= timeOf(decision.decidedAt)) || null : null;
 
   const oldestFirst = [...measured].reverse();
@@ -133,7 +146,8 @@ export const getUptimeIncident = async ({ monitorId, clientId, sequence = null, 
         places: [...places.values()].map(place => place.latest),
         recent: recent.map(run => ({ at: atOf(run), state: placeOf(run, monitor).state })), skipped: around.length - recent.length,
       },
-      events: eventsOf({ monitor, outage, places, notices, decision, failedAgain }),
+      events: eventsOf({ monitor, outage, places, notices, decision, failedAgain, alarm }),
+      alarm: alarm ? publicAlarm(alarm) : null,
     },
     decision: decision ? { state: decision.state, decidedAt: decision.decidedAt, until: decision.until || null, failedAgainAt: failedAgain ? atOf(failedAgain) : null } : null,
     others: {
