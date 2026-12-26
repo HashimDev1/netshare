@@ -1,0 +1,19 @@
+/* The morning email and its switch (pages/client/morning/*). Class prefix: me-. The sheet shows the same text as the email. */
+.me { display: block; }
+.me-mail { max-width: 640px; margin-top: 34px; padding: 26px 30px 28px; box-sizing: border-box; border: 1px solid var(--ps-card-border); border-radius: 14px; background: var(--ps-card-bg-elevated); }
+.me-from { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 14px; font-size: 14px; font-weight: 700; }
+.me-from span { font-weight: 400; color: var(--ps-text-secondary); }
+.me-mail h2 { margin: 0; font-size: 23px; font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; text-wrap: balance; }
+.me-mail > p { font-size: 15px; line-height: 1.55; }
+.me-mail ul { margin: 6px 0 0; padding: 0; list-style: none; }
+.me-mail li { padding: 20px 0; border-bottom: 1px solid var(--ps-border-subtle); }
+.me-mail small { font-size: 13.5px; color: var(--ps-text-secondary); }
+.me-mail h3 { margin: 4px 0 0; font-size: 17px; font-weight: 700; line-height: 1.35; letter-spacing: -0.01em; }
+.me-mail h3 a { color: inherit; text-decoration: none; }
+.me-mail h3 a:hover { text-decoration: underline; }
+.me-mail li p { margin: 8px 0 0; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+.me-words del { color: var(--ps-text-secondary); }
+.me-words ins { padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--ps-emerald) 20%, transparent); text-decoration: none; font-weight: 600; }
+.me-mail .me-held { margin: 18px 0 0; font-size: 14px; line-height: 1.55; color: var(--ps-text-secondary); }
+.me-held a { color: var(--ps-text-primary); font-weight: 600; }
+@media (max-width: 600px) { .me-mail { padding: 20px 18px 22px; } }

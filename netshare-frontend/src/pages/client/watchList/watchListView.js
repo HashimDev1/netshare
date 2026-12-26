@@ -21,12 +21,13 @@ const sorted = (rows) => rows.sort((a, b) => Number(b.watched) - Number(a.watche
 
 export function uptimeRow(monitor, now) {
   const runs = (monitor.recentRuns || []).filter((run) => getRunState(run) !== "pending").sort((a, b) => b.sequence - a.sequence);
-  const states = runs.map(getRunState);
+  // The page opened when NetShare looked again, so a held back alarm is not an outage.
+  const states = runs.map((run) => (run.heldBack ? "held" : getRunState(run)));
   const times = runs.filter((run, index) => ["up", "slow"].includes(states[index])).map((run) => run.responseLatencyMs).filter((ms) => typeof ms === "number");
   const row = {
     ...base(monitor), usual: times.length ? median(times) : null, limit: monitor.latencyThresholdMs || null,
     checks: runs.map((run, index) => ({ id: run.sequence, state: states[index], ms: run.responseLatencyMs ?? null, at: doneAt(run) })).reverse(),
-    failed: states.filter((state) => state === "down").length,
+    failed: states.filter((state) => state === "down").length, held: states.filter((state) => state === "held").length,
   };
   const words = (tone, state, note, order) => ({ ...row, tone, state, note, order, look: row.watched && !row.paused && ["bad", "warn"].includes(tone) });
   if (!runs.length) return words("muted", "Waiting", "for the first check", 2);
@@ -42,7 +43,7 @@ export function uptimeRow(monitor, now) {
   }
   if (states[current] === "slow") return words("warn", "Slow", `answered in ${formatMs(runs[current].responseLatencyMs)}`, 1);
   const outage = states.indexOf("down");
-  return words("good", "Working", outage < 0 ? "no failed check" : `failed ${span(now - doneAt(runs[outage]))} ago`, 3);
+  return words("good", "Working", outage < 0 ? (row.held ? `${plural(row.held, "false alarm")} held back` : "no failed check") : `failed ${span(now - doneAt(runs[outage]))} ago`, 3);
 }
 export const uptimeRows = (monitors, now) => sorted(monitors.map((monitor) => uptimeRow(monitor, now)));
 

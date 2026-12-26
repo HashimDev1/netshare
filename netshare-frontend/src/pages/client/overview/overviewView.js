@@ -11,6 +11,7 @@ import { formatMs, money, nameOf, shortUrl } from "../needsYou/decisionView.js";
 import { getRunState } from "../regionalUptimeView.js";
 import { formatIssuerShort, hostMatchesSan, isModernTls } from "../sslMonitorView.js";
 
+const RENEWAL_GRACE_DAYS = 3;
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 const timeOf = (v) => new Date(v ?? NaN).getTime();
 export const plural = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -45,6 +46,7 @@ export function describeUptime({ monitor, incidents = [], latest, now }) {
   const state = latest ? getRunState(latest) : null;
   if (!latest) return { tone: "info", label: "Starting", title: `${name} is waiting for its first check`, lead: "The result appears here as soon as the check is done.", incident: null };
   const stopped = !canRun(monitor);
+  if (latest.heldBack) return { tone: "good", label: stopped ? "Not watching" : "Working", title: `${name} is working`, lead: "The last check failed, but the page opened when NetShare looked again. So you got no alarm.", incident: null };
   if (last?.ongoing || state === "down") {
     const since = timeOf(last?.startedAt || latest.completedAt);
     const seen = stopped ? timeOf(last?.lastObservedAt || latest.completedAt) : now;
@@ -237,6 +239,34 @@ const CERT_PROBLEMS = {
   chain: { label: "Not trusted", title: (host) => `Browsers can't confirm the certificate of ${host}`, lead: "A link between this certificate and a trusted issuer is missing or wrong.", steps: ["Install the full chain that your issuer sent you, not only the certificate.", "Restart the web server, then check again."] },
 };
 
+/** Days since the certificate should have renewed itself, or null when it is on time or its rhythm is unknown. */
+export function renewalDelay({ monitor, cert, now }) {
+  const expected = timeOf(monitor.renewalExpectedAt);
+  const days = Math.floor((now - expected) / DAY_MS);
+  return Number.isFinite(expected) && days >= RENEWAL_GRACE_DAYS && timeOf(cert.validTo) > now ? days : null;
+}
+
+/** Earlier renewals, the missed one and the end, as stops on one line. `at` is the position from 0 to 100. */
+export function renewalLine(renewal) {
+  const stops = [...renewal.renewals.slice(-3).map((at) => ({ at, label: "Renewed", tone: "good" })), { at: renewal.expectedAt, label: "Should have renewed", tone: "warn" }, { at: renewal.validTo, label: "Stops working", tone: "bad" }];
+  const [from, to] = [timeOf(stops[0].at), timeOf(stops[stops.length - 1].at)];
+  return stops.map((stop) => ({ ...stop, time: timeOf(stop.at), text: dateText(stop.at, { year: false }), place: ((timeOf(stop.at) - from) / (to - from)) * 100 }));
+}
+
+/** Why the client hears it now and not in the last days. */
+export function renewalReason(renewal, warningDays = 30) {
+  const usual = `NetShare saw this certificate renew ${renewal.renewals.length === 1 ? "once" : `${renewal.renewals.length} times`}, about ${plural(renewal.usualDaysBefore, "day")} before the end.`;
+  const reminder = timeOf(renewal.validTo) - Math.min(14, warningDays) * DAY_MS;
+  return `${usual} ${reminder > timeOf(renewal.expectedAt) + RENEWAL_GRACE_DAYS * DAY_MS ? `A usual reminder 14 days before the end would come on ${dateText(reminder, { year: false })}. ` : ""}So it told you as soon as one renewal was missed.`;
+}
+
+export const renewalReport = ({ cert, renewal }) => [
+  "Hello,", "", `The SSL certificate of ${cert.hostname} did not renew itself.`, "",
+  `Issued by: ${cert.issuer ? formatIssuerShort(cert.issuer) : "not recorded"}`,
+  `Usual renewal: about ${plural(renewal.usualDaysBefore, "day")} before the end`, `Expected this time: ${new Date(renewal.expectedAt).toUTCString()}`, `It stops working: ${new Date(renewal.validTo).toUTCString()}`,
+  "", "Please check why the automatic renewal failed, and renew the certificate. Thank you.",
+].join("\n");
+
 /** @returns {{ tone, label, title, lead, steps }} */
 export function describeCertificate({ monitor, cert, now }) {
   const host = cert.hostname;
@@ -251,7 +281,17 @@ export function describeCertificate({ monitor, cert, now }) {
   // The dates are still right, but nobody knows what visitors get now.
   if (monitor.lastErrorReason) return { tone: "warn", label: "Can't connect", title: `NetShare can't reach ${host}`, lead: "The last check got no answer. Below is the certificate that was read before.", steps: ["Open the website and see whether it loads.", "Check that the server accepts connections on port 443."] };
   const warnDays = monitor.warningDays || 30;
+  const late = renewalDelay({ monitor, cert, now });
+  if (late != null) {
+    return {
+      tone: "warn", label: `${plural(late, "day")} late`, title: "Your certificate did not renew itself", late,
+      lead: `The certificate of ${host} still works ${left ? `for ${plural(left, "day")}` : "today"}, so visitors see nothing yet. But it usually renews earlier, and this time it did not.`,
+      steps: ["Open your hosting panel and look for a failed SSL renewal.", `Check that ${host} still points to this hosting company. A moved address often stops the renewal.`, "Start the renewal by hand, then check it here."],
+    };
+  }
   const days = left === 0 ? "today" : `in ${plural(left, "day")}`;
+  // It renews itself, and its usual day has not passed.
+  if (left <= warnDays && left > 2 && monitor.renewalExpectedAt) return { tone: "good", label: "Secure", title: `${host} is secure`, lead: `The certificate expires ${days}, but it usually renews itself on about ${dateText(monitor.renewalExpectedAt, { year: false })}. NetShare tells you when it does not.`, steps: null };
   if (left <= warnDays) return { tone: "warn", label: "Renew soon", title: `Renew the certificate of ${host} soon`, lead: `It expires ${days}. After that visitors see a security warning.`, steps: ["Check with your hosting company that automatic renewal is switched on.", "If it is not, renew the certificate now."] };
   return { tone: "good", label: "Secure", title: `${host} is secure`, lead: `Browsers accept the certificate. NetShare warns you ${warnDays} days before it expires.`, steps: null };
 }

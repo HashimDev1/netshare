@@ -77,7 +77,8 @@ const isOptionalEmailEnabledForUser = (doc, rawPrefs) => {
     return prefs.uptimeAlertEmails;
   }
   if (doc.relatedType === 'content_monitor' || doc.relatedType === 'content_change_monitor') {
-    return prefs.contentChangeEmails;
+    // With the morning email, page changes come once a day and not one by one.
+    return prefs.contentChangeEmails && !prefs.monitoringSummaryEmails;
   }
   if (doc.relatedType === 'ssl_monitor') {
     return prefs.sslAlertEmails;

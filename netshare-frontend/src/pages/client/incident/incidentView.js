@@ -6,6 +6,7 @@ import { clock, span } from "../live/format.js";
 import { describeItem, formatMs, nameOf } from "../needsYou/decisionView.js";
 
 const timeOf = (v) => new Date(v ?? NaN).getTime();
+const listOf = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -18,6 +19,60 @@ export function failureText({ step, httpStatus }) {
     secure: "the secure connection failed",
     answer: "the server sent no answer in time",
   }[step] || "the server didn't accept a connection";
+}
+
+// ── Who is affected ────────────────────────────────────────────────────
+
+const NETWORKS = { wifi: "Wi-Fi", cellular: "Mobile data", mobile: "Mobile data", ethernet: "Cable" };
+const CLOUD = "the NetShare cloud";
+const inPlace = (place) => (place === "Cloud" ? CLOUD : place);
+const listedPlaces = (answers) => listOf([...new Set(answers.map((answer) => inPlace(answer.place)))]);
+
+/**
+ * What the places that were asked saw, one tile for each: { id, place, tone, state, detail }. The place that failed comes first.
+ * Null when nobody else looked.
+ */
+export function affectedTiles(alarm) {
+  const seen = (alarm?.answers || []).filter((answer) => ["up", "down"].includes(answer.state));
+  if (!seen.length) return null;
+  const again = seen.filter((answer) => answer.isHome);
+  const home = again.some((answer) => answer.state === "up")
+    ? { tone: "warn", state: "Failed, then opened" }
+    : { tone: "bad", state: "Does not open" };
+  const tile = (answer) => ({
+    id: `${answer.place}-${answer.at}`, place: inPlace(answer.place), tone: answer.state === "up" ? "good" : "bad",
+    state: answer.state === "up" ? `Opens${answer.latencyMs != null ? ` in ${formatMs(answer.latencyMs)}` : ""}` : "Does not open",
+    detail: answer.source === "cloud" ? "NetShare server" : NETWORKS[answer.network] || "Phone",
+  });
+  const network = again.map((answer) => NETWORKS[answer.network]).find(Boolean);
+  return [
+    { id: "home", place: inPlace(alarm.place), ...home, detail: alarm.source === "cloud" ? "NetShare server" : [again.length ? "2 looks" : null, network].filter(Boolean).join(", ") || "Phone" },
+    ...seen.filter((answer) => !answer.isHome).sort((a, b) => (a.state === b.state ? 0 : a.state === "down" ? -1 : 1)).map(tile),
+  ];
+}
+
+/** What the answers mean, or null when they don't say more than the failed check. @returns {{ title, lead, advice }} */
+export function describeAffected({ monitor, incident }) {
+  const { alarm } = incident;
+  if (!alarm || !["here_only", "some", "everywhere"].includes(alarm.verdict)) return null;
+  const name = nameOf(monitor);
+  const away = alarm.answers.filter((answer) => !answer.isHome);
+  const [up, down] = ["up", "down"].map((state) => away.filter((answer) => answer.state === state));
+  const place = inPlace(alarm.place);
+  const was = incident.ongoing ? "is" : "was";
+  if (alarm.verdict === "everywhere") {
+    return { title: `${name} ${was} down everywhere NetShare looked`, lead: `It did not open from ${place}, and not from ${listedPlaces(down)} either.`, advice: "So the problem is at the website itself, not at one network." };
+  }
+  if (alarm.verdict === "some") {
+    return { title: `${name} ${was} down for some of your visitors`, lead: `It did not open from ${place} and ${listedPlaces(down)}.${up.length ? ` It opened from ${listedPlaces(up)}.` : ""}`, advice: "The website answers some visitors, so look at what stands between it and the others: the firewall, the CDN or an overloaded server." };
+  }
+  if (alarm.source === "cloud") {
+    return { title: `${name} ${incident.ongoing ? "works" : "worked"} from phones, but not from the cloud`, lead: `It opened from ${listedPlaces(up)}. Only the NetShare server could not open it.`, advice: "Your visitors may see nothing wrong. A firewall often blocks servers and lets phones through. If it does, watch this page from a country and not from the cloud." };
+  }
+  return {
+    title: `${name} ${was} down in ${place}. It ${incident.ongoing ? "works" : "worked"} elsewhere.`, lead: `It opened from ${listedPlaces(up)}, but not from ${place}.`,
+    advice: `The website itself ${incident.ongoing ? "is" : "was"} running, so restarting it does not help. Something between ${place} and your hosting company blocks visitors, for example a firewall rule, a country block or a network problem.`,
+  };
 }
 
 /** The shape the "Needs you" page already knows how to show. */
@@ -55,7 +110,12 @@ export function describeIncident(data, now) {
     };
   }
   const proving = decision?.state === "done" && !decision.failedAgainAt;
-  return { ...words, phase: proving ? "proving" : "open" };
+  const affected = describeAffected(data);
+  return {
+    ...words, phase: proving ? "proving" : "open",
+    // How long it has been going on moves to the small line above the headline.
+    ...(affected ? { title: affected.title, lead: affected.lead, label: `Down for ${lasted}`, meaning: affected.advice, ...(incident.alarm.verdict === "here_only" ? { steps: null, advice: null } : {}) } : {}),
+  };
 }
 
 /** When it started and ended, as the gap between the checks on both sides. */
@@ -80,6 +140,7 @@ export function eventWords(event) {
     case "other_place": return event.state === "down"
       ? { tone: "bad", title: `Fails from ${event.place} too`, text: `There, ${failureText(event)}.` }
       : { tone: "good", title: `Works from ${event.place}`, text: "The page opened there at that time." };
+    case "asked": return { tone: "info", title: `NetShare asked ${plural(event.count, "other place")} to look`, text: "Before it woke you up, they opened the same page." };
     case "told": return { tone: "info", title: "You were told", text: event.email ? "By email and in the app." : "In the app." };
     case "marked_fixed": return { tone: "info", title: "You marked it as fixed", text: "The next check had to prove it." };
     case "reminder": return { tone: "info", title: "You asked for a reminder", text: `For ${clock(event.until)}.` };

@@ -45,6 +45,7 @@ import { settleTaskResult } from '../services/taskSettlementService.js';
 import { scheduleNextContentChangeRun } from '../services/contentChangeMonitorService.js';
 import { scheduleNextRegionalUptimeRun } from '../services/regionalUptimeMonitorService.js';
 import { scheduleNextEcommerceObservation } from '../services/ecommerceMonitorService.js';
+import { processUptimeAlarms } from '../services/uptimeAlarmService.js';
 import { runRegionalUptimeSchedulerTick } from '../services/regionalUptimeScheduler.js';
 import { runContentChangeSchedulerTick } from '../services/contentChangeMonitorScheduler.js';
 import { runEcommerceMonitorSchedulerTick } from '../services/ecommerceMonitorScheduler.js';
@@ -379,6 +380,10 @@ describe('Client integration, monitor pause/resume, content-change settlement & 
       success: false, successRate: 0, statusCode: 503, latencyMs: 210, downloadBandwidthMB: 0.01, uploadBandwidthMB: 0.002,
       resultData: { schemaVersion: 2, requestedExecutions: 1, attemptedExecutions: 1, completedExecutions: 0, totalDurationMs: 210, executions: [{ execution: 1, success: false, statusCode: 503, latencyMs: 210, responseSizeBytes: 0, error: 'HTTP 503' }] },
     });
+
+    // Other places look first. The alarm goes out once they had their time to answer.
+    await processUptimeAlarms(new Date());
+    await processUptimeAlarms(new Date(Date.now() + 120_000));
 
     // Run 2: recovered (200)
     const r2 = await scheduleNextRegionalUptimeRun(upId, new Date(Date.now() + 600_000));

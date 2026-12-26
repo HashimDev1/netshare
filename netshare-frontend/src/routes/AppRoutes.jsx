@@ -9,6 +9,9 @@ import VerifyResetOtp from "../pages/auth/VerifyResetOtp";
 import ResetPassword from "../pages/auth/ResetPassword";
 
 import ClientDashboard from "../pages/client/ClientDashboard";
+import Alarms from "../pages/client/alarms/Alarms";
+import MorningEmail from "../pages/client/morning/MorningEmail";
+import RivalBoard from "../pages/client/rivals/RivalBoard";
 import NeedsYou from "../pages/client/needsYou/NeedsYou";
 import UptimeIncident from "../pages/client/incident/UptimeIncident";
 import NetworkAvailability from "../pages/client/NetworkAvailability";
@@ -166,6 +169,9 @@ function AppRoutes() {
       />
 
       <Route path="/client/uptime-monitors/:id/incidents/:sequence" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><UptimeIncident /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/uptime-monitors/alarms" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><Alarms /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/content-monitors/rivals" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><RivalBoard /></RoleRoute></ProtectedRoute>} />
+      <Route path="/client/content-monitors/morning" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><MorningEmail /></RoleRoute></ProtectedRoute>} />
       <Route path="/client/needs-you" element={<ProtectedRoute><RoleRoute allowedRoles={["platform_client", "both"]}><NeedsYou /></RoleRoute></ProtectedRoute>} />
 
       <Route

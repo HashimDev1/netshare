@@ -57,3 +57,18 @@
   .in-story li:not(:last-child)::after { left: 4px; }
   .in-next { display: none !important; }
 }
+
+/* ── Who is affected: one tile for each place ── */
+.in-affected { margin-top: 28px; }
+.in-affected ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.in-affected li { display: grid; align-content: start; gap: 2px; padding: 15px 16px 14px; border-radius: 12px; background: color-mix(in srgb, var(--ny-tone) 11%, var(--ps-card-bg)); }
+.in-affected b { font-size: 15.5px; font-weight: 650; overflow-wrap: anywhere; }
+.in-affected b::first-letter { text-transform: uppercase; }
+.in-affected small { font-size: 13px; color: var(--ps-text-secondary); }
+.in-affected span { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 14.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.in-affected i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--ny-tone); }
+@media (max-width: 600px) {
+  .in-affected ul { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .in-affected li { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; padding: 12px 14px; }
+  .in-affected span { grid-area: 1 / 2 / 3 / 3; align-self: center; margin: 0; }
+}

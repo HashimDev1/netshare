@@ -1165,6 +1165,35 @@ export const sendNotificationEmail = async (to, notification) => {
   });
 };
 
+/** The morning email: what changed on the watched pages, with the old and the new words, and what was left out. */
+export const sendMorningEmail = async (to, { title, items, heldText, link }) => {
+  const url = resolveDashboardUrl(link);
+  const muted = 'color:#64748b;font-size:14px;line-height:1.5;';
+  const rows = items.map((item) => `
+      <tr><td style="padding:20px 0;border-bottom:1px solid #e2e8f0;">
+        <p style="margin:0;${muted}">${escapeHtml(item.site)}</p>
+        <p style="margin:6px 0 0;font-size:18px;font-weight:700;line-height:1.35;"><a href="${escapeHtml(resolveDashboardUrl(item.link))}" style="color:#0f172a;text-decoration:none;">${escapeHtml(item.headline)}</a></p>
+        ${item.before || item.after ? `<p style="margin:8px 0 0;font-size:15px;line-height:1.6;">${item.before ? `<del style="color:#9f1239;">${escapeHtml(item.before)}</del>` : ''} ${item.after ? `<ins style="padding:1px 5px;border-radius:4px;background:#bbf7d0;color:#14532d;text-decoration:none;">${escapeHtml(item.after)}</ins>` : ''}</p>` : ''}
+        ${item.note ? `<p style="margin:8px 0 0;color:#334155;font-size:15px;line-height:1.5;">${escapeHtml(item.note)}</p>` : ''}
+      </td></tr>`).join('');
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+<body style="margin:0;padding:24px 12px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:14px;"><tr><td style="padding:28px 28px 26px;">
+    <p style="margin:0 0 10px;font-size:14px;font-weight:700;">NetShare</p>
+    <h1 style="margin:0;font-size:24px;line-height:1.25;letter-spacing:-0.02em;">${escapeHtml(title)}</h1>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows}</table>
+    ${heldText ? `<p style="margin:20px 0 0;${muted}">${escapeHtml(heldText)}</p>` : ''}
+    <p style="margin:22px 0 0;"><a href="${escapeHtml(url)}" style="display:inline-block;padding:12px 20px;border-radius:9px;background:#0f172a;color:#ffffff;font-size:15px;font-weight:600;text-decoration:none;">Look at the changes</a></p>
+    <p style="margin:22px 0 0;${muted}">You get this once a day, and only when something matters. Switch it off on the same page.</p>
+  </td></tr></table>
+</body>
+</html>`;
+  const text = [title, '', ...items.flatMap((item) => [item.site, item.headline, item.before && `Before: ${item.before}`, item.after && `Now: ${item.after}`, item.note, resolveDashboardUrl(item.link), ''].filter((line) => line != null && line !== false)), heldText, '', url].filter((line) => line != null).join('\n');
+  return sendEmailMessage({ to, subject: title, html, text, templateType: 'monitoring_summary' });
+};
+
 export const sendAdminTestEmail = async (to) => {
   const smtp = getEffectiveEmailSettings();
   const timestamp = new Date().toISOString();

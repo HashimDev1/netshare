@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import PDFDocument from 'pdfkit';
 import SslCertificateMonitor from '../models/SslCertificateMonitor.js';
 import SslCertificateRun from '../models/SslCertificateRun.js';
+import { readRenewalRhythm } from './certificateRenewalService.js';
 import SslProject from '../models/SslProject.js';
 import TestingTask from '../models/TestingTask.js';
 import Wallet from '../models/Wallet.js';
@@ -629,11 +630,29 @@ export const settleSslCertificateRun = async ({ task, node, sslCheck, session, e
   monitor.certificateChanged = monitor.certificateChanged || fingerprintChanged;
   monitor.lastRunAt = run.completedAt;
 
+  const rhythm = await readRenewalRhythm(monitor, { session, now: run.completedAt.getTime() });
+  monitor.renewalExpectedAt = rhythm?.expectedAt || null;
+  // A certificate that renews itself needs no countdown: only the last days, a week of them once the renewal is late.
+  const renewsByItself = Boolean(rhythm) && sslCheck.daysRemaining > (rhythm.state === 'late' ? 7 : 2);
   let alertDecision = { shouldAlert: false };
-  if (certStatus !== 'valid') {
+  if (rhythm?.state === 'late' && ['valid', 'expiring_soon'].includes(certStatus) && prefs.notifyOnExpiringSoon && monitor.lateRenewalToldFor !== sslCheck.fingerprintSha256) {
+    // Told once for each certificate, usually long before the reminder about its last days.
+    monitor.lateRenewalToldFor = sslCheck.fingerprintSha256;
+    monitor.lastAlertedAt = run.completedAt;
+    alertDecision = {
+      shouldAlert: true,
+      eventKey: `ssl_monitor:${monitor._id}:late_renewal:${sslCheck.fingerprintSha256}`,
+      type: 'monitor_alert',
+      title: `The certificate of ${monitor.hostname} did not renew itself`.slice(0, 160),
+      relatedType: 'ssl_monitor',
+      relatedId: monitor._id,
+      skipEmail: prefs.emailEnabled === false,
+      message: `It usually renews ${rhythm.usualDaysBefore} days before the end, and is now ${rhythm.daysLate} days late. It still works for ${sslCheck.daysRemaining} days, so visitors see nothing yet.`,
+    };
+  } else if (certStatus !== 'valid') {
     const allowedByPref = (
       (analysisStatus === 'expired' && prefs.notifyOnExpired)
-      || (analysisStatus === 'expiring_soon' && prefs.notifyOnExpiringSoon)
+      || (analysisStatus === 'expiring_soon' && prefs.notifyOnExpiringSoon && !renewsByItself)
       || (analysisStatus === 'hostname_mismatch' && prefs.notifyOnHostnameMismatch)
       || ((analysisStatus === 'untrusted_chain' || analysisStatus === 'self_signed') && prefs.notifyOnUntrusted)
       || (analysisStatus === 'renewed' && prefs.notifyOnRenewal)
@@ -654,7 +673,10 @@ export const settleSslCertificateRun = async ({ task, node, sslCheck, session, e
               : 'SSL Certificate Changed';
       alertDecision = {
         shouldAlert: true,
-        eventKey: `ssl_monitor:${monitor._id}:${certStatus}:${run._id}`,
+        // The last days are announced once a day, not after every check.
+        eventKey: analysisStatus === 'expiring_soon'
+          ? `ssl_monitor:${monitor._id}:expiring_soon:${sslCheck.fingerprintSha256}:${run.completedAt.toISOString().slice(0, 10)}`
+          : `ssl_monitor:${monitor._id}:${certStatus}:${run._id}`,
         type: 'monitor_alert',
         title,
         relatedType: 'ssl_monitor',
@@ -803,6 +825,7 @@ export const getSslCertificateMonitor = async ({ monitorId, clientId, historyLim
   return {
     monitor: publicMonitor(monitor),
     summary: sslSummary(runs, monitor),
+    renewal: await readRenewalRhythm(monitor),
     runs: runs.slice(0, limit).map(({ __v, taskId, clientId: ownerId, ...run }) => run),
   };
 };

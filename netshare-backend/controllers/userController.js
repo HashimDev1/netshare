@@ -1,3 +1,4 @@
+import { isTimeZone } from '../services/morningEmailService.js';
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import User from '../models/User.js';
@@ -309,6 +310,7 @@ export const updateNotificationPreferences = async (req, res) => {
         changed = true;
       }
     }
+    if (typeof input.timeZone === 'string' && isTimeZone(input.timeZone)) req.user.timeZone = input.timeZone;
     if (!changed) {
       return res.status(400).json({ message: 'Provide at least one supported notification preference boolean' });
     }

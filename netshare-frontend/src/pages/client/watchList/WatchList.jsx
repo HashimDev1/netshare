@@ -12,7 +12,7 @@ import "./watchList.css";
  * The list every monitoring service shares: one sentence, search, and rows split by hairlines.
  * What a row shows belongs to the service.
  */
-export default function WatchList({ title, section, api, base, capability, addLabel, empty, build, summary, heads, renderRow, variant }) {
+export default function WatchList({ title, section, api, base, capability, addLabel, empty, build, summary, heads, renderRow, variant, more = null }) {
   const { socket } = useSocket() || {};
   const [monitors, setMonitors] = useState(null);
   const [projects, setProjects] = useState([]);
@@ -69,7 +69,7 @@ export default function WatchList({ title, section, api, base, capability, addLa
       <div className={`pb ny wl wl-${variant}`}>
         <header className="pb-top">
           <div><h1>{title}</h1>{monitors && <p>{rows.length ? summary(inProject) : empty}</p>}</div>
-          {add}
+          {rows.length > 0 && more ? <div className="wl-top">{more}{add}</div> : add}
         </header>
         {!canAdd && <p className="wl-off">New monitors of this kind are switched off right now. The ones you have stay here.</p>}
         {error && <p className="ny-error" role="alert">{error} <button type="button" onClick={load}>Try again</button></p>}

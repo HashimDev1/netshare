@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { plural } from "../overview/overviewView";
 import WatchList, { RowName, RowState } from "./WatchList";
 import { contentRows, contentSummary } from "./watchListView";
@@ -16,5 +17,6 @@ const render = (row) => (
 
 export default function ContentList() {
   return <WatchList variant="content" title="Your pages" section="Content change" api="content-change-monitors" base="/client/content-monitors" capability="contentChangeMonitorEnabled" addLabel="Watch a page"
+    more={<><Link className="ps-btn-dark" to="/client/content-monitors/morning">Morning email</Link><Link className="ps-btn-dark" to="/client/content-monitors/rivals">Rival board</Link></>}
     empty="NetShare reads a page again and again, and shows you which words changed." build={contentRows} summary={contentSummary} heads={["Page", "Now", "Latest change", "14 days"]} renderRow={render} />;
 }
